@@ -98,13 +98,15 @@ fn round3(x: Option<f64>) -> Option<f64> {
 
 /// A turn's latency record as the overlay shows it. `provider` and `fast_model` are the
 /// session's model settings. None for a record that is not a turn's (the realtime voice's
-/// own exchanges).
+/// own exchanges, and #197's startup, wake, dictation and run records).
 pub fn timing_of(
     record: &Value,
     provider: Option<&str>,
     fast_model: Option<&str>,
 ) -> Option<TimingView> {
-    if record.get("kind").and_then(Value::as_str) == Some("realtime") {
+    if record.get("kind").and_then(Value::as_str) == Some("realtime")
+        || !ghost_core::timing::is_turn(record)
+    {
         return None;
     }
     let turn = record.get("turn")?.as_u64()?;
@@ -406,6 +408,17 @@ mod tests {
         assert_eq!(t.first_word, Some(0.6));
         assert!(!t.fast && !t.handover);
         assert_eq!(t.reply_end, None);
+    }
+
+    #[test]
+    fn a_record_beside_the_turns_is_not_a_turn() {
+        // #197: shaped like a turn or not, the other kinds never reach the overlay.
+        for kind in ghost_core::timing::OTHER_KINDS {
+            let mut rec = a_tool_turn();
+            rec["kind"] = json!(kind);
+            assert!(timing_of(&rec, Some("anthropic"), None).is_none(), "{kind}");
+        }
+        assert!(timing_of(&a_tool_turn(), Some("anthropic"), None).is_some());
     }
 
     #[test]

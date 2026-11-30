@@ -58,6 +58,7 @@ pub mod store;
 pub mod subscriptions;
 pub mod targets;
 pub mod time;
+pub mod timing;
 pub mod waiting;
 pub mod wake_takes;
 pub mod watches;
