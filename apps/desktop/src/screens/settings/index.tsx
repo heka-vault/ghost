@@ -915,7 +915,7 @@ export default function SettingsScreen({ params: route }: RouteProps) {
     ) : page === "developer" ? (
       "For testing a build: debug mode, checks, experimental switches and the advanced pages."
     ) : page === "live" ? (
-      "What Ghost’s microphone hears, as levels, and what Ghost decides about it. Never words, never audio."
+      "What Ghost’s microphone hears, as levels, what Ghost decides about it, and what its memory is made of. Never words, never audio."
     ) : page === "model" ? (
       "Where Ghost thinks: every session, its tool calls and its summaries go to this model."
     ) : page === "passwords" ? (

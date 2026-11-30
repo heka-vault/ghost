@@ -330,6 +330,30 @@ line.meter-trace__line { stroke: var(--text-3); }
 .meter-decision.is-drop { color: var(--text-2); }
 .meter-decision.is-wake { color: var(--accent-text); }
 
+/* Developer's memory (#196): the parts of working memory as one bar, each a step quieter, and the trend. */
+.mem-parts { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.mem-bar { display: flex; gap: 2px; height: 10px; border-radius: var(--radius-sm); overflow: hidden; background: var(--bg-sunken); }
+.mem-bar__part { min-width: 2px; }
+.mem-parts__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.mem-part { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: var(--space-3); }
+.mem-part__swatch { width: 10px; height: 10px; margin-top: 5px; border-radius: 2px; }
+.mem-part__words { display: grid; gap: 2px; min-width: 0; }
+.mem-part__title { font-size: var(--text-md); color: var(--text-1); }
+.mem-part__description { font-size: var(--text-sm); color: var(--text-3); }
+.mem-bar__part.is-rust, .mem-part__swatch.is-rust { background: var(--accent-text); }
+.mem-bar__part.is-heap, .mem-part__swatch.is-heap { background: var(--accent-text); }
+.mem-bar__part.is-native, .mem-part__swatch.is-native { background: color-mix(in srgb, var(--accent-text) 55%, transparent); }
+.mem-bar__part.is-free, .mem-part__swatch.is-free { background: color-mix(in srgb, var(--accent-text) 25%, transparent); }
+.mem-bar__part.is-other, .mem-part__swatch.is-other { background: var(--border-strong); }
+.mem-trend .meter-trace__level { stroke: none; }
+.mem-trend__grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
+.mem-trend__edge { fill: none; stroke: var(--accent-text); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.mem-trend__swapped { fill: none; stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.mem-legend__working { color: var(--accent-text); }
+.mem-legend__swapped { color: var(--text-3); }
+.mem-legend__scale { margin-left: auto; }
+.mem-legend__swatch { display: inline-block; width: 14px; height: 0; border-top: 2px solid currentColor; vertical-align: middle; }
+
 /* Run Ghost's checks / Send a test error report: results in place. */
 .dev-result { margin: 0; padding: var(--space-2) var(--space-4) var(--space-3); display: grid; gap: var(--space-1); }
 .dev-result ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 320px; overflow-y: auto; }
