@@ -195,6 +195,13 @@ impl Models {
             s.stt_quantization.as_deref().unwrap_or("fp32")
         );
         let mut loads = Vec::new();
+        // ONNX Runtime's library, loaded once for every model: on its own line (#197), not
+        // in Parakeet's, which asks for it first. Its failure is the runtime's, said by the
+        // model that needs it below.
+        let (runtime, load) = memory::measure_load("onnxruntime", ghost_infer::environment);
+        if runtime.is_ok() {
+            kept(&mut loads, ((), load));
+        }
         let parakeet = kept(
             &mut loads,
             memory::measure_load("parakeet", || Parakeet::load(&paths, s.stt_threads)),

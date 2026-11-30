@@ -67,7 +67,7 @@ use ghost_voice::llm::ModelPort;
 use ghost_voice::pipeline::{GhostSession, Models};
 use ghost_voice::stt::ParakeetStt;
 use ghost_voice::transport::{Media, desk_media};
-use ghost_voice::wakeword::OnHeard;
+use ghost_voice::wakeword::{OnHeard, WakeTiming};
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -536,6 +536,10 @@ pub struct Daemon {
     pub(crate) ducker: Mutex<Option<Arc<dyn Duck>>>,
     /// The detector's early chime played; the session won't repeat it.
     pub(crate) chimed: AtomicBool,
+    /// A wake's timing, from the listener to the passive loop (#197).
+    pub(crate) wake_pending: Mutex<Option<WakeTiming>>,
+    /// The session a wake opened, until Ghost's first sound in it (#197).
+    pub(crate) wake_session: Mutex<Option<crate::timing::WakeOpen>>,
     pub(crate) phone_listener: Mutex<Option<Arc<PhoneListener>>>,
     phone_servers: Mutex<Option<PhoneServers>>,
     pub(crate) live_phone: Mutex<Option<LivePhone>>,
@@ -634,6 +638,8 @@ impl Daemon {
             rearm: Event::new(),
             ducker: Mutex::new(None),
             chimed: AtomicBool::new(false),
+            wake_pending: Mutex::new(None),
+            wake_session: Mutex::new(None),
             phone_listener: Mutex::new(None),
             phone_servers: Mutex::new(None),
             live_phone: Mutex::new(None),
@@ -1548,7 +1554,42 @@ impl Daemon {
             None,
         ));
         *lock(&self.listener) = Some(listener.clone());
+        listener.set_on_timing(Some(self.on_wake_timing()));
         Arc::new(SpokenWakeDetector::new(listener, manual, None))
+    }
+
+    /// The startup record, once the passive listener first runs, or without it after
+    /// [`crate::timing::LISTENING_WAIT`] (listening off, the file trigger, no microphone).
+    fn keep_startup(self: &Arc<Self>, mut startup: crate::timing::Startup) {
+        let (ready, listening) = oneshot::channel::<Instant>();
+        let listener = lock(&self.listener).clone();
+        if let Some(l) = listener {
+            l.when_running(move || {
+                let _ = ready.send(Instant::now());
+            });
+        }
+        let d = Arc::downgrade(self);
+        let stop = self.stop.clone();
+        tokio::spawn(async move {
+            startup.listening = tokio::select! {
+                at = listening => at.ok(),
+                () = tokio::time::sleep(crate::timing::LISTENING_WAIT) => None,
+                () = stop.cancelled() => None,
+            };
+            if let Some(d) = d.upgrade() {
+                d.keep_timing(crate::timing::startup_record(&startup));
+            }
+        });
+    }
+
+    /// Each wake's timing, to the daemon (#197).
+    fn on_wake_timing(self: &Arc<Self>) -> ghost_voice::wakeword::OnWakeTiming {
+        let weak = Arc::downgrade(self);
+        Arc::new(move |t| {
+            if let Some(d) = weak.upgrade() {
+                d.wake_timed(t);
+            }
+        })
     }
 
     /// The trained detector could not be used: Ghost listens by transcript, and says so in
@@ -1669,6 +1710,7 @@ impl Daemon {
             Some(spec),
         ));
         *lock(&self.listener) = Some(listener.clone());
+        listener.set_on_timing(Some(self.on_wake_timing()));
         listener.set_on_check(Some({
             let health = self.mic_health.clone();
             Arc::new(move |level, words, final_| {
@@ -1731,6 +1773,8 @@ impl Daemon {
 
     pub async fn run(self: &Arc<Self>) -> anyhow::Result<()> {
         let d = self;
+        // #197: the start's phases, from the process's start, kept as one record.
+        let mut startup = crate::timing::Startup::new(crate::timing::process_start());
         info!(
             "{}",
             build_info::describe(&d.state.version(), &d.state.build())
@@ -2459,6 +2503,9 @@ impl Daemon {
                 clients_listening: outside.addresses(),
             })
             .await;
+        if api.is_some() {
+            startup.api = Some(Instant::now());
+        }
         d.start_phone_listener().await;
         outside.start(&waiting, d.state.bus.tap()).await;
         if let Err(e) = waiting.refresh(None) {
@@ -2565,6 +2612,7 @@ impl Daemon {
             d.refresh_waiting_now();
         }
         let models = loop {
+            startup.model_tries += 1;
             let load = d.ports.load_models.clone();
             let voice = d.voice();
             match tokio::task::spawn_blocking(move || load(&voice)).await? {
@@ -2627,6 +2675,8 @@ impl Daemon {
                 d.refresh_waiting_now();
             }
             info!("models ready");
+            startup.models = Some(Instant::now());
+            startup.loads = models.loads.clone();
             let models = Arc::new(models);
             d.late.models.set(models.clone()).ok();
             d.state.set_models_ready(true);
@@ -2647,7 +2697,11 @@ impl Daemon {
                 warn!("duck: {e}"); // undo a previous crash
             }
             *lock(&d.ducker) = Some(ducker.clone());
-            let wake = d.build_wake(&models);
+            // The trained detector's models load here (onnx); transcript wake builds only.
+            let (wake, load) = ghost_core::memory::measure_load("wake", || d.build_wake(&models));
+            startup.loads.push(load);
+            startup.wake_mode = crate::timing::wake_mode_name(&d.cfg().wake_mode);
+            d.keep_startup(startup);
 
             d.passive(wake.clone()).await;
             Some((wake, ducker))
@@ -2750,6 +2804,9 @@ impl Daemon {
                 }
                 wake.stop().await; // releases the mic
             }
+            // #197: the wake's timing goes with the session it opens; if something else
+            // came first, it is kept as far as it got.
+            let mut wake_timing = crate::timing::Unopened::new(d, d.take_wake());
             if phone.is_none() {
                 phone = d.take_phone(); // accepted in the same tick
             }
@@ -2854,6 +2911,9 @@ impl Daemon {
                 continue;
             }
             d.events().emit(EventKind::Wake, Map::new()).await;
+            if let Some(t) = wake_timing.take() {
+                d.wake_session_opens(t);
+            }
             d.ports
                 .sessions
                 .run(
@@ -2864,6 +2924,7 @@ impl Daemon {
                     },
                 )
                 .await;
+            d.wake_session_over();
         }
         // Ghost is stopping: a dictation still being read reaches nothing.
         d.end_dictation(ghost_api::dictation::DictationReason::Stopping)

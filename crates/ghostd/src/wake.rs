@@ -28,7 +28,8 @@ use ghost_voice::frames::{Direction, Frame, Out, Stage};
 use ghost_voice::pipeline::Pipeline;
 use ghost_voice::transport::MediaIn;
 use ghost_voice::wakeword::{
-    DETECTOR_PHRASE, Detector, DetectorWakeProcessor, OnCheck, OnHeard, OnMatch, Recognize, Scorer,
+    DETECTOR_PHRASE, Detector, DetectorWakeProcessor, OnCheck, OnHeard, OnMatch, OnWakeTiming,
+    Recognize, Scorer, WakeTiming,
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -504,6 +505,10 @@ pub struct WakeListener {
     on_heard: Mutex<Option<OnHeard>>,
     /// Each check of a hit, as numbers (the microphone's health, ADR 0064).
     on_check: Mutex<Option<OnCheck>>,
+    /// Each wake's timing, woken or refused (#197).
+    on_timing: Mutex<Option<OnWakeTiming>>,
+    /// Run once, the first time a pipeline runs: the daemon's start is listening (#197).
+    on_running: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Running>>,
     builds: AtomicUsize,
     backoff: Duration,
@@ -541,6 +546,8 @@ impl WakeListener {
             detector,
             on_heard: Mutex::new(None),
             on_check: Mutex::new(None),
+            on_timing: Mutex::new(None),
+            on_running: Mutex::new(None),
             running: Mutex::new(None),
             builds: AtomicUsize::new(0),
             backoff: BACKOFF,
@@ -552,6 +559,17 @@ impl WakeListener {
     /// Report each check of a detector hit (level, words, final) to `on_check`.
     pub fn set_on_check(&self, on_check: Option<OnCheck>) {
         *lock(&self.on_check) = on_check;
+    }
+
+    /// Report each wake's timing to `on_timing` (#197): the detector's hits, woken or
+    /// refused, and a transcript's match.
+    pub fn set_on_timing(&self, on_timing: Option<OnWakeTiming>) {
+        *lock(&self.on_timing) = on_timing;
+    }
+
+    /// Run `f` once, the first time a passive pipeline runs (#197).
+    pub fn when_running(&self, f: impl FnOnce() + Send + 'static) {
+        *lock(&self.on_running) = Some(Box::new(f));
     }
 
     /// Close the microphone and open it again (the Repair, ADR 0064): the running
@@ -646,7 +664,8 @@ impl WakeListener {
                     self.fuzzy(),
                     (f64::from(s.wake_vad_stop_secs) - f64::from(stop)).max(0.0),
                 )
-                .with_on_check(lock(&self.on_check).clone()),
+                .with_on_check(lock(&self.on_check).clone())
+                .with_on_timing(lock(&self.on_timing).clone()),
             )),
             None => {
                 stages.push((self.stt_factory)(vad_params));
@@ -674,14 +693,25 @@ impl WakeListener {
         *lock(&self.on_heard) = on_heard;
         let (tx, mut rx) = mpsc::channel::<WakeMatch>(1);
         let mut backoff = self.backoff;
+        // A transcript's match is the whole of its wake path here; the detector times its own.
+        let transcript_timing = self
+            .detector
+            .is_none()
+            .then(|| lock(&self.on_timing).clone())
+            .flatten();
         loop {
             let on_match: OnMatch = {
                 let tx = tx.clone();
+                let timing = transcript_timing.clone();
                 Arc::new(move |m: WakeMatch| {
                     let tx = tx.clone();
+                    let timing = timing.clone();
                     Box::pin(async move {
                         if tx.try_send(m.clone()).is_ok() {
                             info!("wake phrase: {:?}", m.phrase);
+                            if let Some(t) = timing {
+                                t(WakeTiming::transcript(std::time::Instant::now()));
+                            }
                         }
                     })
                 })
@@ -707,6 +737,10 @@ impl WakeListener {
                 done: done_rx.clone(),
                 task,
             });
+            let first = lock(&self.on_running).take();
+            if let Some(f) = first {
+                f();
+            }
             let mut done = done_rx;
             let matched = tokio::select! {
                 m = rx.recv() => m,
@@ -1225,6 +1259,50 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 2);
         assert_eq!(l.builds(), 2);
         assert!(!l.is_running());
+    }
+
+    #[tokio::test]
+    async fn a_transcript_wake_is_timed_and_the_first_run_is_said_once() {
+        // #197: the startup record waits for the first pipeline to run, once; a transcript
+        // wake's timing is its match, with no words.
+        let runs = Arc::new(AtomicUsize::new(0));
+        let media: MediaFactory = {
+            let runs = runs.clone();
+            Arc::new(move || {
+                let n = runs.fetch_add(1, Ordering::SeqCst);
+                Ok(if n == 0 {
+                    Box::new(Gone) as Box<dyn MediaIn>
+                } else {
+                    Box::new(Frames(vec![vec![0; 320]]))
+                })
+            })
+        };
+        let l = listener(media, Arc::new(|_| Box::new(HearsHi) as Box<dyn Stage>));
+        let first = Arc::new(AtomicUsize::new(0));
+        l.when_running({
+            let first = first.clone();
+            move || {
+                first.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let timed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        l.set_on_timing(Some({
+            let timed = timed.clone();
+            Arc::new(move |t: WakeTiming| timed.lock().unwrap().push(t))
+        }));
+        tokio::time::timeout(Duration::from_secs(5), l.wait(None))
+            .await
+            .unwrap();
+        assert_eq!(l.builds(), 2);
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "once, for the first pipeline"
+        );
+        let timed = timed.lock().unwrap();
+        assert_eq!(timed.len(), 1);
+        assert!(timed[0].woke && timed[0].via == ghost_voice::wakeword::WakeVia::Transcript);
+        assert!(timed[0].checks.is_empty() && timed[0].matched.is_some());
     }
 
     struct NoScore;

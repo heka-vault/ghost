@@ -417,6 +417,9 @@ pub async fn conversation(d: &Arc<Daemon>, start: SessionStart) {
                     if phase != SessionPhase::Speaking && d.state.phase() == Phase::Speaking {
                         *lock(&d.spoke_at) = Some(Instant::now()); // Daemon::own_voice_now
                     }
+                    if phase == SessionPhase::Speaking {
+                        d.wake_first_sound(); // #197: the wake's path ends at Ghost's voice
+                    }
                     let id = d.state.session_id();
                     d.state.set_phase(phase_of(phase), id.as_deref(), None);
                     if phase == SessionPhase::Listening {
@@ -658,6 +661,7 @@ pub async fn conversation(d: &Arc<Daemon>, start: SessionStart) {
         origin_name
     };
     info!("session {session_id} start ({kind})");
+    d.wake_session_opened(); // #197: a wake's session is open
     let mut data = Map::new();
     data.insert("session_id".into(), json!(session_id));
     data.insert("origin".into(), json!(origin_name));

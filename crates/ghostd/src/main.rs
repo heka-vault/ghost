@@ -54,6 +54,8 @@ static PARENT_GONE: Notify = Notify::const_new();
 
 fn main() -> anyhow::Result<()> {
     use std::io::IsTerminal;
+    // #197: the startup record counts from here.
+    ghostd::timing::mark_process_start();
     // `settings.env` first, so every command (and the log level) reads it however Ghost was
     // started: a plain `ghostd run` from a shell, or a launcher that loaded it already.
     let (settings_path, settings) = ghostd::config::load_settings_file();

@@ -35,6 +35,7 @@
 //! decisions, never words. Passive audio ends at this stage: it is never forwarded.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ghost_core::source::BoxFuture;
@@ -69,6 +70,78 @@ pub type OnHeard = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// A check of a hit, as numbers (ADR 0064): the reading's level in dBFS, how many words
 /// Parakeet read, and whether it was the final read. Never the words.
 pub type OnCheck = Arc<dyn Fn(f32, usize, bool) + Send + Sync>;
+
+/// One wake's timing as the passive pipeline saw it (#197), for the daemon's record of the
+/// wake path: when the detector hit (or the transcript matched), Parakeet's checks and the
+/// match. Numbers, Ghost's own fixed kinds and whether it woke; never what was read.
+#[derive(Debug, Clone)]
+pub struct WakeTiming {
+    pub via: WakeVia,
+    /// The detector's hit, or the transcript's match.
+    pub at: Instant,
+    pub woke: bool,
+    /// The hit's model listens for "Ghost, …" (`address`) rather than "hey ghost".
+    pub address: bool,
+    pub score: f32,
+    pub threshold: f32,
+    /// Under its threshold, at the model's check floor.
+    pub weak: bool,
+    /// Each of Parakeet's checks, in order.
+    pub checks: Vec<CheckTiming>,
+    /// When it woke or was refused.
+    pub decided: Option<Instant>,
+    /// The read of the first turn once the operator finished, when it took one of its own.
+    pub read: Option<Duration>,
+    /// When the session was asked for (`on_match`).
+    pub matched: Option<Instant>,
+}
+
+/// How a wake was heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeVia {
+    Detector,
+    Transcript,
+}
+
+impl WakeVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WakeVia::Detector => "detector",
+            WakeVia::Transcript => "transcript",
+        }
+    }
+}
+
+/// One of Parakeet's checks of a hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckTiming {
+    pub took: Duration,
+    /// The read once the operator finished, after a first check missed.
+    pub final_: bool,
+    pub confirmed: bool,
+}
+
+impl WakeTiming {
+    /// A transcript wake's: matched at `at`, with nothing before it to time.
+    pub fn transcript(at: Instant) -> Self {
+        Self {
+            via: WakeVia::Transcript,
+            at,
+            woke: true,
+            address: false,
+            score: 0.0,
+            threshold: 0.0,
+            weak: false,
+            checks: Vec::new(),
+            decided: Some(at),
+            read: None,
+            matched: Some(at),
+        }
+    }
+}
+
+/// Where each wake's timing goes: the daemon's record of it (#197).
+pub type OnWakeTiming = Arc<dyn Fn(WakeTiming) + Send + Sync>;
 
 /// Where a decided hit's audio goes when the operator keeps wake takes (ADR 0065,
 /// `ghost_core::wake_takes`). The processor asks `wants` before it copies any audio, so
@@ -142,6 +215,9 @@ pub struct DetectorWakeProcessor {
     scores: std::collections::VecDeque<(usize, f32)>,
     /// What Parakeet last read for the hit.
     reading: Option<String>,
+    /// The hit's timing so far, and where it goes once decided (#197).
+    timing: Option<WakeTiming>,
+    on_timing: Option<OnWakeTiming>,
 }
 
 /// About 14 s of scores: a kept take's whole window.
@@ -184,6 +260,21 @@ impl DetectorWakeProcessor {
             on_check: None,
             scores: std::collections::VecDeque::new(),
             reading: None,
+            timing: None,
+            on_timing: None,
+        }
+    }
+
+    /// Each hit's timing, once it woke or was refused (#197).
+    pub fn with_on_timing(mut self, on_timing: Option<OnWakeTiming>) -> Self {
+        self.on_timing = on_timing;
+        self
+    }
+
+    /// The hit's timing to its listener, once.
+    fn timed(&mut self) {
+        if let (Some(t), Some(on)) = (self.timing.take(), &self.on_timing) {
+            on(t);
         }
     }
 
@@ -389,6 +480,19 @@ impl DetectorWakeProcessor {
         self.last_hit = end as i64;
         self.model = model;
         let m = &self.d.models[model];
+        self.timing = Some(WakeTiming {
+            via: WakeVia::Detector,
+            at: Instant::now(),
+            woke: false,
+            address: m.opening,
+            score,
+            threshold: m.threshold,
+            weak: self.weak,
+            checks: Vec::new(),
+            decided: None,
+            read: None,
+            matched: None,
+        });
         crate::meter::decided(crate::meter::Decision::Wake { score, woke: None });
         if score < m.threshold {
             info!(
@@ -412,9 +516,11 @@ impl DetectorWakeProcessor {
         let described = self.describe(&audio);
         let level = level_of(&audio);
         let recognize = self.d.recognize.clone();
+        let began = Instant::now();
         let text = tokio::task::spawn_blocking(move || recognize(audio))
             .await
             .unwrap_or_default();
+        let took = began.elapsed();
         if let Some(on_check) = &self.on_check {
             on_check(level, text.split_whitespace().count(), final_);
         }
@@ -430,10 +536,17 @@ impl DetectorWakeProcessor {
         } else {
             self.fuzzy
         };
-        if self.d.models[self.model]
+        let confirmed = self.d.models[self.model]
             .confirms(&text, fuzzy, self.weak)
-            .is_some()
-        {
+            .is_some();
+        if let Some(t) = &mut self.timing {
+            t.checks.push(CheckTiming {
+                took,
+                final_,
+                confirmed,
+            });
+        }
+        if confirmed {
             info!(
                 "wake: confirmed{}",
                 if final_ { " once they finished" } else { "" }
@@ -458,6 +571,11 @@ impl DetectorWakeProcessor {
             score: self.scores.back().map_or(0.0, |(_, s)| *s),
             woke: Some(false),
         });
+        // A near miss costs a check or two: its record says so (#197).
+        if let Some(t) = &mut self.timing {
+            t.decided = Some(Instant::now());
+        }
+        self.timed();
         self.keep_take(false);
         self.reading = None;
         self.hit = None;
@@ -466,6 +584,10 @@ impl DetectorWakeProcessor {
 
     async fn wake(&mut self) {
         self.woken = true;
+        if let Some(t) = &mut self.timing {
+            t.woke = true;
+            t.decided = Some(Instant::now());
+        }
         crate::meter::decided(crate::meter::Decision::Wake {
             score: self.scores.back().map_or(0.0, |(_, s)| *s),
             woke: Some(true),
@@ -483,9 +605,13 @@ impl DetectorWakeProcessor {
                 let audio = self.heard();
                 let described = self.describe(&audio);
                 let recognize = self.d.recognize.clone();
+                let began = Instant::now();
                 let t = tokio::task::spawn_blocking(move || recognize(audio))
                     .await
                     .unwrap_or_default();
+                if let Some(timing) = &mut self.timing {
+                    timing.read = Some(began.elapsed());
+                }
                 debug::audio(|| format!("passive: first turn read {described}"));
                 t
             }
@@ -512,6 +638,10 @@ impl DetectorWakeProcessor {
         };
         let phrase = model.phrase.clone();
         self.keep_take(true);
+        if let Some(t) = &mut self.timing {
+            t.matched = Some(Instant::now());
+        }
+        self.timed();
         (self.on_match)(WakeMatch::new(&phrase, &remainder)).await;
     }
 }
@@ -906,6 +1036,77 @@ mod tests {
         assert_eq!(
             events,
             vec!["heard", "match:hey ghost|what needs my sign-off?"]
+        );
+    }
+
+    /// The processor's timings for `frames`, and what it matched.
+    async fn timed(detector: Detector, frames: Vec<Frame>) -> (Vec<WakeTiming>, usize) {
+        let timings = Arc::new(Mutex::new(Vec::new()));
+        let matched = Arc::new(Mutex::new(0usize));
+        let on_timing: OnWakeTiming = {
+            let t = timings.clone();
+            Arc::new(move |w| t.lock().unwrap().push(w))
+        };
+        let on_match: OnMatch = {
+            let m = matched.clone();
+            Arc::new(move |_| {
+                *m.lock().unwrap() += 1;
+                Box::pin(async {})
+            })
+        };
+        let mut proc_ = DetectorWakeProcessor::new(detector, on_match, None, 0.9, 0.3)
+            .with_on_timing(Some(on_timing));
+        let (out, _rx) = Out::capture();
+        for f in frames {
+            proc_.process(f, Direction::Down, &out).await;
+        }
+        let t = timings.lock().unwrap().clone();
+        let n = *matched.lock().unwrap();
+        (t, n)
+    }
+
+    #[tokio::test]
+    async fn each_decided_hit_is_timed_woken_or_refused() {
+        // #197: a wake's hit, its checks and its match; a refused hit's checks too.
+        let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
+        let (woke, matched) = timed(
+            detector(FakeScorer::new(&[3]), &recognize, true),
+            frames(vec![
+                vec![started()],
+                audio(2.6),
+                vec![stopped()],
+                audio(0.4),
+            ]),
+        )
+        .await;
+        assert_eq!((woke.len(), matched), (1, 1));
+        let w = &woke[0];
+        assert!(w.woke && w.via == WakeVia::Detector && !w.address);
+        assert_eq!(w.checks.len(), 1);
+        assert!(w.checks[0].confirmed && !w.checks[0].final_);
+        let (decided, at_match) = (w.decided.unwrap(), w.matched.unwrap());
+        assert!(w.at <= decided && decided <= at_match);
+
+        let recognize = Recognizer::new(&["He goes to the gym every morning."]);
+        let (refused, matched) = timed(
+            detector(FakeScorer::new(&[3]), &recognize, true),
+            frames(vec![
+                vec![started()],
+                audio(2.6),
+                vec![stopped()],
+                audio(1.0),
+            ]),
+        )
+        .await;
+        assert_eq!((refused.len(), matched), (1, 0));
+        let r = &refused[0];
+        assert!(!r.woke && r.decided.is_some() && r.matched.is_none());
+        assert_eq!(
+            r.checks
+                .iter()
+                .map(|c| (c.final_, c.confirmed))
+                .collect::<Vec<_>>(),
+            vec![(false, false), (true, false)]
         );
     }
 
