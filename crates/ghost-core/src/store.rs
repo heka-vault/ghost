@@ -262,6 +262,22 @@ CREATE TABLE IF NOT EXISTS reach (
 );
 CREATE INDEX IF NOT EXISTS reach_at ON reach(at);
 CREATE INDEX IF NOT EXISTS reach_session ON reach(session_id);
+-- What the daemon's memory was made of, every 15 minutes (#196): numbers only. Kept for
+-- `memory::SAMPLES_KEPT_DAYS`.
+CREATE TABLE IF NOT EXISTS memory_samples (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    at           TEXT NOT NULL,
+    resident     INTEGER NOT NULL,
+    anonymous    INTEGER NOT NULL,
+    swapped      INTEGER NOT NULL,
+    heap_in_use  INTEGER,
+    heap_free    INTEGER,
+    rust_heap    INTEGER,
+    threads      INTEGER NOT NULL,
+    open_files   INTEGER NOT NULL,
+    tasks        INTEGER
+);
+CREATE INDEX IF NOT EXISTS memory_samples_at ON memory_samples(at);
 -- The rules the operator set from a decision (ADR 0070): a yes or a no made to stick on the
 -- desktop's card. The rule itself is in policy.toml; this keeps when, from which change and
 -- from where, and whether the writer added the list's key or the table, so taking it back
@@ -1078,6 +1094,62 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    // --- memory samples (#196) ----------------------------------------------------
+
+    pub fn add_memory_sample(&self, s: &crate::memory::Sample) -> Result<()> {
+        let n = |v: Option<u64>| v.map(|v| v as i64);
+        self.conn().execute(
+            "INSERT INTO memory_samples (at, resident, anonymous, swapped, heap_in_use, \
+             heap_free, rust_heap, threads, open_files, tasks) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                iso(&s.at),
+                s.resident as i64,
+                s.anonymous as i64,
+                s.swapped as i64,
+                n(s.heap_in_use),
+                n(s.heap_free),
+                n(s.rust_heap),
+                s.threads as i64,
+                s.open_files as i64,
+                n(s.tasks)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The samples taken at or after `since`, oldest first.
+    pub fn memory_samples_since(&self, since: DateTime<Utc>) -> Result<Vec<crate::memory::Sample>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT at, resident, anonymous, swapped, heap_in_use, heap_free, rust_heap, \
+             threads, open_files, tasks FROM memory_samples WHERE at >= ? ORDER BY at, id",
+        )?;
+        let u = |v: i64| v.max(0) as u64;
+        let rows = st.query_map([iso(&since)], |r| {
+            Ok(crate::memory::Sample {
+                at: parse_iso(&r.get::<_, String>(0)?).unwrap_or_else(utcnow),
+                resident: u(r.get(1)?),
+                anonymous: u(r.get(2)?),
+                swapped: u(r.get(3)?),
+                heap_in_use: r.get::<_, Option<i64>>(4)?.map(u),
+                heap_free: r.get::<_, Option<i64>>(5)?.map(u),
+                rust_heap: r.get::<_, Option<i64>>(6)?.map(u),
+                threads: u(r.get(7)?),
+                open_files: u(r.get(8)?),
+                tasks: r.get::<_, Option<i64>>(9)?.map(u),
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Forget the samples before `before`.
+    pub fn prune_memory_samples(&self, before: DateTime<Utc>) -> Result<usize> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM memory_samples WHERE at < ?", [iso(&before)])?)
     }
 
     /// Forget the calls before `before`.
@@ -2013,6 +2085,49 @@ mod tests {
         let mut sessions: Vec<_> = rows.iter().map(|p| p.session_id.as_str()).collect();
         sessions.sort();
         assert_eq!(sessions, vec!["s1", "s2", "s3"]);
+    }
+
+    #[test]
+    fn memory_samples_are_kept_read_from_a_time_and_pruned() {
+        use crate::memory::{Heap, Process, Sample, Snapshot};
+        let store = Store::in_memory().unwrap();
+        let t0 = parse_iso("2026-11-30T10:00:00+00:00").unwrap();
+        let snapshot = Snapshot {
+            process: Process {
+                resident: 4 << 30,
+                anonymous: 3 << 30,
+                file: 1 << 28,
+                swapped: 0,
+                peak_resident: 5 << 30,
+                threads: 41,
+                open_files: 50,
+            },
+            heap: Some(Heap {
+                in_use: 1 << 30,
+                free: 1 << 26,
+                mapped: 1 << 29,
+            }),
+            rust_heap: None,
+        };
+        for minutes in [0, 15, 30] {
+            let at = t0 + chrono::Duration::minutes(minutes);
+            store
+                .add_memory_sample(&Sample::new(at, &snapshot, Some(120)))
+                .unwrap();
+        }
+        let from_15 = store
+            .memory_samples_since(t0 + chrono::Duration::minutes(15))
+            .unwrap();
+        assert_eq!(from_15.len(), 2);
+        assert_eq!(from_15[0], Sample::new(from_15[0].at, &snapshot, Some(120)));
+        assert_eq!(from_15[0].rust_heap, None, "an unknown stays unknown");
+        assert_eq!(
+            store
+                .prune_memory_samples(t0 + chrono::Duration::minutes(20))
+                .unwrap(),
+            2
+        );
+        assert_eq!(store.memory_samples_since(t0).unwrap().len(), 1);
     }
 
     #[test]

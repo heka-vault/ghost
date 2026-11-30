@@ -2,8 +2,8 @@
 //! socket.
 //! `ghostd passwords`: the vault from the command line. `ghostd check`: the settings,
 //! the vault, Ghost's folder and the apps, with a problem as the exit code. `ghostd push`:
-//! a signed delivery to the webhook listener (ADR 0027). `ghostd latency`: where the
-//! turns' time went (ADR 0018). `ghostd llm test`: the provider check of the saved
+//! a signed delivery to the webhook listener (ADR 0027). `ghostd memory`: what its
+//! memory is made of (#196). `ghostd latency`: where the turns' time went (ADR 0018). `ghostd llm test`: the provider check of the saved
 //! connection (ADR 0056). `ghostd api-schema`: the control API's document.
 //! `ghostd reports`: the operator's switch for error reports (ADR 0067).
 //! `ghostd debug-audio`: debug mode for an hour (ADR 0074). `ghostd diagnose`: a diagnostic
@@ -22,6 +22,11 @@ mod parent;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+/// Counts what Ghost's own Rust code holds, for `ghostd memory` and `GET /memory` (#196):
+/// the system's allocator with one relaxed add or subtract a call.
+#[global_allocator]
+static ALLOCATOR: ghost_core::memory::Counting = ghost_core::memory::Counting;
 
 use anyhow::Context;
 use ghost_api::GhostClient;
@@ -49,6 +54,8 @@ static PARENT_GONE: Notify = Notify::const_new();
 
 fn main() -> anyhow::Result<()> {
     use std::io::IsTerminal;
+    // #197: the startup record counts from here.
+    ghostd::timing::mark_process_start();
     // `settings.env` first, so every command (and the log level) reads it however Ghost was
     // started: a plain `ghostd run` from a shell, or a launcher that loaded it already.
     let (settings_path, settings) = ghostd::config::load_settings_file();
@@ -92,6 +99,8 @@ fn main() -> anyhow::Result<()> {
         // ADR 0073: a diagnostic report, as a file
         Some("diagnose") => std::process::exit(diagnose(&args[1..])),
         Some("status") => client("status", &args[1..]),
+        // #196: what the memory is made of now, or its samples
+        Some("memory") => std::process::exit(memory(&args[1..])),
         Some("wake") => client("wake", &args[1..]),
         Some("say") => client("say", &args[1..]),
         Some("sleep") => client("sleep", &args[1..]),
@@ -161,11 +170,12 @@ fn main() -> anyhow::Result<()> {
             ))
         }
         // The provider comparison reads keys only from the variables named on its
-        // command line (ADR 0056), and the noisy room needs none: the vault is not opened.
+        // command line (ADR 0056), and the noisy room and the models' memory need none:
+        // the vault is not opened.
         Some("perf")
             if matches!(
                 args.get(1).map(String::as_str),
-                Some("providers") | Some("realtime") | Some("room")
+                Some("providers") | Some("realtime") | Some("room") | Some("memory")
             ) =>
         {
             std::process::exit(ghost_voice::perf::cli::main(&args[1..]))
@@ -393,6 +403,24 @@ async fn debug_audio(args: &[String]) -> i32 {
     }
     let client = GhostClient::new(&path);
     ghostd::debug_audio::cli(
+        args,
+        &client,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+    .await
+}
+
+/// `ghostd memory [--history [HOURS]] [--json]` (#196), through the running daemon.
+#[tokio::main]
+async fn memory(args: &[String]) -> i32 {
+    let path = default_socket_path();
+    if !path.exists() {
+        eprintln!("ghostd is not running (no socket at {})", path.display());
+        return 2;
+    }
+    let client = GhostClient::new(&path);
+    ghostd::memory_cli::cli(
         args,
         &client,
         &mut std::io::stdout(),

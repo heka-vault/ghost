@@ -21,11 +21,11 @@
 
 use std::path::{Path, PathBuf};
 
-use ort::{session::Session, value::Tensor};
+use ort::value::Tensor;
 
 use crate::{
     InferError, Result,
-    session::{self, SessionConfig},
+    session::{self, Memory, Model, SessionConfig},
 };
 
 /// Samples per encoder frame at 24 kHz; the F0 and noise curves have two frames to one.
@@ -124,8 +124,8 @@ pub struct Encoded {
 
 /// The two halves, loaded.
 pub struct Halves {
-    encoder: Session,
-    decoder: Session,
+    encoder: Model,
+    decoder: Model,
 }
 
 impl Halves {
@@ -134,10 +134,16 @@ impl Halves {
             intra_threads: 0,
             inter_threads: 0,
             entries: Vec::new(),
+            memory: Memory::ShrinkAfterRun,
         };
-        let encoder = session::open(&paths.encoder, &config)?;
-        let decoder = session::open(&paths.decoder, &config)?;
-        if !decoder.inputs().iter().any(|i| i.name() == "phase") {
+        let encoder = Model::open(&paths.encoder, &config)?;
+        let decoder = Model::open(&paths.decoder, &config)?;
+        if !decoder
+            .session()
+            .inputs()
+            .iter()
+            .any(|i| i.name() == "phase")
+        {
             return Err(InferError::Model(format!(
                 "{} has no phase input; make it with tools/voice-trial's split_kokoro.py --phase",
                 paths.decoder.display()

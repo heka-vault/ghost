@@ -5,23 +5,29 @@
  *   Microphone meter      #/settings/developer/live, full width: the input level over the last
  *                         seconds, the room gate's levels (ADR 0072), the speech detector's
  *                         state, and what Ghost decided about each segment, by kind only
+ *   Memory                the same page, under the meter (#196, `./Memory.tsx`): what Ghost's
+ *                         memory is made of now, the speech models as loaded, the trend
  *
  * The meter holds the daemon's meter open while this page is shown (`PUT /developer/meter`,
  * asked again every few seconds) and closes it when the page goes or is hidden. Levels and
  * kinds only: never the words, never audio, never a transcript, in a session or out of one.
  * Nothing it shows is kept once the page closes.
  *
- * States by URL (mock): `?meter=quiet|talker|echo` picks the synthetic room the mock meter plays.
+ * Memory is asked every few seconds while the page is open and not after (`memory::poll`).
+ *
+ * States by URL (mock): `?meter=quiet|talker|echo` picks the synthetic room the mock meter plays;
+ * `?memory=empty|noheap` (see `./Memory.tsx`).
  */
 import type { MeterDecisionView, MeterView } from "@ghost/client-ts";
 import { decisionTone, decisionWords, timingTable, useGhost } from "@ghost/ui";
-import { Activity, Copy, Mic } from "lucide-react";
+import { Activity, Copy, MemoryStick, Mic } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { setTimingOverlay, useTimingOverlay } from "../../app/developer";
 import { notListening } from "../../app/listening";
 import { hrefFor } from "../../app/router";
 import { Badge, Button, Card, ListRow, Notice, Section, Switch, cx, useCopy } from "../../ui";
+import { MemorySections } from "./Memory";
 import { SECTION_TITLE, sectionDomId } from "./model";
 
 /** The meter asks the daemon again this often; the daemon's lease is ten seconds. */
@@ -72,6 +78,13 @@ export function LiveViews() {
           leading={<Mic size={16} aria-hidden />}
           title="Microphone meter"
           description="What Ghost’s microphone hears, as a level over the last seconds, the room’s level and yours as Ghost tells you apart, and what Ghost decided about each stretch of sound."
+          href={hrefFor("/settings/developer/live")}
+          chevron
+        />
+        <ListRow
+          leading={<MemoryStick size={16} aria-hidden />}
+          title="Memory"
+          description="What Ghost’s memory is made of now (its own code, the speech models, what it freed and kept) and how it moved over the last day or week. On the same page, under the meter."
           href={hrefFor("/settings/developer/live")}
           chevron
         />
@@ -277,6 +290,7 @@ export function DeveloperLivePage() {
           )}
         </Card>
       </Section>
+      <MemorySections connected={connected} />
     </>
   );
 }

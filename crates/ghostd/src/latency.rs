@@ -3,6 +3,11 @@
 //! model ids and tool names only, never text. This is the reading side of
 //! `ghost_voice.latency`: the records as the pipeline wrote them, the p50 and p95 per
 //! stage, and one line per turn.
+//!
+//! The same file holds the records of what happens outside a turn (#197,
+//! `ghost_core::timing`): the daemon's start, each wake, each dictation and each run. The
+//! turn table reads turns only; the summary ends with a line per other kind, and
+//! `--kind` shows one kind's fields with their p50 and p95 and a line per record.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,19 +35,13 @@ pub const STAGES: [&str; 15] = [
     "barge_in",
 ];
 
-pub const USAGE: &str =
-    "usage: ghostd latency [--file PATH] [--last N] [--since N] [--origin desk|phone] [--json]";
+pub const USAGE: &str = "usage: ghostd latency [--file PATH] [--last N] [--since N] \
+     [--origin desk|phone] [--kind startup|wake|dictation|run] [--json]";
 
 /// Every record in `path` and its rotated generation, oldest first.
 pub fn read_records(path: &Path) -> Vec<Value> {
     let mut out = Vec::new();
-    let rotated = path.with_file_name(format!(
-        "{}.1",
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
-    for p in [rotated, path.to_path_buf()] {
+    for p in [rotated(path), path.to_path_buf()] {
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
@@ -56,6 +55,31 @@ pub fn read_records(path: &Path) -> Vec<Value> {
             }
         }
     }
+    out
+}
+
+/// `latency.jsonl.1`: the generation the pipeline moved aside at its size limit.
+fn rotated(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        "{}.1",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ))
+}
+
+/// The records in the last `bytes` of `path` and, while `path` is shorter than that, of
+/// its rotated generation before it, oldest first: the recent turns [`read_records`] ends
+/// with, read in the same time however long the files have grown. What a session's end
+/// reads for the slow note (#195), so a file just rotated still has its recent turns.
+pub fn recent_records(path: &Path, bytes: u64) -> Vec<Value> {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut out = if len < bytes {
+        tail_records(&rotated(path), bytes - len)
+    } else {
+        Vec::new()
+    };
+    out.extend(tail_records(path, bytes));
     out
 }
 
@@ -375,6 +399,7 @@ struct Args {
     last: usize,
     since: usize,
     origin: Option<String>,
+    kind: Option<&'static str>,
     json: bool,
 }
 
@@ -384,6 +409,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         last: 10,
         since: 0,
         origin: None,
+        kind: None,
         json: false,
     };
     let mut it = args.iter();
@@ -411,6 +437,15 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                     return Err("--origin is desk or phone".to_string());
                 }
                 a.origin = Some(o);
+            }
+            "--kind" => {
+                let k = value(&mut it)?;
+                a.kind = Some(
+                    ghost_core::timing::OTHER_KINDS
+                        .into_iter()
+                        .find(|o| *o == k)
+                        .ok_or("--kind is startup, wake, dictation or run")?,
+                );
             }
             "--json" => a.json = true,
             other => return Err(format!("unknown argument {other}")),
@@ -440,16 +475,36 @@ pub fn latency_command(
         }
     };
     let path = a.file.unwrap_or_else(|| default_path.to_path_buf());
-    let mut records = read_records(&path);
+    // #197: the turns for the table, the other kinds beside them.
+    let (mut records, others): (Vec<Value>, Vec<Value>) = read_records(&path)
+        .into_iter()
+        .partition(ghost_core::timing::is_turn);
+    if let Some(kind) = a.kind {
+        let mut sub: Vec<Value> = others
+            .into_iter()
+            .filter(|r| ghost_core::timing::kind(r) == Some(kind))
+            .collect();
+        if a.since > 0 && sub.len() > a.since {
+            sub = sub.split_off(sub.len() - a.since);
+        }
+        return kind_command(kind, &sub, &path, a.last, a.json, out);
+    }
     if let Some(origin) = &a.origin {
         records.retain(|r| r.get("origin").and_then(Value::as_str) == Some(origin));
     }
     if a.since > 0 && records.len() > a.since {
         records = records.split_off(records.len() - a.since);
     }
-    if records.is_empty() {
+    if records.is_empty() && others.is_empty() {
         let _ = writeln!(out, "no latency records in {}", path.display());
         return 1;
+    }
+    if records.is_empty() {
+        let _ = writeln!(out, "no turns in {}", path.display());
+        if !a.json {
+            let _ = writeln!(out, "\n{}", kinds_lines(&others).join("\n"));
+            return 0;
+        }
     }
     let mut origins: Vec<String> = records.iter().map(origin_of).collect();
     origins.sort();
@@ -513,6 +568,288 @@ pub fn latency_command(
                 "  {clock} {}",
                 line.strip_prefix("latency: ").unwrap_or(&line)
             );
+        }
+    }
+    if !others.is_empty() {
+        let _ = writeln!(out, "\n{}", kinds_lines(&others).join("\n"));
+    }
+    0
+}
+
+// --- the records beside the turns (#197) ----------------------------------------------
+
+/// Each kind's headline: the fields tried in order, and how the line names it.
+fn headline(kind: &str) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        "startup" => &[
+            ("listening_ms", "to listening"),
+            ("models_ms", "to the models"),
+        ],
+        "wake" => &[
+            ("session_ms", "to the session"),
+            ("decide_ms", "to the decision"),
+        ],
+        "dictation" => &[("last_read_ms", "last read")],
+        "run" => &[("duration_ms", "duration")],
+        _ => &[],
+    }
+}
+
+/// A record's numbers, flattened with dotted names (`loads.parakeet.ms`), in the order they
+/// appear; the version left out. Yes and no are not numbers here.
+pub fn fields_of(rec: &Value) -> Vec<(String, f64)> {
+    fn walk(prefix: &str, v: &Value, out: &mut Vec<(String, f64)>) {
+        match v {
+            Value::Number(n) => {
+                if let Some(x) = n.as_f64() {
+                    out.push((prefix.to_string(), x));
+                }
+            }
+            Value::Object(o) => {
+                for (k, x) in o {
+                    let name = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    walk(&name, x, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(o) = rec.as_object() {
+        for (k, v) in o.iter().filter(|(k, _)| k.as_str() != "v") {
+            walk(k, v, &mut out);
+        }
+    }
+    out
+}
+
+/// p50, p95 and count per field, over records of one kind.
+pub fn kind_summary(records: &[Value]) -> IndexMap<String, Stat> {
+    let mut values: IndexMap<String, Vec<f64>> = IndexMap::new();
+    for r in records {
+        for (name, x) in fields_of(r) {
+            values.entry(name).or_default().push(x);
+        }
+    }
+    values
+        .into_iter()
+        .map(|(name, xs)| {
+            let stat = Stat {
+                n: xs.len(),
+                p50: percentile(&xs, 50.0),
+                p95: percentile(&xs, 95.0),
+            };
+            (name, stat)
+        })
+        .collect()
+}
+
+/// One kind's table: each field's count, p50 and p95.
+pub fn kind_table(records: &[Value], title: &str) -> Vec<String> {
+    let s = kind_summary(records);
+    let width = s.keys().map(String::len).max().unwrap_or(5).max(5);
+    let mut lines = vec![
+        format!("{title} ({} records)", records.len()),
+        format!(
+            "  {:<width$} {:>4} {:>11} {:>11}",
+            "field", "n", "p50", "p95"
+        ),
+    ];
+    for (name, v) in &s {
+        let cell = |x: Option<f64>| match x {
+            Some(x) if x.fract() == 0.0 => format!("{x:11.0}"),
+            Some(x) => format!("{x:11.2}"),
+            None => format!("{:>11}", "-"),
+        };
+        lines.push(format!(
+            "  {name:<width$} {:>4} {} {}",
+            v.n,
+            cell(v.p50),
+            cell(v.p95)
+        ));
+    }
+    lines
+}
+
+/// The summary's last lines: one per other kind present, its count and its headline p50.
+pub fn kinds_lines(others: &[Value]) -> Vec<String> {
+    let mut lines = vec!["beside the turns:".to_string()];
+    for kind in ghost_core::timing::OTHER_KINDS {
+        let sub: Vec<&Value> = others
+            .iter()
+            .filter(|r| ghost_core::timing::kind(r) == Some(kind))
+            .collect();
+        if sub.is_empty() {
+            continue;
+        }
+        let mut line = format!("  {kind:<10} {:>4} records", sub.len());
+        if kind == ghost_core::timing::WAKE {
+            let refused = sub.iter().filter(|r| r["woke"] == false).count();
+            line.push_str(&format!(" ({refused} refused)"));
+        }
+        for (field, label) in headline(kind) {
+            let xs: Vec<f64> = sub.iter().filter_map(|r| num(get(r, field))).collect();
+            if let Some(p50) = percentile(&xs, 50.0) {
+                line.push_str(&format!(", {label} p50 {p50:.0} ms"));
+                break;
+            }
+        }
+        line.push_str(&format!(" (--kind {kind})"));
+        lines.push(line);
+    }
+    lines
+}
+
+fn ms_of(rec: &Value, key: &str) -> Option<String> {
+    num(get(rec, key)).map(|x| format!("{x:.0} ms"))
+}
+
+/// One line per record of another kind, numbers and fixed names only.
+pub fn format_other(rec: &Value) -> String {
+    let kind = text(rec.get("kind"));
+    let mut parts: Vec<String> = Vec::new();
+    let push = |parts: &mut Vec<String>, label: &str, key: &str| {
+        if let Some(v) = ms_of(rec, key) {
+            parts.push(format!("{label} {v}"));
+        }
+    };
+    let head = match kind.as_str() {
+        "startup" => {
+            push(&mut parts, "api", "api_ms");
+            push(&mut parts, "models", "models_ms");
+            push(&mut parts, "listening", "listening_ms");
+            let loads: Vec<String> = get(rec, "loads")
+                .and_then(Value::as_object)
+                .map(|o| {
+                    o.iter()
+                        .map(|(m, l)| format!("{m} {:.0} ms", num(l.get("ms")).unwrap_or(0.0)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !loads.is_empty() {
+                parts.push(format!("loads: {}", loads.join(", ")));
+            }
+            format!("startup {}", text(rec.get("wake_mode")))
+        }
+        "wake" => {
+            push(&mut parts, "check", "check_ms");
+            push(&mut parts, "final check", "check_final_ms");
+            push(&mut parts, "decided", "decide_ms");
+            push(&mut parts, "read", "read_ms");
+            push(&mut parts, "session", "session_ms");
+            push(&mut parts, "first sound", "first_sound_ms");
+            let woke = if truthy(rec.get("woke")) {
+                "woke"
+            } else {
+                "refused"
+            };
+            match get(rec, "model") {
+                Some(m) => format!(
+                    "wake {} {} {:.2} {woke}",
+                    text(rec.get("via")),
+                    text(Some(m)),
+                    num(get(rec, "score")).unwrap_or(0.0)
+                ),
+                None => format!("wake {} {woke}", text(rec.get("via"))),
+            }
+        }
+        "dictation" => {
+            if let Some(secs) = num(get(rec, "recorded_secs")) {
+                parts.push(format!("{secs:.1} s recorded"));
+            }
+            push(&mut parts, "first frame", "first_frame_ms");
+            if let Some(n) = num(get(rec, "pieces")).filter(|n| *n > 0.0) {
+                parts.push(format!(
+                    "{n:.0} pieces {:.0} ms",
+                    num(get(rec, "pieces_read_ms")).unwrap_or(0.0)
+                ));
+            }
+            push(&mut parts, "last read", "last_read_ms");
+            if let Some(t) = get(rec, "tidy") {
+                parts.push(format!(
+                    "tidy {} {:.0} ms",
+                    text(Some(t)),
+                    num(get(rec, "tidy_ms")).unwrap_or(0.0)
+                ));
+            }
+            push(&mut parts, "delivered", "deliver_ms");
+            push(&mut parts, "waited", "wait_ms");
+            if let Some(n) = num(get(rec, "chars")) {
+                parts.push(format!("{n:.0} characters"));
+            }
+            format!(
+                "dictation {} {}",
+                text(rec.get("origin")),
+                text(rec.get("outcome"))
+            )
+        }
+        "run" => {
+            push(&mut parts, "took", "duration_ms");
+            for (key, label) in [
+                ("model_calls", "model calls"),
+                ("tool_calls", "tool calls"),
+                ("retries", "retries"),
+                ("set_aside", "set aside"),
+            ] {
+                if let Some(n) = num(get(rec, key)) {
+                    parts.push(format!("{n:.0} {label}"));
+                }
+            }
+            let asked = if truthy(rec.get("asked")) {
+                " asked"
+            } else {
+                ""
+            };
+            format!("run{asked} {}", text(rec.get("ended")))
+        }
+        other => other.to_string(),
+    };
+    if parts.is_empty() {
+        head
+    } else {
+        format!("{head}: {}", parts.join(", "))
+    }
+}
+
+/// `ghostd latency --kind K`: that kind's fields with their p50 and p95, then its last N
+/// records, or the fields as JSON.
+fn kind_command(
+    kind: &str,
+    records: &[Value],
+    path: &Path,
+    last: usize,
+    json_out: bool,
+    out: &mut dyn Write,
+) -> i32 {
+    if records.is_empty() {
+        let _ = writeln!(out, "no {kind} records in {}", path.display());
+        return 1;
+    }
+    if json_out {
+        let doc = json!({"kind": kind, "records": records.len(), "fields": kind_summary(records)});
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&doc).unwrap_or_default()
+        );
+        return 0;
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        kind_table(records, &format!("{kind} records in {}", path.display())).join("\n")
+    );
+    if last > 0 {
+        let n = last.min(records.len());
+        let _ = writeln!(out, "\nlast {n} {kind} records:");
+        for r in &records[records.len() - n..] {
+            let ts = r.get("ts").and_then(Value::as_str).unwrap_or("");
+            let clock: String = ts.chars().skip(11).take(8).collect();
+            let _ = writeln!(out, "  {clock} {}", format_other(r));
         }
     }
     0
@@ -597,6 +934,192 @@ mod tests {
         );
     }
 
+    /// One record of each of #197's kinds, as the daemon writes them.
+    fn others(i: u64) -> Vec<Value> {
+        vec![
+            json!({"v": 1, "ts": "2026-11-30T08:00:00.00Z", "kind": "startup", "api_ms": 100 + i,
+                   "models_ms": 4000 + i, "listening_ms": 4300 + i, "model_tries": 1,
+                   "wake_mode": "onnx",
+                   "loads": {"onnxruntime": {"ms": 40, "bytes": 1048576},
+                             "parakeet": {"ms": 2100 + i, "bytes": 1073741824}}}),
+            json!({"v": 1, "ts": "2026-11-30T08:01:00.00Z", "kind": "wake", "via": "detector",
+                   "woke": i.is_multiple_of(2), "model": "hey", "score": 0.73, "threshold": 0.6,
+                   "weak": false, "checks": 1, "check_ms": 180, "check_final_ms": null,
+                   "decide_ms": 1900, "read_ms": null, "match_ms": 1950,
+                   "session_ms": 2300 + i, "first_sound_ms": 3400}),
+            json!({"v": 1, "ts": "2026-11-30T08:02:00.00Z", "kind": "dictation",
+                   "origin": "key", "outcome": "typed", "reason": null, "first_frame_ms": 140,
+                   "mic_ms": 60, "open_ms": 70, "recorded_secs": 7.46, "pieces": 2,
+                   "pieces_read_ms": 400, "piece_read_max_ms": 250, "last_read_ms": 210 + i,
+                   "last_queue_ms": 3, "tidy": "taken", "tidy_ms": 900, "deliver_ms": 35,
+                   "wait_ms": 1200, "chars": 82}),
+            json!({"v": 1, "ts": "2026-11-30T08:03:00.00Z", "kind": "run", "ended": "done",
+                   "asked": false, "duration_ms": 4250 + i, "model_calls": 3, "tool_calls": 5,
+                   "retries": 0, "set_aside": 0, "notified": false,
+                   // shaped as if it were a turn: still not one
+                   "reply": 99.0, "llm": {"total": 99.0, "calls": [{"ttfb": 99.0}]}}),
+        ]
+    }
+
+    fn write(path: &Path, records: &[Value]) {
+        let lines: Vec<String> = records.iter().map(Value::to_string).collect();
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    }
+
+    fn run(args: &[&str]) -> (i32, String) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = latency_command(&args, Path::new("/dev/null"), &mut out, &mut err);
+        (
+            code,
+            String::from_utf8(out).unwrap() + &String::from_utf8(err).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_turn_table_is_unchanged_by_the_records_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (only, mixed) = (
+            dir.path().join("only.jsonl"),
+            dir.path().join("mixed.jsonl"),
+        );
+        let turns: Vec<Value> = (0..5)
+            .map(|i| {
+                let mut r = voice_record(i, 2.0 + i as f64 / 10.0, &[], None);
+                r["ts"] = json!("2026-10-19T17:00:00Z");
+                r
+            })
+            .collect();
+        write(&only, &turns);
+        let mut all = Vec::new();
+        for (i, t) in turns.iter().enumerate() {
+            all.extend(others(i as u64));
+            all.push(t.clone());
+        }
+        all.extend(others(9));
+        write(&mixed, &all);
+        for extra in [
+            &["--last", "2"][..],
+            &["--since", "3"],
+            &["--json"],
+            &["--origin", "desk"],
+        ] {
+            let mut a = vec!["--file", only.to_str().unwrap()];
+            a.extend(extra);
+            let (code, plain) = run(&a);
+            a[1] = mixed.to_str().unwrap();
+            let (code2, with) = run(&a);
+            assert_eq!(code, code2);
+            let plain = plain.replace("only.jsonl", "X");
+            let with = with.replace("mixed.jsonl", "X");
+            if extra == ["--json"] {
+                assert_eq!(plain, with, "{extra:?}");
+            } else {
+                // The same table and lines, then one line per other kind.
+                let (head, tail) = with.split_once("\nbeside the turns:\n").unwrap();
+                assert_eq!(plain.trim_end(), head.trim_end(), "{extra:?}");
+                assert_eq!(tail.lines().count(), 4, "{tail}");
+            }
+        }
+        // The per-stage summary of the turns, through the reader's own functions.
+        let read = read_records(&mixed);
+        let turns_read: Vec<Value> = read
+            .into_iter()
+            .filter(ghost_core::timing::is_turn)
+            .collect();
+        assert_eq!(summarize(&turns_read), summarize(&turns));
+    }
+
+    #[test]
+    fn the_summary_ends_with_a_line_per_other_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latency.jsonl");
+        let mut all: Vec<Value> = (0..3).flat_map(others).collect();
+        all.push(voice_record(1, 2.0, &[], None));
+        write(&path, &all);
+        let (code, out) = run(&["--file", path.to_str().unwrap()]);
+        assert_eq!(code, 0);
+        let tail = out.split_once("beside the turns:\n").unwrap().1;
+        assert_eq!(
+            tail.lines().collect::<Vec<_>>(),
+            [
+                "  startup       3 records, to listening p50 4301 ms (--kind startup)",
+                "  wake          3 records (1 refused), to the session p50 2301 ms (--kind wake)",
+                "  dictation     3 records, last read p50 211 ms (--kind dictation)",
+                "  run           3 records, duration p50 4251 ms (--kind run)",
+            ]
+        );
+        // Only other kinds: no turn table, still the lines.
+        write(&path, &others(0));
+        let (code, out) = run(&["--file", path.to_str().unwrap()]);
+        assert_eq!(code, 0);
+        assert!(out.starts_with("no turns in "), "{out}");
+        assert!(out.contains("  run           1 records, duration p50 4250 ms"));
+    }
+
+    #[test]
+    fn kind_shows_each_field_and_a_line_per_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latency.jsonl");
+        let mut all: Vec<Value> = (0..5).flat_map(others).collect();
+        all.push(voice_record(1, 2.0, &[], None));
+        write(&path, &all);
+        let file = path.to_str().unwrap();
+
+        let (code, out) = run(&["--file", file, "--kind", "startup", "--last", "1"]);
+        assert_eq!(code, 0, "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with("startup records in ") && lines[0].ends_with("(5 records)"));
+        let row = |name: &str| -> Vec<String> {
+            lines
+                .iter()
+                .map(|l| l.split_whitespace().map(String::from).collect::<Vec<_>>())
+                .find(|w| w.first().map(String::as_str) == Some(name))
+                .unwrap_or_else(|| panic!("no {name} in {out}"))
+        };
+        assert_eq!(row("field"), ["field", "n", "p50", "p95"]);
+        assert_eq!(row("api_ms"), ["api_ms", "5", "102", "103.80"]);
+        assert_eq!(
+            row("loads.parakeet.ms"),
+            ["loads.parakeet.ms", "5", "2102", "2103.80"]
+        );
+        assert_eq!(row("loads.parakeet.bytes")[2], "1073741824");
+        assert!(!out.contains("wake_mode "), "a name is not a field");
+        assert_eq!(
+            *lines.last().unwrap(),
+            "  08:00:00 startup onnx: api 104 ms, models 4004 ms, listening 4304 ms, \
+             loads: onnxruntime 40 ms, parakeet 2104 ms"
+        );
+
+        let (_, out) = run(&["--file", file, "--kind", "wake", "--last", "2"]);
+        assert!(out.contains("  08:01:00 wake detector hey 0.73 refused: check 180 ms, decided 1900 ms, session 2303 ms, first sound 3400 ms"), "{out}");
+        assert!(out.contains("wake detector hey 0.73 woke: "), "{out}");
+        let (_, out) = run(&["--file", file, "--kind", "dictation", "--last", "1"]);
+        assert!(out.ends_with(
+            "  08:02:00 dictation key typed: 7.5 s recorded, first frame 140 ms, 2 pieces 400 ms, \
+             last read 214 ms, tidy taken 900 ms, delivered 35 ms, waited 1200 ms, 82 characters\n"
+        ), "{out}");
+        let (_, out) = run(&["--file", file, "--kind", "run", "--last", "1"]);
+        assert!(out.ends_with(
+            "  08:03:00 run done: took 4254 ms, 3 model calls, 5 tool calls, 0 retries, 0 set aside\n"
+        ), "{out}");
+
+        let (code, out) = run(&["--file", file, "--kind", "run", "--json"]);
+        assert_eq!(code, 0);
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["records"], 5);
+        assert_eq!(doc["fields"]["duration_ms"]["p50"], 4252.0);
+        assert_eq!(doc["fields"]["duration_ms"]["n"], 5);
+
+        let (code, out) = run(&["--file", file, "--kind", "nap"]);
+        assert_eq!(code, 2);
+        assert!(out.contains("--kind is startup, wake, dictation or run"));
+        write(&path, &[voice_record(1, 2.0, &[], None)]);
+        let (code, out) = run(&["--file", file, "--kind", "wake"]);
+        assert_eq!(code, 1);
+        assert!(out.starts_with("no wake records in "));
+    }
+
     #[test]
     fn a_line_reads_as_the_pipeline_logged_it() {
         let rec = voice_record(2, 3.0, &["list_awaiting_signoff"], Some("ok"));
@@ -640,6 +1163,36 @@ mod tests {
         assert!(tail.iter().all(|r| r["kind"] == "voice"), "no cut line");
         assert_eq!(tail_records(&path, 1 << 20).len(), 200);
         assert!(tail_records(&dir.path().join("none"), 1024).is_empty());
+    }
+
+    #[test]
+    fn the_recent_records_reach_into_the_rotated_generation_only_while_the_file_is_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latency.jsonl");
+        let write = |p: &Path, turns: std::ops::Range<i32>| {
+            let lines: Vec<String> = turns
+                .map(|i| {
+                    serde_json::json!({"kind": "voice", "turn": i, "pad": "x".repeat(40)})
+                        .to_string()
+                })
+                .collect();
+            std::fs::write(p, lines.join("\n") + "\n").unwrap();
+        };
+        // Just rotated: three turns in the file, the rest in its generation before.
+        write(&rotated(&path), 0..200);
+        write(&path, 200..203);
+        assert_eq!(recent_records(&path, 1 << 20), read_records(&path));
+        let recent = recent_records(&path, 2048);
+        assert!(recent.len() > 3 && recent.len() < 203, "{}", recent.len());
+        let turns: Vec<i64> = recent.iter().map(|r| r["turn"].as_i64().unwrap()).collect();
+        assert!(turns.windows(2).all(|w| w[1] == w[0] + 1), "{turns:?}");
+        assert_eq!(*turns.last().unwrap(), 202);
+        // A file longer than the budget: its own tail only.
+        write(&path, 200..400);
+        let recent = recent_records(&path, 2048);
+        assert!(recent.iter().all(|r| r["turn"].as_i64().unwrap() >= 200));
+        assert_eq!(recent.last().unwrap()["turn"], 399);
+        assert!(recent_records(&dir.path().join("none"), 1024).is_empty());
     }
 
     #[test]

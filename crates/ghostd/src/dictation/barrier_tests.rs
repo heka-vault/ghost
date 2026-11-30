@@ -185,6 +185,7 @@ fn world() -> World {
         voices: vec![],
         acks: ghost_voice::acks::Acks::new(None),
         problem: None,
+        loads: Vec::new(),
     }));
     let takes = Arc::new(Takes::new(&tmp.path().join("data")));
     // A node that is not there: the tape's own capture fails to open, and the test feeds it.

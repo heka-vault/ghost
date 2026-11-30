@@ -28,7 +28,8 @@ use ghost_voice::frames::{Direction, Frame, Out, Stage};
 use ghost_voice::pipeline::Pipeline;
 use ghost_voice::transport::MediaIn;
 use ghost_voice::wakeword::{
-    DETECTOR_PHRASE, Detector, DetectorWakeProcessor, OnCheck, OnHeard, OnMatch, Recognize, Scorer,
+    DETECTOR_PHRASE, Detector, DetectorWakeProcessor, OnCheck, OnHeard, OnMatch, OnWakeTiming,
+    Recognize, Scorer, WakeTiming,
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -44,7 +45,8 @@ pub const FILE_POLL: Duration = Duration::from_millis(200);
 /// A pipeline that ended on its own is rebuilt after this, doubling up to `BACKOFF_MAX`.
 pub const BACKOFF: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// How long `stop` waits for the passive pipeline's stages to finish.
+/// How long `stop` waits for the passive pipeline's stages to finish; past it the
+/// pipeline's run is aborted (#195).
 pub const STOP_WAIT: Duration = Duration::from_secs(5);
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -309,6 +311,17 @@ impl Stage for PassiveInput {
     }
 }
 
+/// A stage dropped without `stopped` (its task aborted) still closes the capture: the
+/// reader would otherwise read the microphone into a dead pipeline for good, its
+/// live-capture token held (#195, ADR 0077).
+impl Drop for PassiveInput {
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+    }
+}
+
 fn epoch() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -476,6 +489,8 @@ pub struct Built {
 struct Running {
     token: CancellationToken,
     done: watch::Receiver<bool>,
+    /// The pipeline's run, kept so a run that misses its stop is aborted, not left behind.
+    task: JoinHandle<()>,
 }
 
 /// The passive listener: a fresh pipeline each `wait`, until a phrase matches.
@@ -490,9 +505,14 @@ pub struct WakeListener {
     on_heard: Mutex<Option<OnHeard>>,
     /// Each check of a hit, as numbers (the microphone's health, ADR 0064).
     on_check: Mutex<Option<OnCheck>>,
+    /// Each wake's timing, woken or refused (#197).
+    on_timing: Mutex<Option<OnWakeTiming>>,
+    /// Run once, the first time a pipeline runs: the daemon's start is listening (#197).
+    on_running: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Running>>,
     builds: AtomicUsize,
     backoff: Duration,
+    stop_wait: Duration,
     /// Set by `reopen`: the pipeline that ends next was stopped on purpose; rebuild it at
     /// once (a fresh capture) rather than after a failure's backoff.
     reopening: AtomicBool,
@@ -526,9 +546,12 @@ impl WakeListener {
             detector,
             on_heard: Mutex::new(None),
             on_check: Mutex::new(None),
+            on_timing: Mutex::new(None),
+            on_running: Mutex::new(None),
             running: Mutex::new(None),
             builds: AtomicUsize::new(0),
             backoff: BACKOFF,
+            stop_wait: STOP_WAIT,
             reopening: AtomicBool::new(false),
         }
     }
@@ -536,6 +559,17 @@ impl WakeListener {
     /// Report each check of a detector hit (level, words, final) to `on_check`.
     pub fn set_on_check(&self, on_check: Option<OnCheck>) {
         *lock(&self.on_check) = on_check;
+    }
+
+    /// Report each wake's timing to `on_timing` (#197): the detector's hits, woken or
+    /// refused, and a transcript's match.
+    pub fn set_on_timing(&self, on_timing: Option<OnWakeTiming>) {
+        *lock(&self.on_timing) = on_timing;
+    }
+
+    /// Run `f` once, the first time a passive pipeline runs (#197).
+    pub fn when_running(&self, f: impl FnOnce() + Send + 'static) {
+        *lock(&self.on_running) = Some(Box::new(f));
     }
 
     /// Close the microphone and open it again (the Repair, ADR 0064): the running
@@ -557,6 +591,12 @@ impl WakeListener {
     /// The first retry's wait after a pipeline ended on its own.
     pub fn with_backoff(mut self, backoff: Duration) -> Self {
         self.backoff = backoff;
+        self
+    }
+
+    /// How long `stop` waits before it aborts the pipeline's run.
+    pub fn with_stop_wait(mut self, stop_wait: Duration) -> Self {
+        self.stop_wait = stop_wait;
         self
     }
 
@@ -624,7 +664,8 @@ impl WakeListener {
                     self.fuzzy(),
                     (f64::from(s.wake_vad_stop_secs) - f64::from(stop)).max(0.0),
                 )
-                .with_on_check(lock(&self.on_check).clone()),
+                .with_on_check(lock(&self.on_check).clone())
+                .with_on_timing(lock(&self.on_timing).clone()),
             )),
             None => {
                 stages.push((self.stt_factory)(vad_params));
@@ -652,14 +693,25 @@ impl WakeListener {
         *lock(&self.on_heard) = on_heard;
         let (tx, mut rx) = mpsc::channel::<WakeMatch>(1);
         let mut backoff = self.backoff;
+        // A transcript's match is the whole of its wake path here; the detector times its own.
+        let transcript_timing = self
+            .detector
+            .is_none()
+            .then(|| lock(&self.on_timing).clone())
+            .flatten();
         loop {
             let on_match: OnMatch = {
                 let tx = tx.clone();
+                let timing = transcript_timing.clone();
                 Arc::new(move |m: WakeMatch| {
                     let tx = tx.clone();
+                    let timing = timing.clone();
                     Box::pin(async move {
                         if tx.try_send(m.clone()).is_ok() {
                             info!("wake phrase: {:?}", m.phrase);
+                            if let Some(t) = timing {
+                                t(WakeTiming::transcript(std::time::Instant::now()));
+                            }
                         }
                     })
                 })
@@ -676,14 +728,19 @@ impl WakeListener {
             let (done_tx, done_rx) = watch::channel(false);
             let token = built.token.clone();
             let run = built.pipeline.run(token.clone());
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 run.await;
                 let _ = done_tx.send(true);
             });
             *lock(&self.running) = Some(Running {
                 token,
                 done: done_rx.clone(),
+                task,
             });
+            let first = lock(&self.on_running).take();
+            if let Some(f) = first {
+                f();
+            }
             let mut done = done_rx;
             let matched = tokio::select! {
                 m = rx.recv() => m,
@@ -710,17 +767,28 @@ impl WakeListener {
     }
 
     /// Cancel the running pipeline and wait for its stages, so the microphone is free.
+    /// A run that misses the wait is aborted rather than left running beside the next
+    /// one (#195). The capture is the first stage's, closed by its own stop or drop
+    /// (`PassiveInput`), so the live-capture token goes with it either way.
     pub async fn stop(&self) {
         let running = lock(&self.running).take();
-        let Some(Running { token, mut done }) = running else {
+        let Some(Running {
+            token,
+            mut done,
+            mut task,
+        }) = running
+        else {
             return;
         };
         token.cancel();
-        if tokio::time::timeout(STOP_WAIT, done.wait_for(|d| *d))
+        let wait = self.stop_wait;
+        if tokio::time::timeout(wait, done.wait_for(|d| *d))
             .await
             .is_err()
         {
-            error!("passive listener did not stop in {STOP_WAIT:?}");
+            error!("passive listener did not stop in {wait:?}; stopping it");
+            task.abort();
+            let _ = (&mut task).await;
         }
     }
 }
@@ -1022,6 +1090,83 @@ mod tests {
         assert!(!l.is_running());
     }
 
+    /// A stage that never finishes stopping.
+    struct NeverStops;
+
+    #[async_trait]
+    impl Stage for NeverStops {
+        fn name(&self) -> &'static str {
+            "stt"
+        }
+        async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+            out.forward(frame, direction).await;
+        }
+        async fn stopped(&mut self) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_that_misses_its_stop_is_aborted() {
+        let l = Arc::new(
+            listener(
+                inert_media(),
+                Arc::new(|_| Box::new(NeverStops) as Box<dyn Stage>),
+            )
+            .with_stop_wait(Duration::from_secs(1)),
+        );
+        let waiting = {
+            let l = l.clone();
+            tokio::spawn(async move { l.wait(None).await })
+        };
+        while !l.is_running() {
+            tokio::task::yield_now().await;
+        }
+        let done = lock(&l.running).as_ref().unwrap().done.clone();
+        waiting.abort();
+        l.stop().await;
+        // The pipeline's own joins would take longer than the stop waited: its run was
+        // aborted, so the sender it held is gone, not still waiting to say it is done.
+        assert!(done.has_changed().is_err(), "the run was left running");
+        assert!(!l.is_running());
+    }
+
+    /// A microphone that says when it is dropped.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl MediaIn for Dropped {
+        async fn next_frame(&mut self) -> Option<Audio> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_passive_input_dropped_without_its_stop_closes_the_capture() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut input = PassiveInput {
+            media: Some(Box::new(Dropped(closed.clone()))),
+            token: CancellationToken::new(),
+            task: None,
+        };
+        let (out, _rx) = Out::capture();
+        input.started(&out).await;
+        drop(input);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !closed.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the capture closed with its stage");
+    }
+
     #[tokio::test]
     async fn test_passive_vad_has_its_own_stop() {
         // The listener waits longer for the end of speech than a turn does, so a comma
@@ -1114,6 +1259,50 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 2);
         assert_eq!(l.builds(), 2);
         assert!(!l.is_running());
+    }
+
+    #[tokio::test]
+    async fn a_transcript_wake_is_timed_and_the_first_run_is_said_once() {
+        // #197: the startup record waits for the first pipeline to run, once; a transcript
+        // wake's timing is its match, with no words.
+        let runs = Arc::new(AtomicUsize::new(0));
+        let media: MediaFactory = {
+            let runs = runs.clone();
+            Arc::new(move || {
+                let n = runs.fetch_add(1, Ordering::SeqCst);
+                Ok(if n == 0 {
+                    Box::new(Gone) as Box<dyn MediaIn>
+                } else {
+                    Box::new(Frames(vec![vec![0; 320]]))
+                })
+            })
+        };
+        let l = listener(media, Arc::new(|_| Box::new(HearsHi) as Box<dyn Stage>));
+        let first = Arc::new(AtomicUsize::new(0));
+        l.when_running({
+            let first = first.clone();
+            move || {
+                first.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let timed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        l.set_on_timing(Some({
+            let timed = timed.clone();
+            Arc::new(move |t: WakeTiming| timed.lock().unwrap().push(t))
+        }));
+        tokio::time::timeout(Duration::from_secs(5), l.wait(None))
+            .await
+            .unwrap();
+        assert_eq!(l.builds(), 2);
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "once, for the first pipeline"
+        );
+        let timed = timed.lock().unwrap();
+        assert_eq!(timed.len(), 1);
+        assert!(timed[0].woke && timed[0].via == ghost_voice::wakeword::WakeVia::Transcript);
+        assert!(timed[0].checks.is_empty() && timed[0].matched.is_some());
     }
 
     struct NoScore;

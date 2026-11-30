@@ -2275,6 +2275,7 @@ dependencies = [
  "http",
  "iana-time-zone",
  "indexmap 2.14.2",
+ "libc",
  "percent-encoding",
  "rand 0.9.5",
  "regex",

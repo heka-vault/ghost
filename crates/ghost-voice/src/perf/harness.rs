@@ -538,6 +538,7 @@ impl Bench {
                 voices: self.models.voices.clone(),
                 acks: self.models.acks.clone(),
                 problem: None,
+                loads: Vec::new(),
             }),
             _ => self.models.clone(),
         }

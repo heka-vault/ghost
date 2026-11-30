@@ -225,6 +225,7 @@ async fn world(setup: Setup) -> World {
         voices: vec!["af_heart".into()],
         acks: Acks::new(None),
         problem: None,
+        loads: Vec::new(),
     });
     let writer = Arc::new(FakeWriter::default());
     for n in ["readme", "secret"] {

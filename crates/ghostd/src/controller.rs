@@ -33,6 +33,14 @@ pub fn api_refusal(r: phone::Refusal) -> Refusal {
 
 #[async_trait]
 impl Controller for Daemon {
+    fn model_loads(&self) -> Vec<ghost_core::memory::Load> {
+        self.late
+            .models
+            .get()
+            .map(|m| m.loads.clone())
+            .unwrap_or_default()
+    }
+
     async fn microphone(&self) -> Option<ghost_api::models::MicrophoneView> {
         Some(self.mic_view())
     }

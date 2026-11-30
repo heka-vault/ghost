@@ -30,12 +30,12 @@ use ghost_voice::tap::{OnPhase, OnTurn, SessionPhase};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::daemon::{Daemon, DeskMediaRequest, Heard, PendingPhone, SessionStart, lock};
 use crate::phone::routes::{
     PHONE_CONNECT_SECS, PHONE_GREETING_LEAD_SECS, PHONE_PING_GRACE_SECS, PHONE_READY_SECS,
-    PHONE_WIND_DOWN_SECS, PhoneEvents, forward_events, watchdog,
+    PHONE_WIND_DOWN_HARD_SECS, PHONE_WIND_DOWN_SECS, PhoneEvents, forward_events, watchdog,
 };
 use crate::phone_host::{PhoneEventsSink, PhoneRtvi, phone_media};
 use crate::routes::{
@@ -417,6 +417,9 @@ pub async fn conversation(d: &Arc<Daemon>, start: SessionStart) {
                     if phase != SessionPhase::Speaking && d.state.phase() == Phase::Speaking {
                         *lock(&d.spoke_at) = Some(Instant::now()); // Daemon::own_voice_now
                     }
+                    if phase == SessionPhase::Speaking {
+                        d.wake_first_sound(); // #197: the wake's path ends at Ghost's voice
+                    }
                     let id = d.state.session_id();
                     d.state.set_phase(phase_of(phase), id.as_deref(), None);
                     if phase == SessionPhase::Listening {
@@ -658,6 +661,7 @@ pub async fn conversation(d: &Arc<Daemon>, start: SessionStart) {
         origin_name
     };
     info!("session {session_id} start ({kind})");
+    d.wake_session_opened(); // #197: a wake's session is open
     let mut data = Map::new();
     data.insert("session_id".into(), json!(session_id));
     data.insert("origin".into(), json!(origin_name));
@@ -748,14 +752,13 @@ pub async fn conversation(d: &Arc<Daemon>, start: SessionStart) {
         // peer. Safe because each session forks its own stages from the models, so a
         // cancelled one can't leave the next one mute.
         session.cancel().await;
-        if tokio::time::timeout(Duration::from_secs_f64(PHONE_WIND_DOWN_SECS), &mut run_task)
-            .await
-            .is_err()
-        {
-            // The pipeline is still draining to a dead peer; let it finish on its own so
-            // the desk is free for the next Start now.
-            info!("session {session_id}: still winding down; moving on");
-        }
+        stop_winding_down(
+            run_task,
+            Duration::from_secs_f64(PHONE_WIND_DOWN_SECS),
+            Duration::from_secs_f64(PHONE_WIND_DOWN_HARD_SECS),
+            &session_id,
+        )
+        .await;
     }
 
     for h in helpers {
@@ -813,6 +816,31 @@ pub async fn conversation(d: &Arc<Daemon>, start: SessionStart) {
     data.insert("session_id".into(), json!(session_id));
     data.insert("origin".into(), json!(origin_name));
     events.emit(EventKind::SessionEnd, data).await;
+}
+
+/// Wait `soft` for a cancelled session's run to end. Past it the desk moves on, so it is
+/// free for the next Start, and the run is let finish behind it for `hard` more, then
+/// aborted (#195): a pipeline that never drains to a dead peer would otherwise keep the
+/// whole session alive. The watcher that does that, when the run outlived `soft`.
+async fn stop_winding_down(
+    mut run: JoinHandle<()>,
+    soft: Duration,
+    hard: Duration,
+    session_id: &str,
+) -> Option<JoinHandle<()>> {
+    if tokio::time::timeout(soft, &mut run).await.is_ok() {
+        return None;
+    }
+    // The pipeline is still draining to a dead peer.
+    info!("session {session_id}: still winding down; moving on");
+    let id = session_id.to_string();
+    Some(tokio::spawn(async move {
+        if tokio::time::timeout(hard, &mut run).await.is_err() {
+            run.abort();
+            let _ = run.await;
+            warn!("session {id}: did not wind down in {hard:?} more; stopped");
+        }
+    }))
 }
 
 /// Greet once the phone's audio is up, forward the desk's events to it once its data
@@ -1017,6 +1045,51 @@ fn activity_view(a: ghost_voice::activity::Activity) -> ghost_api::models::Activ
         Activity::Error => v.kind = ActivityKind::Error,
     }
     v
+}
+
+#[cfg(test)]
+mod stop_winding_down_tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    /// Set when the run's state is dropped.
+    struct Held(Arc<AtomicBool>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_will_not_wind_down_is_stopped_at_the_hard_deadline() {
+        let gone = Arc::new(AtomicBool::new(false));
+        let held = Held(gone.clone());
+        let run = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        let soft = Duration::from_secs(3);
+        let hard = Duration::from_secs(30);
+        let watcher = stop_winding_down(run, soft, hard, "s1")
+            .await
+            .expect("still running past the first deadline");
+        assert!(
+            !gone.load(Ordering::SeqCst),
+            "let run behind the desk a while"
+        );
+        watcher.await.unwrap();
+        assert!(gone.load(Ordering::SeqCst), "aborted, its state dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_winds_down_in_time_is_left_to_end() {
+        let run = tokio::spawn(tokio::time::sleep(Duration::from_secs(1)));
+        let soft = Duration::from_secs(3);
+        let watcher = stop_winding_down(run, soft, Duration::from_secs(30), "s1").await;
+        assert!(watcher.is_none());
+    }
 }
 
 #[cfg(test)]

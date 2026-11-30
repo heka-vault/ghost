@@ -73,6 +73,7 @@ export function createMock(
     vault: (["locked", "import", "broken"] as const).find((v) => v === params.get("vault")) ?? null,
     hear: (["recording", "countdown", "check", "problem", "scoring"] as const).find((v) => v === params.get("hear")) ?? null,
     meterRoom: (["quiet", "talker", "echo"] as const).find((v) => v === params.get("meter")) ?? null,
+    memory: (["empty", "noheap"] as const).find((v) => v === params.get("memory")) ?? null,
     onSiteLoop: extra.onSiteLoop,
   });
   const latency = Number(params.get("latency") ?? 140);

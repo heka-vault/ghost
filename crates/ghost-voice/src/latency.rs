@@ -1303,12 +1303,19 @@ fn percent(share: f64) -> String {
     format!("{}%", (share * 100.0).round_ties_even() as i64)
 }
 
-/// Append one line; past `max_bytes` the file moves to `.1` (one generation kept).
+/// Append one line; past `max_bytes` the file moves to `.1` (one generation kept). A
+/// session's turns, a run and the daemon's own records (#197) write here from different
+/// threads: one writer at a time in this process, so a rotation is never raced, and each
+/// line is one write.
 pub fn append_record(path: &Path, record: &Value, max_bytes: u64) {
+    static WRITING: Mutex<()> = Mutex::new(());
     let write = || -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let mut line = serde_json::to_string(record).unwrap_or_default();
+        line.push('\n');
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(meta) = std::fs::metadata(path)
             && meta.len() >= max_bytes
         {
@@ -1319,12 +1326,28 @@ pub fn append_record(path: &Path, record: &Value, max_bytes: u64) {
             .append(true)
             .create(true)
             .open(path)?;
-        writeln!(f, "{}", serde_json::to_string(record).unwrap_or_default())?;
+        f.write_all(line.as_bytes())?;
         Ok(())
     };
     if let Err(e) = write() {
         warn!("latency: could not write {}: {e}", path.display());
     }
+}
+
+/// A record of one of #197's kinds (`ghost_core::timing`): its version, its time and its
+/// kind, then `fields`, which hold numbers, counts and Ghost's own fixed names only.
+pub fn record_of(kind: &str, fields: Map<String, Value>) -> Value {
+    let mut rec = Map::new();
+    rec.insert("v".into(), json!(RECORD_VERSION));
+    rec.insert("ts".into(), json!(now_stamp()));
+    rec.insert("kind".into(), json!(kind));
+    rec.extend(fields);
+    Value::Object(rec)
+}
+
+/// Milliseconds, as #197's records keep a duration.
+pub fn ms(d: std::time::Duration) -> u64 {
+    d.as_millis() as u64
 }
 
 fn rotated(path: &Path) -> PathBuf {
@@ -1426,12 +1449,13 @@ pub struct Stat {
     pub p95: Option<f64>,
 }
 
-/// p50, p95 and count per stage.
+/// p50, p95 and count per stage, over the turns' records only (`ghost_core::timing`, #197).
 pub fn summarize(records: &[Value]) -> IndexMap<&'static str, Stat> {
     let mut out = IndexMap::new();
     for stage in STAGES {
         let vals: Vec<f64> = records
             .iter()
+            .filter(|r| ghost_core::timing::is_turn(r))
             .filter_map(|r| stage_values(r).get(stage).copied().flatten())
             .collect();
         if vals.is_empty() {
@@ -1450,7 +1474,12 @@ pub fn summarize(records: &[Value]) -> IndexMap<&'static str, Stat> {
 }
 
 pub fn summary_table(records: &[Value], title: &str) -> Vec<String> {
-    let s = summarize(records);
+    let records: Vec<Value> = records
+        .iter()
+        .filter(|r| ghost_core::timing::is_turn(r))
+        .cloned()
+        .collect();
+    let s = summarize(&records);
     let mut lines = vec![
         format!("{title} ({} turns)", records.len()),
         format!("  {:<10} {:>4} {:>7} {:>7}", "stage", "n", "p50", "p95"),
@@ -1944,5 +1973,62 @@ mod tests {
             line.contains("llm 0.00 (ready at the close, ttfb 1.02"),
             "{line}"
         );
+    }
+
+    /// #197's records beside the turns, as `latency.jsonl` holds them now.
+    fn other_kinds() -> Vec<Value> {
+        let mut out = Vec::new();
+        for kind in ghost_core::timing::OTHER_KINDS {
+            let mut m = Map::new();
+            m.insert("reply".into(), json!(99.0));
+            m.insert(
+                "llm".into(),
+                json!({"total": 99.0, "calls": [{"ttfb": 99.0, "in": 1}]}),
+            );
+            m.insert("duration_ms".into(), json!(1200));
+            out.push(record_of(kind, m));
+        }
+        out
+    }
+
+    #[test]
+    fn the_summary_reads_turns_only() {
+        let turns: Vec<Value> = (0..4)
+            .map(|i| {
+                json!({"kind": "voice", "reply": 1.0 + f64::from(i) / 10.0,
+                       "llm": {"total": 0.5, "calls": [{"ttfb": 0.4, "in": 10, "cache_read": 90}]}})
+            })
+            .collect();
+        let mut mixed = other_kinds();
+        mixed.extend(turns.clone());
+        mixed.extend(other_kinds());
+        assert_eq!(summarize(&mixed), summarize(&turns));
+        assert_eq!(summary_table(&mixed, "t"), summary_table(&turns, "t"));
+        assert_eq!(summary_table(&mixed, "t")[0], "t (4 turns)");
+    }
+
+    #[test]
+    fn a_record_of_another_kind_is_stamped_and_written_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("latency.jsonl");
+        let mut m = Map::new();
+        m.insert("duration_ms".into(), json!(1200));
+        let rec = record_of(ghost_core::timing::RUN, m);
+        assert_eq!(rec["kind"], "run");
+        assert_eq!(rec["v"], json!(RECORD_VERSION));
+        assert!(rec["ts"].as_str().is_some_and(|t| t.ends_with('Z')));
+        // Writers on several threads at once: every line whole.
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        append_record(&path, &rec, 1 << 20);
+                    }
+                });
+            }
+        });
+        let back = read_records(&path);
+        assert_eq!(back.len(), 400);
+        assert!(back.iter().all(|r| r == &rec));
     }
 }

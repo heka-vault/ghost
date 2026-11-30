@@ -34,7 +34,7 @@ use serde::Deserialize;
 use crate::{
     InferError, Result,
     mel::{Spectrum, hann_symmetric, slaney_filterbank},
-    session::{self, SessionConfig},
+    session::{self, Memory, SessionConfig},
 };
 
 #[path = "parakeet_fbanks.rs"]
@@ -289,7 +289,11 @@ impl Parakeet {
             .position(|t| t == "<blk>")
             .ok_or_else(|| InferError::Model("vocab.txt has no <blk>".into()))?;
         let config_threads = SessionConfig::threads(threads);
-        let encoder = session::open(&paths.encoder, &config_threads)?;
+        // The encoder's input is as long as what was said (#195).
+        let encoder = session::open(
+            &paths.encoder,
+            &config_threads.clone().with_memory(Memory::PerRun),
+        )?;
         let decoder_joint = session::open(&paths.decoder_joint, &config_threads)?;
         let state_shape = {
             let input = decoder_joint

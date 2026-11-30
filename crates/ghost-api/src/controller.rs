@@ -137,6 +137,10 @@ pub trait Controller: Send + Sync {
     /// The echo canceller was installed or removed (ADR 0066): plan again and reopen the
     /// passive microphone, never touching the canceller itself.
     async fn reopen_microphone(&self) {}
+    /// What each speech model cost to load (#196); empty until they are loaded.
+    fn model_loads(&self) -> Vec<ghost_core::memory::Load> {
+        Vec::new()
+    }
 }
 
 /// A controller with nothing behind it: every call is refused, nothing is pending.

@@ -74,6 +74,7 @@ x11rb-protocol = { version = "0.14", default-features = false, features = ["std"
 schemars = "1"
 rand = "0.9"
 # The phone listener's networks (ADR 0020): which interface holds an address, from getifaddrs.
+libc = "0.2"
 nix = { version = "0.31", features = ["net", "hostname", "signal"] }
 tower = { version = "0.5", features = ["util"] }
 # The audio engine (crates/ghost-audio): PipeWire through the project's own binding, a

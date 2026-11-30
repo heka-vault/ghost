@@ -405,6 +405,40 @@ pub struct Questions {
     waiters: Mutex<HashMap<String, watch::Sender<QState>>>,
 }
 
+/// One `wait` on a question, subscribed to its watch until it is dropped. The entry is
+/// taken out of `waiters` then when nobody else is on it: settling takes it out too, but
+/// a wait on a key that is not there, on a question already settled, that gave up or
+/// whose future was dropped left it behind for good (#195).
+struct Waiter<'a> {
+    waiters: &'a Mutex<HashMap<String, watch::Sender<QState>>>,
+    key: &'a str,
+    rx: watch::Receiver<QState>,
+}
+
+impl<'a> Waiter<'a> {
+    fn new(waiters: &'a Mutex<HashMap<String, watch::Sender<QState>>>, key: &'a str) -> Self {
+        let rx = lock(waiters)
+            .entry(key.to_string())
+            .or_insert_with(|| watch::channel(QState::Open).0)
+            .subscribe();
+        Self { waiters, key, rx }
+    }
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        let mut waiters = lock(self.waiters);
+        // Under the lock a new wait subscribes under, so none is cut off. Settling may
+        // have replaced or removed the entry: only one with just this wait on it goes.
+        if waiters
+            .get(self.key)
+            .is_some_and(|tx| tx.receiver_count() == 1 && self.rx.same_channel(&tx.subscribe()))
+        {
+            waiters.remove(self.key);
+        }
+    }
+}
+
 const COLS: &str = "key, asker, who, agent, asked_in, follow_up, question, detail, choices, \
     choices_only, urgency, created_at, expires_at, state, answer, choice, answered_via, \
     answered_at, follow_up_run";
@@ -806,20 +840,15 @@ impl Questions {
 
     /// Wait up to `timeout` for it to be settled; what it is then.
     pub async fn wait(&self, key: &str, timeout: StdDuration) -> Result<Question> {
-        let mut rx = {
-            let mut waiters = lock(&self.waiters);
-            let tx = waiters
-                .entry(key.to_string())
-                .or_insert_with(|| watch::channel(QState::Open).0);
-            tx.subscribe()
-        };
+        // Subscribed before the look, so an answer in between is not missed.
+        let mut waiter = Waiter::new(&self.waiters, key);
         let q = self
             .get(key)?
             .ok_or_else(|| QuestionError::NotFound(key.to_string()))?;
         if !q.is_open() || timeout.is_zero() {
             return Ok(q);
         }
-        let _ = tokio::time::timeout(timeout, rx.wait_for(|s| *s != QState::Open)).await;
+        let _ = tokio::time::timeout(timeout, waiter.rx.wait_for(|s| *s != QState::Open)).await;
         self.get(key)?
             .ok_or_else(|| QuestionError::NotFound(key.to_string()))
     }
@@ -1294,6 +1323,52 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.state, QState::Answered);
+        assert!(lock(&qs.waiters).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_any_way_leaves_nothing_behind() {
+        let (_, _, qs) = world();
+        let qs = Arc::new(qs);
+        let none = qs.wait("question:nope", StdDuration::from_secs(1)).await;
+        assert!(matches!(none, Err(QuestionError::NotFound(_))));
+        assert!(lock(&qs.waiters).is_empty(), "a key that is not there");
+
+        let q = qs.ask(invoice(), None).unwrap();
+        // Gave up, and its future dropped before then: neither stays.
+        qs.wait(&q.key, StdDuration::from_millis(10)).await.unwrap();
+        assert!(lock(&qs.waiters).is_empty(), "gave up");
+        let dropped = tokio::time::timeout(
+            StdDuration::from_millis(10),
+            qs.wait(&q.key, StdDuration::from_secs(10)),
+        )
+        .await;
+        assert!(dropped.is_err());
+        assert!(lock(&qs.waiters).is_empty(), "dropped");
+
+        // One giving up does not cut off another still waiting.
+        let waiter = tokio::spawn({
+            let (qs, key) = (qs.clone(), q.key.clone());
+            async move { qs.wait(&key, StdDuration::from_secs(10)).await.unwrap() }
+        });
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+        qs.wait(&q.key, StdDuration::from_millis(10)).await.unwrap();
+        assert_eq!(lock(&qs.waiters).len(), 1);
+        qs.answer(&q.key, "yes", via::DESKTOP, None).unwrap();
+        let got = tokio::time::timeout(StdDuration::from_secs(2), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.state, QState::Answered);
+
+        // Settled already: answered at once, nothing kept.
+        assert!(
+            !qs.wait(&q.key, StdDuration::from_secs(10))
+                .await
+                .unwrap()
+                .is_open()
+        );
+        assert!(lock(&qs.waiters).is_empty(), "settled already");
     }
 
     #[test]

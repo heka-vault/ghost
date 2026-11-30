@@ -117,6 +117,8 @@ struct Fake {
     open: Arc<AtomicUsize>,
     /// Holds of the passive loop's microphone alive now.
     held: Arc<AtomicUsize>,
+    /// The timing records kept (#197).
+    timed: Mutex<Vec<serde_json::Value>>,
 }
 
 #[async_trait]
@@ -157,6 +159,9 @@ impl Host for Fake {
     fn recognizer(&self) -> Option<SharedRecognizer> {
         Some(self.model.clone())
     }
+    fn timing(&self, record: serde_json::Value) {
+        self.timed.lock().unwrap().push(record);
+    }
 }
 
 struct World {
@@ -187,6 +192,7 @@ fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, board: Board
         opening: Arc::new(AtomicUsize::new(0)),
         open: Arc::new(AtomicUsize::new(0)),
         held: Arc::new(AtomicUsize::new(0)),
+        timed: Mutex::new(Vec::new()),
     });
     let board = Arc::new(board);
     let notes = Arc::new(Notes::default());
@@ -248,6 +254,40 @@ async fn a_dictation_reads_once_cleans_up_and_lands_on_the_clipboard() {
     );
     // the last result is there to read, as kinds and numbers
     assert_eq!(w.d.view().result, Some(r));
+}
+
+#[tokio::test]
+async fn each_dictation_keeps_a_timing_record_with_a_count_and_never_its_words() {
+    // #197: what dictation already measured, as one record beside the turns'.
+    let w = world("Um, so pick up milk.\nAnd eggs.");
+    w.d.start().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let r = w.d.stop().await.result.unwrap();
+    let timed = w.host.timed.lock().unwrap().clone();
+    assert_eq!(timed.len(), 1);
+    let rec = &timed[0];
+    assert_eq!(rec["kind"], "dictation");
+    assert_eq!(rec["origin"], "command");
+    assert_eq!(rec["outcome"], "on_clipboard");
+    assert_eq!(rec["reason"], serde_json::Value::Null);
+    assert_eq!(rec["chars"], r.chars);
+    assert_eq!(rec["first_frame_ms"], r.first_frame_ms.unwrap());
+    assert_eq!(rec["last_read_ms"], r.read_ms.unwrap());
+    assert_eq!(
+        rec["tidy"],
+        serde_json::Value::Null,
+        "a command's text is not tidied"
+    );
+    assert!(rec["mic_ms"].is_u64() && rec["open_ms"].is_u64() && rec["wait_ms"].is_u64());
+    assert!(rec["deliver_ms"].is_u64());
+    let text = rec.to_string().to_lowercase();
+    for word in ["milk", "eggs", "pick"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+    // A cancelled one read nothing and keeps nothing.
+    w.d.start().await;
+    w.d.cancel(DictationReason::Operator).await;
+    assert_eq!(w.host.timed.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -401,6 +441,7 @@ async fn the_microphone_going_away_ends_it_and_reads_what_there_is() {
         opening: Arc::new(AtomicUsize::new(0)),
         open: Arc::new(AtomicUsize::new(0)),
         held: Arc::new(AtomicUsize::new(0)),
+        timed: Mutex::new(Vec::new()),
     });
     let d = Dictation::new(host.clone(), w.board.clone(), w.notes.clone(), LIMIT);
     d.start().await;
@@ -624,6 +665,7 @@ fn host_with(model: SharedRecognizer, tweak: impl FnOnce(&mut Fake)) -> Arc<Fake
         opening: Arc::new(AtomicUsize::new(0)),
         open: Arc::new(AtomicUsize::new(0)),
         held: Arc::new(AtomicUsize::new(0)),
+        timed: Mutex::new(Vec::new()),
     };
     tweak(&mut f);
     Arc::new(f)

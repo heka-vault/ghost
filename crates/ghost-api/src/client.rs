@@ -211,6 +211,17 @@ impl GhostClient {
         self.expect_ok(Method::GET, "/status", None).await
     }
 
+    /// `GET /memory`, or `GET /memory/history?hours=` (#196).
+    pub async fn memory(&self, history_hours: Option<i64>) -> Result<Value, ClientError> {
+        match history_hours {
+            Some(h) => {
+                self.expect_ok(Method::GET, &format!("/memory/history?hours={h}"), None)
+                    .await
+            }
+            None => self.expect_ok(Method::GET, "/memory", None).await,
+        }
+    }
+
     pub async fn wake(&self, text: Option<&str>) -> Result<Value, ClientError> {
         let body = text.map(|t| serde_json::json!({"text": t}));
         self.expect_ok(Method::POST, "/wake", body.as_ref()).await

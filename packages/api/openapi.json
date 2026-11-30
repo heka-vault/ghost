@@ -3753,6 +3753,268 @@
         ],
         "type": "object"
       },
+      "MemoryHeapView": {
+        "description": "glibc's heap, in bytes.",
+        "properties": {
+          "free": {
+            "description": "Freed and held for later, not given back to the kernel: fragmentation.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "in_use": {
+            "description": "Handed out and not freed yet.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mapped": {
+            "description": "Of `in_use`, what was mapped on its own for large blocks.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "in_use",
+          "free",
+          "mapped"
+        ],
+        "type": "object"
+      },
+      "MemoryHistoryView": {
+        "description": "The daemon's memory samples, oldest first.",
+        "properties": {
+          "every_secs": {
+            "description": "How often one is taken.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/MemorySampleView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "every_secs",
+          "samples"
+        ],
+        "type": "object"
+      },
+      "MemoryProcessView": {
+        "description": "The process as the kernel sees it, in bytes.",
+        "properties": {
+          "anonymous": {
+            "description": "Resident and anonymous: the heap, the models' weights, stacks.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file": {
+            "description": "Resident and backed by a file: the binary and its libraries.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open_files": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peak_resident": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resident": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "swapped": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "threads": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "resident",
+          "anonymous",
+          "file",
+          "swapped",
+          "peak_resident",
+          "threads",
+          "open_files"
+        ],
+        "type": "object"
+      },
+      "MemorySampleView": {
+        "description": "One sample, in bytes and counts.",
+        "properties": {
+          "anonymous": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "heap_free": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "heap_in_use": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "open_files": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resident": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rust_heap": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "swapped": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tasks": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "threads": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "resident",
+          "anonymous",
+          "swapped",
+          "threads",
+          "open_files"
+        ],
+        "type": "object"
+      },
+      "MemoryTasksView": {
+        "description": "The async runtime's tasks: a number that only climbs is a task left behind.",
+        "properties": {
+          "alive": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workers": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "alive",
+          "workers"
+        ],
+        "type": "object"
+      },
+      "MemoryView": {
+        "description": "What Ghost's memory is made of now (#196). Bytes, counts and Ghost's own model names.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "heap": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MemoryHeapView",
+                "description": "glibc's heap; absent off glibc."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "models": {
+            "description": "What each speech model cost to load, in the order loaded; empty until they are.",
+            "items": {
+              "$ref": "#/components/schemas/ModelLoadView"
+            },
+            "type": "array"
+          },
+          "native_heap": {
+            "description": "The heap in use less Rust's: what the native libraries hold (ONNX Runtime,\nespeak-ng, PipeWire).",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "process": {
+            "$ref": "#/components/schemas/MemoryProcessView"
+          },
+          "rust_heap": {
+            "description": "What Ghost's own Rust code holds; absent when the daemon doesn't count it.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tasks": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MemoryTasksView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "process",
+          "models"
+        ],
+        "type": "object"
+      },
       "MeterDecisionView": {
         "description": "One decision. Numbers only.",
         "properties": {
@@ -4416,6 +4678,32 @@
         },
         "required": [
           "models"
+        ],
+        "type": "object"
+      },
+      "ModelLoadView": {
+        "description": "What one model cost to load.",
+        "properties": {
+          "bytes": {
+            "description": "Anonymous memory the process gained over the load.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "description": "`parakeet`, `kokoro`, `kokoro_windowed` or `smart_turn`.",
+            "type": "string"
+          },
+          "ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "ms",
+          "bytes"
         ],
         "type": "object"
       },
@@ -12108,6 +12396,72 @@
         "summary": "Turn listening on or off",
         "tags": [
           "session"
+        ]
+      }
+    },
+    "/memory": {
+      "get": {
+        "description": "What Ghost's memory is made of now: the process as the kernel sees it, glibc's heap (in use and held free), what Ghost's own Rust code holds, the async runtime's live tasks, and what each speech model cost to load. Numbers only.",
+        "operationId": "memory_memory_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Memory",
+        "tags": [
+          "developer"
+        ]
+      }
+    },
+    "/memory/history": {
+      "get": {
+        "description": "The daemon's memory samples, one every 15 minutes, kept for a week, oldest first: so growth shows as a line. Numbers only.",
+        "operationId": "memory_history_memory_history_get",
+        "parameters": [
+          {
+            "description": "Hours back from now, at most a week (168); a day when left out.",
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryHistoryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Memory history",
+        "tags": [
+          "developer"
         ]
       }
     },

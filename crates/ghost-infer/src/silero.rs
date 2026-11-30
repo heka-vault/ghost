@@ -284,12 +284,19 @@ impl VadAnalyzer {
             return Ok(self.state);
         }
         let mut at = 0;
+        let mut stepped = Ok(());
         while self.pending.len() - at >= CHUNK {
             let chunk: Vec<i16> = self.pending[at..at + CHUNK].to_vec();
             at += CHUNK;
-            self.step(&chunk, now)?;
+            stepped = self.step(&chunk, now).map(drop);
+            if stepped.is_err() {
+                break;
+            }
         }
+        // What was looked at goes, a chunk the model failed on included: a model that keeps
+        // failing must not keep every frame it is fed (#195).
         self.pending.drain(..at);
+        stepped?;
         self.settle();
         Ok(self.state)
     }

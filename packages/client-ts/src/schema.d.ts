@@ -1013,6 +1013,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Memory
+         * @description What Ghost's memory is made of now: the process as the kernel sees it, glibc's heap (in use and held free), what Ghost's own Rust code holds, the async runtime's live tasks, and what each speech model cost to load. Numbers only.
+         */
+        get: operations["memory_memory_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Memory history
+         * @description The daemon's memory samples, one every 15 minutes, kept for a week, oldest first: so growth shows as a line. Numbers only.
+         */
+        get: operations["memory_history_memory_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/microphone/repair": {
         parameters: {
             query?: never;
@@ -3925,6 +3965,107 @@ export interface components {
              */
             type: "log";
         };
+        /** @description glibc's heap, in bytes. */
+        MemoryHeapView: {
+            /**
+             * Format: int64
+             * @description Freed and held for later, not given back to the kernel: fragmentation.
+             */
+            free: number;
+            /**
+             * Format: int64
+             * @description Handed out and not freed yet.
+             */
+            in_use: number;
+            /**
+             * Format: int64
+             * @description Of `in_use`, what was mapped on its own for large blocks.
+             */
+            mapped: number;
+        };
+        /** @description The daemon's memory samples, oldest first. */
+        MemoryHistoryView: {
+            /**
+             * Format: int64
+             * @description How often one is taken.
+             */
+            every_secs: number;
+            samples: components["schemas"]["MemorySampleView"][];
+        };
+        /** @description The process as the kernel sees it, in bytes. */
+        MemoryProcessView: {
+            /**
+             * Format: int64
+             * @description Resident and anonymous: the heap, the models' weights, stacks.
+             */
+            anonymous: number;
+            /**
+             * Format: int64
+             * @description Resident and backed by a file: the binary and its libraries.
+             */
+            file: number;
+            /** Format: int64 */
+            open_files: number;
+            /** Format: int64 */
+            peak_resident: number;
+            /** Format: int64 */
+            resident: number;
+            /** Format: int64 */
+            swapped: number;
+            /** Format: int64 */
+            threads: number;
+        };
+        /** @description One sample, in bytes and counts. */
+        MemorySampleView: {
+            /** Format: int64 */
+            anonymous: number;
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            heap_free?: number | null;
+            /** Format: int64 */
+            heap_in_use?: number | null;
+            /** Format: int64 */
+            open_files: number;
+            /** Format: int64 */
+            resident: number;
+            /** Format: int64 */
+            rust_heap?: number | null;
+            /** Format: int64 */
+            swapped: number;
+            /** Format: int64 */
+            tasks?: number | null;
+            /** Format: int64 */
+            threads: number;
+        };
+        /** @description The async runtime's tasks: a number that only climbs is a task left behind. */
+        MemoryTasksView: {
+            /** Format: int64 */
+            alive: number;
+            /** Format: int64 */
+            workers: number;
+        };
+        /** @description What Ghost's memory is made of now (#196). Bytes, counts and Ghost's own model names. */
+        MemoryView: {
+            /** Format: date-time */
+            at: string;
+            heap?: components["schemas"]["MemoryHeapView"] | null;
+            /** @description What each speech model cost to load, in the order loaded; empty until they are. */
+            models: components["schemas"]["ModelLoadView"][];
+            /**
+             * Format: int64
+             * @description The heap in use less Rust's: what the native libraries hold (ONNX Runtime,
+             *     espeak-ng, PipeWire).
+             */
+            native_heap?: number | null;
+            process: components["schemas"]["MemoryProcessView"];
+            /**
+             * Format: int64
+             * @description What Ghost's own Rust code holds; absent when the daemon doesn't count it.
+             */
+            rust_heap?: number | null;
+            tasks?: components["schemas"]["MemoryTasksView"] | null;
+        };
         /** @description One decision. Numbers only. */
         MeterDecisionView: {
             /**
@@ -4198,6 +4339,18 @@ export interface components {
             /** @description Why the list couldn't be read; models is empty then. */
             error?: string | null;
             models: components["schemas"]["ModelOptionView"][];
+        };
+        /** @description What one model cost to load. */
+        ModelLoadView: {
+            /**
+             * Format: int64
+             * @description Anonymous memory the process gained over the load.
+             */
+            bytes: number;
+            /** @description `parakeet`, `kokoro`, `kokoro_windowed` or `smart_turn`. */
+            model: string;
+            /** Format: int64 */
+            ms: number;
         };
         ModelOptionView: {
             id: string;
@@ -5982,6 +6135,12 @@ export type SchemaLinkView = components['schemas']['LinkView'];
 export type SchemaListeningRequest = components['schemas']['ListeningRequest'];
 export type SchemaListeningView = components['schemas']['ListeningView'];
 export type SchemaLogEvent = components['schemas']['LogEvent'];
+export type SchemaMemoryHeapView = components['schemas']['MemoryHeapView'];
+export type SchemaMemoryHistoryView = components['schemas']['MemoryHistoryView'];
+export type SchemaMemoryProcessView = components['schemas']['MemoryProcessView'];
+export type SchemaMemorySampleView = components['schemas']['MemorySampleView'];
+export type SchemaMemoryTasksView = components['schemas']['MemoryTasksView'];
+export type SchemaMemoryView = components['schemas']['MemoryView'];
 export type SchemaMeterDecisionView = components['schemas']['MeterDecisionView'];
 export type SchemaMeterEvent = components['schemas']['MeterEvent'];
 export type SchemaMeterLeaseView = components['schemas']['MeterLeaseView'];
@@ -5997,6 +6156,7 @@ export type SchemaModelCheckView = components['schemas']['ModelCheckView'];
 export type SchemaModelConnectionView = components['schemas']['ModelConnectionView'];
 export type SchemaModelDraft = components['schemas']['ModelDraft'];
 export type SchemaModelListView = components['schemas']['ModelListView'];
+export type SchemaModelLoadView = components['schemas']['ModelLoadView'];
 export type SchemaModelOptionView = components['schemas']['ModelOptionView'];
 export type SchemaModelProviderView = components['schemas']['ModelProviderView'];
 export type SchemaModelSignInResult = components['schemas']['ModelSignInResult'];
@@ -8203,6 +8363,58 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    memory_memory_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryView"];
+                };
+            };
+        };
+    };
+    memory_history_memory_history_get: {
+        parameters: {
+            query?: {
+                /** @description Hours back from now, at most a week (168); a day when left out. */
+                hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryHistoryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

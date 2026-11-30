@@ -11,6 +11,11 @@
 //!                   [--pad-tokens N] [--first-byte-ms N]  (a real model shaped as real use
 //!                    is, `perf::shaped`; `pad=` and `delay=` in a variant)
 //! ghost-perf micro  [--only stt,tts,jev,turn] [--n N] [--out DIR]
+//! ghost-perf memory [--wav FILE] [--repeat N] [--json] [--out DIR]
+//! ghost-perf soak   [--rounds N] [--warmup N] [--max-growth-mb MB] [--max-tasks-over N]
+//!                   [--max-heap-growth-mb MB] [--max-threads-over N] [--scenario a,b]
+//!                   [--no-jev] [--out DIR]
+//! ghost-perf soak-report DIR/soak.json [--warmup N] [--max-growth-mb MB] [...]
 //! ghost-perf llm    [--model a,b] [--endpoint current,custom,openrouter+sysbp,<provider>]
 //!                   [--openrouter-models a,b] [--thinking between_tools] [--n N] [--out DIR]
 //! ghost-perf report DIR/records.json
@@ -24,7 +29,8 @@
 //! ```
 //!
 //! Output goes to `.scratch/perf/<timestamp>/` (report.md, records.json, latency.jsonl;
-//! micro.txt and micro.json; llm.md and llm.json; `hear` to `<timestamp>-hear/`, results.json
+//! micro.txt and micro.json; `<timestamp>-memory/` memory.txt and memory.json; `<timestamp>-soak/`
+//! report.md and soak.json; llm.md and llm.json; `hear` to `<timestamp>-hear/`, results.json
 //! and report.md, see `hear`). Keys are read from the environment and
 //! never printed.
 
@@ -39,7 +45,7 @@ use super::harness::{AppSet, Bench, Profile, RealModel, RunConfig, parse_ablatio
 use super::report::render;
 use super::scenarios::{DEFAULT, by_name, scenarios};
 
-pub const USAGE: &str = "usage: ghost-perf run|micro|llm|providers|realtime|report|hear|hear-report|hear-check|turns|turns-report|room [options]";
+pub const USAGE: &str = "usage: ghost-perf run|micro|memory|soak|soak-report|llm|providers|realtime|report|hear|hear-report|hear-check|turns|turns-report|room [options]";
 
 fn csv(s: Option<&String>) -> Vec<String> {
     s.map(|s| {
@@ -74,7 +80,9 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut positional = Vec::new();
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
-            if name == "no-jev" || name == "show-text" {
+            // The switches that take no value (`memory` and `soak` parse their own, but every
+            // command's line is read here first).
+            if matches!(name, "no-jev" | "show-text" | "json") {
                 flags.entry(name.into()).or_default().push("true".into());
                 continue;
             }
@@ -152,6 +160,18 @@ pub fn main(argv: &[String]) -> i32 {
         // Its own arguments; Ghost's default settings, nothing of this computer's (a noisy
         // room, docs/benchmarks/room-harness.md).
         return super::room::cli(&argv[1..], &scratch);
+    }
+    if args.cmd == "memory" {
+        // Its own arguments; no runtime: the models run on this thread, as a session's
+        // blocking reads do.
+        return super::memory::cli(&argv[1..], &scratch);
+    }
+    if args.cmd == "soak" {
+        // Its own arguments and its own runtime (`soak::cli`).
+        return super::soak::cli(&argv[1..], &scratch, &root.join("infra"));
+    }
+    if args.cmd == "soak-report" {
+        return super::soak::report_cli(&argv[1..]);
     }
     if args.cmd == "hear-report" {
         return hear_report(&args);
@@ -853,6 +873,12 @@ async fn run(args: &Args, out: &Path, scratch: &Path, root: &Path) -> i32 {
         }),
     );
     meta.insert("daemon".into(), json!("ghost-voice (Rust)"));
+    // #197: what each speech model cost to load, so a release's report says it beside
+    // the turns (the daemon keeps the same in its startup record).
+    meta.insert(
+        "model loads".into(),
+        json!(model_loads(&bench.models.loads)),
+    );
     // Interleaved: every config runs a scenario before any runs it again.
     for i in 1..=runs_each {
         for name in &names {
@@ -901,4 +927,46 @@ async fn run(args: &Args, out: &Path, scratch: &Path, root: &Path) -> i32 {
     let _ = std::fs::write(out.join("report.md"), &report);
     println!("\nperf: report {}", out.join("report.md").display());
     0
+}
+
+/// The models' loads on one line: `parakeet 1.9 s 2.1 GB, kokoro 0.4 s 360 MB, ...`.
+fn model_loads(loads: &[ghost_core::memory::Load]) -> String {
+    if loads.is_empty() {
+        return "not measured".into();
+    }
+    loads
+        .iter()
+        .map(|l| {
+            format!(
+                "{} {:.1} s {}",
+                l.model,
+                l.ms as f64 / 1000.0,
+                ghost_core::memory::human(l.bytes)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod model_load_tests {
+    use super::model_loads;
+    use ghost_core::memory::Load;
+
+    #[test]
+    fn the_report_says_each_models_load_on_one_line() {
+        let load = |model: &str, ms, bytes| Load {
+            model: model.into(),
+            ms,
+            bytes,
+        };
+        assert_eq!(
+            model_loads(&[
+                load("parakeet", 1900, 2_254_857_830),
+                load("smart_turn", 40, 9 << 20)
+            ]),
+            "parakeet 1.9 s 2.1 GB, smart_turn 0.0 s 9.0 MB"
+        );
+        assert_eq!(model_loads(&[]), "not measured");
+    }
 }

@@ -29,7 +29,7 @@ use async_trait::async_trait;
 use ghost_llm::Message;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{info, warn};
 
 use super::relay::{Outcome, RelayCheck, Verdict};
@@ -334,6 +334,8 @@ pub struct VoiceParts {
     pub hang_up: SessionAction,
     pub hold: SessionAction,
     pub probe: Arc<dyn LatencyProbe>,
+    /// The session's token: the voice's own tasks stop with it whatever else happens.
+    pub session: CancellationToken,
 }
 
 enum Input {
@@ -346,6 +348,13 @@ enum Input {
 pub struct Voice {
     parts: Option<VoiceParts>,
     tx: Option<mpsc::UnboundedSender<Input>>,
+    /// Stops the actor, the tick, the connect and the provider's events (#195): cancelled
+    /// when the stage stops without an end to finish, or when it is dropped (a stage task
+    /// aborted), and with the session's token in every case.
+    stop: Option<DropGuard>,
+    /// An end or a cancel went to the actor: it finishes what is being said, forwards
+    /// the end and leaves on its own.
+    ending: bool,
 }
 
 impl Voice {
@@ -353,6 +362,8 @@ impl Voice {
         Self {
             parts: Some(parts),
             tx: None,
+            stop: None,
+            ending: false,
         }
     }
 }
@@ -369,32 +380,51 @@ impl Stage for Voice {
         };
         let (tx, rx) = mpsc::unbounded_channel();
         self.tx = Some(tx.clone());
+        let stop = parts.session.child_token();
+        self.stop = Some(stop.clone().drop_guard());
         let provider = parts.params.provider.clone();
         let timeout = parts.params.connect_timeout;
         let connect_tx = tx.clone();
+        let connect_stop = stop.clone();
         tokio::spawn(async move {
             let began = Instant::now();
-            let r = match tokio::time::timeout(timeout, provider.connect(&setup())).await {
-                Ok(r) => r,
-                Err(_) => Err(Failure::Unreachable("no answer in time".into())),
+            let setup = setup();
+            let r = tokio::select! {
+                _ = connect_stop.cancelled() => return,
+                r = tokio::time::timeout(timeout, provider.connect(&setup)) => r,
             };
-            let _ = connect_tx.send(Input::Connected(r, began.elapsed().as_secs_f64()));
+            let r = r.unwrap_or_else(|_| Err(Failure::Unreachable("no answer in time".into())));
+            if let Err(mpsc::error::SendError(Input::Connected(Ok(c), _))) =
+                connect_tx.send(Input::Connected(r, began.elapsed().as_secs_f64()))
+            {
+                // The session ended while it connected: nobody will use the link.
+                c.link.close();
+            }
         });
-        let tick_tx = tx.clone();
+        // The tick keeps a sender, so an end waiting on an answer still times out
+        // (`END_WAIT_SECS`); the stop token ends it.
+        let weak = tx.downgrade();
+        let tick_stop = stop.clone();
         tokio::spawn(async move {
             let mut every = tokio::time::interval(Duration::from_millis(100));
             loop {
-                every.tick().await;
-                if tick_tx.send(Input::Tick).is_err() {
+                tokio::select! {
+                    _ = tick_stop.cancelled() => break,
+                    _ = every.tick() => {}
+                }
+                if tx.send(Input::Tick).is_err() {
                     break;
                 }
             }
         });
-        let actor = Actor::new(parts, out.clone(), tx);
+        let actor = Actor::new(parts, out.clone(), weak, stop);
         tokio::spawn(actor.run(rx));
     }
 
     async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+        if direction == Direction::Down && matches!(frame, Frame::End | Frame::Cancel) {
+            self.ending = true;
+        }
         match &self.tx {
             Some(tx) => {
                 if let Err(mpsc::error::SendError(Input::Frame(frame, direction))) =
@@ -409,6 +439,16 @@ impl Stage for Voice {
 
     async fn stopped(&mut self) {
         self.tx = None;
+        // Without an end the session was cancelled under the stage: the guard dropped
+        // here stops the actor, which closes the link.
+        let stop = self.stop.take();
+        if self.ending
+            && let Some(stop) = stop
+        {
+            // The actor forwards the end once the answer it waits on is said, then leaves
+            // and cancels the token itself; the session's token still ends it.
+            stop.disarm();
+        }
     }
 }
 
@@ -452,7 +492,11 @@ enum After {
 struct Actor {
     p: VoiceParts,
     out: Out,
-    tx: mpsc::UnboundedSender<Input>,
+    /// Weak, so the actor never keeps its own inbox open (#195).
+    tx: mpsc::WeakUnboundedSender<Input>,
+    stop: CancellationToken,
+    /// The end or the cancel went on down: the actor's work is over.
+    done: bool,
     link: Option<Arc<dyn RealtimeLink>>,
     held: Vec<(Frame, Direction)>,
     reply: String,
@@ -485,11 +529,18 @@ fn secs_since(a: Option<Instant>, b: Option<Instant>) -> Value {
 }
 
 impl Actor {
-    fn new(p: VoiceParts, out: Out, tx: mpsc::UnboundedSender<Input>) -> Self {
+    fn new(
+        p: VoiceParts,
+        out: Out,
+        tx: mpsc::WeakUnboundedSender<Input>,
+        stop: CancellationToken,
+    ) -> Self {
         Self {
             p,
             out,
             tx,
+            stop,
+            done: false,
             link: None,
             held: Vec::new(),
             reply: String::new(),
@@ -517,7 +568,13 @@ impl Actor {
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Input>) {
-        while let Some(input) = rx.recv().await {
+        while !self.done {
+            let input = tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => None,
+                i = rx.recv() => i,
+            };
+            let Some(input) = input else { break };
             match input {
                 Input::Frame(frame, direction) => {
                     if self.mode() == CONNECTING {
@@ -531,9 +588,17 @@ impl Actor {
                 Input::Tick => self.tick().await,
             }
         }
-        if let Some(l) = self.link.take() {
-            l.close();
+        self.close();
+        // The tick, a connect still under way and the provider's events end with it.
+        self.stop.cancel();
+    }
+
+    /// Down the pipeline; an end or a cancel is the actor's last.
+    async fn forward(&mut self, frame: Frame, direction: Direction) {
+        if direction == Direction::Down && matches!(frame, Frame::End | Frame::Cancel) {
+            self.done = true;
         }
+        self.out.forward(frame, direction).await;
     }
 
     async fn connected(&mut self, r: Result<Connection, Failure>, secs: f64) {
@@ -554,9 +619,17 @@ impl Actor {
                 self.was_live = true;
                 self.record(json!({"what": "connect", "secs": (secs * 1000.0).round() / 1000.0}));
                 let tx = self.tx.clone();
+                let stop = self.stop.clone();
                 let mut events = c.events;
                 tokio::spawn(async move {
-                    while let Some(e) = events.recv().await {
+                    loop {
+                        let e = tokio::select! {
+                            _ = stop.cancelled() => break,
+                            e = events.recv() => e,
+                        };
+                        let (Some(e), Some(tx)) = (e, tx.upgrade()) else {
+                            break;
+                        };
                         if tx.send(Input::Provider(e)).is_err() {
                             break;
                         }
@@ -574,7 +647,7 @@ impl Actor {
 
     async fn frame(&mut self, frame: Frame, direction: Direction) {
         if self.mode() == LOCAL {
-            self.out.forward(frame, direction).await;
+            self.forward(frame, direction).await;
             return;
         }
         if direction == Direction::Up {
@@ -597,14 +670,14 @@ impl Actor {
                 }
                 _ => {}
             }
-            self.out.forward(frame, direction).await;
+            self.forward(frame, direction).await;
             return;
         }
         match frame {
             Frame::VadStopped { stop_secs } => {
                 self.speech_end = Instant::now()
                     .checked_sub(Duration::from_secs_f64(f64::from(stop_secs).max(0.0)));
-                self.out.forward(frame, direction).await;
+                self.forward(frame, direction).await;
             }
             Frame::LlmStart => {
                 self.reply.clear();
@@ -638,7 +711,7 @@ impl Actor {
             | Frame::FunctionCallResult { .. } => {}
             Frame::Interruption => {
                 self.interrupted();
-                self.out.forward(frame, direction).await;
+                self.forward(frame, direction).await;
             }
             Frame::End => {
                 if self.active.is_some() || self.asked.is_some() || !self.queue.is_empty() {
@@ -646,14 +719,14 @@ impl Actor {
                     self.end = Some((frame, Instant::now()));
                 } else {
                     self.close();
-                    self.out.forward(frame, direction).await;
+                    self.forward(frame, direction).await;
                 }
             }
             Frame::Cancel => {
                 self.close();
-                self.out.forward(frame, direction).await;
+                self.forward(frame, direction).await;
             }
-            other => self.out.forward(other, direction).await,
+            other => self.forward(other, direction).await,
         }
     }
 
@@ -1089,7 +1162,7 @@ impl Actor {
             && let Some((end, _)) = self.end.take()
         {
             self.close();
-            self.out.forward(end, Direction::Down).await;
+            self.forward(end, Direction::Down).await;
         }
     }
 
@@ -1148,7 +1221,7 @@ impl Actor {
             && let Some((end, _)) = self.end.take()
         {
             self.close();
-            self.out.forward(end, Direction::Down).await;
+            self.forward(end, Direction::Down).await;
         }
     }
 
@@ -1208,10 +1281,10 @@ impl Actor {
         }
         self.record(json!({"what": "fallback", "reason": f.kind()}));
         for (frame, d) in std::mem::take(&mut self.held) {
-            self.out.forward(frame, d).await;
+            self.forward(frame, d).await;
         }
         if let Some((end, _)) = self.end.take() {
-            self.out.forward(end, Direction::Down).await;
+            self.forward(end, Direction::Down).await;
         }
     }
 
@@ -1323,6 +1396,129 @@ mod tests {
         shared.mode.store(LOCAL, Ordering::SeqCst);
         up.process(frame(), Direction::Down, &out).await;
         assert_eq!(sent(), 320 * 6);
+    }
+
+    /// A link that counts its closes, and ends its events when closed as a provider's does.
+    #[derive(Default)]
+    struct Closing {
+        closed: std::sync::atomic::AtomicUsize,
+        events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
+    }
+
+    impl RealtimeLink for Closing {
+        fn audio(&self, _pcm: &[i16]) {}
+        fn cancel(&self) {}
+        fn truncate(&self, _item: &str, _played_ms: u64) {}
+        fn answer(&self, _call_id: &str, _output: &str) {}
+        fn say(&self, _text: &str, _tag: &str) {}
+        fn auto_reply(&self, _on: bool) {}
+        fn ask(&self, _text: &str) {}
+        fn close(&self) {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+            self.events.lock().unwrap().take();
+        }
+    }
+
+    struct Provider(Arc<Closing>);
+
+    #[async_trait]
+    impl RealtimeProvider for Provider {
+        fn name(&self) -> &str {
+            "fake"
+        }
+        fn model(&self) -> &str {
+            "fake"
+        }
+        fn prices(&self) -> Option<super::super::Prices> {
+            None
+        }
+        async fn connect(&self, _setup: &super::super::Setup) -> Result<Connection, Failure> {
+            let (tx, rx) = mpsc::unbounded_channel();
+            *self.0.events.lock().unwrap() = Some(tx);
+            Ok(Connection {
+                link: self.0.clone(),
+                events: rx,
+            })
+        }
+    }
+
+    /// A live voice stage over a fake provider, and what the test watches of it.
+    type Live = (
+        Voice,
+        Arc<Closing>,
+        std::sync::Weak<Shared>,
+        Out,
+        mpsc::Receiver<crate::frames::Pushed>,
+    );
+
+    async fn live_voice() -> Live {
+        let link = Arc::new(Closing::default());
+        let shared = Arc::new(Shared::default());
+        let weak = Arc::downgrade(&shared);
+        let parts = VoiceParts {
+            shared: shared.clone(),
+            params: RealtimeParams {
+                provider: Arc::new(Provider(link.clone())),
+                on_usage: None,
+                on_fallback: None,
+                connect_timeout: Duration::from_secs(5),
+            },
+            gate: crate::confirmation::fake::FakeGate::new(false),
+            session_id: "s".into(),
+            on_turn: crate::tap::no_turn(),
+            inject: Arc::new(|_| Box::pin(async {})),
+            hang_up: crate::intercept::no_action(),
+            hold: crate::intercept::no_action(),
+            probe: crate::latency::null_probe(),
+            session: CancellationToken::new(),
+        };
+        let mut voice = Voice::new(parts);
+        let (out, rx) = Out::capture();
+        voice.started(&out).await;
+        for _ in 0..100 {
+            if shared.live() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(shared.live());
+        (voice, link, weak, out, rx)
+    }
+
+    /// The tasks still alive on this test's runtime, given a moment to wind down.
+    async fn alive_after_a_moment() -> usize {
+        let metrics = tokio::runtime::Handle::current().metrics();
+        for _ in 0..100 {
+            if metrics.num_alive_tasks() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        metrics.num_alive_tasks()
+    }
+
+    // #195: the actor kept its own sender and the tick waited on the actor, so both lived
+    // on, ten wake-ups a second, after every realtime session.
+    #[tokio::test]
+    async fn the_voices_tasks_end_and_its_link_closes_when_the_session_ends() {
+        let (mut voice, link, shared, out, _rx) = live_voice().await;
+        voice.process(Frame::End, Direction::Down, &out).await;
+        voice.stopped().await;
+        drop(voice);
+        assert_eq!(alive_after_a_moment().await, 0, "the voice's tasks live on");
+        assert!(shared.upgrade().is_none(), "the actor's state lives on");
+        assert_eq!(link.closed.load(Ordering::SeqCst), 1);
+    }
+
+    // #195: a cancelled session never sends End or Cancel through the stage.
+    #[tokio::test]
+    async fn the_voices_tasks_end_and_its_link_closes_when_the_session_is_cancelled() {
+        let (mut voice, link, shared, _out, _rx) = live_voice().await;
+        voice.stopped().await;
+        drop(voice);
+        assert_eq!(alive_after_a_moment().await, 0, "the voice's tasks live on");
+        assert!(shared.upgrade().is_none(), "the actor's state lives on");
+        assert_eq!(link.closed.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

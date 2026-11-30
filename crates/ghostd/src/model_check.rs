@@ -43,8 +43,9 @@ const KEEP: i64 = 20;
 /// Recent spoken turns read for the live measure, and how many it needs.
 const LIVE_TURNS: usize = 10;
 const LIVE_LEAST: usize = 5;
-/// The tail of `latency.jsonl` a session reads for its first sound: a spoken turn's record
-/// is about 1 to 2 KB, so this holds well over the last ten.
+/// The tail of `latency.jsonl` a session reads for its first sound, and its end for the
+/// slow note: a spoken turn's record is about 1 to 2 KB, so this holds well over the last
+/// ten.
 const FIRST_WORD_TAIL_BYTES: u64 = 64 * 1024;
 
 /// "claude-haiku-5-5 via openrouter". A check kept from a provider Ghost no longer offers
@@ -248,7 +249,12 @@ impl Daemon {
                 })
             })
             .collect();
-        let live = live_first_token(&crate::latency::read_records(&self.cfg().latency_path()));
+        // The tail only (#195): reached at the end of every session, and the file grows to
+        // its rotation size.
+        let live = live_first_token(&crate::latency::recent_records(
+            &self.cfg().latency_path(),
+            FIRST_WORD_TAIL_BYTES,
+        ));
         settle(held, models, has_fast, live, &others)
     }
 
@@ -393,6 +399,29 @@ mod tests {
         assert_eq!(live_first_token(&records[..4]), None);
         records.push(json!({"kind": "voice", "llm": null}));
         assert_eq!(live_first_token(&records), Some((1.6, 5)));
+    }
+
+    #[test]
+    fn the_live_measure_is_unchanged_by_the_records_beside_the_turns() {
+        // #197: a startup, a wake, a dictation and a run between the turns, each shaped as
+        // if it had a first call, change nothing.
+        let rec = |ttfb: f64| json!({"kind": "voice", "llm": {"calls": [{"ttfb": ttfb}]}});
+        let other = |kind: &str| json!({"kind": kind, "llm": {"calls": [{"ttfb": 30.0}]}, "duration_ms": 4000});
+        let turns: Vec<Value> = [1.1, 2.7, 1.6, 1.9, 1.2].map(rec).to_vec();
+        let mut mixed = Vec::new();
+        for t in &turns {
+            mixed.extend(ghost_core::timing::OTHER_KINDS.map(other));
+            mixed.push(t.clone());
+        }
+        assert_eq!(live_first_token(&mixed), live_first_token(&turns));
+        // And through the tail a session reads, with many of them after the turns.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latency.jsonl");
+        for r in mixed.iter().chain(&vec![other("wake"); 50]) {
+            ghost_voice::latency::append_record(&path, r, 1 << 20);
+        }
+        let tail = crate::latency::tail_records(&path, FIRST_WORD_TAIL_BYTES);
+        assert_eq!(live_first_token(&tail), Some((1.6, 5)));
     }
 }
 

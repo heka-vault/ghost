@@ -479,14 +479,20 @@ enum Begun {
     Done(Outcome),
 }
 
+/// What is past keeping goes, on every use: a client that sends a burst of keyed calls
+/// and then nothing more does not leave their results held until its next one (#195).
+fn prune(slots: &mut HashMap<(String, String), Slot>) {
+    slots.retain(|_, s| match s {
+        // A first call whose task is gone without a result is not waited on.
+        Slot::Going(rx) => rx.has_changed().is_ok(),
+        Slot::Done(at, _) => at.elapsed() < ONCE_KEPT,
+    });
+}
+
 impl Once {
     fn begin(&self, client: &str, key: &str) -> Begun {
         let mut slots = lock(&self.slots);
-        slots.retain(|_, s| match s {
-            // A first call whose task is gone without a result is not waited on.
-            Slot::Going(rx) => rx.has_changed().is_ok(),
-            Slot::Done(at, _) => at.elapsed() < ONCE_KEPT,
-        });
+        prune(&mut slots);
         let k = (client.to_string(), key.to_string());
         match slots.get(&k) {
             Some(Slot::Going(rx)) => Begun::Again(rx.clone()),
@@ -500,7 +506,18 @@ impl Once {
     }
 
     fn finish(&self, first: First, out: &Outcome) {
-        lock(&self.slots).insert(first.key, Slot::Done(Instant::now(), out.clone()));
+        {
+            let mut slots = lock(&self.slots);
+            prune(&mut slots);
+            slots.insert(first.key, Slot::Done(Instant::now(), out.clone()));
+        }
+        let _ = first.tx.send(Some(out.clone()));
+    }
+
+    /// The first call was refused before it ran (the client's budget): a resend already
+    /// waiting hears why, and nothing is kept, so one sent once the budget allows is made.
+    fn refused(&self, first: First, out: &Outcome) {
+        lock(&self.slots).remove(&first.key);
         let _ = first.tx.send(Some(out.clone()));
     }
 }
@@ -782,7 +799,7 @@ impl GhostServer {
         {
             let out: Outcome = Err(e);
             if let Some(first) = first {
-                outside.calls.finish(first, &out);
+                outside.calls.refused(first, &out);
             }
             return Ok(reply(out).into());
         }
@@ -1057,6 +1074,41 @@ mod tests {
             },
             hits: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[test]
+    fn a_keyed_call_is_kept_for_its_resend_and_no_longer() {
+        let once = Once::default();
+        let first = |b: Begun| match b {
+            Begun::First(f) => f,
+            _ => panic!("not the first call"),
+        };
+        // An old result goes when another call finishes, not only when one begins.
+        let old = Instant::now()
+            .checked_sub(ONCE_KEPT + Duration::from_secs(1))
+            .unwrap();
+        lock(&once.slots).insert(
+            ("codex".into(), "old".into()),
+            Slot::Done(old, Ok(json!(1))),
+        );
+        let f = first(once.begin("codex", "k-1"));
+        once.finish(f, &Ok(json!("done")));
+        let kept: Vec<String> = lock(&once.slots).keys().map(|(_, k)| k.clone()).collect();
+        assert_eq!(kept, vec!["k-1".to_string()]);
+        assert!(matches!(once.begin("codex", "k-1"), Begun::Done(Ok(_))));
+
+        // A call refused by the budget keeps nothing: the resend is made.
+        let f = first(once.begin("codex", "k-2"));
+        let Begun::Again(mut waiting) = once.begin("codex", "k-2") else {
+            panic!("a resend while the first runs waits for it");
+        };
+        once.refused(f, &Err("Too many calls".into()));
+        assert_eq!(
+            waiting.borrow_and_update().clone(),
+            Some(Err("Too many calls".to_string()))
+        );
+        assert!(!lock(&once.slots).contains_key(&("codex".into(), "k-2".into())));
+        assert!(matches!(once.begin("codex", "k-2"), Begun::First(_)));
     }
 
     #[test]

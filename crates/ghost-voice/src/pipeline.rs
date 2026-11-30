@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ghost_core::conversations::{Conversations, GHOST};
+use ghost_core::memory::{self, Load};
 use ghost_core::source::Slot;
 use ghost_core::{Events, ToolSource, WriteGate};
 use ghost_infer::wake::DEFAULT_WAKE_PHRASES;
@@ -21,6 +22,7 @@ use ghost_llm::{Context, Options};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::{info, warn};
 
 use crate::acks::{AckStage, Acks, Outside};
@@ -87,6 +89,8 @@ pub struct Models {
     /// What the load could not do as asked but worked around, for the waiting list: the
     /// windowed voice's files missing, so Kokoro renders whole (ADR 0053).
     pub problem: Option<String>,
+    /// What each model cost to load, in the order loaded (#196, #197).
+    pub loads: Vec<Load>,
 }
 
 /// A speech model that did not load, with the part it is (#168): the daemon says it in plain
@@ -190,12 +194,30 @@ impl Models {
             s.stt_model,
             s.stt_quantization.as_deref().unwrap_or("fp32")
         );
-        let parakeet = Parakeet::load(&paths, s.stt_threads)
-            .map_err(|e| LoadError::new(SpeechPart::Parakeet, e))?
-            .english_only(s.stt_english_only);
-        let mut kokoro =
-            Kokoro::load(&s.kokoro_paths()).map_err(|e| LoadError::new(SpeechPart::Kokoro, e))?;
-        let (halves, problem) = windowed_halves(s);
+        let mut loads = Vec::new();
+        // ONNX Runtime's library, loaded once for every model: on its own line (#197), not
+        // in Parakeet's, which asks for it first. Its failure is the runtime's, said by the
+        // model that needs it below.
+        let (runtime, load) = memory::measure_load("onnxruntime", ghost_infer::environment);
+        if runtime.is_ok() {
+            kept(&mut loads, ((), load));
+        }
+        let parakeet = kept(
+            &mut loads,
+            memory::measure_load("parakeet", || Parakeet::load(&paths, s.stt_threads)),
+        )
+        .map_err(|e| LoadError::new(SpeechPart::Parakeet, e))?
+        .english_only(s.stt_english_only);
+        let mut kokoro = kept(
+            &mut loads,
+            memory::measure_load("kokoro", || Kokoro::load(&s.kokoro_paths())),
+        )
+        .map_err(|e| LoadError::new(SpeechPart::Kokoro, e))?;
+        let ((halves, problem), windowed) =
+            memory::measure_load("kokoro_windowed", || windowed_halves(s));
+        if halves.is_some() {
+            kept(&mut loads, ((), windowed));
+        }
         if let Some((halves, plan)) = halves {
             info!(
                 "Kokoro renders a window at a time (first {} frames, context {})",
@@ -204,8 +226,13 @@ impl Models {
             kokoro = kokoro.with_windows(halves, plan);
         }
         let voices: Vec<String> = kokoro.voices().into_iter().map(String::from).collect();
-        let turn = SmartTurn::load(&s.smart_turn_model, s.smart_turn_threads)
-            .map_err(|e| LoadError::new(SpeechPart::SmartTurn, e))?;
+        let turn = kept(
+            &mut loads,
+            memory::measure_load("smart_turn", || {
+                SmartTurn::load(&s.smart_turn_model, s.smart_turn_threads)
+            }),
+        )
+        .map_err(|e| LoadError::new(SpeechPart::SmartTurn, e))?;
         Ok(Self {
             stt: Arc::new(Mutex::new(parakeet)),
             tts: Arc::new(Mutex::new(kokoro)),
@@ -214,6 +241,7 @@ impl Models {
             voices,
             acks: Acks::new(Some(&s.cache_dir)),
             problem,
+            loads,
         })
     }
 
@@ -228,6 +256,18 @@ impl Models {
             }
         }
     }
+}
+
+/// A model's load as measured: logged, and kept in `loads` (#196, #197).
+fn kept<T>(loads: &mut Vec<Load>, (out, load): (T, Load)) -> T {
+    info!(
+        "{} loaded in {} ms, {} more memory",
+        load.model,
+        load.ms,
+        memory::human(load.bytes)
+    );
+    loads.push(load);
+    out
 }
 
 /// Kokoro's two halves and its window plan, when loaded.
@@ -469,23 +509,27 @@ impl Pipeline {
             );
             let mut rx = std::mem::replace(&mut inboxes[i], mpsc::channel(1).1);
             let token = token.clone();
-            tasks.push(tokio::spawn(async move {
-                stage.started(&out).await;
-                loop {
-                    let next = tokio::select! {
-                        biased;
-                        _ = token.cancelled() => None,
-                        p = rx.recv() => p,
-                    };
-                    let Some(p) = next else { break };
-                    let ends = matches!(p.frame, Frame::End) && p.direction == Direction::Down;
-                    stage.process(p.frame, p.direction, &out).await;
-                    if ends {
-                        break;
+            let name = stage.name();
+            tasks.push((
+                name,
+                tokio::spawn(async move {
+                    stage.started(&out).await;
+                    loop {
+                        let next = tokio::select! {
+                            biased;
+                            _ = token.cancelled() => None,
+                            p = rx.recv() => p,
+                        };
+                        let Some(p) = next else { break };
+                        let ends = matches!(p.frame, Frame::End) && p.direction == Direction::Down;
+                        stage.process(p.frame, p.direction, &out).await;
+                        if ends {
+                            break;
+                        }
                     }
-                }
-                stage.stopped().await;
-            }));
+                    stage.stopped().await;
+                }),
+            ));
         }
         drop(senders);
         drop(drop_tx);
@@ -500,8 +544,16 @@ impl Pipeline {
                 }
             } => {}
         }
-        for t in tasks {
-            let _ = tokio::time::timeout(Duration::from_secs(5), t).await;
+        for (name, mut t) in tasks {
+            if tokio::time::timeout(Duration::from_secs(5), &mut t)
+                .await
+                .is_err()
+            {
+                // A stage that did not finish in its time is stopped, not left running
+                // with what it holds for the rest of the daemon's life (#195).
+                warn!("pipeline: the {name} stage did not finish in 5 s; stopping it");
+                t.abort();
+            }
         }
         drain_up.abort();
     }
@@ -628,13 +680,20 @@ impl GhostSession {
         }
     }
 
-    /// Wait until the pipeline has ended.
+    /// Wait until the pipeline has ended. Whoever awaits this owns the pipeline: stopped
+    /// while it waits (the daemon aborts a phone call that won't wind down), it takes the
+    /// pipeline and the session's token down with it rather than leaving them running with
+    /// nobody waiting (#195).
     pub async fn run(&self) {
+        let cancel_on_exit = self.control.token.clone().drop_guard();
         let task = self.task.lock().unwrap().take();
         if let Some(t) = task {
-            let _ = t.await;
+            let _ = AbortOnDropHandle::new(t).await;
         }
         self.control.stop_hold_timer();
+        // The pipeline has ended however it ended: anything still holding the session's
+        // token (a turn's calls, a stage's own task) stops with it (#195).
+        drop(cancel_on_exit);
         if let Some(c) = &self.conversation {
             c.flush_user(); // the session's last turn
         }
@@ -1253,6 +1312,7 @@ pub fn build_session(p: SessionParams) -> GhostSession {
                     hang_up: hang_up.clone(),
                     hold: hold_rt.clone(),
                     probe: probe.clone(),
+                    session: session_token.clone(),
                 },
             )),
         ));
@@ -1524,7 +1584,109 @@ mod tests {
                 control.hold_timer.lock().unwrap().is_none(),
                 "cancel={cancel}"
             );
+            // #195: whatever still holds the session's token stops with it.
+            assert!(token.is_cancelled(), "cancel={cancel}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_a_session_whose_waiter_is_stopped_stops_its_pipeline() {
+        // The daemon aborts the task awaiting run() when a phone call won't wind down: the
+        // pipeline must not run on with nobody waiting for it (#195).
+        let (tx, _rx) = mpsc::channel::<Pushed>(8);
+        let token = CancellationToken::new();
+        let control = Arc::new(SessionControl {
+            session_id: "s".into(),
+            source: tx,
+            token: token.clone(),
+            turns: TurnControl::new(token.clone()),
+            hold: Arc::new(HoldState::default()),
+            hold_timer: Mutex::new(None),
+            hold_timeout: Duration::from_secs(1),
+            on_phase: no_phase(),
+            on_turn: no_turn(),
+            on_hang_up: None,
+            ended: AtomicBool::new(false),
+        });
+        let dropped = Arc::new(AtomicBool::new(false));
+        let held = Stuck(dropped.clone());
+        let session = Arc::new(GhostSession {
+            session_id: "s".into(),
+            control,
+            conversation: None,
+            latency: None,
+            context: Arc::new(Mutex::new(Context::new(""))),
+            pipeline: Mutex::new(None),
+            task: Mutex::new(Some(tokio::spawn(async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            }))),
+            opening: Mutex::new(None),
+            media_out: Mutex::new(None),
+        });
+        let waiter = tokio::spawn({
+            let session = session.clone();
+            async move { session.run().await }
+        });
+        tokio::task::yield_now().await;
+        waiter.abort();
+        let _ = waiter.await;
+        for _ in 0..100 {
+            if dropped.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the pipeline was left running"
+        );
+        assert!(token.is_cancelled(), "the session's token was left alive");
+    }
+
+    /// Passes the end on, then never returns from it; tells when it is dropped.
+    struct Stuck(Arc<AtomicBool>);
+
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Stage for Stuck {
+        fn name(&self) -> &'static str {
+            "stuck"
+        }
+
+        async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+            let end = matches!(frame, Frame::End);
+            out.forward(frame, direction).await;
+            if end {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    // #195: a stage that did not finish in its time was detached and lived on for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_stage_that_does_not_finish_in_time_is_stopped_not_left_running() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let pipeline = Pipeline::new(vec![Box::new(Stuck(dropped.clone()))], None);
+        let source = pipeline.source();
+        let run = tokio::spawn(pipeline.run(CancellationToken::new()));
+        source
+            .send(Pushed {
+                frame: Frame::End,
+                direction: Direction::Down,
+            })
+            .await
+            .unwrap();
+        run.await.unwrap();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(dropped.load(Ordering::SeqCst), "the stuck stage lives on");
     }
 }
 

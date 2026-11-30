@@ -81,6 +81,7 @@ import { sourceOf } from "./fixtures/sources";
 import { alwaysOffer, choiceSentence, choicesFor, scopeWords } from "./always";
 import { AUTONOMY, LISTS, conditionalFor, levelOf, parseRule, readPolicyText, ruleText, withRule } from "./permissions";
 import { type CatalogSkill, GHOST_SKILLS_DIR, SKILL_CATALOG, type SkillFixture, missingOf } from "./fixtures/skills";
+import { MockMemory, type MemoryDesign } from "./memory";
 import { MockReach } from "./reach";
 import { MockRealtime } from "./realtime";
 import { ago, hex, type Scenario, seeded } from "./scenarios";
@@ -209,6 +210,8 @@ export interface MockOptions {
   hear?: HearDesign;
   /** Developer's microphone meter (?meter=…, ADR 0073 as amended): the synthetic room it plays. */
   meterRoom?: MeterRoom | null;
+  /** Developer's memory (?memory=…, #196): `empty` no samples or models yet, `noheap` off glibc. */
+  memory?: MemoryDesign | null;
 }
 
 export class MockDaemon {
@@ -291,6 +294,8 @@ export class MockDaemon {
   private otherTools: MockOtherTools;
   /** Each call an agent made, as counts and sizes (ADR 0060). */
   private reach: MockReach;
+  /** Developer's memory (#196): made up, the parts adding up as the daemon's do. */
+  private memory: MockMemory;
   /** The dictation key and a dictation's live view (ADR 0077 as amended 2026-11-25). */
   private dictation: MockDictation;
   /** The operator's own subscriptions (ADR 0078): their programs, installs and sign-ins. */
@@ -303,6 +308,7 @@ export class MockDaemon {
       !!scenario.debugAudio || (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("debug") === "on"),
       () => this.pushStatus({ debug_audio: this.developer.mark() }),
     );
+    this.memory = new MockMemory(options.memory ?? null);
     this.devLive = new MockLive(options.meterRoom ?? "quiet", (e) => this.emit(e), () => this.status);
     this.dictation = new MockDictation(
       (e) => this.emit(e),
@@ -2044,6 +2050,10 @@ export class MockDaemon {
       if (answer !== undefined) return answer;
     }
     if (method === "GET" && path === "/uninstall") return uninstallView();
+    if (path === "/memory" || path === "/memory/history") {
+      const answer = this.memory.handle(method, path, query);
+      if (answer !== undefined) return answer;
+    }
     if (path === "/developer/meter" || path === "/developer/checks") {
       const answer = this.devLive.handle(method, path, b);
       if (answer !== undefined) return answer;

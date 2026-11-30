@@ -113,13 +113,82 @@ the model's output cap (`GHOST_LLM_MAX_TOKENS`, 2000 tokens, tool calls included
 redone in smaller steps, one extra model call, because the alternative is losing the calls
 it held (`ghost_llm`; the turn is flagged `cut_off` in `latency.jsonl`).
 
+## Memory
+
+Ghost runs for days, so what it holds matters as much as how fast it answers (#195, #196).
+`ghostd memory` (`GET /memory`) says what the running daemon's memory is made of, from
+`/proc/self` and the allocators (`ghost_core::memory`):
+
+- **resident** and **anonymous**: what the kernel says. Anonymous is the number to watch:
+  the heap, the models' weights, thread stacks. Swapped is what the kernel pushed out of it.
+- **heap in use**: what `malloc` has handed out and not had back, split into **Rust** (every
+  byte Ghost's own code holds, counted by the global allocator `ghostd` installs) and
+  **native** (the rest: ONNX Runtime's weights and buffers, espeak-ng, PipeWire, SQLite).
+- **held free**: what `malloc` freed and kept instead of giving it to the kernel. A large
+  number here is fragmentation, not a leak in anyone's code.
+- **other**: anonymous less the two above: thread stacks and mappings made outside `malloc`.
+
+So anonymous = heap in use (Rust + native) + held free + other. The models' lines say what
+each cost to load. `ghostd memory --history [HOURS]` reads the samples the daemon keeps
+every 15 minutes for a week, with the runtime's live tasks: a line that climbs over days is
+a leak, a step that stays is a high-water mark.
+
+Two measurements keep it honest:
+
+- **`make perf-memory`** (`ghostd perf memory`, `crates/ghost-voice/src/perf/memory.rs`) loads
+  the models as the daemon does and runs Parakeet on 1, 3, 10, 30, 60 and 120 s of input
+  (noise, or `ARGS="--wav take.wav"`, 16 kHz mono) and Kokoro on 1, 4 and 12 sentences, then
+  30 short inputs each, and prints the time and anonymous memory after each run and what
+  stayed at the end. It is #195's table: a change to a model or its ONNX Runtime settings
+  says what it does to it. On 2026-11-30, after #195's fix: Parakeet loaded 2.1 GB and
+  kept 14 MB after 120 s, Kokoro loaded 381 MB and kept 47 MB after 12 sentences (before
+  the fix, 750 MB and 880 MB).
+- **`make perf-soak`** (`ghostd perf soak`, `crates/ghost-voice/src/perf/soak.rs`) runs the
+  latency harness's sessions in its own process, round after round (`lookup`, `confirm_yes`,
+  and the long inputs `long_turn`, a twenty-second turn read whole, and `long_reply`, eight
+  sentences of Ghost's voice; 20 rounds, the first 4 a warm-up), and samples anonymous
+  memory, the heap in use and held free, Rust's heap, threads and live tasks after each.
+  It fails when the least-squares line through anonymous memory rises more than 48 MB
+  across the rounds after the warm-up (`--max-growth-mb`), when the line through the heap
+  in use rises more than 64 MB (`--max-heap-growth-mb`: a leak is paid out of what malloc
+  holds free first, so anonymous memory shows it only once that is spent), or when threads
+  or live tasks end more than 2 above where the warm-up left them (`--max-threads-over`,
+  `--max-tasks-over`): a task left behind by every session shows as one more a round. The
+  bounds come from the first run on the workstation, 2026-11-30
+  ([the report](benchmarks/perf/2026-11-30-soak.md)): after the warm-up anonymous memory
+  stayed within 13 MB of flat, so 48 MB is about a 3 MB-a-round leak (under a megabyte a
+  session) over 16 rounds; the heap in use rose a steady 2.4 MB a round (0.8 MB of it
+  Rust's), a leak of about 0.6 MB a session still to be found, so 64 MB passes today's and
+  fails anything near twice it. It takes 30 to 40 minutes on a busy machine; the report is
+  `report.md` and `soak.json` under `.scratch/perf/<timestamp>-soak/`, and
+  `ghostd perf soak-report DIR/soak.json [--max-growth-mb MB ...]` judges a kept one again
+  under other bounds.
+
+When the samples or the soak show growth they can't explain, look deeper with
+[heaptrack](https://github.com/KDE/heaptrack) (`sudo apt install heaptrack`), on a
+checkout's daemon and never on the operator's service:
+
+```bash
+# a checkout's daemon: stop make dev first, since one Ghost has the microphone
+heaptrack target/debug/ghostd run
+# or attach to one already running; the recording ends when it stops
+heaptrack -p "$(pgrep -f 'target/debug/ghostd run$')"
+heaptrack_print heaptrack.ghostd.*.zst | less    # heaptrack_gui for the flame graph
+```
+
+The soak runs under it the same way: `heaptrack target/release/ghostd perf soak --rounds 8
+--warmup 2`. Look at "peak" and "leaked" by call stack. ONNX Runtime's arena is not named
+there: its blocks are `malloc` calls under frames in `libonnxruntime.so`, most of them
+without a name, so a large native share is told apart by `make perf-memory`, not by
+heaptrack.
+
 ## How we work on it
 
 - **Measure first.** A change made for speed comes with before and after numbers from
   `make perf` or `make latency`. Without numbers it is a guess.
-- **Every release runs `make perf`.** The report goes in `docs/benchmarks/perf/`, named
-  by date and version. When a stage goes over its budget, the release fixes it or the
-  release notes say why it didn't.
+- **Every release runs `make perf` and `make perf-soak`.** The reports go in
+  `docs/benchmarks/perf/`, named by date and version. When a stage goes over its budget, or
+  the soak fails, the release fixes it or the release notes say why it didn't.
 - **Changes on the voice path say what they cost.** Anything that adds a step to a turn
   (a processor, a model call, a network hop) states its effect on latency in its PR or
   commit message.

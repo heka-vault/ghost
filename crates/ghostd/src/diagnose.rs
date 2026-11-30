@@ -458,14 +458,27 @@ pub fn voice_fact(voice: Option<&ghost_voice::config::VoiceSettings>) -> Value {
     }
 }
 
+/// The last [`LATENCY_TURNS`] turns' records: the report's `turn_timings` are turns, and
+/// the records beside them (#197's startup, wakes, dictations and runs) never push a turn
+/// out.
+pub fn recent_turns(records: Vec<Value>) -> Vec<Value> {
+    let mut turns: Vec<Value> = records
+        .into_iter()
+        .filter(ghost_core::timing::is_turn)
+        .collect();
+    turns.split_off(turns.len().saturating_sub(LATENCY_TURNS))
+}
+
 /// The parts the files on this computer give: version, build, computer, display, the turn
 /// timings, the wake attempts, the kept error reports, the model's names.
 pub fn from_files(cfg: &crate::GhostdSettings, env: &BTreeMap<String, String>) -> Inputs {
     let build = crate::build_info::detect(None, None, None);
     let version = env!("CARGO_PKG_VERSION").to_string();
     let ctx = ghost_reports::Context::detect(&version, ghost_reports::Component::Daemon);
-    let latency = crate::latency::tail_records(&cfg.latency_path(), 512 * 1024);
-    let latency = latency[latency.len().saturating_sub(LATENCY_TURNS)..].to_vec();
+    let latency = recent_turns(crate::latency::tail_records(
+        &cfg.latency_path(),
+        512 * 1024,
+    ));
     let takes = ghost_core::wake_takes::Takes::new(&cfg.data_dir);
     let reporter = crate::reports::reporter(&cfg.data_dir, |k| std::env::var(k).ok());
     let conn = ghost_core::connection::ModelConnection::from_env(
@@ -1107,6 +1120,23 @@ mod tests {
         assert!(folder_of(&req, &home).is_err());
         req.folder = Some("/definitely/not/here".into());
         assert!(folder_of(&req, &home).is_err());
+    }
+
+    #[test]
+    fn the_turn_timings_are_the_last_turns_whatever_lies_beside_them() {
+        // #197: records of other kinds between and after the turns push none of them out.
+        let turns: Vec<Value> = (0..40)
+            .map(|i| json!({"kind": "voice", "turn": i}))
+            .collect();
+        let mut mixed = Vec::new();
+        for t in &turns {
+            mixed.push(t.clone());
+            for kind in ghost_core::timing::OTHER_KINDS {
+                mixed.push(json!({"kind": kind, "duration_ms": 10}));
+            }
+        }
+        assert_eq!(recent_turns(mixed), recent_turns(turns.clone()));
+        assert_eq!(recent_turns(turns.clone()), turns[10..].to_vec());
     }
 
     #[test]

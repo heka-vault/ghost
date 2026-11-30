@@ -384,6 +384,7 @@ fn world_setup(setup: Setup) -> World {
         voices: vec!["af_heart".into()],
         acks: rendered_acks(),
         problem: None,
+        loads: Vec::new(),
     });
     let gate = Arc::new(
         WriteGate::new(Arc::new(Store::in_memory().unwrap()))

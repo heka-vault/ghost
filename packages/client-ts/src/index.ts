@@ -36,6 +36,11 @@ export type MeterView = Schemas["MeterView"];
 export type MeterDecisionView = Schemas["MeterDecisionView"];
 export type MeterLeaseView = Schemas["MeterLeaseView"];
 export type ChecksView = Schemas["ChecksView"];
+/** What the daemon's memory is made of now, and its 15-minute samples (#196). Numbers only. */
+export type MemoryView = Schemas["MemoryView"];
+export type MemoryHistoryView = Schemas["MemoryHistoryView"];
+export type MemorySampleView = Schemas["MemorySampleView"];
+export type ModelLoadView = Schemas["ModelLoadView"];
 export type CheckLine = Schemas["CheckLine"];
 export type ReportTestView = Schemas["ReportTestView"];
 export type DiagnosePreview = Schemas["DiagnosePreview"];
@@ -941,6 +946,14 @@ export class GhostClient {
   /** Open the microphone meter for a few seconds (ask again while it is open), or close it now. */
   setMeter(open: boolean) {
     return unwrap(this.api.PUT("/developer/meter", { body: { open } }));
+  }
+  /** What Ghost's memory is made of now: the process, the heap by who holds it, the models as loaded (#196). */
+  memory() {
+    return unwrap(this.api.GET("/memory"));
+  }
+  /** The memory samples kept every 15 minutes, oldest first, over the last `hours` (1 to 168). */
+  memoryHistory(hours = 24) {
+    return unwrap(this.api.GET("/memory/history", { params: { query: { hours } } }));
   }
   /** Run `ghostd check` as the terminal would: its lines, problems first. */
   runChecks() {

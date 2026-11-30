@@ -15,7 +15,7 @@ use std::{
     path::PathBuf,
 };
 
-use ort::{session::Session, value::Tensor};
+use ort::value::Tensor;
 
 use crate::{
     InferError, Result,
@@ -23,7 +23,7 @@ use crate::{
     espeak::Espeak,
     kokoro_windowed::{Halves, WindowPlan},
     npy, phonemize,
-    session::{self, SessionConfig},
+    session::{self, Memory, Model, SessionConfig},
 };
 
 #[path = "kokoro_vocab.rs"]
@@ -62,7 +62,7 @@ impl KokoroPaths {
 
 /// The loaded model with its voices and espeak-ng.
 pub struct Kokoro {
-    session: Session,
+    session: Model,
     voices: BTreeMap<String, Vec<f32>>,
     vocab: HashMap<char, i64>,
     espeak: &'static Espeak,
@@ -81,12 +81,13 @@ pub struct Spoken {
 
 impl Kokoro {
     pub fn load(paths: &KokoroPaths) -> Result<Self> {
-        let session = session::open(
+        let session = Model::open(
             &paths.model,
             &SessionConfig {
                 intra_threads: 0,
                 inter_threads: 0,
                 entries: Vec::new(),
+                memory: Memory::ShrinkAfterRun,
             },
         )?;
         let mut voices = BTreeMap::new();

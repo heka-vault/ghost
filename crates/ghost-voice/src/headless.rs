@@ -134,6 +134,9 @@ pub struct HeadlessParts {
 pub struct HeadlessRunner {
     parts: HeadlessParts,
     wait: Wait,
+    /// Where each run's timing record goes (#197): numbers and kinds, never the
+    /// instruction or the answer.
+    timing: Option<crate::latency::Sink>,
 }
 
 /// Whether a model failure is worth another try: the model was not reached, the stream
@@ -184,7 +187,14 @@ impl HeadlessRunner {
         Self {
             parts,
             wait: Arc::new(|d| Box::pin(tokio::time::sleep(d))),
+            timing: None,
         }
+    }
+
+    /// Each run's timing record ([`run_record`]) to `sink` (#197).
+    pub fn with_timing(mut self, sink: crate::latency::Sink) -> Self {
+        self.timing = Some(sink);
+        self
     }
 
     /// An agent's name, as the operator knows it.
@@ -521,7 +531,18 @@ impl HeadlessRunner {
         self.run_marked(r, Some(mark)).await
     }
 
+    /// A run, and its timing record once it is over, however it ended (#197).
     async fn run_marked(&self, r: RunRequest, asked: Option<String>) -> RunOutcome {
+        let began = std::time::Instant::now();
+        let was_asked = asked.is_some();
+        let out = self.run_timed(r, asked).await;
+        if let Some(sink) = &self.timing {
+            sink(&run_record(&out, began.elapsed(), was_asked));
+        }
+        out
+    }
+
+    async fn run_timed(&self, r: RunRequest, asked: Option<String>) -> RunOutcome {
         let (mark, asked) = match asked {
             Some(mark) => (mark, true),
             None => (run_mark(&r.name), false),
@@ -630,6 +651,81 @@ impl HeadlessRunner {
             tool_calls: tally.tool_calls,
             retries: tally.retries,
             set_aside: tally.set_aside,
+        }
+    }
+}
+
+/// A run's kind of end, as its timing record names it.
+pub fn ended_kind(ended: &Ended) -> &'static str {
+    match ended {
+        Ended::Done => "done",
+        Ended::Transient(_) => "transient",
+        Ended::Failed(_) => "failed",
+        Ended::TimedOut => "timed_out",
+        Ended::Cancelled => "cancelled",
+    }
+}
+
+/// One run's timing record (#197, `ghost_core::timing::RUN`): how long it took, how it
+/// ended by kind, and its counts. Never the instruction, the answer, a failure's words, the
+/// agent's name or what was set aside, only how many.
+pub fn run_record(out: &RunOutcome, took: Duration, asked: bool) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("ended".into(), ended_kind(&out.ended).into());
+    m.insert("asked".into(), asked.into());
+    m.insert("duration_ms".into(), crate::latency::ms(took).into());
+    m.insert("model_calls".into(), out.model_calls.into());
+    m.insert("tool_calls".into(), out.tool_calls.into());
+    m.insert("retries".into(), out.retries.into());
+    m.insert("set_aside".into(), out.set_aside.len().into());
+    m.insert("notified".into(), out.notified.into());
+    crate::latency::record_of(ghost_core::timing::RUN, m)
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn a_runs_record_holds_numbers_and_its_kind_only() {
+        let out = RunOutcome {
+            ended: Ended::Failed("the agent ledger said: secret words".into()),
+            answer: "October is paid, the secret is 4417".into(),
+            model_calls: 3,
+            tool_calls: 5,
+            retries: 1,
+            notified: true,
+            set_aside: vec!["github_issue_write closing #12".into()],
+        };
+        let rec = run_record(&out, Duration::from_millis(4250), false);
+        assert_eq!(rec["kind"], "run");
+        assert_eq!(rec["ended"], "failed");
+        assert_eq!(rec["duration_ms"], 4250);
+        assert_eq!(rec["model_calls"], 3);
+        assert_eq!(rec["tool_calls"], 5);
+        assert_eq!(rec["retries"], 1);
+        assert_eq!(rec["set_aside"], 1);
+        assert_eq!(rec["notified"], true);
+        assert_eq!(rec["asked"], false);
+        let text = rec.to_string();
+        for word in ["secret", "ledger", "October", "github"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+        for (k, v) in rec.as_object().unwrap() {
+            if let Value::String(s) = v {
+                assert!(
+                    ["kind", "ts", "ended"].contains(&k.as_str()),
+                    "{k} is a string: {s}"
+                );
+            }
+        }
+        for (ended, kind) in [
+            (Ended::Done, "done"),
+            (Ended::Transient("x".into()), "transient"),
+            (Ended::TimedOut, "timed_out"),
+            (Ended::Cancelled, "cancelled"),
+        ] {
+            assert_eq!(ended_kind(&ended), kind);
         }
     }
 }
