@@ -469,23 +469,27 @@ impl Pipeline {
             );
             let mut rx = std::mem::replace(&mut inboxes[i], mpsc::channel(1).1);
             let token = token.clone();
-            tasks.push(tokio::spawn(async move {
-                stage.started(&out).await;
-                loop {
-                    let next = tokio::select! {
-                        biased;
-                        _ = token.cancelled() => None,
-                        p = rx.recv() => p,
-                    };
-                    let Some(p) = next else { break };
-                    let ends = matches!(p.frame, Frame::End) && p.direction == Direction::Down;
-                    stage.process(p.frame, p.direction, &out).await;
-                    if ends {
-                        break;
+            let name = stage.name();
+            tasks.push((
+                name,
+                tokio::spawn(async move {
+                    stage.started(&out).await;
+                    loop {
+                        let next = tokio::select! {
+                            biased;
+                            _ = token.cancelled() => None,
+                            p = rx.recv() => p,
+                        };
+                        let Some(p) = next else { break };
+                        let ends = matches!(p.frame, Frame::End) && p.direction == Direction::Down;
+                        stage.process(p.frame, p.direction, &out).await;
+                        if ends {
+                            break;
+                        }
                     }
-                }
-                stage.stopped().await;
-            }));
+                    stage.stopped().await;
+                }),
+            ));
         }
         drop(senders);
         drop(drop_tx);
@@ -500,8 +504,16 @@ impl Pipeline {
                 }
             } => {}
         }
-        for t in tasks {
-            let _ = tokio::time::timeout(Duration::from_secs(5), t).await;
+        for (name, mut t) in tasks {
+            if tokio::time::timeout(Duration::from_secs(5), &mut t)
+                .await
+                .is_err()
+            {
+                // A stage that did not finish in its time is stopped, not left running
+                // with what it holds for the rest of the daemon's life (#195).
+                warn!("pipeline: the {name} stage did not finish in 5 s; stopping it");
+                t.abort();
+            }
         }
         drain_up.abort();
     }
@@ -635,6 +647,9 @@ impl GhostSession {
             let _ = t.await;
         }
         self.control.stop_hold_timer();
+        // The pipeline has ended however it ended: anything still holding the session's
+        // token (a turn's calls, a stage's own task) stops with it (#195).
+        self.control.token.cancel();
         if let Some(c) = &self.conversation {
             c.flush_user(); // the session's last turn
         }
@@ -1525,7 +1540,54 @@ mod tests {
                 control.hold_timer.lock().unwrap().is_none(),
                 "cancel={cancel}"
             );
+            // #195: whatever still holds the session's token stops with it.
+            assert!(token.is_cancelled(), "cancel={cancel}");
         }
+    }
+
+    /// Passes the end on, then never returns from it; tells when it is dropped.
+    struct Stuck(Arc<AtomicBool>);
+
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Stage for Stuck {
+        fn name(&self) -> &'static str {
+            "stuck"
+        }
+
+        async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+            let end = matches!(frame, Frame::End);
+            out.forward(frame, direction).await;
+            if end {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    // #195: a stage that did not finish in its time was detached and lived on for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_stage_that_does_not_finish_in_time_is_stopped_not_left_running() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let pipeline = Pipeline::new(vec![Box::new(Stuck(dropped.clone()))], None);
+        let source = pipeline.source();
+        let run = tokio::spawn(pipeline.run(CancellationToken::new()));
+        source
+            .send(Pushed {
+                frame: Frame::End,
+                direction: Direction::Down,
+            })
+            .await
+            .unwrap();
+        run.await.unwrap();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(dropped.load(Ordering::SeqCst), "the stuck stage lives on");
     }
 }
 
