@@ -183,6 +183,8 @@ pub trait Host: Send + Sync {
     fn pauses(&self) -> Option<Box<dyn Pauses>> {
         None
     }
+    /// Keep a dictation's timing record (#197): numbers and kinds, never its words.
+    fn timing(&self, _record: serde_json::Value) {}
 }
 
 /// Whether a frame is speech, for cutting pieces at pauses: true from the start of speech
@@ -336,11 +338,14 @@ enum End {
     MicrophoneEnded,
 }
 
+/// A piece's cleaned text and how long its read took (#197).
+type PieceRead = (Zeroizing<String>, Duration);
+
 struct Captured {
     samples: Zeroizing<Vec<i16>>,
     end: End,
-    /// The pieces read at pauses while recording, in order; each is the cleaned text.
-    pieces: Vec<tokio::task::JoinHandle<Option<Zeroizing<String>>>>,
+    /// The pieces read at pauses while recording, in order.
+    pieces: Vec<tokio::task::JoinHandle<Option<PieceRead>>>,
     /// Where the last piece ended: the rest is read at the end.
     cut: usize,
 }
@@ -373,6 +378,9 @@ struct Recording {
     origin: Origin,
     since: Instant,
     first_frame_ms: u64,
+    /// The microphone handed over, and the capture's open after it (#197).
+    mic: Duration,
+    open: Duration,
     stop: CancellationToken,
     /// What was recorded, sent by the recording task as it stops; dropped unread (and wiped)
     /// when the dictation is cancelled.
@@ -754,6 +762,8 @@ impl Dictation {
             origin,
             since: t0,
             first_frame_ms,
+            mic: leased,
+            open: open_ms,
             stop,
             captured: captured_rx,
         });
@@ -913,6 +923,7 @@ impl Dictation {
         };
         let generation = rec.generation;
         let origin = rec.origin;
+        let stopping = Instant::now();
         let mut settle = Settle::new(&self.me, generation);
         rec.stop.cancel();
         // What was recorded: the capture closes on its own (the registry tracks it).
@@ -978,10 +989,16 @@ impl Dictation {
             None => Zeroizing::new(String::new()),
         };
         let mut parts: Vec<Zeroizing<String>> = Vec::with_capacity(pieces.len() + 1);
+        let mut piece_reads = Vec::with_capacity(pieces.len());
         for p in pieces {
             match p.await {
-                Ok(Some(t)) if !t.is_empty() => parts.push(t),
-                Ok(_) => {}
+                Ok(Some((t, took))) => {
+                    piece_reads.push(took);
+                    if !t.is_empty() {
+                        parts.push(t);
+                    }
+                }
+                Ok(None) => {}
                 Err(_) => read_failed = true,
             }
         }
@@ -998,10 +1015,12 @@ impl Dictation {
         }
         // From the key, the model's tidy, by the operator's switch: still in Reading, so a
         // cancel meanwhile drops it all.
-        let text = if origin == Origin::Key && !text.is_empty() {
-            self.tidy(text).await
+        let (text, tidy) = if origin == Origin::Key && !text.is_empty() {
+            let began = Instant::now();
+            let (text, how) = self.tidy(text).await;
+            (text, Some((how, began.elapsed())))
         } else {
-            text
+            (text, None)
         };
         // The commit: only while this dictation is still the one being read. `ops` is not
         // held while the text is typed or the clipboard set; the stage says Writing meanwhile.
@@ -1016,9 +1035,12 @@ impl Dictation {
             }
             inner.phase = Stage::Writing { generation };
         }
+        let mut deliver = None;
         if !text.is_empty() {
             result.chars = text.chars().count();
+            let began = Instant::now();
             let (outcome, why) = self.deliver(origin, text).await;
+            deliver = Some(began.elapsed());
             result.outcome = outcome;
             if why.is_some() {
                 result.reason = why;
@@ -1045,25 +1067,41 @@ impl Dictation {
         }
         settle.disarm();
         self.decide(generation, result);
+        self.host.timing(crate::timing::dictation_record(
+            &crate::timing::DictationTiming {
+                origin: match origin {
+                    Origin::Key => "key",
+                    Origin::Command => "command",
+                },
+                result,
+                mic: rec.mic,
+                open: rec.open,
+                pieces: piece_reads,
+                tidy,
+                deliver,
+                wait: stopping.elapsed(),
+            },
+        ));
         self.view_with(Some(result))
     }
 
-    /// The model's tidy, within [`review::WAIT`], taken only when [`review::accept`] says so.
-    async fn tidy(&self, text: Zeroizing<String>) -> Zeroizing<String> {
+    /// The model's tidy, within [`review::WAIT`], taken only when [`review::accept`] says so,
+    /// and how it went by kind (#197).
+    async fn tidy(&self, text: Zeroizing<String>) -> (Zeroizing<String>, &'static str) {
         let asked = tokio::time::timeout(review::WAIT, self.parts.reviewer.review(&text)).await;
         match asked {
             Ok(Some(tidied)) if review::accept(&text, &tidied) => {
                 info!("dictation: tidied by the model");
-                cleanup::sanitize(&tidied)
+                (cleanup::sanitize(&tidied), "taken")
             }
             Ok(Some(_)) => {
                 info!("dictation: the model changed too much; typing what was read");
-                text
+                (text, "changed_too_much")
             }
-            Ok(None) => text,
+            Ok(None) => (text, "none"),
             Err(_) => {
                 info!("dictation: the model took too long; typing what was read");
-                text
+                (text, "timed_out")
             }
         }
     }
@@ -1258,12 +1296,12 @@ fn read_piece(
     generation: u64,
     origin: Origin,
     since: Instant,
-) -> tokio::task::JoinHandle<Option<Zeroizing<String>>> {
+) -> tokio::task::JoinHandle<Option<PieceRead>> {
     tokio::spawn(async move {
-        let text = tokio::task::spawn_blocking(move || {
-            let (text, _, _) = read(&model, &piece);
+        let (text, took) = tokio::task::spawn_blocking(move || {
+            let (text, _, took) = read(&model, &piece);
             drop(piece); // wiped here, off the runtime
-            cleanup::clean(&text)
+            (cleanup::clean(&text), took)
         })
         .await
         .ok()?;
@@ -1286,7 +1324,7 @@ fn read_piece(
                 since.elapsed().as_secs_f64(),
             );
         }
-        Some(text)
+        Some((text, took))
     })
 }
 
@@ -1638,6 +1676,12 @@ impl Host for DaemonHost {
 
     fn recognizer(&self) -> Option<SharedRecognizer> {
         self.d.upgrade()?.models().map(|m| m.stt.clone())
+    }
+
+    fn timing(&self, record: serde_json::Value) {
+        if let Some(d) = self.d.upgrade() {
+            d.keep_timing(record);
+        }
     }
 
     fn pauses(&self) -> Option<Box<dyn Pauses>> {

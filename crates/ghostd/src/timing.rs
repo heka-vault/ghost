@@ -1,4 +1,4 @@
-//! What the daemon times outside a turn (#197): its start and each wake,
+//! What the daemon times outside a turn (#197): its start, each wake and each dictation,
 //! kept as records beside the turns' in `latency.jsonl` (`ghost_core::timing` names the
 //! kinds and what each holds) so `ghostd latency --kind` reads them back. A run's record is
 //! built by the runner itself (`ghost_voice::headless::run_record`) and kept here.
@@ -10,8 +10,9 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use ghost_api::dictation::DictationResult;
 use ghost_core::memory::Load;
-use ghost_core::timing::{STARTUP, WAKE};
+use ghost_core::timing::{DICTATION, STARTUP, WAKE};
 use ghost_voice::latency::{ms, record_of};
 use ghost_voice::wakeword::WakeTiming;
 use serde_json::{Map, Value, json};
@@ -144,6 +145,69 @@ fn round2(x: f32) -> f64 {
     (f64::from(x) * 100.0).round() / 100.0
 }
 
+// --- dictation ----------------------------------------------------------------------------
+
+/// What a dictation measured, beside its result.
+#[derive(Debug, Clone)]
+pub struct DictationTiming {
+    /// `key` or `command`.
+    pub origin: &'static str,
+    pub result: DictationResult,
+    /// The microphone handed over by the passive loop, from the start.
+    pub mic: Duration,
+    /// The capture's open, after it.
+    pub open: Duration,
+    /// Each piece's read while recording went on.
+    pub pieces: Vec<Duration>,
+    /// The model's tidy: how it went (`taken`, `changed_too_much`, `timed_out`, `none`) and
+    /// how long it took; None when there was none to ask for.
+    pub tidy: Option<(&'static str, Duration)>,
+    /// Typing it, or setting the clipboard.
+    pub deliver: Option<Duration>,
+    /// From the stop to the text delivered: what the operator waited.
+    pub wait: Duration,
+}
+
+/// The dictation record (`ghost_core::timing::DICTATION`). `chars` is a count; the text is
+/// never here.
+pub fn dictation_record(t: &DictationTiming) -> Value {
+    let r = &t.result;
+    let mut m = Map::new();
+    m.insert("origin".into(), json!(t.origin));
+    m.insert(
+        "outcome".into(),
+        serde_json::to_value(r.outcome).unwrap_or(Value::Null),
+    );
+    m.insert(
+        "reason".into(),
+        serde_json::to_value(r.reason).unwrap_or(Value::Null),
+    );
+    m.insert("first_frame_ms".into(), json!(r.first_frame_ms));
+    m.insert("mic_ms".into(), json!(ms(t.mic)));
+    m.insert("open_ms".into(), json!(ms(t.open)));
+    m.insert(
+        "recorded_secs".into(),
+        json!((r.seconds * 100.0).round() / 100.0),
+    );
+    m.insert("pieces".into(), json!(t.pieces.len()));
+    m.insert(
+        "pieces_read_ms".into(),
+        json!(ms(t.pieces.iter().sum::<Duration>())),
+    );
+    m.insert(
+        "piece_read_max_ms".into(),
+        json!(t.pieces.iter().max().map(|d| ms(*d))),
+    );
+    m.insert("last_read_ms".into(), json!(r.read_ms));
+    m.insert("last_queue_ms".into(), json!(r.queue_ms));
+    m.insert("tidy".into(), json!(t.tidy.map(|(k, _)| k)));
+    m.insert("tidy_ms".into(), json!(t.tidy.map(|(_, d)| ms(d))));
+    m.insert("deliver_ms".into(), json!(t.deliver.map(ms)));
+    m.insert("wait_ms".into(), json!(ms(t.wait)));
+    m.insert("chars".into(), json!(r.chars));
+    record_of(DICTATION, m)
+}
+
 // --- keeping them -------------------------------------------------------------------------
 
 impl Daemon {
@@ -239,6 +303,7 @@ impl Drop for Unopened<'_> {
 
 #[cfg(test)]
 mod tests {
+    use ghost_api::dictation::{DictationOutcome, DictationReason};
     use ghost_voice::wakeword::{CheckTiming, WakeVia};
 
     use super::*;
@@ -369,5 +434,41 @@ mod tests {
         assert_eq!(rec["first_sound_ms"], Value::Null);
         assert!(rec.get("checks").is_none());
         only_fixed_strings(&rec, &["kind", "via"]);
+    }
+
+    #[test]
+    fn a_dictation_record_counts_characters_and_never_holds_text() {
+        let t = DictationTiming {
+            origin: "key",
+            result: DictationResult {
+                seconds: 7.456,
+                chars: 82,
+                first_frame_ms: Some(140),
+                queue_ms: Some(3),
+                read_ms: Some(210),
+                ..DictationResult::of(DictationOutcome::Typed, Some(DictationReason::Limit))
+            },
+            mic: Duration::from_millis(60),
+            open: Duration::from_millis(70),
+            pieces: vec![Duration::from_millis(150), Duration::from_millis(250)],
+            tidy: Some(("taken", Duration::from_millis(900))),
+            deliver: Some(Duration::from_millis(35)),
+            wait: Duration::from_millis(1200),
+        };
+        let rec = dictation_record(&t);
+        assert_eq!(rec["kind"], "dictation");
+        assert_eq!(rec["origin"], "key");
+        assert_eq!(rec["outcome"], "typed");
+        assert_eq!(rec["reason"], "limit");
+        assert_eq!(rec["recorded_secs"], 7.46);
+        assert_eq!(rec["pieces"], 2);
+        assert_eq!(rec["pieces_read_ms"], 400);
+        assert_eq!(rec["piece_read_max_ms"], 250);
+        assert_eq!(rec["last_read_ms"], 210);
+        assert_eq!(rec["tidy"], "taken");
+        assert_eq!(rec["tidy_ms"], 900);
+        assert_eq!(rec["wait_ms"], 1200);
+        assert_eq!(rec["chars"], 82);
+        only_fixed_strings(&rec, &["kind", "origin", "outcome", "reason", "tidy"]);
     }
 }
