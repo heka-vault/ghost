@@ -24,4 +24,5 @@ pub mod report;
 pub mod room;
 pub mod scenarios;
 pub mod shaped;
+pub mod soak;
 pub mod turns;

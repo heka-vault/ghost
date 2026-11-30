@@ -59,7 +59,7 @@ endef
         wake say status check latency restore-volumes \
         lint fmt test deny typecheck contract web ci api-schema version release screenshots marks \
         deploy deploy-rollback deploy-status service-on service-off service-logs service-install \
-        perf perf-micro perf-memory perf-llm perf-providers perf-hear perf-turns perf-room record wake-eval record-takes wake-takes-eval wake-check-replay wake-dynamics \
+        perf perf-micro perf-memory perf-soak perf-llm perf-providers perf-hear perf-turns perf-room record wake-eval record-takes wake-takes-eval wake-check-replay wake-dynamics \
         wake-train wake-detectors wake-use wake-rollback \
         android android-apk android-install mobile-web \
         bundle sidecars onnxruntime models
@@ -282,6 +282,12 @@ perf-micro: ## component micro-benchmarks: STT, Kokoro first audio, Smart Turn, 
 perf-memory: ## what Parakeet and Kokoro keep after inputs of growing length (#195): make perf-memory [ARGS="--wav take.wav --json"]
 	@cargo build --release -q -p ghostd --bin ghostd
 	@$(load_env) target/release/ghostd perf memory $(ARGS)
+
+# Scripted sessions through the real pipeline, round after round, memory sampled after each;
+# fails when it climbs past the warm-up (docs/performance.md, Memory). 30 to 40 minutes.
+perf-soak: ## memory over repeated sessions, fails when it climbs: make perf-soak [ROUNDS=20] [ARGS="--max-growth-mb 48 --scenario lookup,long_turn"]
+	@cargo build --release -q -p ghostd --bin ghostd -p ghost-core --bin ghost-mock-github
+	@$(load_env) target/release/ghostd perf soak $(if $(ROUNDS),--rounds $(ROUNDS)) $(ARGS)
 
 perf-llm: ## model and endpoint TTFB with Ghost's prompt and tools (a few thousand cached tokens a call): make perf-llm [ARGS=...]
 	@cargo build --release -q -p ghostd --bin ghostd -p ghost-core --bin ghost-mock-github

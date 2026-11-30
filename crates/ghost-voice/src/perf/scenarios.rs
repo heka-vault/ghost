@@ -360,8 +360,50 @@ pub fn scenarios() -> Vec<Scenario> {
             check: Some(labeled_app_151),
             tags: vec!["long"],
         },
+        // The soak's long inputs (#196): what grew ONNX Runtime's arena in #195 was the
+        // longest input a model had seen, so the soak gives each model one every round.
+        Scenario {
+            name: "long_turn",
+            about: "a turn of about twenty seconds, one sentence held together by commas, read whole",
+            lines: vec![Line::new(
+                LONG_TURN,
+                vec![ScriptedModel::say("Got it. Postgres for the cache, and I'll note the rest.")],
+            )],
+            check: None,
+            tags: vec!["long", "soak"],
+        },
+        Scenario {
+            name: "long_reply",
+            about: "a short question, a reply of eight sentences for Kokoro",
+            lines: vec![Line::new(
+                "Tell me everything about issue one forty two.",
+                vec![ScriptedModel::say(LONG_REPLY)],
+            )],
+            check: None,
+            tags: vec!["long", "soak"],
+        },
     ]
 }
+
+/// One sentence of about twenty seconds: commas and "and" keep the turn open past each
+/// pause (a trailing comma holds the turn, ADR 0049), so it reaches the model as one read.
+pub const LONG_TURN: &str = "So about the session cache, I went back through the notes from last week, \
+    and the people who looked at it mostly lean towards Postgres, because we already run it, \
+    and the extra service for Redis would need its own backups and its own monitoring, \
+    and nobody on the team wants another pager for a cache, so let's say Postgres for now, \
+    and we can look at it again when the load numbers come in after the launch next month.";
+
+/// Eight sentences, about thirty seconds of Ghost's voice: as long as a reply gets while the
+/// harness still hears it end within its wait for a reply (45 s). Rendered a clause at a
+/// time, as a session does; `perf memory` gives Kokoro twelve sentences in one render.
+pub const LONG_REPLY: &str = "Issue one forty two asks whether the session cache should live in Redis or in Postgres. \
+    Two other issues are blocked on it, the login rework and the rate limiter. \
+    The case for Redis is speed, since a cache read there is well under a millisecond. \
+    The case for Postgres is that it already runs, with backups and monitoring in place. \
+    Three of the four people who commented lean towards Postgres for now. \
+    One asked for numbers before deciding, and nobody has posted any yet. \
+    There is a draft pull request that adds a cache table, but it has no reviews. \
+    If you want, I can mark it ready for an agent or ask the platform team for the numbers.";
 
 pub const DEFAULT: [&str; 11] = [
     "greeting",

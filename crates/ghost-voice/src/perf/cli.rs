@@ -12,6 +12,10 @@
 //!                    is, `perf::shaped`; `pad=` and `delay=` in a variant)
 //! ghost-perf micro  [--only stt,tts,jev,turn] [--n N] [--out DIR]
 //! ghost-perf memory [--wav FILE] [--repeat N] [--json] [--out DIR]
+//! ghost-perf soak   [--rounds N] [--warmup N] [--max-growth-mb MB] [--max-tasks-over N]
+//!                   [--max-heap-growth-mb MB] [--max-threads-over N] [--scenario a,b]
+//!                   [--no-jev] [--out DIR]
+//! ghost-perf soak-report DIR/soak.json [--warmup N] [--max-growth-mb MB] [...]
 //! ghost-perf llm    [--model a,b] [--endpoint current,custom,openrouter+sysbp,<provider>]
 //!                   [--openrouter-models a,b] [--thinking between_tools] [--n N] [--out DIR]
 //! ghost-perf report DIR/records.json
@@ -25,8 +29,8 @@
 //! ```
 //!
 //! Output goes to `.scratch/perf/<timestamp>/` (report.md, records.json, latency.jsonl;
-//! micro.txt and micro.json; `<timestamp>-memory/` memory.txt and memory.json;
-//! llm.md and llm.json; `hear` to `<timestamp>-hear/`, results.json
+//! micro.txt and micro.json; `<timestamp>-memory/` memory.txt and memory.json; `<timestamp>-soak/`
+//! report.md and soak.json; llm.md and llm.json; `hear` to `<timestamp>-hear/`, results.json
 //! and report.md, see `hear`). Keys are read from the environment and
 //! never printed.
 
@@ -41,7 +45,7 @@ use super::harness::{AppSet, Bench, Profile, RealModel, RunConfig, parse_ablatio
 use super::report::render;
 use super::scenarios::{DEFAULT, by_name, scenarios};
 
-pub const USAGE: &str = "usage: ghost-perf run|micro|memory|llm|providers|realtime|report|hear|hear-report|hear-check|turns|turns-report|room [options]";
+pub const USAGE: &str = "usage: ghost-perf run|micro|memory|soak|soak-report|llm|providers|realtime|report|hear|hear-report|hear-check|turns|turns-report|room [options]";
 
 fn csv(s: Option<&String>) -> Vec<String> {
     s.map(|s| {
@@ -76,8 +80,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut positional = Vec::new();
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
-            // The switches that take no value (`memory` parses its own, but every command's
-            // line is read here first).
+            // The switches that take no value (`memory` and `soak` parse their own, but every
+            // command's line is read here first).
             if matches!(name, "no-jev" | "show-text" | "json") {
                 flags.entry(name.into()).or_default().push("true".into());
                 continue;
@@ -161,6 +165,13 @@ pub fn main(argv: &[String]) -> i32 {
         // Its own arguments; no runtime: the models run on this thread, as a session's
         // blocking reads do.
         return super::memory::cli(&argv[1..], &scratch);
+    }
+    if args.cmd == "soak" {
+        // Its own arguments and its own runtime (`soak::cli`).
+        return super::soak::cli(&argv[1..], &scratch, &root.join("infra"));
+    }
+    if args.cmd == "soak-report" {
+        return super::soak::report_cli(&argv[1..]);
     }
     if args.cmd == "hear-report" {
         return hear_report(&args);
