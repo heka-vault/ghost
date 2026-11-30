@@ -16,7 +16,7 @@
 //! minutes, or at once when the route knows nobody heard (desk voice with no reply),
 //! never past its watch's urgency.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -550,6 +550,12 @@ pub type LocalTime = Arc<dyn Fn(DateTime<Utc>) -> NaiveDateTime + Send + Sync>;
 
 pub const DND_KEY: &str = "dnd_until";
 
+/// How many deliveries the engine's log keeps, the oldest dropped first. The daemon runs
+/// for days and an item no route can take is logged on every tick, so a log kept whole
+/// grew by a few MB a day and was cloned whole on every read (#195). This is days of an
+/// ordinary waiting list, enough for "why did it call me?".
+pub const LOG_KEPT: usize = 2_000;
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -570,7 +576,8 @@ pub struct RouteEngine {
     dnd_until: Mutex<Option<DateTime<Utc>>>,
     /// When calls went out, for the cap.
     calls: Mutex<Vec<DateTime<Utc>>>,
-    log: Mutex<Vec<LogEntry>>,
+    /// The last [`LOG_KEPT`] deliveries, oldest first.
+    log: Mutex<VecDeque<LogEntry>>,
     /// Delivered, and the route knows nobody heard.
     not_heard: Mutex<HashSet<String>>,
 }
@@ -590,7 +597,7 @@ impl RouteEngine {
             on_change: Arc::new(|| {}),
             dnd_until: Mutex::new(dnd_until),
             calls: Mutex::new(Vec::new()),
-            log: Mutex::new(Vec::new()),
+            log: Mutex::new(VecDeque::new()),
             not_heard: Mutex::new(HashSet::new()),
         })
     }
@@ -654,7 +661,15 @@ impl RouteEngine {
 
     /// Every delivery and digest mark, so "why did it call me?" has an answer.
     pub fn log(&self) -> Vec<LogEntry> {
-        lock(&self.log).clone()
+        lock(&self.log).iter().cloned().collect()
+    }
+
+    fn record(&self, entry: LogEntry) {
+        let mut log = lock(&self.log);
+        if log.len() >= LOG_KEPT {
+            log.pop_front();
+        }
+        log.push_back(entry);
     }
 
     /// Do-not-disturb, from the operator's own words (a fixed intent). Kept in the
@@ -835,7 +850,7 @@ impl RouteEngine {
                 }
                 let names = route.names();
                 for (n, item) in plan.items.iter().enumerate() {
-                    lock(&self.log).push(LogEntry {
+                    self.record(LogEntry {
                         at: now,
                         key: item.key.clone(),
                         route: plan.route,
@@ -898,7 +913,7 @@ impl RouteEngine {
                 self.items
                     .delivered(&i.key, RouteName::Digest.as_str(), Some(now))?;
             }
-            lock(&self.log).push(LogEntry {
+            self.record(LogEntry {
                 at: now,
                 key: i.key.clone(),
                 route: RouteName::Digest,
@@ -1547,6 +1562,29 @@ mod tests {
             items.get("eng:ci:1").unwrap().unwrap().state(Some(t0())),
             State::New
         );
+    }
+
+    #[tokio::test]
+    async fn the_log_keeps_the_newest_deliveries_and_no_more() {
+        // An item no route can take is logged every tick: over days the log stays capped.
+        let (e, routes, _) = plain();
+        routes[&RouteName::Phone]
+            .broken
+            .store(true, Ordering::SeqCst);
+        for n in 0..LOG_KEPT {
+            e.record(LogEntry {
+                at: t0() - Duration::minutes(1),
+                key: format!("old:{n}"),
+                route: RouteName::Phone,
+                what: Delivery::Unavailable,
+            });
+        }
+        e.tick(Some(t0())).await.unwrap();
+        let log = e.log();
+        assert_eq!(log.len(), LOG_KEPT);
+        assert_eq!(log[0].key, "old:1", "the oldest went first");
+        let last = log.last().unwrap();
+        assert_eq!((last.key.as_str(), last.at), ("eng:ci:1", t0()));
     }
 
     #[tokio::test]
