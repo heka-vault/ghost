@@ -31,7 +31,7 @@ pub mod wake;
 
 pub use kokoro::{Kokoro, KokoroPaths};
 pub use parakeet::{Parakeet, ParakeetPaths};
-pub use session::{SessionConfig, environment};
+pub use session::{Memory, SessionConfig, environment};
 pub use silero::{Silero, VadAnalyzer, VadParams, VadState};
 pub use smart_turn::{SmartTurn, TurnVerdict};
 pub use wake::{

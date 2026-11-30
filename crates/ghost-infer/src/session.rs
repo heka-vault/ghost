@@ -7,7 +7,10 @@ use std::{path::Path, sync::OnceLock};
 
 use ort::{
     environment::Environment,
-    session::{Session, SessionOutputs, builder::GraphOptimizationLevel},
+    ep::{CPU, ExecutionProvider as _},
+    session::{
+        RunOptions, Session, SessionInputs, SessionOutputs, builder::GraphOptimizationLevel,
+    },
 };
 
 use crate::{InferError, Result, runtime};
@@ -42,6 +45,29 @@ pub struct SessionConfig {
     pub inter_threads: usize,
     /// `add_session_config_entry` pairs (livekit-wakeword's `mlas.disable_kleidiai`).
     pub entries: Vec<(&'static str, &'static str)>,
+    /// What the session does with the memory a run used.
+    pub memory: Memory,
+}
+
+/// What a session does with the memory a run used (#195). ONNX Runtime's CPU arena keeps
+/// the most any run has needed for the life of the session: one 120 s read kept 750 MB in
+/// Parakeet's encoder, one 12-sentence render 880 MB in Kokoro, and neither came back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Memory {
+    /// ONNX Runtime's defaults, the arena and memory patterns. For a model whose input
+    /// always has the same shape (Silero, Smart Turn, the wake models, Parakeet's decoder):
+    /// its first run is its largest, so there is nothing to grow.
+    #[default]
+    Arena,
+    /// No arena and no memory patterns: a run allocates what it needs and frees it.
+    /// Parakeet's encoder, whose input is as long as what was said; measured no slower for
+    /// 1 to 30 s of audio, and flat in memory after a 120 s read.
+    PerRun,
+    /// The arena, shrunk back after every run (`memory.enable_memory_arena_shrinkage`).
+    /// Kokoro, whose input is as long as what is said; measured no slower, back to its
+    /// loaded size after each render. (Shrinking Parakeet's encoder cost ~0.9 s on the next
+    /// read: the arena grows again from nothing.)
+    ShrinkAfterRun,
 }
 
 impl SessionConfig {
@@ -51,7 +77,13 @@ impl SessionConfig {
             intra_threads: threads,
             inter_threads: 1,
             entries: Vec::new(),
+            memory: Memory::Arena,
         }
+    }
+
+    /// The same with `memory`.
+    pub fn with_memory(self, memory: Memory) -> Self {
+        Self { memory, ..self }
     }
 }
 
@@ -69,12 +101,58 @@ pub fn open(path: &Path, config: &SessionConfig) -> Result<Session> {
             .with_intra_threads(config.intra_threads)
             .map_err(ort::Error::from)?;
     }
+    if config.memory == Memory::PerRun {
+        CPU::default()
+            .with_arena_allocator(false)
+            .register(&mut builder)?;
+        builder = builder
+            .with_memory_pattern(false)
+            .map_err(ort::Error::from)?;
+    }
     for (key, value) in &config.entries {
         builder = builder
             .with_config_entry(key, value)
             .map_err(ort::Error::from)?;
     }
     Ok(builder.commit_from_file(path)?)
+}
+
+/// A session with the run options its [`Memory`] asks for, so every run of it is made the
+/// same way.
+pub(crate) struct Model {
+    session: Session,
+    options: Option<RunOptions>,
+}
+
+impl Model {
+    /// [`open`], and the run options `config.memory` needs.
+    pub(crate) fn open(path: &Path, config: &SessionConfig) -> Result<Self> {
+        let session = open(path, config)?;
+        let options = match config.memory {
+            Memory::ShrinkAfterRun => {
+                let mut options = RunOptions::new()?;
+                options.set("memory.enable_memory_arena_shrinkage", "cpu:0")?;
+                Some(options)
+            }
+            Memory::Arena | Memory::PerRun => None,
+        };
+        Ok(Self { session, options })
+    }
+
+    /// One run with the session's options.
+    pub(crate) fn run<'s, 'i, 'v: 'i, const N: usize>(
+        &'s mut self,
+        inputs: impl Into<SessionInputs<'i, 'v, N>>,
+    ) -> Result<SessionOutputs<'s>> {
+        Ok(match &self.options {
+            Some(options) => self.session.run_with_options(inputs, options)?,
+            None => self.session.run(inputs)?,
+        })
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
 }
 
 /// A named `float32` output, copied out with its shape.
