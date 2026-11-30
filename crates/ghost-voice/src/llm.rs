@@ -229,10 +229,30 @@ impl ModelPort for ghost_llm::claude_code::ClaudeCode {
 /// provider keeps it by default, so a warm-up is skipped only while the entry surely lives.
 pub const CACHE_FRESH: std::time::Duration = std::time::Duration::from_secs(240);
 
-/// When each prefix was last sent (`prefix_key`), for the whole daemon: a session that
-/// opens a minute after the last one finds its prompt cached and sends no warm-up.
-static SENT: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, Instant>>> =
-    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+/// When each prefix was last sent (`prefix_key`).
+#[derive(Default)]
+struct SentPrefixes(std::collections::HashMap<u64, Instant>);
+
+impl SentPrefixes {
+    /// Note that the prefix was sent at `now`; true when it had not been within
+    /// `CACHE_FRESH`. A prefix older than that is forgotten: it tells nothing a missing
+    /// one doesn't, and every history a session opened with was kept for good (#195).
+    fn note(&mut self, key: u64, now: Instant) -> bool {
+        self.0
+            .retain(|_, at| now.saturating_duration_since(*at) < CACHE_FRESH);
+        let stale = self
+            .0
+            .get(&key)
+            .is_none_or(|at| now.saturating_duration_since(*at) >= CACHE_FRESH);
+        self.0.insert(key, now);
+        stale
+    }
+}
+
+/// When each prefix was last sent, for the whole daemon: a session that opens a minute
+/// after the last one finds its prompt cached and sends no warm-up.
+static SENT: std::sync::LazyLock<Mutex<SentPrefixes>> =
+    std::sync::LazyLock::new(|| Mutex::new(SentPrefixes::default()));
 
 /// What the cached part of a request is keyed by: the model, the tools, the system prompt,
 /// the messages (the history a session opens with, which the warm-up writes after the
@@ -252,10 +272,9 @@ pub fn prefix_key(model: &str, context: &Context, tools: &Tools, options: &Optio
 
 /// Note that the prefix was sent now; true when it had not been within `CACHE_FRESH`.
 pub fn sent_now(key: u64) -> bool {
-    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = sent.get(&key).is_none_or(|at| at.elapsed() >= CACHE_FRESH);
-    sent.insert(key, Instant::now());
-    stale
+    SENT.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .note(key, Instant::now())
 }
 
 impl ModelPort for Model {
@@ -1816,6 +1835,20 @@ mod turn_failure_tests {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    // #195: every prefix ever sent was kept for the daemon's life, one per history.
+    #[test]
+    fn a_prefix_past_its_freshness_is_forgotten() {
+        let mut sent = SentPrefixes::default();
+        let t0 = Instant::now();
+        assert!(sent.note(1, t0));
+        assert!(sent.note(2, t0 + Duration::from_secs(10)));
+        assert!(!sent.note(1, t0 + Duration::from_secs(20)));
+        let later = t0 + Duration::from_secs(20) + CACHE_FRESH;
+        assert!(sent.note(3, later));
+        assert_eq!(sent.0.len(), 1, "only the fresh prefix is kept");
+        assert!(sent.note(1, later), "a forgotten prefix is warmed again");
+    }
 
     #[test]
     fn a_prefix_sent_lately_is_not_warmed_again() {
