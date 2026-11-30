@@ -159,6 +159,17 @@ impl MediaOut for PhoneOut {
     }
 }
 
+/// The thinking sound's loop ends with the output, closed or not (#195): a session that
+/// returns early drops its transport without closing it, and the loop would otherwise
+/// wake fifty times a second for the rest of the daemon's life, holding the peer's sink.
+impl Drop for PhoneOut {
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+    }
+}
+
 /// The phone's media as a session's transport. None when its frames were already taken
 /// (a second session on the same peer).
 pub fn phone_media(media: &Arc<dyn RtcMedia>, voice: &VoiceSettings) -> Option<Media> {
@@ -666,5 +677,25 @@ pub(crate) mod tests {
         out.clear().await;
         assert_eq!(media.sink().queued(), 0);
         out.close();
+    }
+
+    #[tokio::test]
+    async fn the_thinking_sound_ends_when_the_output_is_dropped_unclosed() {
+        let media: Arc<dyn RtcMedia> = Arc::new(FakeMedia::default());
+        let out = PhoneOut::new(media, Some(Arc::new(vec![1; 480])), 0.1);
+        let thinking = out.thinking.clone();
+        assert_eq!(
+            Arc::strong_count(&thinking),
+            3,
+            "the output, its loop and this"
+        );
+        drop(out);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while Arc::strong_count(&thinking) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the loop ended with its output");
     }
 }
