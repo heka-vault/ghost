@@ -873,6 +873,12 @@ async fn run(args: &Args, out: &Path, scratch: &Path, root: &Path) -> i32 {
         }),
     );
     meta.insert("daemon".into(), json!("ghost-voice (Rust)"));
+    // #197: what each speech model cost to load, so a release's report says it beside
+    // the turns (the daemon keeps the same in its startup record).
+    meta.insert(
+        "model loads".into(),
+        json!(model_loads(&bench.models.loads)),
+    );
     // Interleaved: every config runs a scenario before any runs it again.
     for i in 1..=runs_each {
         for name in &names {
@@ -921,4 +927,46 @@ async fn run(args: &Args, out: &Path, scratch: &Path, root: &Path) -> i32 {
     let _ = std::fs::write(out.join("report.md"), &report);
     println!("\nperf: report {}", out.join("report.md").display());
     0
+}
+
+/// The models' loads on one line: `parakeet 1.9 s 2.1 GB, kokoro 0.4 s 360 MB, ...`.
+fn model_loads(loads: &[ghost_core::memory::Load]) -> String {
+    if loads.is_empty() {
+        return "not measured".into();
+    }
+    loads
+        .iter()
+        .map(|l| {
+            format!(
+                "{} {:.1} s {}",
+                l.model,
+                l.ms as f64 / 1000.0,
+                ghost_core::memory::human(l.bytes)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod model_load_tests {
+    use super::model_loads;
+    use ghost_core::memory::Load;
+
+    #[test]
+    fn the_report_says_each_models_load_on_one_line() {
+        let load = |model: &str, ms, bytes| Load {
+            model: model.into(),
+            ms,
+            bytes,
+        };
+        assert_eq!(
+            model_loads(&[
+                load("parakeet", 1900, 2_254_857_830),
+                load("smart_turn", 40, 9 << 20)
+            ]),
+            "parakeet 1.9 s 2.1 GB, smart_turn 0.0 s 9.0 MB"
+        );
+        assert_eq!(model_loads(&[]), "not measured");
+    }
 }
