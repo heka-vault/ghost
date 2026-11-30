@@ -1253,6 +1253,7 @@ pub fn build_session(p: SessionParams) -> GhostSession {
                     hang_up: hang_up.clone(),
                     hold: hold_rt.clone(),
                     probe: probe.clone(),
+                    session: session_token.clone(),
                 },
             )),
         ));
