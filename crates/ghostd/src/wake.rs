@@ -44,7 +44,8 @@ pub const FILE_POLL: Duration = Duration::from_millis(200);
 /// A pipeline that ended on its own is rebuilt after this, doubling up to `BACKOFF_MAX`.
 pub const BACKOFF: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// How long `stop` waits for the passive pipeline's stages to finish.
+/// How long `stop` waits for the passive pipeline's stages to finish; past it the
+/// pipeline's run is aborted (#195).
 pub const STOP_WAIT: Duration = Duration::from_secs(5);
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -309,6 +310,17 @@ impl Stage for PassiveInput {
     }
 }
 
+/// A stage dropped without `stopped` (its task aborted) still closes the capture: the
+/// reader would otherwise read the microphone into a dead pipeline for good, its
+/// live-capture token held (#195, ADR 0077).
+impl Drop for PassiveInput {
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+    }
+}
+
 fn epoch() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -476,6 +488,8 @@ pub struct Built {
 struct Running {
     token: CancellationToken,
     done: watch::Receiver<bool>,
+    /// The pipeline's run, kept so a run that misses its stop is aborted, not left behind.
+    task: JoinHandle<()>,
 }
 
 /// The passive listener: a fresh pipeline each `wait`, until a phrase matches.
@@ -493,6 +507,7 @@ pub struct WakeListener {
     running: Mutex<Option<Running>>,
     builds: AtomicUsize,
     backoff: Duration,
+    stop_wait: Duration,
     /// Set by `reopen`: the pipeline that ends next was stopped on purpose; rebuild it at
     /// once (a fresh capture) rather than after a failure's backoff.
     reopening: AtomicBool,
@@ -529,6 +544,7 @@ impl WakeListener {
             running: Mutex::new(None),
             builds: AtomicUsize::new(0),
             backoff: BACKOFF,
+            stop_wait: STOP_WAIT,
             reopening: AtomicBool::new(false),
         }
     }
@@ -557,6 +573,12 @@ impl WakeListener {
     /// The first retry's wait after a pipeline ended on its own.
     pub fn with_backoff(mut self, backoff: Duration) -> Self {
         self.backoff = backoff;
+        self
+    }
+
+    /// How long `stop` waits before it aborts the pipeline's run.
+    pub fn with_stop_wait(mut self, stop_wait: Duration) -> Self {
+        self.stop_wait = stop_wait;
         self
     }
 
@@ -676,13 +698,14 @@ impl WakeListener {
             let (done_tx, done_rx) = watch::channel(false);
             let token = built.token.clone();
             let run = built.pipeline.run(token.clone());
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 run.await;
                 let _ = done_tx.send(true);
             });
             *lock(&self.running) = Some(Running {
                 token,
                 done: done_rx.clone(),
+                task,
             });
             let mut done = done_rx;
             let matched = tokio::select! {
@@ -710,17 +733,28 @@ impl WakeListener {
     }
 
     /// Cancel the running pipeline and wait for its stages, so the microphone is free.
+    /// A run that misses the wait is aborted rather than left running beside the next
+    /// one (#195). The capture is the first stage's, closed by its own stop or drop
+    /// (`PassiveInput`), so the live-capture token goes with it either way.
     pub async fn stop(&self) {
         let running = lock(&self.running).take();
-        let Some(Running { token, mut done }) = running else {
+        let Some(Running {
+            token,
+            mut done,
+            mut task,
+        }) = running
+        else {
             return;
         };
         token.cancel();
-        if tokio::time::timeout(STOP_WAIT, done.wait_for(|d| *d))
+        let wait = self.stop_wait;
+        if tokio::time::timeout(wait, done.wait_for(|d| *d))
             .await
             .is_err()
         {
-            error!("passive listener did not stop in {STOP_WAIT:?}");
+            error!("passive listener did not stop in {wait:?}; stopping it");
+            task.abort();
+            let _ = (&mut task).await;
         }
     }
 }
@@ -1020,6 +1054,83 @@ mod tests {
         waiting.abort();
         l.stop().await;
         assert!(!l.is_running());
+    }
+
+    /// A stage that never finishes stopping.
+    struct NeverStops;
+
+    #[async_trait]
+    impl Stage for NeverStops {
+        fn name(&self) -> &'static str {
+            "stt"
+        }
+        async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+            out.forward(frame, direction).await;
+        }
+        async fn stopped(&mut self) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pipeline_that_misses_its_stop_is_aborted() {
+        let l = Arc::new(
+            listener(
+                inert_media(),
+                Arc::new(|_| Box::new(NeverStops) as Box<dyn Stage>),
+            )
+            .with_stop_wait(Duration::from_secs(1)),
+        );
+        let waiting = {
+            let l = l.clone();
+            tokio::spawn(async move { l.wait(None).await })
+        };
+        while !l.is_running() {
+            tokio::task::yield_now().await;
+        }
+        let done = lock(&l.running).as_ref().unwrap().done.clone();
+        waiting.abort();
+        l.stop().await;
+        // The pipeline's own joins would take longer than the stop waited: its run was
+        // aborted, so the sender it held is gone, not still waiting to say it is done.
+        assert!(done.has_changed().is_err(), "the run was left running");
+        assert!(!l.is_running());
+    }
+
+    /// A microphone that says when it is dropped.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl MediaIn for Dropped {
+        async fn next_frame(&mut self) -> Option<Audio> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_passive_input_dropped_without_its_stop_closes_the_capture() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut input = PassiveInput {
+            media: Some(Box::new(Dropped(closed.clone()))),
+            token: CancellationToken::new(),
+            task: None,
+        };
+        let (out, _rx) = Out::capture();
+        input.started(&out).await;
+        drop(input);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !closed.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the capture closed with its stage");
     }
 
     #[tokio::test]
