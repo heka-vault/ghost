@@ -55,6 +55,7 @@ use ghost_llm::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::{info, warn};
 
 use crate::conversation::ConversationRuntime;
@@ -636,7 +637,7 @@ impl Call {
 struct Raced {
     began: Instant,
     rx: mpsc::UnboundedReceiver<Result<Event, LlmError>>,
-    task: AbortOnDrop,
+    task: AbortOnDropHandle<()>,
 }
 
 impl Raced {
@@ -659,7 +660,7 @@ impl Raced {
         Self {
             began,
             rx,
-            task: AbortOnDrop(task),
+            task: AbortOnDropHandle::new(task),
         }
     }
 
@@ -670,14 +671,6 @@ impl Raced {
             (self.rx, self.task),
             |(mut rx, guard)| async move { rx.recv().await.map(|ev| (ev, (rx, guard))) },
         ))
-    }
-}
-
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

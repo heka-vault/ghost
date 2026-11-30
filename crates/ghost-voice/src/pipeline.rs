@@ -21,6 +21,7 @@ use ghost_llm::{Context, Options};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::{info, warn};
 
 use crate::acks::{AckStage, Acks, Outside};
@@ -640,16 +641,20 @@ impl GhostSession {
         }
     }
 
-    /// Wait until the pipeline has ended.
+    /// Wait until the pipeline has ended. Whoever awaits this owns the pipeline: stopped
+    /// while it waits (the daemon aborts a phone call that won't wind down), it takes the
+    /// pipeline and the session's token down with it rather than leaving them running with
+    /// nobody waiting (#195).
     pub async fn run(&self) {
+        let cancel_on_exit = self.control.token.clone().drop_guard();
         let task = self.task.lock().unwrap().take();
         if let Some(t) = task {
-            let _ = t.await;
+            let _ = AbortOnDropHandle::new(t).await;
         }
         self.control.stop_hold_timer();
         // The pipeline has ended however it ended: anything still holding the session's
         // token (a turn's calls, a stage's own task) stops with it (#195).
-        self.control.token.cancel();
+        drop(cancel_on_exit);
         if let Some(c) = &self.conversation {
             c.flush_user(); // the session's last turn
         }
@@ -1543,6 +1548,61 @@ mod tests {
             // #195: whatever still holds the session's token stops with it.
             assert!(token.is_cancelled(), "cancel={cancel}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_a_session_whose_waiter_is_stopped_stops_its_pipeline() {
+        // The daemon aborts the task awaiting run() when a phone call won't wind down: the
+        // pipeline must not run on with nobody waiting for it (#195).
+        let (tx, _rx) = mpsc::channel::<Pushed>(8);
+        let token = CancellationToken::new();
+        let control = Arc::new(SessionControl {
+            session_id: "s".into(),
+            source: tx,
+            token: token.clone(),
+            turns: TurnControl::new(token.clone()),
+            hold: Arc::new(HoldState::default()),
+            hold_timer: Mutex::new(None),
+            hold_timeout: Duration::from_secs(1),
+            on_phase: no_phase(),
+            on_turn: no_turn(),
+            on_hang_up: None,
+            ended: AtomicBool::new(false),
+        });
+        let dropped = Arc::new(AtomicBool::new(false));
+        let held = Stuck(dropped.clone());
+        let session = Arc::new(GhostSession {
+            session_id: "s".into(),
+            control,
+            conversation: None,
+            latency: None,
+            context: Arc::new(Mutex::new(Context::new(""))),
+            pipeline: Mutex::new(None),
+            task: Mutex::new(Some(tokio::spawn(async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            }))),
+            opening: Mutex::new(None),
+            media_out: Mutex::new(None),
+        });
+        let waiter = tokio::spawn({
+            let session = session.clone();
+            async move { session.run().await }
+        });
+        tokio::task::yield_now().await;
+        waiter.abort();
+        let _ = waiter.await;
+        for _ in 0..100 {
+            if dropped.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the pipeline was left running"
+        );
+        assert!(token.is_cancelled(), "the session's token was left alive");
     }
 
     /// Passes the end on, then never returns from it; tells when it is dropped.
