@@ -537,8 +537,14 @@ impl Espeak {
         let mode = ((b'_' as c_int) << 8) | PHONEMES_IPA;
         let mut parts: Vec<String> = Vec::new();
         while !ptr.is_null() {
+            let before = ptr;
             let out = unsafe { espeak_TextToPhonemes(&mut ptr, CHARS_UTF8, mode) };
             if out.is_null() {
+                // A clause espeak could not decode: go on only if it moved past it, or this
+                // would ask for the same clause forever with the lock held (#195).
+                if ptr == before {
+                    break;
+                }
                 continue;
             }
             let s = unsafe { CStr::from_ptr(out) }.to_string_lossy();
