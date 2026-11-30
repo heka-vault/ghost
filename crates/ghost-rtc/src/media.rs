@@ -129,6 +129,12 @@ impl Sink {
     pub async fn send(&self, samples: &[i16]) -> Result<(), MediaError> {
         let mut offset = 0;
         while offset < samples.len() {
+            // Registered before the look for room: `notify_waiters` keeps no permit, so a
+            // `pull` or `close` between the look and the wait would otherwise wake nobody,
+            // and the call's speech would stall until the next pull (#195).
+            let space = self.0.space.notified();
+            tokio::pin!(space);
+            space.as_mut().enable();
             if self.0.closed.load(Ordering::Acquire) {
                 return Err(MediaError::SinkClosed);
             }
@@ -141,7 +147,7 @@ impl Sink {
             };
             offset += taken;
             if offset < samples.len() {
-                self.0.space.notified().await;
+                space.await;
             }
         }
         Ok(())
@@ -310,6 +316,36 @@ mod tests {
         assert_eq!(sink.pull(4), vec![3, 4, 5, 6]);
         sink.close();
         assert!(matches!(sink.send(&[1]).await, Err(MediaError::SinkClosed)));
+    }
+
+    /// A pull racing a full sink's writer, many times over: before #195 a pull between
+    /// the writer's look for room and its wait woke nobody, and the writer stalled. The
+    /// window is a few instructions wide, so this is a stress test, not a proof: against
+    /// the old wait it failed within the first 12,000 rounds in each of seven runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pull_racing_a_waiting_writer_always_wakes_it() {
+        let (work, jobs) = std::sync::mpsc::channel::<(Sink, u32)>();
+        let (pulled, done) = std::sync::mpsc::channel::<()>();
+        let puller = std::thread::spawn(move || {
+            for (sink, spin) in jobs {
+                // A spread of moments around the writer's look.
+                for _ in 0..spin {
+                    std::hint::spin_loop();
+                }
+                sink.pull(1);
+                let _ = pulled.send(());
+            }
+        });
+        for round in 0..30_000u32 {
+            let sink = Sink::new(1);
+            sink.try_send(&[0]);
+            work.send((sink.clone(), round % 400)).unwrap();
+            let wrote = tokio::time::timeout(Duration::from_secs(1), sink.send(&[1])).await;
+            done.recv().unwrap();
+            assert!(wrote.is_ok(), "round {round}: the writer was never woken");
+        }
+        drop(work);
+        puller.join().unwrap();
     }
 
     #[test]
