@@ -82,7 +82,8 @@ impl Running {
     }
 }
 
-/// The runner: the daemon's agents, gate, reach and model, as a session gets them.
+/// The runner: the daemon's agents, gate, reach and model, as a session gets them, and
+/// each run's timing record kept beside the turns' (#197).
 pub fn runner(
     d: &Arc<Daemon>,
     gate: &Arc<WriteGate>,
@@ -106,6 +107,15 @@ pub fn runner(
             (d.ports.model)(&d.voice(), &d.env()).map_err(|e| e.to_string())
         })
     };
+    // #197: each run's time, counts and kind of end, beside the turns'.
+    let timing: ghost_voice::latency::Sink = {
+        let weak = Arc::downgrade(d);
+        Arc::new(move |record| {
+            if let Some(d) = weak.upgrade() {
+                d.keep_timing(record.clone());
+            }
+        })
+    };
     let voice = d.voice();
     HeadlessRunner::new(HeadlessParts {
         conversations: conversations.clone(),
@@ -120,6 +130,7 @@ pub fn runner(
         },
         skills: Some(skills.clone()),
     })
+    .with_timing(timing)
 }
 
 /// Start the scheduler: what is due runs from now on, a watch that acts starts its runs

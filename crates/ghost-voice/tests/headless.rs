@@ -829,6 +829,50 @@ async fn a_run_for_nobody_does_not_start_and_ghost_is_never_a_stand_in() {
 }
 
 #[tokio::test]
+async fn each_run_keeps_one_timing_record_of_numbers_and_kinds() {
+    // #197: a run's time, its counts and how it ended, whatever it was told or answered.
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path()).await;
+    let kept: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let sink: ghost_voice::latency::Sink = {
+        let kept = kept.clone();
+        Arc::new(move |r: &Value| kept.lock().unwrap().push(r.clone()))
+    };
+    let model = Watched::new(vec![
+        ScriptedModel::call("", "echo", args(json!({"x": "main"}))),
+        ScriptedModel::say("The readme is fine."),
+    ]);
+    let out = w
+        .runner(&model)
+        .with_timing(sink.clone())
+        .run(request("ledger", "Check the readme."))
+        .await;
+    assert_eq!(out.ended, Ended::Done);
+    // One for nobody is a record too: it ended, as a failure.
+    w.runner(&model)
+        .with_timing(sink)
+        .run(request("intern", "Check."))
+        .await;
+    let kept = kept.lock().unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0]["kind"], "run");
+    assert_eq!(kept[0]["ended"], "done");
+    assert_eq!(
+        (
+            kept[0]["model_calls"].as_u64(),
+            kept[0]["tool_calls"].as_u64()
+        ),
+        (Some(2), Some(1))
+    );
+    assert!(kept[0]["duration_ms"].is_u64());
+    assert_eq!(kept[1]["ended"], "failed");
+    let text = format!("{kept:?}");
+    for word in ["readme", "ledger", "intern", "echo"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+}
+
+#[tokio::test]
 async fn a_run_is_given_typed_fields_and_what_changed_as_data() {
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
