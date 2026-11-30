@@ -301,7 +301,9 @@ async fn a_schedule_runs_beside_an_open_session_and_the_session_is_not_touched()
         client,
         &format!("/schedules/{id}/runs"),
         "the run's result",
-        |v| v["runs"][0]["status"] == "ok",
+        // The result is recorded before it is delivered (the scheduler's order): wait for
+        // both, or a read between the two sees "none".
+        |v| v["runs"][0]["status"] == "ok" && v["runs"][0]["delivery"] != "none",
     )
     .await;
     assert_eq!(
