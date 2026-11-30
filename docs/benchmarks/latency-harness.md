@@ -52,6 +52,35 @@ Never transcripts, model text, tool arguments or results (tested in
 `make latency` (`ghostd latency [--last N] [--origin desk|phone] [--json]`) prints p50/p95
 per stage, overall and per origin, and the last turns.
 
+### Beside the turns (#197)
+
+The same file keeps the timing of what happens outside a turn, one record each, all
+durations in milliseconds (`_ms`), numbers, counts and Ghost's own fixed names only
+(`ghost_core::timing` lists every field):
+
+- `startup`, once per daemon start: from the process's start to the API (`api_ms`), the
+  speech models (`models_ms`) and the passive listener running (`listening_ms`, null when it
+  did not run within a minute), the load tries, the wake mode, and each part's load as
+  `loads.<part>.{ms, bytes}` (`onnxruntime`, `parakeet`, `kokoro`, `kokoro_windowed`,
+  `smart_turn`, `wake`).
+- `wake`, per wake and per hit the check refused (`woke: false`, so the cost of near misses
+  shows): the detector's model kind and score, each check (`check_ms`, `check_final_ms`), the
+  decision, the read of the first turn, the match, then the session's start (`session_ms`)
+  and Ghost's first sound in it (`first_sound_ms`), all from the hit. A transcript wake
+  counts from its match.
+- `dictation`, per dictation that recorded and was read: first frame, the microphone's hand
+  over and the capture's open, the pieces read while recording, the last read and its queue,
+  the tidy (`taken`, `changed_too_much`, `timed_out`, `none`), typing or the clipboard, the
+  operator's wait from the stop, seconds recorded and a count of characters.
+- `run`, per run with nobody there, scheduled or asked: how it ended (`done`, `transient`,
+  `failed`, `timed_out`, `cancelled`), its duration and its counts.
+
+Every reader of turns skips them (`ghost_core::timing::is_turn`): `ghostd latency`'s table,
+the slow-connection note, the diagnostic report's turn timings and Developer's timing
+overlay. `ghostd latency` ends with a line per kind present (its count and headline p50),
+and `ghostd latency --kind startup|wake|dictation|run [--last N] [--json]` shows that kind's
+fields with their p50 and p95 and a line per record.
+
 ## The harness (`ghostd perf`)
 
 `crates/ghost-voice/src/perf/` (ADR 0039). Scripted conversations through `build_session`,
