@@ -59,7 +59,7 @@ endef
         wake say status check latency restore-volumes \
         lint fmt test deny typecheck contract web ci api-schema version release screenshots marks \
         deploy deploy-rollback deploy-status service-on service-off service-logs service-install \
-        perf perf-micro perf-llm perf-providers perf-hear perf-turns perf-room record wake-eval record-takes wake-takes-eval wake-check-replay wake-dynamics \
+        perf perf-micro perf-memory perf-llm perf-providers perf-hear perf-turns perf-room record wake-eval record-takes wake-takes-eval wake-check-replay wake-dynamics \
         wake-train wake-detectors wake-use wake-rollback \
         android android-apk android-install mobile-web \
         bundle sidecars onnxruntime models
@@ -278,6 +278,10 @@ perf: ## latency harness: make perf [SCENARIO=lookup,chain] [RUNS=3] [ARGS=--no-
 perf-micro: ## component micro-benchmarks: STT, Kokoro first audio, Smart Turn, Jev
 	@cargo build --release -q -p ghostd --bin ghostd
 	@$(load_env) target/release/ghostd perf micro $(ARGS)
+
+perf-memory: ## what Parakeet and Kokoro keep after inputs of growing length (#195): make perf-memory [ARGS="--wav take.wav --json"]
+	@cargo build --release -q -p ghostd --bin ghostd
+	@$(load_env) target/release/ghostd perf memory $(ARGS)
 
 perf-llm: ## model and endpoint TTFB with Ghost's prompt and tools (a few thousand cached tokens a call): make perf-llm [ARGS=...]
 	@cargo build --release -q -p ghostd --bin ghostd -p ghost-core --bin ghost-mock-github

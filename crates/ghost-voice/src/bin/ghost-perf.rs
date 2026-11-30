@@ -1,5 +1,10 @@
 //! `ghost-perf`: the latency harness (`make perf`), ADR 0018. See `ghost_voice::perf`.
 
+/// What Ghost's own Rust code holds, for `perf memory` and `perf soak` (#196), as ghostd
+/// counts it.
+#[global_allocator]
+static ALLOCATOR: ghost_core::memory::Counting = ghost_core::memory::Counting;
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(

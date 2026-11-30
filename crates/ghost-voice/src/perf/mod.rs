@@ -16,6 +16,7 @@ pub mod harness;
 pub mod hear;
 pub mod join;
 pub mod llm;
+pub mod memory;
 pub mod micro;
 pub mod providers;
 pub mod realtime;

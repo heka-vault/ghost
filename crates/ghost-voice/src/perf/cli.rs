@@ -11,6 +11,7 @@
 //!                   [--pad-tokens N] [--first-byte-ms N]  (a real model shaped as real use
 //!                    is, `perf::shaped`; `pad=` and `delay=` in a variant)
 //! ghost-perf micro  [--only stt,tts,jev,turn] [--n N] [--out DIR]
+//! ghost-perf memory [--wav FILE] [--repeat N] [--json] [--out DIR]
 //! ghost-perf llm    [--model a,b] [--endpoint current,custom,openrouter+sysbp,<provider>]
 //!                   [--openrouter-models a,b] [--thinking between_tools] [--n N] [--out DIR]
 //! ghost-perf report DIR/records.json
@@ -24,7 +25,8 @@
 //! ```
 //!
 //! Output goes to `.scratch/perf/<timestamp>/` (report.md, records.json, latency.jsonl;
-//! micro.txt and micro.json; llm.md and llm.json; `hear` to `<timestamp>-hear/`, results.json
+//! micro.txt and micro.json; `<timestamp>-memory/` memory.txt and memory.json;
+//! llm.md and llm.json; `hear` to `<timestamp>-hear/`, results.json
 //! and report.md, see `hear`). Keys are read from the environment and
 //! never printed.
 
@@ -39,7 +41,7 @@ use super::harness::{AppSet, Bench, Profile, RealModel, RunConfig, parse_ablatio
 use super::report::render;
 use super::scenarios::{DEFAULT, by_name, scenarios};
 
-pub const USAGE: &str = "usage: ghost-perf run|micro|llm|providers|realtime|report|hear|hear-report|hear-check|turns|turns-report|room [options]";
+pub const USAGE: &str = "usage: ghost-perf run|micro|memory|llm|providers|realtime|report|hear|hear-report|hear-check|turns|turns-report|room [options]";
 
 fn csv(s: Option<&String>) -> Vec<String> {
     s.map(|s| {
@@ -74,7 +76,9 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut positional = Vec::new();
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
-            if name == "no-jev" || name == "show-text" {
+            // The switches that take no value (`memory` parses its own, but every command's
+            // line is read here first).
+            if matches!(name, "no-jev" | "show-text" | "json") {
                 flags.entry(name.into()).or_default().push("true".into());
                 continue;
             }
@@ -152,6 +156,11 @@ pub fn main(argv: &[String]) -> i32 {
         // Its own arguments; Ghost's default settings, nothing of this computer's (a noisy
         // room, docs/benchmarks/room-harness.md).
         return super::room::cli(&argv[1..], &scratch);
+    }
+    if args.cmd == "memory" {
+        // Its own arguments; no runtime: the models run on this thread, as a session's
+        // blocking reads do.
+        return super::memory::cli(&argv[1..], &scratch);
     }
     if args.cmd == "hear-report" {
         return hear_report(&args);
