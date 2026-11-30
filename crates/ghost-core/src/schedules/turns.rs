@@ -53,6 +53,36 @@ impl Drop for Turn {
     }
 }
 
+/// An ask counted in its agent's `asks` until it is dropped: its turn came, it gave up,
+/// or its caller's future was dropped (an outside tool cancelled `agent_ask`, a turn was
+/// cancelled). Without it a dropped ask left the count up, and the agent's scheduled runs
+/// were refused for good (#195).
+struct Waiting<'a> {
+    turns: &'a AgentTurns,
+    agent: &'a str,
+    /// Still counted: the turn, when it came, took it off under the same lock.
+    counted: bool,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if !self.counted {
+            return;
+        }
+        {
+            let mut agents = self.turns.lock();
+            if let Some(a) = agents.get_mut(self.agent) {
+                a.asks = a.asks.saturating_sub(1);
+                if !a.busy && a.asks == 0 {
+                    agents.remove(self.agent);
+                }
+            }
+        }
+        // A run held back for this ask may start now.
+        self.turns.tell();
+    }
+}
+
 impl AgentTurns {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
@@ -87,7 +117,7 @@ impl AgentTurns {
     /// An ask's turn: at once if the agent is free, else once it is, ahead of any run,
     /// within `wait`.
     pub async fn ask(self: &Arc<Self>, agent: &str, wait: Duration) -> Result<Turn, Busy> {
-        {
+        let mut waiting = {
             let mut agents = self.lock();
             let a = agents.entry(agent.to_string()).or_default();
             if !a.busy {
@@ -95,7 +125,12 @@ impl AgentTurns {
                 return Ok(self.turn(agent));
             }
             a.asks += 1;
-        }
+            Waiting {
+                turns: self,
+                agent,
+                counted: true,
+            }
+        };
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             // Registered before the look, so a release in between is not missed.
@@ -108,17 +143,13 @@ impl AgentTurns {
                 if !a.busy {
                     a.busy = true;
                     a.asks -= 1;
+                    waiting.counted = false;
                     return Ok(self.turn(agent));
                 }
             }
             if tokio::time::timeout_at(deadline, freed).await.is_err() {
-                let mut agents = self.lock();
-                if let Some(a) = agents.get_mut(agent) {
-                    a.asks -= 1;
-                }
-                drop(agents);
-                // A run held back for this ask may start now.
-                self.tell();
+                // `waiting` is dropped on the way out: the count comes down, and a run
+                // held back for this ask may start now.
                 return Err(Busy { waited: wait });
             }
         }
@@ -204,6 +235,38 @@ mod tests {
         // The scheduler was told, and the ask no longer holds runs back.
         assert!(woken.load(std::sync::atomic::Ordering::SeqCst) >= 1);
         t.release("ledger");
+        assert!(t.try_run("ledger"));
+    }
+
+    #[tokio::test]
+    async fn an_ask_dropped_while_it_waits_no_longer_holds_runs_back() {
+        let t = AgentTurns::new();
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        t.on_free({
+            let woken = woken.clone();
+            Arc::new(move || {
+                woken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+        });
+        assert!(t.try_run("ledger"));
+        // The caller gives up before its turn: the ask's future is dropped mid-wait.
+        let dropped =
+            tokio::time::timeout(Duration::from_millis(20), t.ask("ledger", ASK_WAIT)).await;
+        assert!(dropped.is_err(), "it was still waiting");
+        // The scheduler was told, so a run held back for it is looked at again.
+        assert!(woken.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        t.release("ledger");
+        assert!(t.lock().is_empty(), "the agent's entry is gone");
+        assert!(t.try_run("ledger"));
+
+        // Dropped once the agent is free again but before it took its turn: let go too.
+        {
+            let asking = t.ask("ledger", ASK_WAIT);
+            tokio::pin!(asking);
+            assert!(futures::poll!(asking.as_mut()).is_pending());
+            t.release("ledger");
+        }
+        assert!(t.lock().is_empty(), "the agent's entry is gone");
         assert!(t.try_run("ledger"));
     }
 
