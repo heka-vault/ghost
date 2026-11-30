@@ -753,7 +753,15 @@ impl RouteEngine {
         let policy = self.policy();
         let none = HashSet::new();
         let mut plans: HashMap<RouteName, Vec<Item>> = HashMap::new();
-        for item in self.items.open(Some(Response::Tell))? {
+        let open = self.items.open(Some(Response::Tell))?;
+        {
+            // An item resolved since a route said nobody heard it is forgotten here: the
+            // set no longer grows with every item that was ever not heard, and an item
+            // that comes back under the same key starts its wait afresh (#195).
+            let keys: HashSet<&str> = open.iter().map(|i| i.key.as_str()).collect();
+            lock(&self.not_heard).retain(|k| keys.contains(k.as_str()));
+        }
+        for item in open {
             if !item.needs_alerting(Some(now)) {
                 continue;
             }
@@ -1420,6 +1428,19 @@ mod tests {
                 .as_deref(),
             Some("desktop")
         );
+    }
+
+    #[tokio::test]
+    async fn an_item_nobody_heard_is_forgotten_once_it_is_resolved() {
+        let (e, routes, items) = at_desk();
+        for r in [RouteName::Desk, RouteName::Desktop, RouteName::Phone] {
+            routes[&r].answer(Delivery::NotHeard);
+        }
+        e.tick(Some(t0())).await.unwrap();
+        assert!(lock(&e.not_heard).contains("eng:ci:1"));
+        items.resolve("watch:eng/ci", "eng:ci:1", mins(1)).unwrap();
+        e.tick(mins(2)).await.unwrap();
+        assert!(lock(&e.not_heard).is_empty());
     }
 
     #[tokio::test]
