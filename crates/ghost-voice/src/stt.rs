@@ -176,6 +176,12 @@ pub const SAMPLE_RATE: u32 = 16_000;
 pub const PRE_ROLL_SECS: f64 = 1.0;
 /// Silence after a segment, so the model sees its end.
 pub const TRAILING_SECS: f64 = 0.2;
+/// The longest segment read at once. Past it the segment ends as a stop would, read as
+/// it is, and the speech goes on as the next segment: a TV or a fan can hold the speech
+/// detector in Speaking for minutes, and one read of all of it keeps ONNX Runtime's arena
+/// at that size for good (#195: a 30 s read keeps 140 MB, a 120 s one 750 MB). The turn's
+/// tape stops at the same length (`turns::TAPE_MAX_SECS`).
+pub const SEGMENT_MAX_SECS: f64 = 30.0;
 
 /// The model behind the stage: Parakeet, or a fake in tests.
 pub trait Recognizer: Send {
@@ -929,6 +935,41 @@ impl ParakeetStt {
         out.push(Frame::VadStarted { start_secs }).await;
     }
 
+    /// The segment reached `SEGMENT_MAX_SECS`.
+    fn segment_full(&self) -> bool {
+        self.segment.len() >= (SEGMENT_MAX_SECS * f64::from(SAMPLE_RATE)) as usize
+    }
+
+    /// The VAD upstream marked a segment's start (`frame`, its `VadStarted`).
+    async fn started_upstream(
+        &mut self,
+        start_secs: f32,
+        frame: Frame,
+        direction: Direction,
+        out: &Out,
+    ) {
+        self.schedule.lock().unwrap().vad_started();
+        self.user_speaking = true;
+        self.segment = self.pre_roll.drain(..).collect(); // only audio since the last segment seeds the next
+        if self.room_onset(start_secs) {
+            return;
+        }
+        out.forward(frame, direction).await;
+    }
+
+    /// The VAD upstream marked a segment's stop (`frame`, its `VadStopped`).
+    async fn stopped_upstream(&mut self, frame: Frame, direction: Direction, out: &Out) {
+        self.schedule.lock().unwrap().vad_stopped();
+        self.segment_ended();
+        if self.held() {
+            self.room_end_held(out).await;
+            return;
+        }
+        out.forward(frame, direction).await;
+        let words = self.final_(out).await;
+        self.room_heard(words);
+    }
+
     async fn vad_stopped(&mut self, out: &Out) {
         self.quiet_secs = 0.0;
         self.early_tried = false;
@@ -1169,7 +1210,11 @@ impl Stage for ParakeetStt {
                         }
                     }
                     let level_stop = self.room_frame(&audio.samples, out).await;
-                    if self.user_speaking && (after == VadState::Quiet || level_stop) {
+                    // At the cap the VAD is still in Speaking: the next frame starts the
+                    // next segment.
+                    if self.user_speaking
+                        && (after == VadState::Quiet || level_stop || self.segment_full())
+                    {
                         out.forward(frame.clone(), direction).await;
                         self.vad_stopped(out).await;
                         return;
@@ -1177,6 +1222,22 @@ impl Stage for ParakeetStt {
                 } else if self.user_speaking {
                     self.segment.extend_from_slice(&audio.samples);
                     self.room_frame(&audio.samples, out).await;
+                    if self.segment_full() {
+                        // The VAD upstream still says speech: this segment ends here as its
+                        // stop would, and the next starts at once; its stop ends that one.
+                        out.forward(frame, direction).await;
+                        let stop_secs = self.active_params().stop_secs;
+                        self.stopped_upstream(Frame::VadStopped { stop_secs }, direction, out)
+                            .await;
+                        self.started_upstream(
+                            0.0,
+                            Frame::VadStarted { start_secs: 0.0 },
+                            direction,
+                            out,
+                        )
+                        .await;
+                        return;
+                    }
                 } else {
                     self.room_frame(&audio.samples, out).await;
                     self.pre_roll.extend(audio.samples.iter().copied());
@@ -1193,25 +1254,13 @@ impl Stage for ParakeetStt {
             }
             // VAD frames from upstream (a transport with its own VAD, or a test).
             Frame::VadStarted { start_secs } if self.vad.is_none() => {
-                self.schedule.lock().unwrap().vad_started();
-                self.user_speaking = true;
-                self.segment = self.pre_roll.drain(..).collect(); // only audio since the last segment seeds the next
-                if self.room_onset(*start_secs) {
-                    return;
-                }
-                out.forward(frame, direction).await;
+                let start_secs = *start_secs;
+                self.started_upstream(start_secs, frame, direction, out)
+                    .await;
                 return;
             }
             Frame::VadStopped { .. } if self.vad.is_none() => {
-                self.schedule.lock().unwrap().vad_stopped();
-                self.segment_ended();
-                if self.held() {
-                    self.room_end_held(out).await;
-                    return;
-                }
-                out.forward(frame, direction).await;
-                let words = self.final_(out).await;
-                self.room_heard(words);
+                self.stopped_upstream(frame, direction, out).await;
                 return;
             }
             Frame::BotStarted => {
@@ -1845,6 +1894,49 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    // #195: a TV or a fan holds the speech detector in Speaking; the segment grew without
+    // bound and was then one read, ONNX Runtime's arena kept at its size for good.
+    #[tokio::test]
+    async fn a_segment_past_its_length_cap_is_read_as_a_stop_would_and_speech_goes_on() {
+        let (model, calls) = counting(0);
+        let mut stt = ParakeetStt::new(model, None, VadParams::default(), 0.0);
+        let (out, mut rx) = Out::capture();
+        stt.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        let cap = (SEGMENT_MAX_SECS * f64::from(SAMPLE_RATE)) as usize;
+        let trailing = (TRAILING_SECS * f64::from(SAMPLE_RATE)) as usize;
+        let mut heard = Vec::new();
+        for f in speech(SEGMENT_MAX_SECS + 5.0) {
+            stt.process(f, Direction::Down, &out).await;
+            heard.extend(drain(&mut rx).await);
+        }
+        stt.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        heard.extend(drain(&mut rx).await);
+        // Two reads: the capped segment whole, then the rest, nothing dropped.
+        let reads = calls.lock().unwrap().clone();
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert_eq!(reads[0], cap + trailing);
+        assert_eq!(
+            reads[0] + reads[1],
+            (SEGMENT_MAX_SECS + 5.0) as usize * 16_000 + 2 * trailing
+        );
+        // The turn sees the cap as a stop and the rest as a segment of its own.
+        let marks: Vec<&str> = heard
+            .iter()
+            .filter_map(|f| match f {
+                Frame::VadStarted { .. } => Some("started"),
+                Frame::VadStopped { .. } => Some("stopped"),
+                Frame::Transcript(_) => Some("words"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            ["started", "stopped", "words", "started", "stopped", "words"]
+        );
     }
 
     /// One segment as the VAD would mark it: speech, the first quiet frame (where the
