@@ -157,6 +157,7 @@ fn world_retrying(
                 voices: vec!["af_heart".into(), "am_adam".into()],
                 acks: ghost_voice::acks::Acks::new(None),
                 problem: None,
+                loads: Vec::new(),
             })
         })
     };

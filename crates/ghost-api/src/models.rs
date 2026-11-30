@@ -673,6 +673,88 @@ pub struct ReachView {
     pub recent: Vec<ReachCall>,
 }
 
+/// What Ghost's memory is made of now (#196). Bytes, counts and Ghost's own model names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryView {
+    pub at: DateTime<Utc>,
+    pub process: MemoryProcessView,
+    /// glibc's heap; absent off glibc.
+    pub heap: Option<MemoryHeapView>,
+    /// What Ghost's own Rust code holds; absent when the daemon doesn't count it.
+    pub rust_heap: Option<u64>,
+    /// The heap in use less Rust's: what the native libraries hold (ONNX Runtime,
+    /// espeak-ng, PipeWire).
+    pub native_heap: Option<u64>,
+    pub tasks: Option<MemoryTasksView>,
+    /// What each speech model cost to load, in the order loaded; empty until they are.
+    pub models: Vec<ModelLoadView>,
+}
+
+/// The process as the kernel sees it, in bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryProcessView {
+    pub resident: u64,
+    /// Resident and anonymous: the heap, the models' weights, stacks.
+    pub anonymous: u64,
+    /// Resident and backed by a file: the binary and its libraries.
+    pub file: u64,
+    pub swapped: u64,
+    pub peak_resident: u64,
+    pub threads: u64,
+    pub open_files: u64,
+}
+
+/// glibc's heap, in bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryHeapView {
+    /// Handed out and not freed yet.
+    pub in_use: u64,
+    /// Freed and held for later, not given back to the kernel: fragmentation.
+    pub free: u64,
+    /// Of `in_use`, what was mapped on its own for large blocks.
+    pub mapped: u64,
+}
+
+/// The async runtime's tasks: a number that only climbs is a task left behind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryTasksView {
+    pub alive: u64,
+    pub workers: u64,
+}
+
+/// What one model cost to load.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ModelLoadView {
+    /// `parakeet`, `kokoro`, `kokoro_windowed` or `smart_turn`.
+    pub model: String,
+    pub ms: u64,
+    /// Anonymous memory the process gained over the load.
+    pub bytes: u64,
+}
+
+/// The daemon's memory samples, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MemoryHistoryView {
+    /// How often one is taken.
+    pub every_secs: u64,
+    pub samples: Vec<MemorySampleView>,
+}
+
+/// One sample, in bytes and counts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct MemorySampleView {
+    pub at: DateTime<Utc>,
+    pub resident: u64,
+    pub anonymous: u64,
+    pub swapped: u64,
+    pub heap_in_use: Option<u64>,
+    pub heap_free: Option<u64>,
+    pub rust_heap: Option<u64>,
+    pub threads: u64,
+    pub open_files: u64,
+    pub tasks: Option<u64>,
+}
+
 /// How many of the latest calls `GET /reach` carries.
 pub const REACH_RECENT: usize = 24;
 

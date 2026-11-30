@@ -2329,6 +2329,38 @@ impl Daemon {
                 }
             }
         });
+        // #196: what the memory was made of, every 15 minutes for a week, so growth over
+        // days shows as a line. Numbers only; one /proc read and one mallinfo2 a sample.
+        tokio::spawn({
+            let store = store.clone();
+            let stop = d.stop.child_token();
+            async move {
+                let every = Duration::from_secs(ghost_core::memory::SAMPLE_EVERY_SECS);
+                // The first once the models have had a minute to load.
+                let mut next = tokio::time::Instant::now() + Duration::from_secs(60);
+                loop {
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        () = tokio::time::sleep_until(next) => {}
+                    }
+                    next += every;
+                    let now = ghost_core::time::utcnow();
+                    let sample = ghost_core::memory::Sample::new(
+                        now,
+                        &ghost_core::memory::snapshot(),
+                        ghost_api::memory::alive_tasks(),
+                    );
+                    if let Err(e) = store.add_memory_sample(&sample) {
+                        warn!("memory: sample not kept: {e}");
+                    }
+                    let before =
+                        now - chrono::Duration::days(ghost_core::memory::SAMPLES_KEPT_DAYS);
+                    if let Err(e) = store.prune_memory_samples(before) {
+                        warn!("memory: prune failed: {e}");
+                    }
+                }
+            }
+        });
         d.state
             .set_apps(lock(&registered).iter().cloned().collect());
         let mut events = Events::default();

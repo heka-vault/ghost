@@ -27,6 +27,7 @@ pub mod jev;
 pub mod leftovers;
 pub mod levels;
 pub mod listening;
+pub mod memory;
 pub mod mock_github;
 pub mod models;
 pub mod other_tools;

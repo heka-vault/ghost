@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ghost_core::conversations::{Conversations, GHOST};
+use ghost_core::memory::{self, Load};
 use ghost_core::source::Slot;
 use ghost_core::{Events, ToolSource, WriteGate};
 use ghost_infer::wake::DEFAULT_WAKE_PHRASES;
@@ -88,6 +89,8 @@ pub struct Models {
     /// What the load could not do as asked but worked around, for the waiting list: the
     /// windowed voice's files missing, so Kokoro renders whole (ADR 0053).
     pub problem: Option<String>,
+    /// What each model cost to load, in the order loaded (#196, #197).
+    pub loads: Vec<Load>,
 }
 
 /// A speech model that did not load, with the part it is (#168): the daemon says it in plain
@@ -191,12 +194,23 @@ impl Models {
             s.stt_model,
             s.stt_quantization.as_deref().unwrap_or("fp32")
         );
-        let parakeet = Parakeet::load(&paths, s.stt_threads)
-            .map_err(|e| LoadError::new(SpeechPart::Parakeet, e))?
-            .english_only(s.stt_english_only);
-        let mut kokoro =
-            Kokoro::load(&s.kokoro_paths()).map_err(|e| LoadError::new(SpeechPart::Kokoro, e))?;
-        let (halves, problem) = windowed_halves(s);
+        let mut loads = Vec::new();
+        let parakeet = kept(
+            &mut loads,
+            memory::measure_load("parakeet", || Parakeet::load(&paths, s.stt_threads)),
+        )
+        .map_err(|e| LoadError::new(SpeechPart::Parakeet, e))?
+        .english_only(s.stt_english_only);
+        let mut kokoro = kept(
+            &mut loads,
+            memory::measure_load("kokoro", || Kokoro::load(&s.kokoro_paths())),
+        )
+        .map_err(|e| LoadError::new(SpeechPart::Kokoro, e))?;
+        let ((halves, problem), windowed) =
+            memory::measure_load("kokoro_windowed", || windowed_halves(s));
+        if halves.is_some() {
+            kept(&mut loads, ((), windowed));
+        }
         if let Some((halves, plan)) = halves {
             info!(
                 "Kokoro renders a window at a time (first {} frames, context {})",
@@ -205,8 +219,13 @@ impl Models {
             kokoro = kokoro.with_windows(halves, plan);
         }
         let voices: Vec<String> = kokoro.voices().into_iter().map(String::from).collect();
-        let turn = SmartTurn::load(&s.smart_turn_model, s.smart_turn_threads)
-            .map_err(|e| LoadError::new(SpeechPart::SmartTurn, e))?;
+        let turn = kept(
+            &mut loads,
+            memory::measure_load("smart_turn", || {
+                SmartTurn::load(&s.smart_turn_model, s.smart_turn_threads)
+            }),
+        )
+        .map_err(|e| LoadError::new(SpeechPart::SmartTurn, e))?;
         Ok(Self {
             stt: Arc::new(Mutex::new(parakeet)),
             tts: Arc::new(Mutex::new(kokoro)),
@@ -215,6 +234,7 @@ impl Models {
             voices,
             acks: Acks::new(Some(&s.cache_dir)),
             problem,
+            loads,
         })
     }
 
@@ -229,6 +249,18 @@ impl Models {
             }
         }
     }
+}
+
+/// A model's load as measured: logged, and kept in `loads` (#196, #197).
+fn kept<T>(loads: &mut Vec<Load>, (out, load): (T, Load)) -> T {
+    info!(
+        "{} loaded in {} ms, {} more memory",
+        load.model,
+        load.ms,
+        memory::human(load.bytes)
+    );
+    loads.push(load);
+    out
 }
 
 /// Kokoro's two halves and its window plan, when loaded.

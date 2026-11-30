@@ -448,6 +448,7 @@ async fn dictated_words_reach_only_the_clipboard() {
                 voices: vec!["af_heart".into()],
                 acks: ghost_voice::acks::Acks::new(None),
                 problem: None,
+                loads: Vec::new(),
             })
         })
     };

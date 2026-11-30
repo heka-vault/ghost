@@ -100,6 +100,14 @@ impl FakeControl {
 
 #[async_trait]
 impl Controller for FakeControl {
+    fn model_loads(&self) -> Vec<ghost_core::memory::Load> {
+        vec![ghost_core::memory::Load {
+            model: "parakeet".into(),
+            ms: 1900,
+            bytes: 2 << 30,
+        }]
+    }
+
     async fn wake(&self, first: Option<String>, conversation: Option<String>) -> bool {
         self.record(match &conversation {
             None => json!(["wake", first]),

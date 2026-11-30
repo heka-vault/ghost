@@ -23,6 +23,7 @@ pub mod latency;
 pub mod listening;
 pub mod llm_cli;
 pub mod mcp;
+pub mod memory_cli;
 pub mod meter;
 pub mod microphone;
 pub mod model_check;

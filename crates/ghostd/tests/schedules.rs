@@ -154,6 +154,7 @@ fn world(tmp: &std::path::Path) -> World {
             voices: vec!["af_heart".into()],
             acks: ghost_voice::acks::Acks::new(None),
             problem: None,
+            loads: Vec::new(),
         })
     });
     ports.model = {
