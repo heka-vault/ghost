@@ -75,6 +75,12 @@ pub const PHONE_GREETING_LEAD_SECS: f64 = 0.3;
 pub const PHONE_WRITE_TIMEOUT_SECS: f64 = 0.5;
 /// How long the loop waits for a cancelled phone session to drain.
 pub const PHONE_WIND_DOWN_SECS: f64 = 3.0;
+/// How much longer a cancelled phone session that has not drained is let run behind the
+/// desk before it is aborted (#195): it holds the session's context, its model forks and
+/// the peer, so one that never drains to a dead peer must not live on for days. Longer
+/// than the phone output's own drain (10 s) and a stage's join (5 s), so a session that
+/// would finish does, and keeps its last turn.
+pub const PHONE_WIND_DOWN_HARD_SECS: f64 = 30.0;
 
 /// Where the desk's events go for the phone: the media crate's data channel, which sends
 /// each as an RTVI `server-message` whose `data` is the event JSON.
