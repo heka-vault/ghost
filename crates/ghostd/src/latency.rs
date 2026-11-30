@@ -36,13 +36,7 @@ pub const USAGE: &str =
 /// Every record in `path` and its rotated generation, oldest first.
 pub fn read_records(path: &Path) -> Vec<Value> {
     let mut out = Vec::new();
-    let rotated = path.with_file_name(format!(
-        "{}.1",
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
-    for p in [rotated, path.to_path_buf()] {
+    for p in [rotated(path), path.to_path_buf()] {
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
@@ -56,6 +50,31 @@ pub fn read_records(path: &Path) -> Vec<Value> {
             }
         }
     }
+    out
+}
+
+/// `latency.jsonl.1`: the generation the pipeline moved aside at its size limit.
+fn rotated(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        "{}.1",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ))
+}
+
+/// The records in the last `bytes` of `path` and, while `path` is shorter than that, of
+/// its rotated generation before it, oldest first: the recent turns [`read_records`] ends
+/// with, read in the same time however long the files have grown. What a session's end
+/// reads for the slow note (#195), so a file just rotated still has its recent turns.
+pub fn recent_records(path: &Path, bytes: u64) -> Vec<Value> {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut out = if len < bytes {
+        tail_records(&rotated(path), bytes - len)
+    } else {
+        Vec::new()
+    };
+    out.extend(tail_records(path, bytes));
     out
 }
 
@@ -640,6 +659,36 @@ mod tests {
         assert!(tail.iter().all(|r| r["kind"] == "voice"), "no cut line");
         assert_eq!(tail_records(&path, 1 << 20).len(), 200);
         assert!(tail_records(&dir.path().join("none"), 1024).is_empty());
+    }
+
+    #[test]
+    fn the_recent_records_reach_into_the_rotated_generation_only_while_the_file_is_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latency.jsonl");
+        let write = |p: &Path, turns: std::ops::Range<i32>| {
+            let lines: Vec<String> = turns
+                .map(|i| {
+                    serde_json::json!({"kind": "voice", "turn": i, "pad": "x".repeat(40)})
+                        .to_string()
+                })
+                .collect();
+            std::fs::write(p, lines.join("\n") + "\n").unwrap();
+        };
+        // Just rotated: three turns in the file, the rest in its generation before.
+        write(&rotated(&path), 0..200);
+        write(&path, 200..203);
+        assert_eq!(recent_records(&path, 1 << 20), read_records(&path));
+        let recent = recent_records(&path, 2048);
+        assert!(recent.len() > 3 && recent.len() < 203, "{}", recent.len());
+        let turns: Vec<i64> = recent.iter().map(|r| r["turn"].as_i64().unwrap()).collect();
+        assert!(turns.windows(2).all(|w| w[1] == w[0] + 1), "{turns:?}");
+        assert_eq!(*turns.last().unwrap(), 202);
+        // A file longer than the budget: its own tail only.
+        write(&path, 200..400);
+        let recent = recent_records(&path, 2048);
+        assert!(recent.iter().all(|r| r["turn"].as_i64().unwrap() >= 200));
+        assert_eq!(recent.last().unwrap()["turn"], 399);
+        assert!(recent_records(&dir.path().join("none"), 1024).is_empty());
     }
 
     #[test]

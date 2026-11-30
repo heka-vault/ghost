@@ -43,8 +43,9 @@ const KEEP: i64 = 20;
 /// Recent spoken turns read for the live measure, and how many it needs.
 const LIVE_TURNS: usize = 10;
 const LIVE_LEAST: usize = 5;
-/// The tail of `latency.jsonl` a session reads for its first sound: a spoken turn's record
-/// is about 1 to 2 KB, so this holds well over the last ten.
+/// The tail of `latency.jsonl` a session reads for its first sound, and its end for the
+/// slow note: a spoken turn's record is about 1 to 2 KB, so this holds well over the last
+/// ten.
 const FIRST_WORD_TAIL_BYTES: u64 = 64 * 1024;
 
 /// "claude-haiku-5-5 via openrouter". A check kept from a provider Ghost no longer offers
@@ -248,7 +249,12 @@ impl Daemon {
                 })
             })
             .collect();
-        let live = live_first_token(&crate::latency::read_records(&self.cfg().latency_path()));
+        // The tail only (#195): reached at the end of every session, and the file grows to
+        // its rotation size.
+        let live = live_first_token(&crate::latency::recent_records(
+            &self.cfg().latency_path(),
+            FIRST_WORD_TAIL_BYTES,
+        ));
         settle(held, models, has_fast, live, &others)
     }
 
