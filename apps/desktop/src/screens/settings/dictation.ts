@@ -101,7 +101,7 @@ export function tidyWhere(v: Pick<DictationKeyView, "tidy_source" | "tidy_with" 
 /** Where the key's words go (ADR 0077 as amended 2026-12-01), in the operator's words. */
 export const DICTATE_INTO = [
   { value: "cursor", label: "The app I’m in", text: "Ghost types your words where your cursor is, in whatever app you’re in." },
-  { value: "ghost", label: "Ghost’s window", text: "Ghost’s window comes forward and your words fill its message box as you speak. When you stop, the text is copied, ready to paste anywhere." },
+  { value: "ghost", label: "Ghost’s message box", text: "Your words show beside your work as you speak and fill Ghost’s message box. When you stop, the text is copied, ready to paste anywhere. Nothing is typed for you, and Ghost’s window stays where it is." },
 ] as const;
 
 export type DictateInto = (typeof DICTATE_INTO)[number]["value"];

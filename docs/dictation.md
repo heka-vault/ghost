@@ -30,14 +30,15 @@ its conversation shows the same, above the composer.
 **Dictate into** (Settings › Sound › Dictation) has two choices:
 
 - **The app I'm in**: as above. Ghost types the text where your cursor is.
-- **Ghost's window**: Ghost's own window comes forward on its conversation and your words
-  fill the message box as you speak, a phrase at each pause. Press the key again, or the
-  Stop button in the box, when you're done. The tidied text replaces what was heard, it is
-  copied to your clipboard, and Ghost plays its falling chime: paste it anywhere. Nothing is
-  typed into another app. You can edit the text in the box and press the **Copy** button to
-  copy it again as you left it, or press Enter to send it to Ghost as a message. The next
-  dictation starts a fresh box unless you changed the text or wrote something there, in
-  which case it adds to it.
+- **Ghost's message box**: nothing is typed for you. Ghost shows your words beside your
+  work as you speak, on the monitor you're not working on, exactly as above, and your
+  keyboard stays in the app you're in. Meanwhile the same words fill the message box in
+  Ghost's own window, which stays where it is. Press the key again, or the Stop button in
+  the box, when you're done: the tidied text replaces what was heard, it is copied to your
+  clipboard, and Ghost plays its falling chime. Paste it anywhere. The text is also waiting
+  in Ghost's message box: edit it there and press **Copy** to copy it again as you left it,
+  or press Enter to send it to Ghost as a message. The next dictation starts a fresh box
+  unless you changed the text or wrote something there, in which case it adds to it.
 
 ## What to expect
 

@@ -379,3 +379,25 @@ parts.
 
 What only the operator's desktop can show: that GNOME gives the raised window the keyboard
 (the text lands in the box either way), and the chime's timing.
+
+## Amended 2026-12-01: into Ghost's message box, without bringing its window forward
+
+After the operator used 2026.12.1 for an hour. GNOME did not give the raised window the
+keyboard, which they found they preferred: the words filled the box while they kept working
+in another window. What they did not want was the window opening on the monitor they were
+working on. The main window is a native Wayland window and cannot choose its monitor; the
+floating view runs through XWayland and already comes forward on the other one (ADR 0059).
+
+- **The window is not brought forward.** The shell no longer shows it as a dictation starts
+  (`bridge::dictation_opens_window` is removed). The page still goes to Ghost's conversation,
+  behind, so the box is there to fill.
+- **The floating view shows it**, as it shows a dictation typed where the cursor is: the
+  state, the level and the words, on the monitor the operator is not working on, never taking
+  the keyboard. "It is never floated" above is replaced by this.
+- Everything else of **Dictate into: Ghost's message box** (the setting's name now) stands:
+  nothing typed, the box filled and then given the tidied text, the clipboard, the falling
+  chime, no notification, Stop and Copy in the box.
+- Where the floating view cannot show (it is off, or the desktop has no X11) and Ghost's
+  window is not in sight, the chime is the only sign the text was copied.
+- **Not taken:** running the main window through XWayland so it could be placed. Kept as an
+  experiment for later if the box itself is wanted in view.

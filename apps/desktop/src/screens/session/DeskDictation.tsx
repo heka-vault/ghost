@@ -5,9 +5,10 @@
  * so far as they are read, then Ghost's sentence for how it ended, for the same moment as the
  * floating view. Shown, never kept. It sat on Today's talk bar until Today was removed (ADR 0079).
  *
- * A dictation into Ghost's own window (ADR 0077 as amended 2026-12-01) is always shown here,
- * focused or not, and its words go into the message box itself (`boxText`), where the person
- * can edit them; the card says only the state, and at the end that the text was copied.
+ * A dictation into Ghost's message box (ADR 0077 as amended 2026-12-01) always fills the box
+ * here (`boxText`), whether this window is in front or behind, for the person to edit after;
+ * the card says only the state, and at the end that the text was copied. The floating view
+ * shows the same dictation beside the work, by the posture rule as for any other.
  */
 import type { DictationLiveView } from "@ghost/client-ts";
 import { useGhost } from "@ghost/ui";

@@ -223,7 +223,7 @@ export function DictationRows({
                   <Spinner size={12} /> {BINDING}
                 </span>
               ) : into.value === "ghost" ? (
-                "Ghost writes what you say in its own window, and copies it."
+                "Ghost writes down what you say in its message box, and copies it."
               ) : (
                 TYPES_WHERE
               )}

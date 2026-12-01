@@ -268,8 +268,9 @@ pub enum DictationInto {
     /// Typed where the cursor is, in whatever window has the keyboard.
     #[default]
     Cursor,
-    /// Ghost's own window comes forward and the words fill its message box as they are
-    /// read; at the stop the text is on the clipboard. Nothing is typed into another app.
+    /// The words fill the message box in Ghost's own window as they are read, and show
+    /// floating beside the work; at the stop the text is on the clipboard. Nothing is typed
+    /// into another app, and the window is not brought forward.
     Ghost,
 }
 
@@ -302,8 +303,9 @@ pub struct DictationLiveView {
     /// `writing` scene, the text as it goes to the clipboard.
     #[schema(required)]
     pub text: Option<String>,
-    /// Where this dictation's words go: the desktop draws it floating beside the work
-    /// (`cursor`) or brings its window forward and fills its message box (`ghost`).
+    /// Where this dictation's words go: typed where the cursor is (`cursor`), or into the
+    /// message box of Ghost's own window and onto the clipboard (`ghost`). The desktop draws
+    /// either floating beside the work.
     #[serde(default)]
     pub into: DictationInto,
     /// Seconds recorded so far, and the limit.

@@ -645,7 +645,8 @@ impl Dictation {
             && match r.outcome {
                 O::Typed | O::NothingHeard => true,
                 O::Cancelled => r.reason != Some(DictationReason::Failed),
-                // In Ghost's window the clipboard is the plan, and the window says so.
+                // Into Ghost's box the clipboard is the plan: the floating view, the box and
+                // the falling chime say so.
                 O::OnClipboard => into == DictationInto::Ghost && r.reason.is_none(),
                 O::NotOnClipboard | O::Refused => false,
             };
@@ -1229,9 +1230,9 @@ impl Dictation {
     }
 
     /// Where the text goes: typed from the key when every character has a key and the typing
-    /// works, the clipboard otherwise, and always from a command. Into Ghost's window
-    /// (2026-12-01) nothing is typed: the text is shown there as it is, on the live view's
-    /// own channel, and put on the clipboard.
+    /// works, the clipboard otherwise, and always from a command. Into Ghost's message box
+    /// (2026-12-01) nothing is typed: the text goes there as it is, on the live view's own
+    /// channel, and onto the clipboard.
     async fn deliver(
         &self,
         origin: Origin,

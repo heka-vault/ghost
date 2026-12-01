@@ -3414,8 +3414,9 @@ export interface components {
         };
         DictationLiveView: {
             /**
-             * @description Where this dictation's words go: the desktop draws it floating beside the work
-             *     (`cursor`) or brings its window forward and fills its message box (`ghost`).
+             * @description Where this dictation's words go: typed where the cursor is (`cursor`), or into the
+             *     message box of Ghost's own window and onto the clipboard (`ghost`). The desktop draws
+             *     either floating beside the work.
              */
             into?: components["schemas"]["DictationInto"];
             /** @description From the dictation key (true) or a command (`ghostd dictate`, the API). */
