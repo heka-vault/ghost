@@ -1887,6 +1887,16 @@
               "null"
             ]
           },
+          "tidy_level": {
+            "description": "How much the tidy may change, 0 to 100 (more is taken as 100).",
+            "format": "int32",
+            "maximum": 100,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "tidy_model": {
             "description": "The tidy's model for its source: an OpenRouter id (`anthropic/claude-haiku-5.5`) or\nClaude Code's alias (`haiku`); empty is the default.",
             "type": [
@@ -1949,6 +1959,13 @@
             "description": "The tidy is on: `tidy_source` is not `off`.",
             "type": "boolean"
           },
+          "tidy_level": {
+            "description": "How much the tidy may change: 0 is pure dictation (no model, fillers kept), then\nfixing mistakes (1-39), cleaning (40-69), polishing (70-89) and rewriting freely\n(90-100).",
+            "format": "int32",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
           "tidy_model": {
             "description": "The model the tidy asks for its source: OpenRouter's model id, or Claude Code's alias\n(`opus`, `sonnet`, `haiku`); \"\" when the subscription's tidy uses Ghost's own model.",
             "type": "string"
@@ -1980,7 +1997,8 @@
           "tidy",
           "tidy_with",
           "tidy_source",
-          "subscription"
+          "subscription",
+          "tidy_level"
         ],
         "type": "object"
       },

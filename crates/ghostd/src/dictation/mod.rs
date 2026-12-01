@@ -65,6 +65,8 @@ pub const RATE: u32 = 16_000;
 pub const LEASE_WAIT: Duration = Duration::from_secs(3);
 /// How long a start waits for the microphone's first frame.
 pub const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
+/// The longest the ready chime may hold up the mute: it is 180 ms of sound.
+pub const CHIME_MOST: Duration = Duration::from_millis(800);
 
 // --- the microphone, taken from the passive loop ---------------------------------------------
 
@@ -185,7 +187,15 @@ pub trait Host: Send + Sync {
     }
     /// Keep a dictation's timing record (#197): numbers and kinds, never its words.
     fn timing(&self, _record: serde_json::Value) {}
+    /// The chime that says the microphone is open and the operator can speak (2026-12-01),
+    /// played and waited for on the muter's thread before the mute; None when chimes are off.
+    fn ready_chime(&self) -> Option<Chime> {
+        None
+    }
 }
+
+/// A sound played to its end on the thread that calls it.
+pub type Chime = Box<dyn FnOnce() + Send>;
 
 /// Whether a frame is speech, for cutting pieces at pauses: true from the start of speech
 /// until a pause long enough to end it (the detector's own stop time, about half a second).
@@ -226,6 +236,13 @@ impl Live for NoLive {
 pub trait Muter: Send + Sync {
     fn mute(&self);
     fn restore(&self);
+    /// Play `chime` to its end, then mute, in the same order as every other mute and
+    /// restore: a restore asked for meanwhile comes after the mute. The default plays it on
+    /// a thread of its own and mutes at once, for a muter with no order to keep.
+    fn chime_then_mute(&self, chime: Chime) {
+        std::thread::spawn(chime);
+        self.mute();
+    }
 }
 
 pub struct NoMute;
@@ -385,6 +402,33 @@ struct Recording {
     /// What was recorded, sent by the recording task as it stops; dropped unread (and wiped)
     /// when the dictation is cancelled.
     captured: oneshot::Receiver<Captured>,
+    /// The operator's tidy level, read as the recording began (`review::band`).
+    level: u8,
+    /// The tidy's model, started as the recording began (`Reviewer::warm`); ended with the
+    /// dictation when it isn't used.
+    warm: Option<Warming>,
+}
+
+/// A model starting for this dictation's tidy, beside the recording. Dropped, the start is
+/// stopped, and a model it already started is ended with it.
+struct Warming(tokio::task::JoinHandle<Option<review::Warmed>>);
+
+impl Warming {
+    fn start(reviewer: Arc<dyn Reviewer>, level: u8) -> Self {
+        Self(tokio::spawn(async move { reviewer.warm(level).await }))
+    }
+
+    /// The started model, waiting for it to finish starting (the tidy's own limit bounds the
+    /// wait); None when it couldn't start.
+    async fn take(mut self) -> Option<review::Warmed> {
+        (&mut self.0).await.ok().flatten()
+    }
+}
+
+impl Drop for Warming {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 enum Stage {
@@ -742,8 +786,18 @@ impl Dictation {
         );
         let stop = CancellationToken::new();
         let (captured_tx, captured_rx) = oneshot::channel();
-        // Muted for the recording only: `record` puts it back as it stops, however it stops.
-        self.parts.muter.mute();
+        // The ready chime, then muted for the recording only: `record` puts the sound back as
+        // it stops, however it stops. The chime plays on the muter's own order, so a stop
+        // that comes during it still finds the sound put back last.
+        match self.host.ready_chime() {
+            Some(chime) => self.parts.muter.chime_then_mute(chime),
+            None => self.parts.muter.mute(),
+        }
+        let level = self.parts.reviewer.level();
+        // The tidy's model starts now, beside the speaking (from the key, with a level that
+        // asks one).
+        let warm = (origin == Origin::Key && review::system(level).is_some())
+            .then(|| Warming::start(self.parts.reviewer.clone(), level));
         tokio::spawn(record(
             opened,
             Recorder {
@@ -754,6 +808,7 @@ impl Dictation {
                 origin,
                 pauses: self.host.pauses(),
                 model: self.host.recognizer(),
+                keep_fillers: review::keeps_fillers(level),
             },
             captured_tx,
         ));
@@ -766,6 +821,8 @@ impl Dictation {
             open: open_ms,
             stop,
             captured: captured_rx,
+            level,
+            warm,
         });
         settle.disarm();
         if origin == Origin::Command {
@@ -902,7 +959,7 @@ impl Dictation {
                 }
             }
         };
-        let rec = match next {
+        let mut rec = match next {
             Next::NotDictating => {
                 return self.view_with(Some(DictationResult::refused(
                     DictationReason::NotDictating,
@@ -923,6 +980,9 @@ impl Dictation {
         };
         let generation = rec.generation;
         let origin = rec.origin;
+        let level = rec.level;
+        let keep_fillers = review::keeps_fillers(level);
+        let warm = rec.warm.take();
         let stopping = Instant::now();
         let mut settle = Settle::new(&self.me, generation);
         rec.stop.cancel();
@@ -962,7 +1022,7 @@ impl Dictation {
                     let rest = &samples[cut.min(samples.len())..];
                     let out = if !rest.is_empty() {
                         let (text, queue, took) = read(&model, rest);
-                        (cleanup::clean(&text), queue, took)
+                        (cleanup::dictated(&text, keep_fillers), queue, took)
                     } else {
                         (
                             Zeroizing::new(String::new()),
@@ -1017,7 +1077,7 @@ impl Dictation {
         // cancel meanwhile drops it all.
         let (text, tidy) = if origin == Origin::Key && !text.is_empty() {
             let began = Instant::now();
-            let (text, how) = self.tidy(text).await;
+            let (text, how) = self.tidy(text, level, warm).await;
             (text, Some((how, began.elapsed())))
         } else {
             (text, None)
@@ -1048,7 +1108,7 @@ impl Dictation {
         }
         info!(
             "dictation: {:?}{}; {:.1} s recorded, the rest read in {} ms after {} ms in the \
-             queue, {} characters",
+             queue, {} characters{}{}",
             result.outcome,
             result
                 .reason
@@ -1057,7 +1117,15 @@ impl Dictation {
             result.seconds,
             result.read_ms.unwrap_or(0),
             result.queue_ms.unwrap_or(0),
-            result.chars
+            result.chars,
+            tidy.map(|(how, took)| format!(
+                ", the tidy {how} in {} ms at level {level}",
+                took.as_millis()
+            ))
+            .unwrap_or_default(),
+            deliver
+                .map(|d| format!(", delivered in {} ms", d.as_millis()))
+                .unwrap_or_default(),
         );
         {
             let mut inner = lock(&self.inner);
@@ -1085,12 +1153,30 @@ impl Dictation {
         self.view_with(Some(result))
     }
 
-    /// The model's tidy, within [`review::WAIT`], taken only when [`review::accept`] says so,
-    /// and how it went by kind (#197).
-    async fn tidy(&self, text: Zeroizing<String>) -> (Zeroizing<String>, &'static str) {
-        let asked = tokio::time::timeout(review::WAIT, self.parts.reviewer.review(&text)).await;
+    /// The model's tidy at the operator's level, within [`review::wait`] for its length,
+    /// taken only when [`review::accept`] says so, and how it went by kind (#197). The model
+    /// started with the recording is used when it started; its own start counts against the
+    /// same limit.
+    async fn tidy(
+        &self,
+        text: Zeroizing<String>,
+        level: u8,
+        warm: Option<Warming>,
+    ) -> (Zeroizing<String>, &'static str) {
+        if review::system(level).is_none() {
+            return (text, "none");
+        }
+        let reviewer = self.parts.reviewer.clone();
+        let asked = tokio::time::timeout(review::wait(text.chars().count()), async {
+            let warm = match warm {
+                Some(w) => w.take().await,
+                None => None,
+            };
+            reviewer.review(&text, level, warm).await
+        })
+        .await;
         match asked {
-            Ok(Some(tidied)) if review::accept(&text, &tidied) => {
+            Ok(Some(tidied)) if review::accept(&text, &tidied, level) => {
                 info!("dictation: tidied by the model");
                 (cleanup::sanitize(&tidied), "taken")
             }
@@ -1219,6 +1305,8 @@ struct Recorder {
     origin: Origin,
     pauses: Option<Box<dyn Pauses>>,
     model: Option<SharedRecognizer>,
+    /// The cleanup keeps the fillers (a tidy level of 0, pure dictation).
+    keep_fillers: bool,
 }
 
 /// The words read so far, a slot per piece in order, for the live view. Wiped when dropped.
@@ -1296,12 +1384,13 @@ fn read_piece(
     generation: u64,
     origin: Origin,
     since: Instant,
+    keep_fillers: bool,
 ) -> tokio::task::JoinHandle<Option<PieceRead>> {
     tokio::spawn(async move {
         let (text, took) = tokio::task::spawn_blocking(move || {
             let (text, _, took) = read(&model, &piece);
             drop(piece); // wiped here, off the runtime
-            (cleanup::clean(&text), took)
+            (cleanup::dictated(&text, keep_fillers), took)
         })
         .await
         .ok()?;
@@ -1344,6 +1433,7 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
         origin,
         mut pauses,
         model,
+        keep_fillers,
     } = r;
     let mut settle = Settle::new(&me, generation);
     let _unmute = Unmute(me.clone());
@@ -1397,6 +1487,7 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
                                     generation,
                                     origin,
                                     since,
+                                    keep_fillers,
                                 ));
                                 cut = samples.len();
                             }
@@ -1682,6 +1773,31 @@ impl Host for DaemonHost {
         if let Some(d) = self.d.upgrade() {
             d.keep_timing(record);
         }
+    }
+
+    /// The wake's own rising chime, by the same switch (`GHOST_CHIME`): the operator turned
+    /// chimes off, or on, for both. On the device Ghost speaks through, which the mute that
+    /// follows it silences; a chime that doesn't end within [`CHIME_MOST`] is let go, so the
+    /// mute is never held up.
+    fn ready_chime(&self) -> Option<Chime> {
+        let d = self.d.upgrade()?;
+        if !d.cfg().chime {
+            return None;
+        }
+        let play = d.ports.play.clone();
+        let device = d.voice().output_device.clone();
+        let rt = tokio::runtime::Handle::current();
+        Some(Box::new(move || {
+            let played = rt.block_on(tokio::time::timeout(
+                CHIME_MOST,
+                play(ghost_audio::chime(true), ghost_audio::CHIME_RATE, device),
+            ));
+            match played {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!("dictation: the ready chime failed: {e}"),
+                Err(_) => warn!("dictation: the ready chime took too long"),
+            }
+        }))
     }
 
     fn pauses(&self) -> Option<Box<dyn Pauses>> {

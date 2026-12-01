@@ -635,6 +635,112 @@ impl ClaudeCode {
     pub async fn complete(&self, system: &str, user: &str) -> Result<String, LlmError> {
         once(&self.settings, system, user).await
     }
+
+    /// One short answer with no tools, its program started now and its question sent later
+    /// ([`Ready::answer`]): a dictation's tidy, started as the recording begins so the
+    /// program's start overlaps the speaking. In `stream-json`, which waits for its input as
+    /// long as it takes (`--input-format text` gives up after three seconds). Measured
+    /// 2026-12-01 with Sonnet: about two seconds from the text to the answer, against two to
+    /// three and a half started cold.
+    pub async fn ready(&self, system: &str) -> Result<Ready, LlmError> {
+        ready(&self.settings, system).await
+    }
+}
+
+/// A program started for one answer, waiting for its question. Dropped unasked, it is
+/// ended (`kill_on_drop`), and its folder with the prompt goes with it.
+pub struct Ready {
+    child: Child,
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    _work: tempfile::TempDir,
+}
+
+impl Ready {
+    /// Send `user` as the one message and read the answer's text from the result. Nothing
+    /// of the text or the answer is logged.
+    pub async fn answer(mut self, user: &str) -> Result<String, LlmError> {
+        let line = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": user }] },
+        });
+        let mut out = line.to_string();
+        out.push('\n');
+        self.stdin
+            .write_all(out.as_bytes())
+            .await
+            .map_err(|_| LlmError::Program(ProgramFailure::Died))?;
+        let _ = self.stdin.flush().await;
+        while let Ok(Some(l)) = self.lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&l) else {
+                continue;
+            };
+            if v["type"] != "result" {
+                continue;
+            }
+            let _ = self.child.start_kill();
+            return result_of(&v);
+        }
+        Err(LlmError::Program(ProgramFailure::Died))
+    }
+}
+
+async fn ready(settings: &Settings, system: &str) -> Result<Ready, LlmError> {
+    if !settings.binary.is_file() {
+        return Err(LlmError::Program(ProgramFailure::Missing));
+    }
+    if !missing_switches(settings).await.is_empty() {
+        return Err(LlmError::Program(ProgramFailure::Unsupported));
+    }
+    let work = process_folder(&settings.runtime_dir)
+        .map_err(|_| LlmError::Program(ProgramFailure::Failed))?;
+    let prompt = work.path().join(PROMPT_FILE);
+    write_private(&prompt, system).map_err(|_| LlmError::Program(ProgramFailure::Failed))?;
+    let apps = work.path().join(APPS_FILE);
+    write_private(&apps, r#"{"mcpServers":{}}"#)
+        .map_err(|_| LlmError::Program(ProgramFailure::Failed))?;
+    let mut args = argv(settings, &prompt, &apps);
+    // The answer whole, as the result: no partial messages to read past.
+    args.retain(|a| a != "--include-partial-messages");
+    let mut child = Command::new(&settings.binary)
+        .args(args)
+        .env_clear()
+        .envs(environment(settings))
+        .current_dir(work.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| LlmError::Program(ProgramFailure::Missing))?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(LlmError::Program(ProgramFailure::Failed));
+    };
+    Ok(Ready {
+        child,
+        stdin,
+        lines: BufReader::new(stdout).lines(),
+        _work: work,
+    })
+}
+
+/// A `result` line's answer, or its error by kind.
+fn result_of(v: &Value) -> Result<String, LlmError> {
+    if v["is_error"].as_bool().unwrap_or(false) {
+        let status = v["api_error_status"].as_u64().map(|s| s as u16);
+        let text = v["result"].as_str().unwrap_or("").to_lowercase();
+        // The kind only: whether its words name the sign-in or a limit.
+        let kind =
+            if text.contains("authenticat") || text.contains("log in") || text.contains("login") {
+                "authentication_failed"
+            } else if text.contains("limit") {
+                "rate_limit"
+            } else {
+                ""
+            };
+        return Err(wire::error_of(kind, status));
+    }
+    Ok(v["result"].as_str().unwrap_or("").to_string())
 }
 
 fn receiver_stream<T: Send + 'static>(
@@ -1006,21 +1112,7 @@ async fn once(settings: &Settings, system: &str, user: &str) -> Result<String, L
         .map_err(|_| LlmError::Program(ProgramFailure::Died))?;
     let v: Value =
         serde_json::from_slice(&out.stdout).map_err(|_| LlmError::Program(ProgramFailure::Died))?;
-    if v["is_error"].as_bool().unwrap_or(false) {
-        let status = v["api_error_status"].as_u64().map(|s| s as u16);
-        let text = v["result"].as_str().unwrap_or("").to_lowercase();
-        // The kind only: whether its words name the sign-in or a limit.
-        let kind =
-            if text.contains("authenticat") || text.contains("log in") || text.contains("login") {
-                "authentication_failed"
-            } else if text.contains("limit") {
-                "rate_limit"
-            } else {
-                ""
-            };
-        return Err(wire::error_of(kind, status));
-    }
-    Ok(v["result"].as_str().unwrap_or("").to_string())
+    result_of(&v)
 }
 
 #[cfg(test)]

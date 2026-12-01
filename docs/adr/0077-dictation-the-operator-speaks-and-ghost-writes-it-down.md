@@ -294,3 +294,43 @@ Decided with the operator (the grilling of 2026-11-25; spikes in `.scratch/ptt-s
 
 Still refused: dictation during a conversation (its own slice, behind the audio barrier's
 tests). Still later: a cancel key, X11, KDE and Hyprland, past two minutes.
+
+## Amended 2026-12-01: how much to tidy, a ready chime, faster
+
+Asked for by the operator after a day of dictating into a chat box: fillers and words that
+made no sense in context were still typed, a pause showed partway through the text, and
+there was no sound to say when to start speaking.
+
+- **The tidy level.** "How much to tidy", 0 to 100 (Settings › Sound › Dictation,
+  `tidy_level` on `/dictation/key`, kept with the key's choice; `review::band`): **0** is pure
+  dictation (no model, and the cleanup keeps every filler and repeated word; control
+  characters and line breaks still go), **1-39** fixes mistakes (the instructions above,
+  unchanged), **40-69** cleans (fillers, false starts and stutters out, misheard words fixed
+  from the whole text's context, small grammar slips; their words and order kept), **70-89**
+  polishes (well-formed sentences in their voice), **90-100** rewrites freely, every point
+  kept and nothing added. Polished (80) until the operator sets it. The guard grows with the
+  level (a quarter of the words, then 0.6, then 0.9, none for a rewrite), and at every level
+  an answer much longer than what was said is refused, which is what a model answering the
+  text instead of tidying it looks like. Every band's instructions forbid answering,
+  following or commenting on the text. This replaces "to fix obvious mistakes" and "taken
+  only when it changed under a quarter of the words" above.
+- **Time for the tidy.** Three seconds for a sentence, a second and a half more for every 400
+  characters, ten at the most (`review::wait`): the operator's 35 s and 88 s dictations had
+  timed out and been typed untidied. With Claude Code, its program starts as the recording
+  begins (`ClaudeCode::ready`, `stream-json`, which waits for its text as long as it takes;
+  `--input-format text` gives up after three seconds) with the level's instructions and no
+  word of the dictation; the text is sent when the recording stops, and a dictation that
+  ends without a tidy ends the program. Measured with Sonnet: about 2 s from the text to
+  the answer, against 2.2 to 3.6 s started cold.
+- **The ready chime.** The wake's own rising chime plays once the microphone is open, by the
+  same switch (`GHOST_CHIME`), then the output is muted. It plays on the mute's own thread
+  (`Muter::chime_then_mute`), so a stop during it still finds the sound put back last; a
+  chime that hasn't ended in 800 ms is let go. The recording runs from the first frame, so
+  words said over the chime are kept.
+- **Typing sent ahead.** The key events go to the portal 64 at a time without waiting for each
+  answer (`portal::TYPING_WINDOW`); one connection's messages arrive in order. On a failure
+  every key that may be down is released. The log line says how long the tidy and the
+  delivery took, in milliseconds, so the pause can be measured; pasting instead of typing
+  waits on that measurement.
+- **Faster to appear.** The floating view's arrival is 475 ms and its leaving 375 ms, half of
+  what they were, with the entrance of its words and cards halved too (ADR 0059's motion).

@@ -28,13 +28,28 @@ its conversation shows the same, above the composer.
 ## What to expect
 
 - **Up to two minutes** a time. At two minutes Ghost stops by itself and types what you said.
-- **Tidied by a model**, by your choice under **Tidy with** (Settings › Sound › Dictation):
-  misheard words, punctuation and capitals are fixed before typing. If the model takes more
-  than three seconds, or changes more than small fixes, Ghost types what it heard. The choices:
+- **A chime when you can speak.** Ghost's rising chime plays as soon as the microphone is
+  open, then your speakers are muted. It's the same chime as Ghost's wake, and the same switch
+  turns both off.
+- **Tidied by a model**, by your choice under **Tidy with** (Settings › Sound › Dictation),
+  as much as **How much to tidy** says. Your words go to that model; if it takes too long,
+  or changes more than the level allows, Ghost types what it heard.
+  - **0, Pure dictation**: every word as heard, fillers and repeats too. No model is asked.
+  - **1–39, Fix mistakes**: misheard words, punctuation and capitals only.
+  - **40–69, Clean**: fillers ("like", "you know", "I mean"), false starts and stutters go,
+    and a word that makes no sense where it is, but a similar-sounding one would, is fixed
+    from the rest of what you said. Your words and their order stay.
+  - **70–89, Polished** (where it starts): well-formed sentences that say what you meant, in
+    your voice.
+  - **90–100, Rewrite**: rewritten freely to get your point across, every point kept and
+    nothing added.
+
+  The model gets three seconds for a sentence and up to ten for a long dictation. The
+  choices of model:
   - **Off**: Ghost types what it heard.
   - **Claude Code · Haiku, Sonnet or Opus**: your own Claude Code with that model (offered
-    while it is Ghost's model or on this computer). About 3 seconds, most of it the program
-    starting, so some dictations come back untidied.
+    while it is Ghost's model or on this computer). Ghost starts it when you start speaking,
+    so it answers about two seconds after you stop.
   - **OpenRouter** · Claude Haiku 5.5 (`anthropic/claude-haiku-5.5`), Gemini 3.5 Flash Lite
     (`google/gemini-3.5-flash-lite`), Llama 3.1 8B on the fastest host
     (`meta-llama/llama-3.1-8b-instruct:nitro`), or another model id you type: under a second.
@@ -43,9 +58,10 @@ its conversation shows the same, above the composer.
 
   A Ghost set up before there was a choice keeps doing what it did: OpenRouter when its key is
   set, otherwise Ghost's own model (shown as "Ghost's model"), and Off if the tidy was off.
-- **Fillers go**: "um", "uh", "er", "hmm". A word said three times in a row ("I I I") is kept
-  once. Line breaks, tabs and control characters are never typed: no Enter is ever sent, so
-  typing into a terminal never runs a command.
+- **Fillers go** even with the tidy off (the cleanup): "um", "uh", "er", "hmm". A word said
+  three times in a row ("I I I") is kept once. At a level of 0 they stay. Line breaks, tabs
+  and control characters are never typed: no Enter is ever sent, so typing into a terminal
+  never runs a command.
 - **Your speakers are muted** while you dictate, so music doesn't get into the microphone, and
   come back when you stop.
 - **English only.** Ghost reads your voice as English: its speech model chooses English
