@@ -6,7 +6,7 @@
 import type { AppAction, AppView, PermissionLevel, PermissionsView } from "@ghost/client-ts";
 
 import type { Tone } from "../../ui";
-import { bytes } from "../today/telemetry";
+import { bytes } from "../../app/day/telemetry";
 
 export type Level = NonNullable<PermissionLevel>;
 

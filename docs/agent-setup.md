@@ -232,7 +232,7 @@ Read the `status` in the answer and say it plainly:
 - `saying it at the desk`: Ghost chimes, says "From Claude Code: Hello, …" and listens for a
   short reply.
 - `on the waiting list` with `the operator has not let Ghost speak first at the desk`: this is
-  the default. The hello is on Ghost's Today screen. To hear it, the person turns on **Ghost
+  the default. The hello is a message in Ghost's conversation on the desktop. To hear it, the person turns on **Ghost
   asks at the desk** in Settings › General › How Ghost reaches you themselves (a chime, the sentence, then Ghost
   listens for their reply); then you may send it once more. Don't change that setting.
 - Another reason (`the desk is busy`, `a quiet time`): say it; don't retry in a loop.

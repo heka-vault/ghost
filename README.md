@@ -60,8 +60,8 @@ machine (this README was checked on a clean Ubuntu 24.04 install), but expect ro
 see [What's rough](#whats-rough). Linux only today.
 
 <p align="center">
-  <img src="docs/screenshots/home.webp" alt="Ghost's desktop app: today's summary, a change waiting for your okay, and the agents on the rail" width="100%">
-  <br><sub>The desktop app's Today: the day, a change waiting for your okay, and the agents on the rail.</sub>
+  <img src="docs/screenshots/home.webp" alt="Ghost's desktop app: the conversation with Ghost, what waits for you as messages, and the agents on the rail" width="100%">
+  <br><sub>The desktop app opens on the conversation: what was said, then what waits for you, and the agents on the rail.</sub>
 </p>
 
 ## Before you install: what to know
@@ -127,7 +127,7 @@ command in these docs works.
 need the newer C library (glibc 2.39) that Debian 13 has and Debian 12 does not.
 
 **No microphone?** Ghost still works typed: skip the first run's microphone and wake steps
-and type to it (the box at the bottom of Today, or the last step). It still downloads its ears
+and type to it (the box at the bottom of Ghost's conversation, or the last step). It still downloads its ears
 and voice, and it needs a working sound output, since it answers out loud as well as on
 screen. Turn listening off (the switch by the brand, or Settings › Sound) to keep it from
 looking for a microphone.
@@ -386,7 +386,7 @@ right there. Its voice, an app, an agent and a first question follow, each optio
    `make say TEXT="what can you do?"` from a terminal.
 2. **Use an app.** A pretend GitHub (`ghost-mock-github`, with repositories `ghost-mock/app` and
    `ghost-mock/infra`) is connected out of the box. Ask "what issues are open in the app repo?",
-   then "label 151 as a duplicate". Ghost does it and says so; **Settings › Developer › Audit log** (and Today's timeline) has the
+   then "label 151 as a duplicate". Ghost does it and says so; **Settings › Developer › Audit log** has the
    change.
 3. **Connect a real app.** **Apps › Add an app** searches the public registry of apps; sign in
    or paste a key and every agent can use it. Make an app ask first: **Settings › Permissions**,
@@ -399,8 +399,8 @@ right there. Its voice, an app, an agent and a first question follow, each optio
    the **+** by the agents on the rail (**New agent**), where you also pick its shape, colour and voice. It
    appears on the left rail; "transfer me to Ledger" hands the conversation over.
 5. **Make a schedule.** "Every weekday at nine, check what's open in the app repo and tell me",
-   or type it on **On its own** (**Set it up by hand** has the form). The run happens with nobody there; its answer lands on
-   **Today**. A change it would make that needs your yes waits there instead.
+   said or typed to Ghost. The run happens with nobody there; its answer arrives as a message in
+   Ghost's conversation. A change it would make that needs your yes waits there instead.
 6. **Ghost floats.** The first run turns it on when you first say "Hey Ghost";
    **Settings › General › Floating › Where Ghost appears** (or the rail, or the tray) turns it off and on.
    It shows Ghost over your work while you talk to it, without the window. It needs X11 or XWayland (GNOME on Wayland has XWayland

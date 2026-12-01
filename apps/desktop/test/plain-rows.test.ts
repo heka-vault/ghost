@@ -7,8 +7,8 @@ import type { Activity } from "@ghost/ui";
 import { describe, expect, it } from "vitest";
 
 import { activityItems, durationWords, workSeconds } from "../src/screens/session/timeline";
-import { type Moment, momentsOf, plainChange, runReason } from "../src/screens/today/model";
-import { rowSentence } from "../src/screens/today/Timeline";
+import { type Moment, momentsOf, plainChange, runReason } from "../src/app/day/model";
+import { rowSentence } from "../src/app/day/model";
 
 describe("durationWords", () => {
   it("says seconds, minutes, hours and days, never a bare count of seconds past a minute", () => {
@@ -46,7 +46,7 @@ describe("a run of calls is one row per session", () => {
   });
 });
 
-describe("Today's rows say the plain sentence", () => {
+describe("a day's moments say the plain sentence", () => {
   it("leads a change with what was done; the target goes behind the disclosure", () => {
     expect(plainChange("On ghost-mock/app#208: approved, with a comment.")).toEqual({ what: "Approved, with a comment.", on: "ghost-mock/app#208" });
     expect(plainChange("Pinned a note.")).toEqual({ what: "Pinned a note.", on: null });

@@ -1,7 +1,7 @@
 /**
  * Developer's live timing overlay (ADR 0073, amended 2026-11-14): each turn of the live
- * session's stages and their times, small and monospace, under Today's live strip and the
- * conversation screen's stage, and as one compact line on the floating view.
+ * session's stages and their times, small and monospace, on the conversation screen's stage,
+ * and as one compact line on the floating view.
  *
  * Numbers only, from the daemon's `timing` events (the turn's latency record, at its end) and,
  * for the turn under way, the session's `activity` (the operator's turn closed, a call asked

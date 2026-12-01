@@ -2,7 +2,7 @@
  * The mock daemon's reach (ADR 0060, `ghost_core::reach`): one row per call an agent made,
  * counts and sizes only, made up from the day's runs and the session, and totalled as
  * `GET /reach` totals them. A run that is going makes a call every second or two, sent as a
- * `reach` event, so Today's numbers move while agents work.
+ * `reach` event, so the numbers move while agents work.
  */
 import type { ReachCall, ReachTotalView, ReachView, ScheduleRunInfo } from "@ghost/client-ts";
 

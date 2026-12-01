@@ -1,21 +1,20 @@
 /**
- * Today's records, loaded once by the shell for everything that shows them: Today (the
- * briefing) and the rail's counts. A day other than today is Today's own load
- * (`loadDay`), so moving through time never disturbs the shell.
+ * The day's records, loaded once by the shell for everything that shows them: the waiting list
+ * as messages in Ghost's conversation (ADR 0079), the agents at work, the agents' pages and the
+ * rail's counts. `loadDay` reads any one day.
  *
  * Reloads when the daemon says the waiting list, the agents or the apps changed, when a
  * session starts or ends, when a change is proposed or settled, and when a run starts or ends
  * (ADR 0060's `run` event). Each call an agent makes arrives as a `reach` event and is folded
  * into the day's totals as it comes, so the numbers move while agents work.
  */
-import type { AppView, AuditEntry, ConversationView, GhostClient, ModelCheckView, QuestionView, ReachCall, ReachView, ScheduleInfo, ScheduleRunInfo, WaitingItemView } from "@ghost/client-ts";
+import type { AppView, AuditEntry, ConversationView, GhostClient, QuestionView, ReachCall, ReachView, ScheduleRunInfo, WaitingItemView } from "@ghost/client-ts";
 import { useGhost } from "@ghost/ui";
 
 import { AgentLooksContext } from "../ui";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import { EMPTY_TALLY, type Tally, tallyOf } from "../screens/today/telemetry";
-import { type DayRecords, type Moment, type Needs, cluster, countsOf, dayBounds, type DayCounts, momentsOf, needsOf, reachOf, type Reach, replySpeed } from "../screens/today/model";
+import { type DayRecords, type Moment, type Needs, cluster, dayBounds, momentsOf, needsOf, reachOf, type Reach } from "./day/model";
 
 export interface Today {
   /** False until the first load has answered (or failed). */
@@ -25,20 +24,15 @@ export interface Today {
   needs: Needs;
   /** The day's moments, newest first, clustered. */
   moments: Moment[];
-  counts: DayCounts;
   /** Runs going or about to start, oldest first: agents at work right now. */
   working: ScheduleRunInfo[];
   agents: ConversationView[];
-  schedules: ScheduleInfo[];
   apps: AppView[];
   reach: Reach;
-  speed: ReturnType<typeof replySpeed>;
   /** How much Ghost read and did today, as `GET /reach` totalled it when the day was read (ADR 0060). */
   reachDay: ReachView | null;
   /** The calls since this window opened, oldest first (the `reach` events). */
   calls: readonly ReachCall[];
-  /** Everything today: the day's totals with the calls since folded in. */
-  tally: Tally;
   reload: () => void;
 }
 
@@ -84,9 +78,7 @@ export function TodayProvider({ children }: { children: ReactNode }) {
   const [reachDay, setReachDay] = useState<ReachView | null>(null);
   const [calls, setCalls] = useState<readonly ReachCall[]>(() => reachLive.recent());
   const [agents, setAgents] = useState<ConversationView[]>([]);
-  const [schedules, setSchedules] = useState<ScheduleInfo[]>([]);
   const [apps, setApps] = useState<AppView[]>([]);
-  const [check, setCheck] = useState<ModelCheckView | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -105,7 +97,6 @@ export function TodayProvider({ children }: { children: ReactNode }) {
       })
       .catch((e) => n === seq.current && setError(String(e?.message ?? e)))
       .finally(() => n === seq.current && setLoaded(true));
-    client.schedules().then((s) => n === seq.current && setSchedules(s.schedules)).catch(() => {});
   }, [client, connected, waitingVersion, status?.session_id, pending?.id, runsVersion, tick]);
 
   // Each call as it comes (ADR 0060), drawn at most four times a second.
@@ -132,7 +123,6 @@ export function TodayProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!connected) return;
     client.apps().then(setApps).catch(() => {});
-    client.modelCheckLatest().then((c) => setCheck(c.check ?? null)).catch(() => {});
   }, [client, connected, appsVersion]);
 
   const working = useMemo(
@@ -163,19 +153,15 @@ export function TodayProvider({ children }: { children: ReactNode }) {
       records,
       needs,
       moments,
-      counts: countsOf(needs, moments),
       working,
       agents,
-      schedules,
       apps,
       reach: reachOf(apps),
-      speed: replySpeed(check),
       reachDay,
       calls,
-      tally: tallyOf(reachDay, calls),
       reload,
     };
-  }, [loaded, error, records, working, agents, schedules, apps, check, reload, reachDay, calls]);
+  }, [loaded, error, records, working, agents, apps, reload, reachDay, calls]);
 
   // Every agent's look, for every LineGlyph under the shell.
   const looks = useMemo(() => new Map(agents.map((a) => [a.slug, a.look ?? null])), [agents]);
@@ -186,12 +172,11 @@ export function TodayProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** Today's records. Outside the shell (a bare route) it is empty and never loads. */
+/** The day's records. Outside the shell (a bare route) it is empty and never loads. */
 export function useToday(): Today {
   const t = useContext(TodayContext);
   if (t) return t;
-  const needs = { decide: [], answer: [], know: [] };
-  return { loaded: false, error: null, records: EMPTY, needs, moments: [], counts: countsOf(needs, []), working: [], agents: [], schedules: [], apps: [], reach: { apps: 0, tools: 0, down: 0 }, speed: null, reachDay: null, calls: [], tally: EMPTY_TALLY, reload: () => {} };
+  return { loaded: false, error: null, records: EMPTY, needs: { decide: [], answer: [], know: [] }, moments: [], working: [], agents: [], apps: [], reach: { apps: 0, tools: 0, down: 0 }, reachDay: null, calls: [], reload: () => {} };
 }
 
 /** An agent's name from its slug, with Ghost for Ghost. */

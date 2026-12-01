@@ -1,20 +1,21 @@
 /**
  * The rail: the desk posture's one way around (docs/design-system.md, The two postures). Ghost
- * at the top, alive (Wisp in the voice phase, the way to the conversation), then Today, On its
- * own and Apps with their labels under them, then the agents that matter now (each its mark and
- * name, with its live state; `railAgents.ts` picks them and holds their order) and All agents
- * for the rest and for hiring, then Settings, the floating room's switch and the microphone.
- * Four places and the agents (the owner's simplification, 2026-11-14): the Hearing test is
- * reached from Settings › Sound and the microphone's notes, not from here.
+ * at the top, alive (Wisp in the voice phase, the way to the conversation, which is home, with
+ * the count of what waits for the operator there), then Apps with its label under it, then the
+ * agents that matter now (each its mark and name, with its live state; `railAgents.ts` picks
+ * them and holds their order) and All agents for the rest and for hiring, then Settings, the
+ * floating room's switch and the microphone. Today and On its own were removed for the
+ * conversation (ADR 0079): what Ghost has for the operator arrives there as messages. The
+ * Hearing test is reached from Settings › Sound and the microphone's notes, not from here.
  * Choosing an agent opens the conversation with it; its settings are under Settings › Agents
  * (the owner, 2026-11-12).
  *
  * Every row is an icon over a label, so the rail reads at a glance and a screen reader hears
- * the label and the count: “Today, 2 need you”.
+ * the label and the count: “Conversation. Ghost: Ready. 2 need you”.
  */
 import { RailDebugMark } from "./DebugMark";
 import { useGhost } from "@ghost/ui";
-import { Blocks, CircleArrowUp, FlaskConical, MessagesSquare, Repeat, Settings2, Sun } from "lucide-react";
+import { Blocks, CircleArrowUp, FlaskConical, MessagesSquare, Settings2 } from "lucide-react";
 import { type ReactNode, Suspense, lazy, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useDesign } from "../design/context";
@@ -27,7 +28,7 @@ import { FloatingSwitch } from "./FloatingSwitch";
 import { hrefFor, usePath } from "./router";
 import { navMatch } from "./routes";
 import { nameOf, useToday } from "./today";
-import { liveNeeds } from "../screens/today/live";
+import { liveNeeds } from "./day/live";
 import { availableLine, useUpdate } from "./update";
 import { DESKTOP_VERSION, difference } from "./version";
 
@@ -44,8 +45,6 @@ interface Item {
 }
 
 const MAIN: Item[] = [
-  { id: "today", to: "/", label: "Today", icon: <Sun />, match: ["today"] },
-  { id: "watching", to: "/on-its-own", label: "On its own", icon: <Repeat />, match: ["watching"] },
   { id: "apps", to: "/apps", label: "Apps", icon: <Blocks />, match: ["apps"] },
 ];
 
@@ -80,7 +79,7 @@ export function Rail() {
           : phase === "starting"
             ? "Loading voice models"
             : "Listening for its name";
-  // The same count as Today's headline: the live session's change once, even before the list has it.
+  // What waits for the operator in the conversation: the live session's change once, even before the list has it.
   const open = liveNeeds(today.needs, inSession ? (status?.pending ?? null) : null);
   const needs = open.decide.length + open.answer.length;
   const working = today.working.length + (inSession ? 1 : 0);
@@ -105,14 +104,6 @@ export function Rail() {
   const version = useRef<{ line: string; other: string | null } | null>(null);
   if (status?.version) version.current = { line: versionLine(status.version, status.build), other: difference(status)?.window ?? null };
 
-  const running = today.working.filter((r) => r.status === "running").length;
-  const badge = (id: string): { n: number | null; label: string } | null => {
-    if (id === "today" && needs) return { n: needs, label: `${needs} need${needs === 1 ? "s" : ""} you` };
-    // Running now stays loud: a pulse on the place where it can be stopped.
-    if (id === "watching" && running) return { n: null, label: `${running} running now` };
-    return null;
-  };
-
   return (
     <aside className="rail" aria-label="Ghost">
       <Tooltip
@@ -129,14 +120,19 @@ export function Rail() {
       >
         <a
           className={cx("rail__presence", `is-${live.dot}`, off && "is-off", current === "session" && "is-current")}
-          href={hrefFor("/session")}
+          href={hrefFor("/")}
           aria-current={current === "session" ? "page" : undefined}
-          aria-label={`Conversation. Ghost: ${state}${sub ? `, ${sub}` : ""}${working > 1 ? `. ${working} at work` : ""}`}
+          aria-label={`Conversation. Ghost: ${state}${sub ? `, ${sub}` : ""}${working > 1 ? `. ${working} at work` : ""}${needs ? `. ${needs} need${needs === 1 ? "s" : ""} you` : ""}`}
           onPointerEnter={(e) => e.pointerType === "mouse" && setHover(true)}
           onPointerLeave={() => setHover(false)}
         >
           <span className="rail__wisp">
             <GhostChip size={44} ring="arc" state={markStateOf(phase, !!off, !!status?.pending)} mood={moodOf(phase, !!off, typed)} hovered={hover} />
+            {needs > 0 && (
+              <span className="rail__count t-num" aria-hidden>
+                {needs}
+              </span>
+            )}
           </span>
           <span className="rail__state">{state}</span>
         </a>
@@ -147,14 +143,10 @@ export function Rail() {
         <ul role="list" ref={mainRef}>
           {MAIN.map((it) => {
             const on = !!current && it.match.includes(current);
-            const b = badge(it.id);
             return (
               <li key={it.id}>
-                <a className={cx("rail__item", on && "is-current")} href={hrefFor(it.to)} aria-current={on ? "page" : undefined} aria-label={b ? `${it.label}, ${b.label}` : undefined}>
-                  <span className="rail__icon">
-                    {it.icon}
-                    {b && (b.n != null ? <span className="rail__count t-num">{b.n}</span> : <span className="rail__pulse" aria-hidden />)}
-                  </span>
+                <a className={cx("rail__item", on && "is-current")} href={hrefFor(it.to)} aria-current={on ? "page" : undefined}>
+                  <span className="rail__icon">{it.icon}</span>
                   <span className="rail__label">{it.label}</span>
                 </a>
               </li>

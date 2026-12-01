@@ -1,7 +1,7 @@
 /**
  * A dictation as the desktop shows it (ADR 0077 as amended 2026-11-25): on the floating surface
- * when the posture floats (`postureOf`'s `dictation`), else in Today's live strip. The state in
- * a few words, the microphone's level, the words read so far (the one place dictated words are
+ * when the posture floats (`postureOf`'s `dictation`), else on Ghost's conversation
+ * (`screens/session/DeskDictation.tsx`). The state in a few words, the microphone's level, the words read so far (the one place dictated words are
  * shown: beside the work, never kept), then Ghost's own sentence for how it ended, for a moment.
  *
  * The words and the timing are pure functions here, tested; `useDictation` is the one hook both

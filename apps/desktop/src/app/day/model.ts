@@ -1,5 +1,5 @@
 /**
- * Today's model: what needs the operator, what happened, and what is happening, from the
+ * The day's model: what needs the operator, what happened, and what is happening, from the
  * daemon's own records (the waiting list, the audit, the runs, the questions). Pure functions,
  * so the screen, the rail and the tests read the same day the same way.
  *
@@ -60,25 +60,6 @@ export function dayBounds(day: Date): { start: number; end: number } {
   const e = new Date(s);
   e.setDate(e.getDate() + 1);
   return { start: s.getTime(), end: e.getTime() };
-}
-
-/** The same day `n` days away (negative goes back). */
-export function shiftDay(day: Date, n: number): Date {
-  const d = new Date(day);
-  d.setHours(12, 0, 0, 0);
-  d.setDate(d.getDate() + n);
-  return d;
-}
-
-export function isSameDay(a: Date, b: Date): boolean {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-}
-
-/** “Today”, “Yesterday”, else “Tuesday, November 10”. */
-export function dayLabel(day: Date, now: Date = new Date()): string {
-  if (isSameDay(day, now)) return "Today";
-  if (isSameDay(day, shiftDay(now, -1))) return "Yesterday";
-  return day.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
 }
 
 // ---------------------------------------------------------------- the timeline
@@ -248,167 +229,6 @@ export function cluster(moments: Moment[], gapMin = 20): Moment[] {
   return out;
 }
 
-export interface HourBlock {
-  /** 0 to 23. */
-  hour: number;
-  moments: Moment[];
-  /** Hours with nothing since the block before (newer) it, for a compressed gap. */
-  quietBefore: number;
-}
-
-/** Moments (newest first) grouped by their local hour, with the empty hours between counted. */
-export function byHour(moments: Moment[]): HourBlock[] {
-  const blocks: HourBlock[] = [];
-  for (const m of moments) {
-    const h = new Date(m.at).getHours();
-    const last = blocks[blocks.length - 1];
-    if (last && last.hour === h) last.moments.push(m);
-    else blocks.push({ hour: h, moments: [m], quietBefore: last ? Math.max(0, last.hour - h - 1) : 0 });
-  }
-  return blocks;
-}
-
-/** “9 AM”, “12 PM”. */
-export function hourLabel(h: number): string {
-  const n = h % 12 === 0 ? 12 : h % 12;
-  return `${n} ${h < 12 ? "AM" : "PM"}`;
-}
-
-/** How many moments of each kind in each hour of the day: the scrubber's bars. */
-export function density(moments: Moment[]): { hour: number; count: number; failed: number }[] {
-  const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0, failed: 0 }));
-  for (const m of moments) {
-    const h = hours[new Date(m.at).getHours()];
-    const n = m.children?.length ?? 1;
-    h.count += n;
-    if (m.tone === "failed") h.failed += 1;
-  }
-  return hours;
-}
-
-export type MomentFilter = "all" | "changes" | "runs" | "watches" | "questions";
-
-export function filterMoments(moments: Moment[], f: MomentFilter, agent: string | null = null): Moment[] {
-  const kinds: Record<MomentFilter, MomentKind[] | null> = {
-    all: null,
-    changes: ["change"],
-    runs: ["run"],
-    watches: ["watch", "note"],
-    questions: ["question", "answer"],
-  };
-  const k = kinds[f];
-  return moments.filter((m) => (!k || k.includes(m.kind)) && (!agent || m.agent === agent));
-}
-
-// ---------------------------------------------------------------- the day in numbers
-
-export interface DayCounts {
-  decide: number;
-  answer: number;
-  know: number;
-  changes: number;
-  failedChanges: number;
-  runs: number;
-  modelCalls: number;
-  toolCalls: number;
-  found: number;
-  answered: number;
-}
-
-export function countsOf(needs: Needs, moments: Moment[]): DayCounts {
-  const flat = moments.flatMap((m) => m.children ?? [m]);
-  const runs = flat.filter((m) => m.kind === "run");
-  return {
-    decide: needs.decide.length,
-    answer: needs.answer.length,
-    know: needs.know.length,
-    changes: flat.filter((m) => m.kind === "change" && m.tone === "ok").length,
-    failedChanges: flat.filter((m) => m.kind === "change" && m.tone === "failed").length,
-    runs: runs.length,
-    modelCalls: runs.reduce((n, m) => n + (m.calls?.model ?? 0), 0),
-    toolCalls: runs.reduce((n, m) => n + (m.calls?.tool ?? 0), 0),
-    found: flat.filter((m) => m.kind === "watch").length,
-    answered: flat.filter((m) => m.kind === "answer").length,
-  };
-}
-
-const plural = (n: number, one: string, many: string) => `${n === 0 ? "no" : n} ${n === 1 ? one : many}`;
-
-/**
- * What is wrong today, for the headline: the instruments are one step away (the simplification
- * pass, 2026-11-14), so anything they would show as a problem is said here in plain words, open
- * or closed. Each is a count or a name from the daemon's own records, never an estimate.
- */
-export interface Trouble {
-  /** Changes the audit records as failed today. */
-  failedChanges: number;
-  /** Calls to apps that failed today (ADR 0060's reach), said only when no change failed. */
-  failedCalls: number;
-  /** Apps that are signed out or failed now, by title. */
-  appsDown: string[];
-  /** The last model check's first word took longer than a spoken reply allows (ADR 0056: 1.5 s). */
-  slowModel: boolean;
-}
-
-export const NO_TROUBLE: Trouble = { failedChanges: 0, failedCalls: 0, appsDown: [], slowModel: false };
-
-/** ADR 0056: a connection is too slow for a spoken reply past 1.5 s to the first word. */
-export const SLOW_FIRST_WORD_MS = 1500;
-
-/** Each problem as a short clause, most consequential first: “a change failed”, “GitHub isn’t connected”. */
-export function troubleWords(t: Trouble): string[] {
-  const out: string[] = [];
-  if (t.failedChanges) out.push(t.failedChanges === 1 ? "a change failed" : `${t.failedChanges} changes failed`);
-  else if (t.failedCalls) out.push(t.failedCalls === 1 ? "a call to an app failed" : `${t.failedCalls} calls to apps failed`);
-  if (t.appsDown.length === 1) out.push(`${t.appsDown[0]} isn’t connected`);
-  else if (t.appsDown.length > 1) out.push(`${t.appsDown.length} apps aren’t connected`);
-  if (t.slowModel) out.push("the model is slow to answer out loud");
-  return out;
-}
-
-/**
- * Today in a sentence, with real counts, then at most one more (the simplification pass,
- * 2026-11-14: one briefing sentence, measured against dots' “Nothing urgent, just three things
- * to look at”). The lead answers “does anything need me?” in a dozen words at most; a problem
- * is in it when nothing needs a decision. The rest is what Ghost did, one sentence. `problems`
- * are the ones the lead didn't say, for one plain line under it (never folded into the
- * sentence, which would stop being one). Deterministic wording from the counts, never a
- * model's summary.
- * “2 things need you.” / “Ghost made 8 changes and ran 5 jobs today.”
- */
-export function headline(c: DayCounts, today = true, trouble: Trouble = NO_TROUBLE): { lead: string; rest: string; problems: string[] } {
-  const needs = c.decide + c.answer;
-  const problems = today ? troubleWords(trouble) : [];
-  const leadProblem = needs === 0 && problems.length > 0;
-  const lead = !today
-    ? c.changes + c.runs === 0
-      ? "A quiet day."
-      : `${cap(plural(c.changes, "change", "changes"))}, ${plural(c.runs, "run", "runs")}.`
-    : needs > 0
-      ? `${needs === 1 ? "One thing needs" : `${needs} things need`} you.`
-      : leadProblem
-        ? `Nothing to decide, but ${problems[0]}.`
-        : c.know > 0
-          ? `Nothing to decide. ${c.know === 1 ? "One thing" : `${c.know} things`} to know.`
-          : "Nothing needs you.";
-  if (!today) return { lead, rest: "", problems: [] };
-  const did: string[] = [];
-  if (c.changes) did.push(`made ${plural(c.changes, "change", "changes")}`);
-  if (c.runs) did.push(`ran ${plural(c.runs, "job", "jobs")}`);
-  if (c.found) did.push(`caught ${plural(c.found, "thing", "things")} on watch`);
-  const rest = did.length ? `Ghost ${list(did)} today.` : "Ghost hasn’t had to do anything yet today.";
-  return { lead, rest, problems: (leadProblem ? problems.slice(1) : problems).map(cap) };
-}
-
-function cap(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
-function list(parts: string[]): string {
-  if (parts.length <= 1) return parts.join("");
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-}
-
 // ---------------------------------------------------------------- what Ghost can do
 
 export interface Reach {
@@ -422,23 +242,6 @@ export interface Reach {
 export function reachOf(apps: AppView[]): Reach {
   const up = apps.filter((a) => a.state === "connected");
   return { apps: up.length, tools: up.reduce((n, a) => n + a.actions.length, 0), down: apps.filter((a) => a.state === "failed" || a.state === "needs_sign_in").length };
-}
-
-/** The apps that are signed out or failed now, by their titles (what `reachOf` counts as down). */
-export function appsDownOf(apps: AppView[]): string[] {
-  return apps.filter((a) => a.state === "failed" || a.state === "needs_sign_in").map((a) => a.title || a.name);
-}
-
-/**
- * How fast a spoken reply starts, from the last model check: the quickest reachable model's
- * median to its first word (the fast model speaks first when there is one), or null.
- */
-export function replySpeed(check: ModelCheckView | null | undefined): { text: string; ms: number; when: string; model: string } | null {
-  const timed = (check?.models ?? []).filter((m) => m.reachable && m.first_word?.median_ms != null);
-  if (!check || !timed.length) return null;
-  const best = timed.reduce((a, b) => (b.first_word.median_ms! < a.first_word.median_ms! ? b : a));
-  const ms = best.first_word.median_ms!;
-  return { text: `${(ms / 1000).toFixed(1)} s`, ms, when: check.checked_at, model: best.model };
 }
 
 /** Elapsed since an ISO time, as a clock: “1:12”, “14:03”, “1:02:07”. */
@@ -456,4 +259,35 @@ export function took(startIso: string, endIso: string): string {
   if (s < 60) return `${s} s`;
   const m = Math.round(s / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// ---------------------------------------------------------------- a moment in words
+
+function answeredVia(mono: string | null | undefined): string {
+  const via = mono?.replace(/^by /, "") ?? "";
+  return ({ desktop: "on the desktop", phone: "on your phone", voice: "by voice" } as Record<string, string>)[via] ?? "";
+}
+
+/** A moment as a sentence: who, what they did, and a quiet meta part. */
+export function rowSentence(m: Moment, who: string | null): { verb: string; what: string; meta: string } {
+  switch (m.kind) {
+    case "change":
+      if (m.children) return { verb: m.tone === "failed" ? "tried" : "made", what: m.title, meta: m.detail ?? "" };
+      return { verb: m.tone === "failed" ? "couldn’t:" : m.tone === "quiet" ? "left alone:" : "", what: m.title, meta: m.tone === "failed" ? "failed" : m.detail ?? "" };
+    case "run": {
+      const length = m.ends ? took(m.at, m.ends) : m.tone === "running" ? "running" : "";
+      const calls = m.calls && m.calls.tool + m.calls.model > 0 ? `${m.calls.tool} tool ${m.calls.tool === 1 ? "call" : "calls"}` : "no model needed";
+      const verb = m.tone === "failed" ? "couldn’t finish" : m.tone === "running" ? "is running" : "ran";
+      return { verb, what: m.title, meta: [m.mono, length, calls].filter(Boolean).join(" · ") };
+    }
+    // The watch's or the tool's own name is behind the row's disclosure (`mono`), never in the line.
+    case "watch":
+      return { verb: "", what: m.title, meta: m.mono?.startsWith("webhook") ? "from a webhook" : "a watch found it" };
+    case "question":
+      return { verb: who ? "asked:" : `${m.mono ?? "Someone"} asked:`, what: m.title, meta: m.tone === "running" ? "waiting for you" : "" };
+    case "answer":
+      return { verb: "", what: m.title, meta: answeredVia(m.mono) };
+    default:
+      return { verb: who ? "said" : "", what: m.title, meta: m.mono?.startsWith("outside tool") ? "from an outside tool" : m.mono?.startsWith("app") ? "from an app" : "" };
+  }
 }

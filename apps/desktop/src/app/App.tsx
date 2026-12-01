@@ -112,7 +112,7 @@ export function App() {
 
   const title = settingsPage?.label ?? match?.route.title;
   useEffect(() => {
-    document.title = match ? (match.route.id === "today" ? "Ghost" : `${title} · Ghost`) : "Not found · Ghost";
+    document.title = match ? (match.route.id === "session" ? "Ghost" : `${title} · Ghost`) : "Not found · Ghost";
   }, [match?.route.id, title]);
 
   const Screen = match?.route.component;
@@ -130,7 +130,7 @@ export function App() {
       icon={<SearchX />}
       title="Nothing here"
       description={`There is no page at ${path}.`}
-      actions={<Button href={hrefFor("/")}>Go to Today</Button>}
+      actions={<Button href={hrefFor("/")}>Go to Ghost</Button>}
     />
   );
 

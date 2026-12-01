@@ -19,8 +19,8 @@ import reaching from "../../../docs/screenshots/floating-hero.webp?url";
 import speaking from "../../../docs/screenshots/floating-speaking.webp?url";
 import yes from "../../../docs/screenshots/floating-yes.webp?url";
 import home from "../../../docs/screenshots/home.webp?url";
-import session from "../../../docs/screenshots/session.webp?url";
-import watching from "../../../docs/screenshots/watching.webp?url";
+import agent from "../../../docs/screenshots/agent.webp?url";
+import apps from "../../../docs/screenshots/apps.webp?url";
 
 const REPO = "https://github.com/heka-vault/ghost";
 // The one download address: GitHub sends it to the newest release, which lists the .deb and
@@ -187,20 +187,20 @@ const rough = [
 
       <section class="part part--app" aria-labelledby="app-title">
         <p class="kicker"><span class="kicker__dot kicker__dot--cyan"></span>Open in Ghost</p>
-        <h2 id="app-title" class="say">When you'd rather read, the app is a briefing.</h2>
-        <p class="part__lede">The day, the live conversation, what Ghost is watching and every change it made.</p>
+        <h2 id="app-title" class="say">When you'd rather read, it's the same conversation.</h2>
+        <p class="part__lede">No dashboards to learn. What Ghost finds, and what it needs from you, arrives as a message in the conversation.</p>
         <figure class="shot shot--lead">
-          <img src={home} width="1440" height="900" alt="Ghost's desktop app, Today: a summary of the day, a change waiting for your okay, and the agents on the rail" loading="lazy" decoding="async" />
-          <figcaption><b>Today.</b> The day's summary, a change waiting for your okay, the agents on the rail.</figcaption>
+          <img src={home} width="1440" height="900" alt="Ghost's desktop app: the conversation with Ghost, then what waits for you as messages, a change waiting for your okay among them, and the agents on the rail" loading="lazy" decoding="async" />
+          <figcaption><b>The conversation.</b> What was said, then what waits for you: news from an agent, a change waiting for your okay, what a watch found.</figcaption>
         </figure>
         <div class="shots">
           <figure class="shot">
-            <img src={session} width="1440" height="900" alt="Ghost's desktop app, a conversation as a timeline of what was said, which apps were called and what changed" loading="lazy" decoding="async" />
-            <figcaption><b>The conversation.</b> What was said, which apps were called, what changed.</figcaption>
+            <img src={agent} width="1440" height="900" alt="Ghost's desktop app, an agent's page: what it is doing, what it did today, who it is and what it remembers" loading="lazy" decoding="async" />
+            <figcaption><b>An agent.</b> What it is doing, what it did today, who it is and what it remembers.</figcaption>
           </figure>
           <figure class="shot">
-            <img src={watching} width="1440" height="900" alt="Ghost's desktop app, On its own: everything Ghost and its agents do without being asked, one sentence each" loading="lazy" decoding="async" />
-            <figcaption><b>On its own.</b> What Ghost and its agents do without being asked, and when.</figcaption>
+            <img src={apps} width="1440" height="900" alt="Ghost's desktop app, Apps: the apps Ghost is connected to and the registry to add one from" loading="lazy" decoding="async" />
+            <figcaption><b>Apps.</b> Connect a service once, and every agent can use it.</figcaption>
           </figure>
         </div>
       </section>

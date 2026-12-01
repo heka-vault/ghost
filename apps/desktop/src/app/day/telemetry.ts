@@ -58,21 +58,6 @@ export function tallyFor(base: ReachView | null, live: readonly ReachCall[], ses
   return t;
 }
 
-/** The latest calls, newest first: the day's as read, and the live ones, each once. */
-export function wireOf(live: readonly ReachCall[], n = 6, recent: readonly ReachCall[] = []): ReachCall[] {
-  const seen = new Set<string>();
-  const key = (c: ReachCall) => `${c.at}|${c.session_id}|${c.app}|${c.tool}`;
-  return [...recent, ...live]
-    .filter((c) => (seen.has(key(c)) ? false : (seen.add(key(c)), true)))
-    .sort((a, b) => b.at.localeCompare(a.at))
-    .slice(0, n);
-}
-
-/** Calls in the last minute: how busy Ghost is right now. */
-export function perMinute(live: readonly ReachCall[], now: number = Date.now()): number {
-  return live.filter((c) => now - Date.parse(c.at) < 60_000).length;
-}
-
 /** A size in decimal units: “820 B”, “71.2 kB”, “412 kB”, “3.7 MB”. */
 export function bytes(n: number): string {
   if (n < 1000) return `${Math.round(n)} B`;
@@ -102,21 +87,4 @@ export function reachSentence(t: Tally): string {
   const apps = t.apps.length;
   const where = apps ? ` across ${apps} ${apps === 1 ? "app" : "apps"}` : "";
   return `Read ${count(t.items)} ${t.items === 1 ? "item" : "items"}${where}, ${bytes(t.bytes)}`;
-}
-
-/**
- * The instruments closed, in words (the simplification pass, 2026-11-14): the day's totals with
- * no unit and no identifier, “Read 79 items across 2 apps and made 8 changes.” Bytes,
- * milliseconds, a model's id and a tool's name wait for the panel to open.
- */
-export function quietLine(t: Tally, changes: number): string {
-  const parts: string[] = [];
-  if (t.calls) {
-    const apps = t.apps.length;
-    parts.push(`read ${count(t.items)} ${t.items === 1 ? "item" : "items"}${apps ? ` across ${apps} ${apps === 1 ? "app" : "apps"}` : ""}`);
-  }
-  if (changes) parts.push(`made ${count(changes)} ${changes === 1 ? "change" : "changes"}`);
-  if (!parts.length) return "Nothing read or changed yet today.";
-  const s = parts.join(" and ");
-  return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
 }

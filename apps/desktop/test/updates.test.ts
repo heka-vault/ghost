@@ -64,7 +64,7 @@ describe("updates (ADR 0066)", () => {
 
 describe("a fresh install lands in the first run (ADR 0066)", () => {
   const base = { path: "/", needed: true, locked: false, welcomeSeen: false, design: false };
-  it("opens it once, from Today, while Ghost can't answer", () => {
+  it("opens it once, from home, while Ghost can't answer", () => {
     expect(opensFirstRun(base)).toBe(true);
     expect(opensFirstRun({ ...base, welcomeSeen: true })).toBe(false);
     expect(opensFirstRun({ ...base, needed: false })).toBe(false);
