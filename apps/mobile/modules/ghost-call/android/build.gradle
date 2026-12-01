@@ -4,13 +4,13 @@ plugins {
 }
 
 group = 'dev.heka.ghost'
-version = '2026.11.7'
+version = '2026.12.0'
 
 android {
   namespace "dev.heka.ghost.call"
   defaultConfig {
     versionCode 1
-    versionName '2026.11.7'
+    versionName '2026.12.0'
   }
   testOptions {
     unitTests.all {
