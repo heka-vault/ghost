@@ -1871,9 +1871,38 @@
         ],
         "type": "object"
       },
+      "DictationInto": {
+        "description": "The live view of a dictation, for the operator's own desktop only: the one view of\ndictation that carries the words, shown as they are read and never kept. It travels on\nits own channel, merged into the `/events` WebSocket the desktop opens, never on the event\nbus, so the phone, an outside client and the daemon's own taps never see it. About fifteen\na second while recording (the level), and one at each change.\nWhere a dictation from the key puts its words (ADR 0077 as amended 2026-12-01).",
+        "enum": [
+          "cursor",
+          "ghost"
+        ],
+        "type": "string"
+      },
       "DictationKeyBody": {
         "description": "A change to the dictation key's switches; absent fields stay as they are.",
         "properties": {
+          "dictionary": {
+            "description": "The whole dictionary, replacing the one kept: at most 200 terms of 50 characters, five\nsounds-likes each; anything past that, empty or with a control character is left out.",
+            "items": {
+              "$ref": "#/components/schemas/DictationTerm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "into": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DictationInto",
+                "description": "Where the key's words go."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "on": {
             "type": [
               "boolean",
@@ -1933,6 +1962,17 @@
       "DictationKeyView": {
         "description": "The dictation key in Settings › Sound.",
         "properties": {
+          "dictionary": {
+            "description": "The words Ghost should know, for the tidy.",
+            "items": {
+              "$ref": "#/components/schemas/DictationTerm"
+            },
+            "type": "array"
+          },
+          "into": {
+            "$ref": "#/components/schemas/DictationInto",
+            "description": "Where the key's words go: typed where the cursor is, or into Ghost's own window and\nthen the clipboard."
+          },
           "key": {
             "description": "The desktop's own words for the key (\"Press F9\"), once bound.",
             "type": [
@@ -2003,8 +2043,11 @@
         "type": "object"
       },
       "DictationLiveView": {
-        "description": "The live view of a dictation, for the operator's own desktop only: the one view of\ndictation that carries the words, shown as they are read and never kept. It travels on\nits own channel, merged into the `/events` WebSocket the desktop opens, never on the event\nbus, so the phone, an outside client and the daemon's own taps never see it. About fifteen\na second while recording (the level), and one at each change.",
         "properties": {
+          "into": {
+            "$ref": "#/components/schemas/DictationInto",
+            "description": "Where this dictation's words go: the desktop draws it floating beside the work\n(`cursor`) or brings its window forward and fills its message box (`ghost`)."
+          },
           "key": {
             "description": "From the dictation key (true) or a command (`ghostd dictate`, the API).",
             "type": "boolean"
@@ -2037,7 +2080,7 @@
             ]
           },
           "text": {
-            "description": "The words so far, as each piece is read.",
+            "description": "The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the\n`writing` scene, the text as it goes to the clipboard.",
             "type": [
               "string",
               "null"
@@ -2181,6 +2224,26 @@
           "reading"
         ],
         "type": "string"
+      },
+      "DictationTerm": {
+        "description": "A word the operator uses that the speech model may mishear, for the tidy: the term as it\nshould be written, and up to five ways it may have been heard.",
+        "properties": {
+          "sounds_like": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "term": {
+            "maxLength": 50,
+            "type": "string"
+          }
+        },
+        "required": [
+          "term"
+        ],
+        "type": "object"
       },
       "DictationTyping": {
         "description": "Whether Ghost may type into the window that has the keyboard.",

@@ -13,8 +13,8 @@ import type { DictationKeyBody, DictationKeyView, PasswordInfo, PasswordsView } 
 import { useGhost } from "@ghost/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, Card, Field, Input, Kbd, ListRow, Notice, Section, Select, Slider, Spinner, Switch, errorText, useLive, useToast } from "../../ui";
-import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, TYPES_WHERE, keyBusy, keyName, keyNotes, keyShown, tidyBand, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere } from "./dictation";
+import { Button, Card, Field, Input, Kbd, ListRow, Notice, Section, Select, Slider, Spinner, Switch, Textarea, errorText, useLive, useToast } from "../../ui";
+import { ANOTHER_OPENROUTER, BINDING, DICTATE_INTO, HOLD_OR_TAP, TYPES_WHERE, type DictateInto, dictateInto, dictionaryText, keyBusy, keyName, keyNotes, keyShown, parseDictionary, tidyBand, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere } from "./dictation";
 import { PasswordRow } from "./Passwords";
 import { Row } from "./parts";
 import { SECTION_TITLE, sectionDomId } from "./model";
@@ -192,6 +192,16 @@ export function DictationRows({
   const resting = useRef(0);
   useEffect(() => () => window.clearTimeout(resting.current), []);
   const shownLevel = level ?? view.tidy_level;
+  // The dictionary as it is typed; saved when the field is left, if it changed.
+  const kept = dictionaryText(view.dictionary);
+  const [words, setWords] = useState<string | null>(null);
+  const parsed = words != null ? parseDictionary(words) : null;
+  const saveWords = () => {
+    if (words == null || !parsed) return;
+    if (!parsed.problem && dictionaryText(parsed.terms) !== kept) onTidy({ dictionary: parsed.terms });
+    if (!parsed.problem) setWords(null);
+  };
+  const into = dictateInto(view);
   const moveLevel = (v: number) => {
     setLevel(v);
     window.clearTimeout(resting.current);
@@ -212,6 +222,8 @@ export function DictationRows({
                 <span className="set-dictation__asking">
                   <Spinner size={12} /> {BINDING}
                 </span>
+              ) : into.value === "ghost" ? (
+                "Ghost writes what you say in its own window, and copies it."
               ) : (
                 TYPES_WHERE
               )}
@@ -238,6 +250,19 @@ export function DictationRows({
             }
           />
         )}
+        <ListRow
+          title="Dictate into"
+          description={<span aria-live="polite">{into.text}</span>}
+          trailing={
+            <Select size="sm" value={into.value} onChange={(e) => onTidy({ into: e.target.value as DictateInto })} disabled={!online || !!pending} aria-label="Dictate into">
+              {DICTATE_INTO.map((d) => (
+                <option key={d.value} value={d.value}>
+                  {d.label}
+                </option>
+              ))}
+            </Select>
+          }
+        />
         <ListRow
           title="Tidy with"
           description={<span aria-live="polite">{tidyWhere({ ...view, tidy_level: shownLevel })}</span>}
@@ -300,6 +325,16 @@ export function DictationRows({
           </Row>
         )}
         {showKey && keyControl}
+        <Row>
+          <Field
+            id="dictation-dictionary"
+            label="Words Ghost should know"
+            help="Names and terms to spell your way, one a line. After a colon, how it may be heard: “Parakeet: pair of keet, parakeets”. They go to the tidy’s model with your words."
+            error={parsed?.problem ?? undefined}
+          >
+            <Textarea rows={4} value={words ?? kept} spellCheck={false} disabled={!online} placeholder={"Parakeet: pair of keet\nghostd"} onChange={(e) => setWords(e.target.value)} onBlur={saveWords} />
+          </Field>
+        </Row>
       </Card>
       {notes.map((n) => (
         <Notice key={n.text} tone={n.tone}>

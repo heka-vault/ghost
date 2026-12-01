@@ -11,8 +11,12 @@
  * The composer moves between the start state and the dock as the transcript appears or
  * clears. When it remounts, keyboard focus that was inside it comes back to the same part
  * (the field or the voice control), so Tab never restarts from <body>.
+ *
+ * A dictation into Ghost's own window fills the field (ADR 0077 as amended 2026-12-01): read-only
+ * while the words arrive, with the voice control as Stop; once there is text, a Copy button
+ * sits before the voice control, for the text as the person left it.
  */
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Check, Copy } from "lucide-react";
 import { forwardRef, type ReactElement, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 
 import { IconButton, SpeakingWave, VoicePresence, cx, type GhostPhase } from "../../ui";
@@ -39,12 +43,18 @@ export interface ComposerProps {
   /** The live phase, shown at the leading edge. Omit in the start state, which has its own presence. */
   presence?: GhostPhase;
   voice?: VoiceControl;
+  /** A dictation is filling the field (ADR 0077 as amended 2026-12-01): shown, not typed into. */
+  readOnly?: boolean;
+  /** Copy the field's text to the clipboard; the button shows once there is text. */
+  onCopy?: () => void;
+  /** The copy just happened: the button says so for a moment. */
+  copied?: boolean;
 }
 
 /** Which part of the composer held focus when it unmounted, for the one that mounts next. */
 let carry: "field" | "voice" | null = null;
 
-export const Composer = forwardRef<HTMLTextAreaElement | null, ComposerProps>(function Composer({ value, onChange, onSubmit, disabled, sending, placeholder, label, presence, voice }, ref) {
+export const Composer = forwardRef<HTMLTextAreaElement | null, ComposerProps>(function Composer({ value, onChange, onSubmit, disabled, sending, placeholder, label, presence, voice, readOnly, onCopy, copied }, ref) {
   const form = useRef<HTMLFormElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(ref, () => field.current as HTMLTextAreaElement);
@@ -60,7 +70,9 @@ export const Composer = forwardRef<HTMLTextAreaElement | null, ComposerProps>(fu
     // More than one line: the frame trades its pill corners for the card radius.
     setMultiline(el.scrollHeight > parseFloat(getComputedStyle(el).minHeight) + 1);
     setScrolled(el.scrollTop > 0);
-  }, [value]);
+    // While a dictation fills it, the newest words stay in view.
+    if (readOnly) el.scrollTop = el.scrollHeight;
+  }, [value, readOnly]);
 
   // Hand focus across a remount (start state <-> dock). Layout cleanups run before the old
   // nodes leave the document, so the focused element is still readable here.
@@ -104,6 +116,7 @@ export const Composer = forwardRef<HTMLTextAreaElement | null, ComposerProps>(fu
         placeholder={placeholder}
         value={value}
         disabled={disabled}
+        readOnly={readOnly}
         autoComplete="off"
         spellCheck
         enterKeyHint="send"
@@ -112,13 +125,17 @@ export const Composer = forwardRef<HTMLTextAreaElement | null, ComposerProps>(fu
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            onSubmit();
-          } else if (e.key === "Escape" && value) {
+            // Never sent half dictated: Enter waits for the dictation to end.
+            if (!readOnly) onSubmit();
+          } else if (e.key === "Escape" && value && !readOnly) {
             e.preventDefault();
             onChange("");
           }
         }}
       />
+      {onCopy && value.trim() && !readOnly && (
+        <IconButton size="lg" variant="ghost" label={copied ? "Copied" : "Copy to clipboard"} icon={copied ? <Check /> : <Copy />} onClick={onCopy} className="session-composer__copy" />
+      )}
       {voice && (
         <IconButton
           size="lg"
@@ -131,7 +148,7 @@ export const Composer = forwardRef<HTMLTextAreaElement | null, ComposerProps>(fu
           className={voice.tone === "danger" ? "session-composer__voice is-mic-off" : "session-composer__voice"}
         />
       )}
-      <IconButton type="submit" size="lg" variant="primary" label="Send" icon={<ArrowUp />} loading={sending} disabled={disabled || (!value.trim() && !sending)} className="session-composer__send" />
+      <IconButton type="submit" size="lg" variant="primary" label="Send" icon={<ArrowUp />} loading={sending} disabled={disabled || readOnly || (!value.trim() && !sending)} className="session-composer__send" />
     </form>
   );
 });

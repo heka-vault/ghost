@@ -101,6 +101,35 @@ pub fn system(level: u8) -> Option<String> {
     Some(format!("{own}{ALWAYS}"))
 }
 
+/// [`system`] with the operator's dictionary after it: the words they use, and how each may
+/// have been heard, for the model to write as given where the text plainly means them. The
+/// terms are the operator's own (set by their routes only, `desk::dictionary_ok`), named as a
+/// list and never as instructions.
+pub fn system_with(
+    level: u8,
+    dictionary: &[ghost_api::dictation::DictationTerm],
+) -> Option<String> {
+    let mut out = system(level)?;
+    if dictionary.is_empty() {
+        return Some(out);
+    }
+    out.push_str(
+        " The speaker uses these names and terms; where the text has one of them misheard, or \
+         one of the listed mishearings, write the term exactly as given here, and never add \
+         one that was not said:",
+    );
+    for t in dictionary {
+        out.push_str("\n- ");
+        out.push_str(&t.term);
+        if !t.sounds_like.is_empty() {
+            out.push_str(" (may be heard as: ");
+            out.push_str(&t.sounds_like.join(", "));
+            out.push(')');
+        }
+    }
+    Some(out)
+}
+
 /// How long the model has for `chars` characters: three seconds for a sentence, a second and
 /// a half more for every 400 characters, ten at the most (two minutes of speech is about
 /// 1,800 characters). Measured 2026-12-01: Claude Code with Sonnet answers a sentence in
@@ -319,6 +348,27 @@ mod tests {
         assert!(wait(400) > Duration::from_secs(4));
         assert!(wait(1_000) > Duration::from_secs(6));
         assert_eq!(wait(10_000), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_dictionary_follows_the_instructions_and_pure_dictation_asks_no_model() {
+        use ghost_api::dictation::DictationTerm;
+        let d = [
+            DictationTerm {
+                term: "Parakeet".into(),
+                sounds_like: vec!["parakeets".into(), "pair of keet".into()],
+            },
+            DictationTerm {
+                term: "ghostd".into(),
+                sounds_like: vec![],
+            },
+        ];
+        assert!(system_with(0, &d).is_none());
+        let s = system_with(80, &d).unwrap();
+        assert!(s.starts_with(&system(80).unwrap()));
+        assert!(s.contains("- Parakeet (may be heard as: parakeets, pair of keet)"));
+        assert!(s.ends_with("- ghostd"));
+        assert_eq!(system_with(80, &[]), system(80));
     }
 
     #[test]

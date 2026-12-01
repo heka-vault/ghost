@@ -174,3 +174,25 @@ export function useDictation(): { view: DictationLiveView | null; shown: boolean
     },
   };
 }
+
+/**
+ * A dictation into Ghost's own window (ADR 0077 as amended 2026-12-01) happens on Ghost's
+ * conversation: as one starts, the window goes there from wherever it was (the shell brings the
+ * window itself forward). Subscribed, never rendered: the level's events cost nothing here.
+ */
+export function useDictationHome(go: (path: string) => void, at: () => string) {
+  const { dictation } = useGhost();
+  useEffect(
+    () =>
+      dictation.subscribe(() => {
+        const v = dictation.get();
+        if (opensHome(v) && at() !== "/") go("/");
+      }),
+    [dictation, go, at],
+  );
+}
+
+/** Whether a view is a dictation starting into Ghost's own window. */
+export function opensHome(v: Pick<DictationLiveView, "into" | "scene"> | null | undefined): boolean {
+  return !!v && v.into === "ghost" && v.scene === "starting";
+}

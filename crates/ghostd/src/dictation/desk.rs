@@ -19,8 +19,9 @@ use std::time::Instant;
 use async_trait::async_trait;
 use futures::StreamExt;
 use ghost_api::dictation::{
-    DictationKeyBody, DictationKeyPort, DictationKeyState, DictationKeyView, DictationLiveView,
-    DictationReason, DictationState, DictationTyping, TidySource,
+    DICTIONARY_MAX, DictationInto, DictationKeyBody, DictationKeyPort, DictationKeyState,
+    DictationKeyView, DictationLiveView, DictationReason, DictationState, DictationTerm,
+    DictationTyping, SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
 };
 use ghost_core::connection::{CLAUDE_CODE, ModelConnection, Target};
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,10 @@ pub struct Choice {
     /// How much the tidy may change, 0 (pure dictation) to 100 (rewrite freely); None is
     /// [`review::DEFAULT_LEVEL`] (2026-12-01).
     pub tidy_level: Option<u8>,
+    /// Where the key's words go; None is where the cursor is.
+    pub into: Option<DictationInto>,
+    /// The words Ghost should know, for the tidy ([`dictionary_ok`] keeps them in bounds).
+    pub dictionary: Vec<DictationTerm>,
 }
 
 impl Default for Choice {
@@ -76,6 +81,8 @@ impl Default for Choice {
             tidy_model: None,
             tidy_alias: None,
             tidy_level: None,
+            into: None,
+            dictionary: Vec::new(),
         }
     }
 }
@@ -92,6 +99,11 @@ impl Choice {
         }
     }
 
+    /// Where the key's words go.
+    pub fn dictate_into(&self) -> DictationInto {
+        self.into.unwrap_or_default()
+    }
+
     /// The tidy level, 0 to 100.
     pub fn level(&self) -> u8 {
         self.tidy_level.unwrap_or(review::DEFAULT_LEVEL).min(100)
@@ -102,6 +114,12 @@ impl Choice {
     pub fn apply(&mut self, body: &DictationKeyBody) {
         if let Some(l) = body.tidy_level {
             self.tidy_level = Some(l.min(100));
+        }
+        if let Some(into) = body.into {
+            self.into = Some(into);
+        }
+        if let Some(d) = &body.dictionary {
+            self.dictionary = dictionary_ok(d);
         }
         if let Some(t) = body.tidy {
             if !t {
@@ -141,6 +159,37 @@ impl Choice {
             self.tidy_model = Some(m.to_string());
         }
     }
+}
+
+/// A dictionary within its bounds: each term and sounds-like made one line with no control
+/// character ([`super::cleanup::sanitize`]), empty ones and ones over [`TERM_MAX`]
+/// characters left out, the same term (any case) kept once, [`SOUNDS_LIKE_MAX`] sounds-likes
+/// a term and [`DICTIONARY_MAX`] terms at the most. The operator's own words: they reach the
+/// tidy's model inside its instructions, as data.
+pub fn dictionary_ok(terms: &[DictationTerm]) -> Vec<DictationTerm> {
+    let word = |w: &str| -> Option<String> {
+        let w = super::cleanup::sanitize(w);
+        (!w.is_empty() && w.chars().count() <= TERM_MAX).then(|| w.to_string())
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for t in terms {
+        let Some(term) = word(&t.term) else { continue };
+        if !seen.insert(term.to_lowercase()) {
+            continue;
+        }
+        let sounds_like = t
+            .sounds_like
+            .iter()
+            .filter_map(|w| word(w))
+            .take(SOUNDS_LIKE_MAX)
+            .collect();
+        out.push(DictationTerm { term, sounds_like });
+        if out.len() == DICTIONARY_MAX {
+            break;
+        }
+    }
+    out
 }
 
 /// Claude Code's own names for its models, which `claude --model` takes.
@@ -506,6 +555,8 @@ impl KeyDesk {
             openrouter,
             subscription,
             tidy_level: choice.level(),
+            into: choice.dictate_into(),
+            dictionary: choice.dictionary.clone(),
         }
     }
 
@@ -736,7 +787,7 @@ impl Reviewer for ModelReviewer {
     /// its start, most of a cold tidy's time, overlaps the speaking. Other models answer
     /// over HTTP and have nothing to start.
     async fn warm(&self, level: u8) -> Option<review::Warmed> {
-        let system = review::system(level)?;
+        let system = review::system_with(level, &self.desk.upgrade()?.choice().dictionary)?;
         let (target, env) = self.target()?;
         let cc = crate::daemon::claude_code_for(&target, &env)?;
         let ready = cc.ready(&system).await.ok()?;
@@ -749,7 +800,7 @@ impl Reviewer for ModelReviewer {
         level: u8,
         warm: Option<review::Warmed>,
     ) -> Option<Zeroizing<String>> {
-        let system = review::system(level)?;
+        let system = review::system_with(level, &self.desk.upgrade()?.choice().dictionary)?;
         if let Some(ready) = warm.and_then(|w| w.downcast::<ghost_llm::claude_code::Ready>().ok()) {
             return ready.answer(text).await.ok().map(Zeroizing::new);
         }
@@ -788,6 +839,8 @@ enum MuteOrder {
     /// Play the chime to its end (when there is one), then mute.
     Mute(Option<super::Chime>),
     Restore,
+    /// Play a chime to its end, after whatever was asked before it.
+    Play(super::Chime),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -830,6 +883,7 @@ impl SinkMute {
                             Self::mute_now();
                         }
                         MuteOrder::Restore => Self::restore_now(),
+                        MuteOrder::Play(chime) => chime(),
                     }
                 }
             })
@@ -892,6 +946,9 @@ impl Muter for SinkMute {
     fn chime_then_mute(&self, chime: super::Chime) {
         let _ = self.tx.send(MuteOrder::Mute(Some(chime)));
     }
+    fn chime(&self, chime: super::Chime) {
+        let _ = self.tx.send(MuteOrder::Play(chime));
+    }
 }
 
 #[cfg(test)]
@@ -920,6 +977,53 @@ mod tests {
         assert_eq!(free_key(&f9), "F10");
         let all: HashSet<String> = PREFERRED.iter().map(|s| s.to_string()).collect();
         assert_eq!(free_key(&all), "F9", "GNOME's dialog settles it then");
+    }
+
+    #[test]
+    fn the_keys_words_go_where_the_cursor_is_until_the_operator_chooses_ghosts_window() {
+        let mut c = Choice::default();
+        assert_eq!(c.dictate_into(), DictationInto::Cursor);
+        c.apply(&DictationKeyBody {
+            into: Some(DictationInto::Ghost),
+            ..DictationKeyBody::default()
+        });
+        assert_eq!(c.dictate_into(), DictationInto::Ghost);
+        // A change that doesn't name it keeps it, and an older choice reads as the cursor.
+        c.apply(&DictationKeyBody {
+            tidy_level: Some(50),
+            ..DictationKeyBody::default()
+        });
+        assert_eq!(c.dictate_into(), DictationInto::Ghost);
+        let old: Choice = serde_json::from_str(r#"{"on":true,"tidy":true}"#).unwrap();
+        assert_eq!(old.dictate_into(), DictationInto::Cursor);
+        assert!(old.dictionary.is_empty());
+    }
+
+    #[test]
+    fn a_dictionary_is_kept_within_its_bounds_and_on_one_line() {
+        let term = |t: &str, s: &[&str]| DictationTerm {
+            term: t.into(),
+            sounds_like: s.iter().map(|w| w.to_string()).collect(),
+        };
+        let long = "x".repeat(TERM_MAX + 1);
+        let kept = dictionary_ok(&[
+            term(
+                " Parakeet\n",
+                &["pair of keet", "", &long, "a", "b", "c", "d", "e"],
+            ),
+            term("parakeet", &[]),
+            term("", &["nothing"]),
+            term(&long, &[]),
+            term("ghostd\u{1b}[31m", &[]),
+        ]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].term, "Parakeet");
+        assert_eq!(kept[0].sounds_like, ["pair of keet", "a", "b", "c", "d"]);
+        assert_eq!(kept[1].term, "ghostd[31m");
+        let many: Vec<DictationTerm> = (0..DICTIONARY_MAX + 20)
+            .map(|i| term(&format!("term{i}"), &[]))
+            .collect();
+        assert_eq!(dictionary_ok(&many).len(), DICTIONARY_MAX);
     }
 
     #[test]
@@ -958,6 +1062,8 @@ mod tests {
                 tidy_model: None,
                 tidy_alias: None,
                 tidy_level: None,
+                into: None,
+                dictionary: Vec::new(),
             }
         );
         let old: Choice = serde_json::from_str("{}").unwrap();

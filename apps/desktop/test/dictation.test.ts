@@ -384,3 +384,55 @@ describe("how much to tidy (2026-12-01)", () => {
     expect(tidyBand(100).name).toBe("Rewrite");
   });
 });
+
+describe("dictating into Ghost's own window (ADR 0077 as amended 2026-12-01)", () => {
+  it("fills the message box after what was there, and starts over from an untouched last dictation", async () => {
+    const { boxBase, boxText, boxSentence } = await import("../src/screens/session/DeskDictation");
+    expect(boxText("", "Hello there.")).toBe("Hello there.");
+    expect(boxText("  ", "Hello there.")).toBe("Hello there.");
+    expect(boxText("Dear Dana,", "see you Thursday.")).toBe("Dear Dana, see you Thursday.");
+    expect(boxText("Dear Dana,\n", "see you Thursday.")).toBe("Dear Dana,\nsee you Thursday.");
+    // The last dictation, untouched, was copied and is done with; an edit or a draft is kept.
+    expect(boxBase("Hello there.", "Hello there.")).toBe("");
+    expect(boxBase("Hello there, Dana.", "Hello there.")).toBe("Hello there, Dana.");
+    expect(boxBase("A draft", null)).toBe("A draft");
+    // The end says where the text is, in the box's own words; elsewhere Ghost's sentence stands.
+    expect(boxSentence({ into: "ghost", scene: "clipboard" }, "On your clipboard: 12 characters. Press Ctrl+V.")).toMatch(/^Copied\./);
+    expect(boxSentence({ into: "cursor", scene: "clipboard" }, "Press Ctrl+V.")).toBe("Press Ctrl+V.");
+    expect(boxSentence({ into: "ghost", scene: "stopped" }, "Stopped: a session opened.")).toBe("Stopped: a session opened.");
+  });
+
+  it("goes to Ghost's conversation only as such a dictation starts", async () => {
+    const { opensHome } = await import("../src/app/dictation");
+    expect(opensHome({ into: "ghost", scene: "starting" })).toBe(true);
+    expect(opensHome({ into: "ghost", scene: "listening" })).toBe(false);
+    expect(opensHome({ into: "cursor", scene: "starting" })).toBe(false);
+    expect(opensHome({ scene: "starting" })).toBe(false);
+    expect(opensHome(null)).toBe(false);
+  });
+
+  it("names where the key's words go, the cursor until chosen", async () => {
+    const { DICTATE_INTO, dictateInto } = await import("../src/screens/settings/dictation");
+    expect(DICTATE_INTO.map((d) => d.value)).toEqual(["cursor", "ghost"]);
+    expect(dictateInto({ into: "ghost" }).label).toBe("Ghost’s window");
+    expect(dictateInto({}).value).toBe("cursor");
+    for (const d of DICTATE_INTO) expect(d.text).not.toMatch(/portal|keysym|GNOME|clipboard manager/i);
+  });
+
+  it("reads and writes the dictionary a term a line, with what it may be heard as", async () => {
+    const { DICTIONARY_MAX, dictionaryText, parseDictionary } = await import("../src/screens/settings/dictation");
+    const text = "Parakeet: pair of keet, parakeets\n\n  ghostd  \nT3: tea three";
+    const { terms, problem } = parseDictionary(text);
+    expect(problem).toBeNull();
+    expect(terms).toEqual([
+      { term: "Parakeet", sounds_like: ["pair of keet", "parakeets"] },
+      { term: "ghostd", sounds_like: [] },
+      { term: "T3", sounds_like: ["tea three"] },
+    ]);
+    expect(dictionaryText(terms)).toBe("Parakeet: pair of keet, parakeets\nghostd\nT3: tea three");
+    expect(dictionaryText(undefined)).toBe("");
+    expect(parseDictionary("x".repeat(51)).problem).toMatch(/too long/);
+    expect(parseDictionary("A: 1, 2, 3, 4, 5, 6").problem).toMatch(/more than 5/);
+    expect(parseDictionary(Array.from({ length: DICTIONARY_MAX + 1 }, (_, i) => `w${i}`).join("\n")).problem).toMatch(/more than 200/);
+  });
+});

@@ -69,6 +69,7 @@ struct Host {
     model: SharedRecognizer,
     talking: Arc<AtomicBool>,
     pieces: bool,
+    into: DictationInto,
 }
 
 #[async_trait]
@@ -98,6 +99,12 @@ impl super::Host for Host {
     }
     fn ready_chime(&self) -> Option<super::Chime> {
         Some(Box::new(|| {}))
+    }
+    fn done_chime(&self) -> Option<super::Chime> {
+        Some(Box::new(|| {}))
+    }
+    fn dictate_into(&self) -> DictationInto {
+        self.into
     }
 }
 
@@ -176,6 +183,10 @@ impl Muter for Sound {
         self.order.lock().unwrap().push("chime");
         self.mute();
     }
+    fn chime(&self, chime: super::Chime) {
+        chime();
+        self.order.lock().unwrap().push("done");
+    }
 }
 
 #[derive(Default)]
@@ -216,6 +227,7 @@ struct Setup {
     fail_typing: bool,
     tidy: Option<&'static str>,
     level: u8,
+    into: DictationInto,
 }
 
 impl Default for Setup {
@@ -226,6 +238,7 @@ impl Default for Setup {
             fail_typing: false,
             tidy: None,
             level: super::review::DEFAULT_LEVEL,
+            into: DictationInto::Cursor,
         }
     }
 }
@@ -242,6 +255,7 @@ fn world(s: Setup) -> World {
         model,
         talking: talking.clone(),
         pieces: s.pieces,
+        into: s.into,
     });
     let typed = Arc::new(Typed {
         fail: s.fail_typing,
@@ -460,6 +474,62 @@ async fn the_ready_chime_plays_before_the_mute_and_the_sound_is_put_back_last() 
 }
 
 #[tokio::test]
+async fn into_ghosts_window_nothing_is_typed_and_the_tidied_text_is_shown_and_copied() {
+    let w = world(Setup {
+        texts: vec!["so um I think we we should ship it friday"],
+        tidy: Some("I think we should ship it Friday."),
+        into: DictationInto::Ghost,
+        ..Setup::default()
+    });
+    w.d.start_key().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let v = w.d.stop().await;
+    assert_eq!(outcome(&v), (DictationOutcome::OnClipboard, None));
+    assert!(w.typed.typed.lock().unwrap().is_empty(), "nothing is typed");
+    assert_eq!(
+        *w.board.0.lock().unwrap(),
+        ["I think we should ship it Friday."]
+    );
+    // The window is told from the first view on, and given the text as it was copied.
+    let views = w.views.0.lock().unwrap().clone();
+    assert!(views.iter().all(|v| v.into == DictationInto::Ghost));
+    assert_eq!(views[0].scene, DictationScene::Starting);
+    let written: Vec<_> = views
+        .iter()
+        .filter(|v| v.scene == DictationScene::Writing)
+        .filter_map(|v| v.text.as_deref())
+        .collect();
+    assert_eq!(written, ["I think we should ship it Friday."]);
+    let last = views.last().unwrap();
+    assert_eq!(last.scene, DictationScene::Clipboard);
+    assert!(last.text.is_none());
+    // The window says it: no notification. The falling chime comes after the sound is back.
+    assert!(w.notes.0.lock().unwrap().is_empty());
+    settle(|| w.sound.order.lock().unwrap().len() == 4).await;
+    assert_eq!(
+        *w.sound.order.lock().unwrap(),
+        ["chime", "mute", "restore", "done"]
+    );
+}
+
+#[tokio::test]
+async fn where_the_cursor_is_stays_typed_and_floating_and_plays_no_done_chime() {
+    let w = world(Setup::default());
+    w.d.start_key().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(outcome(&w.d.stop().await).0, DictationOutcome::Typed);
+    let views = w.views.0.lock().unwrap().clone();
+    assert!(views.iter().all(|v| v.into == DictationInto::Cursor));
+    assert!(
+        views
+            .iter()
+            .all(|v| v.scene != DictationScene::Writing || v.text.is_none())
+    );
+    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
+    assert!(!w.sound.order.lock().unwrap().contains(&"done"));
+}
+
+#[tokio::test]
 async fn the_models_small_fix_is_typed_and_a_rewrite_is_not() {
     let w = world(Setup {
         texts: vec!["send it to the hole team"],
@@ -528,7 +598,7 @@ async fn pieces_are_read_at_pauses_while_speaking_and_shown_live() {
     );
     assert_eq!(w.reads.load(Ordering::SeqCst), 3);
     // Levels were shown while listening, and no view after the end carries words.
-    let views = w.views.0.lock().unwrap();
+    let views = w.views.0.lock().unwrap().clone();
     assert!(views.iter().any(|v| v.level.is_some_and(|l| l > 0.0)));
     assert!(views.last().unwrap().text.is_none());
 }

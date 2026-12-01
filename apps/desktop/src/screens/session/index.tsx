@@ -19,7 +19,7 @@
  */
 import { callsOf, useGhost, youSpeaking } from "@ghost/ui";
 import type { AlwaysChoice, QuestionView } from "@ghost/client-ts";
-import { ArrowDown, ArrowRight, AudioLines, Brain, Clock, Mic, MicOff, MoreHorizontal, PhoneOff, SlidersHorizontal, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowRight, AudioLines, Brain, Clock, Mic, MicOff, MoreHorizontal, PhoneOff, SlidersHorizontal, Square, TriangleAlert, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { TimingOverlay } from "../../app/TimingOverlay";
@@ -36,7 +36,7 @@ import { useAnnounced, useHeld, useSaying, useSessionActivity, useSessionQuestio
 import { Stage, stageState } from "./Stage";
 import { activityItems, type ExtraItem, weave, withGaps } from "./timeline";
 import { Transcript } from "./Transcript";
-import { DeskDictation, useDeskDictation } from "./DeskDictation";
+import { DeskDictation, boxBase, boxText, useDeskDictation } from "./DeskDictation";
 import { WaitingMessages, WorkingNow, waitingShown } from "./Waiting";
 import { useToday } from "../../app/today";
 import { buildHistory, buildTranscript } from "./transcript";
@@ -139,6 +139,57 @@ export default function SessionScreen(_: RouteProps) {
   const hasThread = hasTranscript || waiting > 0;
   const working = today.working.length > 0;
   const dictation = useDeskDictation(inSession);
+  // A dictation into this window (ADR 0077 as amended 2026-12-01) fills the message box: what
+  // was there, then the words as they are read, then the text as it was copied. A box still
+  // holding the last dictation untouched starts over; the person's own edits are kept.
+  const inBox = dictation?.inBox ? dictation : null;
+  const boxStart = useRef<string | null>(null);
+  const lastDictated = useRef<string | null>(null);
+  const boxFinal = useRef(false);
+  const boxLive = !!inBox && (inBox.scene === "starting" || inBox.scene === "listening" || inBox.scene === "writing");
+  useEffect(() => {
+    if (!inBox) {
+      boxStart.current = null;
+      return;
+    }
+    if (boxStart.current === null || inBox.scene === "starting") {
+      boxStart.current = boxBase(text, lastDictated.current);
+      boxFinal.current = false;
+      if (boxStart.current !== text) setText(boxStart.current);
+      composer.current?.focus({ preventScroll: true });
+    }
+    // The text as it was copied is the last word: nothing heard earlier replaces it.
+    if (inBox.text != null && !boxFinal.current) {
+      if (inBox.scene === "writing") boxFinal.current = true;
+      const next = boxText(boxStart.current, inBox.text);
+      lastDictated.current = next;
+      setText(next);
+    }
+    // The box's own text is read, not followed: only the dictation's changes move it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inBox?.scene, inBox?.text]);
+  const [stopping, setStopping] = useState(false);
+  const stopDictating = async () => {
+    setStopping(true);
+    try {
+      await client.stopDictation();
+    } catch (e) {
+      toast({ title: "Couldn’t stop the dictation", description: errorText(e), tone: "danger" });
+    } finally {
+      setStopping(false);
+    }
+  };
+  const [copied, setCopied] = useState(false);
+  const copyBox = () => {
+    if (!text.trim()) return;
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      },
+      (e) => toast({ title: "Couldn’t copy", description: errorText(e), tone: "danger" }),
+    );
+  };
   // Before the first turn the start state is the focal point; when Ghost can't answer yet it
   // says so itself and the shell's setup banner steps aside (one signal per place).
   const needsSetup = online && !loading && setupNeeded && !inSession && !hasTranscript;
@@ -360,11 +411,14 @@ export default function SessionScreen(_: RouteProps) {
       onChange={setText}
       onSubmit={send}
       disabled={!canType}
+      readOnly={boxLive}
+      onCopy={copyBox}
+      copied={copied}
       sending={busy === "send"}
-      placeholder={placeholder}
+      placeholder={boxLive ? "Speak, and your words appear here…" : placeholder}
       presence={hasTranscript && !inSession ? presencePhase : undefined}
       label={inSession ? `Message ${lineLabel}` : "Message Ghost"}
-      voice={voice}
+      voice={inBox && boxLive ? { label: inBox.scene === "writing" ? "Writing it down" : "Stop dictating", icon: <Square />, onClick: () => void stopDictating(), loading: stopping || inBox.scene === "writing", disabled: !online || inBox.scene !== "listening" } : voice}
     />
   );
 

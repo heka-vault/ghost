@@ -5,6 +5,7 @@ import { Button, EmptyState, LiveContext, type LiveState, PageChromeContext, Pro
 import { useDesign } from "../design/context";
 import { useConnection } from "./connection";
 import { DaemonNotices } from "./daemon";
+import { useDictationHome } from "./dictation";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Offline } from "./Offline";
 import { hrefFor, navigate, usePath } from "./router";
@@ -33,6 +34,11 @@ export function App() {
   useEffect(() => {
     if (path !== raw) navigate(path, { replace: true });
   }, [path, raw]);
+  // A dictation into Ghost's own window happens on its conversation (ADR 0077 as amended 2026-12-01).
+  const pathNow = useRef(path);
+  pathNow.current = path;
+  const at = useCallback(() => pathNow.current, []);
+  useDictationHome(navigate, at);
   const match = resolve(path);
   const settingsPage = match?.route.area === "settings" ? settingsPageOf(path) : null;
   const { state, phase, loadingModels } = useConnection();

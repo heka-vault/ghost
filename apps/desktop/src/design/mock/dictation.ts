@@ -43,6 +43,9 @@ export function keyViewFor(params: URLSearchParams): DictationKeyView {
     typing: params.get("typing") === "refused" ? "refused" : state === "ready" ? "allowed" : "unknown",
     // The daemon's default is polished (80); `&level=` sets another for a screenshot.
     tidy_level: Math.max(0, Math.min(100, Number(params.get("level") ?? 80) || 0)),
+    // `&into=ghost`: the key's words go into Ghost's own window (ADR 0077 as amended 2026-12-01).
+    into: params.get("into") === "ghost" ? "ghost" : "cursor",
+    dictionary: params.get("into") === "ghost" ? [{ term: "Parakeet", sounds_like: ["pair of keet"] }, { term: "ghostd", sounds_like: [] }] : [],
     ...tidyFor(params.get("tidy"), params.get("tidy") === "openrouter" || params.get("tidy") === "another"),
   };
 }
@@ -92,6 +95,8 @@ export class MockDictation {
 
   private async set(b: DictationKeyBody): Promise<DictationKeyView> {
     if (b.tidy_level != null) this.key = { ...this.key, tidy_level: Math.max(0, Math.min(100, b.tidy_level)) };
+    if (b.into != null) this.key = { ...this.key, into: b.into };
+    if (b.dictionary != null) this.key = { ...this.key, dictionary: b.dictionary };
     if (b.tidy === false) this.key = { ...this.key, tidy: false, tidy_source: "off", tidy_with: null, tidy_model: "" };
     const model = b.tidy_model?.trim();
     if (b.tidy_source === "off") this.key = { ...this.key, tidy: false, tidy_source: "off", tidy_with: null, tidy_model: "" };
@@ -127,9 +132,14 @@ export class MockDictation {
   /** One dictation that ends as `end` (null: held listening, or held writing). Its length in ms, or null when held. */
   private dictate(end: DictationScene | null, holdWriting: boolean): number | null {
     const key = true;
+    // Into Ghost's own window nothing is typed: the end is the clipboard, with the text sent
+    // once as it is copied (the `writing` view) and not again.
+    const inBox = this.key.into === "ghost";
+    if (inBox && end === "typed") end = "clipboard";
     const view = (scene: DictationScene, o: Partial<DictationLiveView> = {}): DictationLiveView => ({
       scene,
       key,
+      into: inBox ? "ghost" : "cursor",
       level: null,
       text: null,
       seconds: 0,
@@ -146,14 +156,17 @@ export class MockDictation {
     const startAt = t;
     // As the daemon sends it: the level fifteen a second with the words read so far, which
     // grow a piece at a time at the speaker's pauses (every 0.6 s here).
-    const tick = (at: number) => {
-      if (at - startAt > listenMs) return;
-      this.after(at, () => {
+    // `at` is the tick's time since the dictation began; each is scheduled from the one
+    // before it, so the wait is the step, not `at` again (which ran the ticks ever later,
+    // past the dictation's own end).
+    const tick = (at: number, wait: number = at) => {
+      if (at - startAt > listenMs - 100) return; // the last one lands before the `writing` view
+      this.after(wait, () => {
         const s = (at - startAt) / 1000;
         const shown = Math.min(words.length, Math.floor(Math.floor(s / 0.6) * 0.6 * 5.5));
         const level = end === "nothing_heard" ? 0.04 + 0.03 * Math.random() : 0.25 + 0.55 * Math.abs(Math.sin(s * 7.3)) * Math.random();
         send(view("listening", { level, seconds: s, text: shown > 0 ? words.slice(0, shown).join(" ") : null }));
-        tick(at + 66);
+        tick(at + 66, 66);
       });
     };
     tick(t);
@@ -163,8 +176,8 @@ export class MockDictation {
     this.after(t, () => send(view("writing", { text, seconds: listenMs / 1000 })));
     if (holdWriting) return null;
     t += end === "nothing_heard" ? 400 : 900;
-    const scene = end ?? "typed";
-    this.after(t, () => send(view(scene, { text, seconds: listenMs / 1000, sentence: SENTENCES[scene] ?? null })));
+    const scene = end ?? (inBox ? "clipboard" : "typed");
+    this.after(t, () => send(view(scene, { text: inBox ? null : text, seconds: listenMs / 1000, sentence: SENTENCES[scene] ?? null })));
     return t + (scene === "typed" || scene === "nothing_heard" ? 1000 : 3000);
   }
 

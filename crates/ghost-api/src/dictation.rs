@@ -261,6 +261,34 @@ pub enum DictationScene {
 /// its own channel, merged into the `/events` WebSocket the desktop opens, never on the event
 /// bus, so the phone, an outside client and the daemon's own taps never see it. About fifteen
 /// a second while recording (the level), and one at each change.
+/// Where a dictation from the key puts its words (ADR 0077 as amended 2026-12-01).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationInto {
+    /// Typed where the cursor is, in whatever window has the keyboard.
+    #[default]
+    Cursor,
+    /// Ghost's own window comes forward and the words fill its message box as they are
+    /// read; at the stop the text is on the clipboard. Nothing is typed into another app.
+    Ghost,
+}
+
+/// A word the operator uses that the speech model may mishear, for the tidy: the term as it
+/// should be written, and up to five ways it may have been heard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DictationTerm {
+    #[schema(max_length = 50)]
+    pub term: String,
+    #[serde(default)]
+    #[schema(max_items = 5)]
+    pub sounds_like: Vec<String>,
+}
+
+/// The most terms a dictionary keeps, and the longest a term or a sounds-like may be.
+pub const DICTIONARY_MAX: usize = 200;
+pub const TERM_MAX: usize = 50;
+pub const SOUNDS_LIKE_MAX: usize = 5;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DictationLiveView {
     pub scene: DictationScene,
@@ -270,9 +298,14 @@ pub struct DictationLiveView {
     /// while listening.
     #[schema(required)]
     pub level: Option<f32>,
-    /// The words so far, as each piece is read.
+    /// The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the
+    /// `writing` scene, the text as it goes to the clipboard.
     #[schema(required)]
     pub text: Option<String>,
+    /// Where this dictation's words go: the desktop draws it floating beside the work
+    /// (`cursor`) or brings its window forward and fills its message box (`ghost`).
+    #[serde(default)]
+    pub into: DictationInto,
     /// Seconds recorded so far, and the limit.
     pub seconds: f64,
     pub limit_secs: f64,
@@ -382,6 +415,13 @@ pub struct DictationKeyView {
     #[serde(default = "tidy_level_default")]
     #[schema(required, maximum = 100)]
     pub tidy_level: u8,
+    /// Where the key's words go: typed where the cursor is, or into Ghost's own window and
+    /// then the clipboard.
+    #[serde(default)]
+    pub into: DictationInto,
+    /// The words Ghost should know, for the tidy.
+    #[serde(default)]
+    pub dictionary: Vec<DictationTerm>,
 }
 
 fn tidy_level_default() -> u8 {
@@ -413,6 +453,13 @@ pub struct DictationKeyBody {
     #[serde(default)]
     #[schema(maximum = 100)]
     pub tidy_level: Option<u8>,
+    /// Where the key's words go.
+    #[serde(default)]
+    pub into: Option<DictationInto>,
+    /// The whole dictionary, replacing the one kept: at most 200 terms of 50 characters, five
+    /// sounds-likes each; anything past that, empty or with a control character is left out.
+    #[serde(default)]
+    pub dictionary: Option<Vec<DictationTerm>>,
 }
 
 /// What the daemon does for the dictation key (`ghostd::dictation::desk`).

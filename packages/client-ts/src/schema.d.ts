@@ -3324,8 +3324,24 @@ export interface components {
              */
             type: "dictation";
         };
+        /**
+         * @description The live view of a dictation, for the operator's own desktop only: the one view of
+         *     dictation that carries the words, shown as they are read and never kept. It travels on
+         *     its own channel, merged into the `/events` WebSocket the desktop opens, never on the event
+         *     bus, so the phone, an outside client and the daemon's own taps never see it. About fifteen
+         *     a second while recording (the level), and one at each change.
+         *     Where a dictation from the key puts its words (ADR 0077 as amended 2026-12-01).
+         * @enum {string}
+         */
+        DictationInto: "cursor" | "ghost";
         /** @description A change to the dictation key's switches; absent fields stay as they are. */
         DictationKeyBody: {
+            /**
+             * @description The whole dictionary, replacing the one kept: at most 200 terms of 50 characters, five
+             *     sounds-likes each; anything past that, empty or with a control character is left out.
+             */
+            dictionary?: components["schemas"]["DictationTerm"][] | null;
+            into?: components["schemas"]["DictationInto"] | null;
             on?: boolean | null;
             /**
              * @description The older switch: false is `tidy_source: off`; true turns an off tidy back on as it
@@ -3351,6 +3367,13 @@ export interface components {
         DictationKeyState: "off" | "binding" | "ready" | "unavailable" | "refused" | "failed";
         /** @description The dictation key in Settings › Sound. */
         DictationKeyView: {
+            /** @description The words Ghost should know, for the tidy. */
+            dictionary?: components["schemas"]["DictationTerm"][];
+            /**
+             * @description Where the key's words go: typed where the cursor is, or into Ghost's own window and
+             *     then the clipboard.
+             */
+            into?: components["schemas"]["DictationInto"];
             /** @description The desktop's own words for the key ("Press F9"), once bound. */
             key: string | null;
             /** @description The operator's switch, "Hold a key to dictate". */
@@ -3389,14 +3412,12 @@ export interface components {
             tidy_with: string | null;
             typing: components["schemas"]["DictationTyping"];
         };
-        /**
-         * @description The live view of a dictation, for the operator's own desktop only: the one view of
-         *     dictation that carries the words, shown as they are read and never kept. It travels on
-         *     its own channel, merged into the `/events` WebSocket the desktop opens, never on the event
-         *     bus, so the phone, an outside client and the daemon's own taps never see it. About fifteen
-         *     a second while recording (the level), and one at each change.
-         */
         DictationLiveView: {
+            /**
+             * @description Where this dictation's words go: the desktop draws it floating beside the work
+             *     (`cursor`) or brings its window forward and fills its message box (`ghost`).
+             */
+            into?: components["schemas"]["DictationInto"];
             /** @description From the dictation key (true) or a command (`ghostd dictate`, the API). */
             key: boolean;
             /**
@@ -3415,7 +3436,10 @@ export interface components {
             seconds: number;
             /** @description Ghost's own sentence for how it ended (`DictationResult::sentence`), at the end. */
             sentence: string | null;
-            /** @description The words so far, as each piece is read. */
+            /**
+             * @description The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the
+             *     `writing` scene, the text as it goes to the clipboard.
+             */
             text: string | null;
         };
         /**
@@ -3467,6 +3491,14 @@ export interface components {
          * @enum {string}
          */
         DictationState: "idle" | "starting" | "recording" | "reading";
+        /**
+         * @description A word the operator uses that the speech model may mishear, for the tidy: the term as it
+         *     should be written, and up to five ways it may have been heard.
+         */
+        DictationTerm: {
+            sounds_like?: string[];
+            term: string;
+        };
         /**
          * @description Whether Ghost may type into the window that has the keyboard.
          * @enum {string}
@@ -6086,6 +6118,7 @@ export type SchemaDiagnosePreview = components['schemas']['DiagnosePreview'];
 export type SchemaDiagnoseRequest = components['schemas']['DiagnoseRequest'];
 export type SchemaDiagnoseSaved = components['schemas']['DiagnoseSaved'];
 export type SchemaDictationEvent = components['schemas']['DictationEvent'];
+export type SchemaDictationInto = components['schemas']['DictationInto'];
 export type SchemaDictationKeyBody = components['schemas']['DictationKeyBody'];
 export type SchemaDictationKeyState = components['schemas']['DictationKeyState'];
 export type SchemaDictationKeyView = components['schemas']['DictationKeyView'];
@@ -6095,6 +6128,7 @@ export type SchemaDictationReason = components['schemas']['DictationReason'];
 export type SchemaDictationResult = components['schemas']['DictationResult'];
 export type SchemaDictationScene = components['schemas']['DictationScene'];
 export type SchemaDictationState = components['schemas']['DictationState'];
+export type SchemaDictationTerm = components['schemas']['DictationTerm'];
 export type SchemaDictationTyping = components['schemas']['DictationTyping'];
 export type SchemaDictationView = components['schemas']['DictationView'];
 export type SchemaFirstMeetingRequest = components['schemas']['FirstMeetingRequest'];
