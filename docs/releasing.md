@@ -41,9 +41,10 @@ highest `vYYYY.M.N` tag of this month, or `.0` when this month has none.
 
 1. **Bump the version in a PR.** On a branch, run `make version V=next`, commit (for example
    `chore(release): 2026.10.1`), push and open a PR. The same PR carries the release's
-   `make perf` and `make perf-soak` reports, run on the commit being released, in
-   `docs/benchmarks/perf/` ([performance.md](performance.md); the soak takes 30 to 40
-   minutes and must pass). CI checks every copy agrees. Merge it
+   `make perf` report, run on the commit being released, in `docs/benchmarks/perf/`, and,
+   only when the release touches the speech models or the pipeline, its `make perf-soak`
+   report ([performance.md](performance.md), Rules, says which changes those are; the soak
+   takes 30 to 40 minutes and must pass). CI checks every copy agrees. Merge it
    like any other PR.
 2. **Tag it.** On `main`, pulled up to date, run `make release`. It checks that:
    - you are on `main` with no uncommitted changes to tracked files
