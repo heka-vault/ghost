@@ -81,7 +81,9 @@ its conversation shows the same, above the composer.
   three times in a row ("I I I") is kept once. At a level of 0 they stay. Line breaks, tabs
   and control characters are never typed: no Enter is ever sent, so typing into a terminal
   never runs a command.
-- **Your speakers are muted** while you dictate, so music doesn't get into the microphone, and
+- **Your music pauses** while you dictate and plays again when you stop, the same way it
+  does when you talk to Ghost (Spotify and other players the desktop can control). Your
+  speakers are also muted for the recording, so nothing else gets into the microphone, and
   come back when you stop.
 - **English only.** Ghost reads your voice as English: its speech model chooses English
   letters only, so a misheard sound never comes out as a Cyrillic or accented letter. What it

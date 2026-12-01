@@ -401,3 +401,10 @@ floating view runs through XWayland and already comes forward on the other one (
   window is not in sight, the chime is the only sign the text was copied.
 - **Not taken:** running the main window through XWayland so it could be placed. Kept as an
   experiment for later if the box itself is wanted in view.
+- **The players are paused, as in a session** (the same day: "when I press F9 now, Spotify
+  does not pause"). Muting the output left the music running unheard. The players that are
+  playing are paused as the recording begins and played again as it ends, through the
+  session's own port (MPRIS, `PlayersPort`) and switch (`GHOST_PAUSE_PLAYERS`), in the order
+  asked however short the dictation (`desk::PausePlayers`). A session open as the dictation
+  ends keeps them paused, and its own end plays them. The mute stays for what is not a
+  player.

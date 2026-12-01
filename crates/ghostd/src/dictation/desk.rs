@@ -827,6 +827,94 @@ impl Live for DeskLive {
     }
 }
 
+/// What a session does to the music, for a dictation too (the operator, 2026-12-01: "when I
+/// press F9 now, Spotify does not pause"): the players that are playing are paused as the
+/// recording begins and played again as it ends, through the session's own port
+/// ([`crate::players::PlayersPort`], MPRIS) and by the same switch (`GHOST_PAUSE_PLAYERS`),
+/// around the muter it wraps. The mute stays: it silences what is not a player.
+///
+/// One task takes the orders in the order they were given, so a pause never passes its
+/// resume however short the dictation. A session open as the dictation ends keeps the
+/// players paused: they are on the port's own list, and the session's end plays them.
+pub struct PausePlayers {
+    inner: Arc<dyn Muter>,
+    tx: mpsc::UnboundedSender<bool>,
+    waiting: Mutex<Option<PlayerOrders>>,
+}
+
+/// The orders not yet taken up, with what carries them out: moved into the task at the
+/// first order, which is always given on the runtime.
+struct PlayerOrders {
+    rx: mpsc::UnboundedReceiver<bool>,
+    players: Arc<dyn crate::players::PlayersPort>,
+    /// The operator's switch, read at each order.
+    on: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// A session is open: its end resumes the players, not the dictation's.
+    in_session: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl PausePlayers {
+    pub fn new(
+        inner: Arc<dyn Muter>,
+        players: Arc<dyn crate::players::PlayersPort>,
+        on: Arc<dyn Fn() -> bool + Send + Sync>,
+        in_session: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Self {
+            inner,
+            tx,
+            waiting: Mutex::new(Some(PlayerOrders {
+                rx,
+                players,
+                on,
+                in_session,
+            })),
+        }
+    }
+
+    /// `pause`: true as the recording begins, false as it ends.
+    fn order(&self, pause: bool) {
+        let _ = self.tx.send(pause);
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return; // off the runtime: taken up with the next order given on it
+        };
+        let Some(mut o) = lock(&self.waiting).take() else {
+            return;
+        };
+        rt.spawn(async move {
+            while let Some(pause) = o.rx.recv().await {
+                if !(o.on)() {
+                    continue;
+                }
+                if pause {
+                    o.players.pause_playing().await;
+                } else if !(o.in_session)() {
+                    o.players.resume().await;
+                }
+            }
+        });
+    }
+}
+
+impl Muter for PausePlayers {
+    fn mute(&self) {
+        self.order(true);
+        self.inner.mute();
+    }
+    fn restore(&self) {
+        self.inner.restore();
+        self.order(false);
+    }
+    fn chime_then_mute(&self, chime: super::Chime) {
+        self.order(true);
+        self.inner.chime_then_mute(chime);
+    }
+    fn chime(&self, chime: super::Chime) {
+        self.inner.chime(chime);
+    }
+}
+
 /// The default output muted with `pactl` while recording and its earlier state put back, on
 /// one worker thread so a mute and its restore never pass each other. What it changed is
 /// kept in a file in the runtime folder, so a crash's mute is put back at the next start.
@@ -977,6 +1065,72 @@ mod tests {
         assert_eq!(free_key(&f9), "F10");
         let all: HashSet<String> = PREFERRED.iter().map(|s| s.to_string()).collect();
         assert_eq!(free_key(&all), "F9", "GNOME's dialog settles it then");
+    }
+
+    #[derive(Default)]
+    struct Played(Mutex<Vec<&'static str>>);
+
+    impl crate::players::PlayersPort for Played {
+        fn pause_playing(&self) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {
+                // A player that is slow to answer: the resume still comes after it.
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                self.0.lock().unwrap().push("pause");
+            })
+        }
+        fn resume(&self) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {
+                self.0.lock().unwrap().push("resume");
+            })
+        }
+    }
+
+    fn players(on: bool, in_session: bool) -> (PausePlayers, Arc<Played>) {
+        let played = Arc::new(Played::default());
+        let p = PausePlayers::new(
+            Arc::new(super::super::NoMute),
+            played.clone(),
+            Arc::new(move || on),
+            Arc::new(move || in_session),
+        );
+        (p, played)
+    }
+
+    async fn settled(played: &Played, n: usize) -> Vec<&'static str> {
+        for _ in 0..100 {
+            if played.0.lock().unwrap().len() >= n {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        played.0.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_dictation_pauses_the_players_and_plays_them_again_in_that_order() {
+        let (p, played) = players(true, false);
+        p.chime_then_mute(Box::new(|| {}));
+        p.restore(); // a tap: the stop comes before the pause has answered
+        assert_eq!(settled(&played, 2).await, ["pause", "resume"]);
+        p.mute();
+        p.restore();
+        assert_eq!(
+            settled(&played, 4).await,
+            ["pause", "resume", "pause", "resume"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_open_at_the_end_keeps_them_paused_and_the_switch_off_touches_nothing() {
+        let (p, played) = players(true, true);
+        p.mute();
+        p.restore();
+        assert_eq!(settled(&played, 1).await, ["pause"]);
+        let (p, played) = players(false, false);
+        p.mute();
+        p.restore();
+        assert!(settled(&played, 1).await.is_empty());
     }
 
     #[test]
