@@ -36,6 +36,9 @@ import { useAnnounced, useHeld, useSaying, useSessionActivity, useSessionQuestio
 import { Stage, stageState } from "./Stage";
 import { activityItems, type ExtraItem, weave, withGaps } from "./timeline";
 import { Transcript } from "./Transcript";
+import { DeskDictation, useDeskDictation } from "./DeskDictation";
+import { WaitingMessages, WorkingNow, waitingShown } from "./Waiting";
+import { useToday } from "../../app/today";
 import { buildHistory, buildTranscript } from "./transcript";
 import { Follow, scrollsUp } from "./follow";
 import "./session.css";
@@ -129,6 +132,13 @@ export default function SessionScreen(_: RouteProps) {
   }, [seenLast, lines]);
 
   const hasTranscript = turns.length > 0 || history.turns.length > 0;
+  // What waits for the operator arrives here as messages (ADR 0079), so the page has a thread
+  // to show even before Ghost's first turn.
+  const today = useToday();
+  const waiting = waitingShown(today.needs, inSession ? pending : null, questions).length;
+  const hasThread = hasTranscript || waiting > 0;
+  const working = today.working.length > 0;
+  const dictation = useDeskDictation(inSession);
   // Before the first turn the start state is the focal point; when Ghost can't answer yet it
   // says so itself and the shell's setup banner steps aside (one signal per place).
   const needsSetup = online && !loading && setupNeeded && !inSession && !hasTranscript;
@@ -197,7 +207,7 @@ export default function SessionScreen(_: RouteProps) {
   useEffect(() => {
     const was = seen.current;
     seen.current = { turns: shownTurns, pending: pending?.id ?? null };
-    if (!hasTranscript) {
+    if (!hasThread) {
       follow.newSession();
       setUnseen(false);
       return;
@@ -216,7 +226,7 @@ export default function SessionScreen(_: RouteProps) {
     const panel = document.getElementById("main");
     if (panel && panel.scrollHeight - panel.clientHeight < MIN_SCROLL_PX && !underFade(end.current, dock.current)) return;
     scrollIntoPanel(end.current, { block: "panel-end" });
-  }, [hasTranscript, shownTurns, thinking, pending, decisions.length]);
+  }, [hasThread, shownTurns, thinking, pending, decisions.length, waiting]);
 
   const toLatest = () => {
     follow.newSession();
@@ -311,10 +321,10 @@ export default function SessionScreen(_: RouteProps) {
   // the status card already say it, so the field keeps its normal placeholder and is simply off.
   const placeholder = !online ? "Reconnecting…" : inSession ? `Type to ${lineLabel}…` : "Type to Ghost…";
 
-  const showDock = hasTranscript || !!pending;
+  const showDock = hasThread || !!pending;
   // The start state owns the page: no header, so nothing outranks its one line. A live
   // session keeps the header (the line, its state, Go to sleep) even before the first turn.
-  const startOnly = !hasTranscript && !inSession && !pending;
+  const startOnly = !hasThread && !inSession && !pending;
 
   // The one voice control. Hang up (PhoneOff) sits in the composer in a session. Wake is where
   // audio stops being local-only, so in the start state it is a labeled button under the
@@ -436,6 +446,8 @@ export default function SessionScreen(_: RouteProps) {
               />
             )}
             {!pending && errorEl}
+            {working && <WorkingNow />}
+            {dictation && <DeskDictation dictation={dictation} />}
             {inSession && (
               <Stage
                 state={state}
@@ -457,10 +469,11 @@ export default function SessionScreen(_: RouteProps) {
         ) : undefined
       }
     >
-      {hasTranscript ? (
+      {hasThread ? (
         <>
           <div className="session-record">
-            <Transcript items={items} nameOf={nameOf} thinkingAs={thinking ? line : null} saying={saying} lines={lines} canReplay={!inSession && online} onAnswer={answer} changes={announced} />
+            {hasTranscript && <Transcript items={items} nameOf={nameOf} thinkingAs={thinking ? line : null} saying={saying} lines={lines} canReplay={!inSession && online} onAnswer={answer} changes={announced} />}
+            <WaitingMessages pending={inSession ? pending : null} questions={questions} />
           </div>
           <div ref={end} />
         </>
@@ -498,6 +511,8 @@ export default function SessionScreen(_: RouteProps) {
             {!showDock && !needsSetup && (
               <div className="session-start__below">
                 {errorEl}
+                {working && <WorkingNow />}
+                {dictation && <DeskDictation dictation={dictation} />}
                 {startOnly && (
                   <div className="session-start__row">
                     {wakeButton}

@@ -481,7 +481,7 @@ export class MockDaemon {
         conversation: this.status.conversation ?? null,
       });
     }
-    // A configured Ghost has checked its model connection once (ADR 0056): Today shows
+    // A configured Ghost has checked its model connection once (ADR 0056): Settings › Model shows
     // how fast a reply starts from it. An empty or unconfigured one hasn't yet.
     if (scenario.configured && scenario.data !== "empty") {
       try {

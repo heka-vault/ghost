@@ -61,7 +61,7 @@ import "../session/session.css";
 import { claimParams, clearParams, designFail, designRetry, focusOnOpen, newAgentSeed, readParam, writeParam } from "./url";
 import { PlayingBars, VoicePicker, voiceTitle } from "./VoicePicker";
 import { type Voice, parseVoice, voiceKind } from "./voices";
-import { revealFolder } from "../watching/model";
+import { revealFolder } from "../../app/files";
 import { joinList, splitList } from "../settings/model";
 import { WAKE_KEY, WakePhrasesField, wakeHelp } from "../settings/WakePhrases";
 
@@ -130,7 +130,7 @@ export function AgentDetail({ slug, manage = false }: { slug: string; manage?: b
     // Ghost's conversation is the home screen; its other views are here.
     if (t === "transcript" && slug === "ghost") {
       writeParam("tab", null, slug);
-      navigate("/session");
+      navigate("/");
       return;
     }
     // The conversation and the agent's own page are two places: its page (#/agents/<slug>/settings) holds the rest.
@@ -672,7 +672,7 @@ export function AgentDetail({ slug, manage = false }: { slug: string; manage?: b
     <>
       {/* While a change waits, reviewing it is the one thing to do here; the save bar's Save keeps the primary when there are edits too. */}
       {waiting && (
-        <Button variant={dirtyCount ? "secondary" : "primary"} href={hrefFor("/session")}>
+        <Button variant={dirtyCount ? "secondary" : "primary"} href={hrefFor("/")}>
           Review the change
         </Button>
       )}
@@ -861,7 +861,7 @@ export function AgentDetail({ slug, manage = false }: { slug: string; manage?: b
             </Section>
 
             {!isGhost && (
-              <Section id="conv-look" title="How it looks" description="Its shape and colour, wherever it appears: the rail, Today, over your desktop. Ghost is always Wisp.">
+              <Section id="conv-look" title="How it looks" description="Its shape and colour, wherever it appears: the rail, the conversation, over your desktop. Ghost is always Wisp.">
                 <LookPicker value={lookOf(slug, draft.look || null)} onChange={(l) => setDraft({ look: lookText(l) })} name={draft.name || name} disabled={readOnly} />
               </Section>
             )}

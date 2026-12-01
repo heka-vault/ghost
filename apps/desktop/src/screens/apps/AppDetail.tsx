@@ -16,7 +16,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Link, hrefFor, navigate } from "../../app/router";
 import { Badge, Button, Card, Disclosure, EmptyState, Field, IconButton, LineGlyph, Menu, Notice, Page, SegmentedControl, Section, Skeleton, SkeletonText, Switch, agentName, errorText, quoted, relativeTime, useLive, useToast } from "../../ui";
-import { formatBytes } from "../watching/model";
+import { formatBytes } from "../../app/files";
 import { useAppActions } from "./actions";
 import { SignInCode } from "./ConnectDialog";
 import { type OwnClientBody, OwnClientFields, emptyOwnClient, useOwnClient } from "./OwnClient";

@@ -41,7 +41,7 @@ function FloatingSettings({ optionsOpen }: { optionsOpen: boolean }) {
             refused ??
             (on
               ? "Ghost comes forward over your desktop, with no window around it, and goes back to a thin line when you’re done. It never takes your keyboard."
-              : "Today’s talk bar becomes a live strip while you talk, with a yes or a question and its buttons.")
+              : "Ghost’s conversation shows it live while you talk, with a yes or a question and its buttons.")
           }
           trailing={
             <SegmentedControl

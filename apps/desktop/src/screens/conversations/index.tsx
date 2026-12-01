@@ -24,12 +24,12 @@ import "./conversations.css";
 const GHOST_TABS = ["persona", "memory", "history"];
 
 export default function ConversationsScreen({ params }: RouteProps) {
-  // Ghost’s conversation is the conversation screen (#/session): one place to talk to Ghost, not two. Its persona,
+  // Ghost’s conversation is the conversation screen (#/): one place to talk to Ghost, not two. Its persona,
   // memory and history still open here, from home's ⋯ menu.
   const manage = !params.slug || /^#\/agents\/[^/?]+\/settings/.test(window.location.hash);
   const ghostHome = !manage && params.slug === "ghost" && !GHOST_TABS.includes(readParam("tab", "ghost") ?? "");
   useEffect(() => {
-    if (ghostHome) navigate("/session", { replace: true });
+    if (ghostHome) navigate("/", { replace: true });
   }, [ghostHome]);
   if (ghostHome) return null;
   // The roster and each agent's own page, or the conversation with one (#/agents/:slug,

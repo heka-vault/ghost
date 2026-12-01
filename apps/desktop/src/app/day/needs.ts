@@ -1,13 +1,13 @@
 /**
- * The waiting list's words and checks (ADR 0029, ADR 0051), shared by Today and the
- * tray: where an item came from, when a question stops waiting, whether an answer may be sent,
+ * The waiting list's words and checks (ADR 0029, ADR 0051), for its messages in Ghost's
+ * conversation (ADR 0079) and the tray: where an item came from, when a question stops waiting, whether an answer may be sent,
  * and what an action's answer means. Moved here from the retired What needs you screen.
  */
 import type { QuestionView, WaitingItemView } from "@ghost/client-ts";
 
 import { agentName } from "../../ui";
 import { appWords } from "../../ui/always";
-import { toolTitle } from "../settings/tools";
+import { toolTitle } from "../../screens/settings/tools";
 
 /**
  * Where an item came from, in plain words: a watch, a webhook, a change, an agent, an outside

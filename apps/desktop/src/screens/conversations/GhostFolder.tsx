@@ -12,7 +12,7 @@ import { FolderOpen, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button, Card, Dialog, Field, Notice, Section, Skeleton, Textarea, errorText, quoted, relativeTime, useLive, useToast } from "../../ui";
-import { CONFIG_DIR, folderOf, formatBytes, openFile, revealFolder } from "../watching/model";
+import { CONFIG_DIR, folderOf, formatBytes, openFile, revealFolder } from "../../app/files";
 import { readParam, writeParam } from "./url";
 
 type Opened = { ok: true } | { ok: false; path: string };

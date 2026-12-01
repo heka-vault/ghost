@@ -1,0 +1,65 @@
+/* Owner: session. What waits for the operator, as messages in Ghost's conversation (ADR 0079),
+   the agents at work above the composer, and a dictation seen at the desk. */
+
+/* ---------------------------------------------------------------- waiting, as messages */
+/* The dock's column, so a message lines up with the composer it sits above. */
+.waiting { display: flex; flex-direction: column; gap: var(--space-5); width: 100%; max-width: var(--page-narrow); margin: var(--space-6) auto 0; }
+.waiting-msg { display: flex; flex-direction: column; gap: var(--space-2); }
+.waiting-msg__head { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--text-sm); color: var(--text-3); min-width: 0; }
+.waiting-msg__who { font-weight: var(--weight-semibold); color: var(--text-1); }
+.waiting-msg__meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.waiting-msg.is-new .waiting-msg__who::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: var(--space-1_5); vertical-align: middle; border-radius: var(--radius-full); background: var(--accent); }
+
+.waiting-decide { display: flex; flex-direction: column; gap: var(--space-1_5); }
+.waiting-decide__link { margin: 0; padding-left: var(--space-1); font-size: var(--text-sm); }
+
+.waiting-card {
+  position: relative; display: flex; flex-direction: column; gap: var(--space-2);
+  padding: var(--space-4) var(--space-5) var(--space-4) calc(var(--space-5) + var(--space-1));
+  border-radius: var(--radius-lg); background: var(--bg-surface); border: 1px solid var(--border);
+}
+.waiting-card::before { content: ""; position: absolute; left: var(--space-2); top: var(--space-4); bottom: var(--space-4); width: 3px; border-radius: var(--radius-full); background: var(--accent); }
+.waiting-card__over { margin: 0; font-size: var(--text-sm); color: var(--text-3); }
+.waiting-card__line { margin: 0; font-size: var(--text-xl); line-height: var(--leading-xl); font-weight: var(--weight-medium); color: var(--text-1); overflow-wrap: anywhere; }
+.waiting-card__why { margin: 0; font-size: var(--text-md); color: var(--text-2); }
+.waiting-card__actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); margin-top: var(--space-1); }
+.waiting-card__form { display: flex; align-items: center; gap: var(--space-2); flex: 1 1 240px; min-width: 200px; }
+.waiting-card__form .g-input { flex: 1 1 auto; }
+
+.waiting-know { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2_5) var(--space-3) var(--space-2_5) var(--space-4); border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg-surface); }
+.waiting-know__title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--text-lg); line-height: var(--leading-lg); color: var(--text-1); overflow-wrap: anywhere; }
+.waiting-know__actions { display: flex; align-items: center; gap: var(--space-1); flex: none; }
+@media (max-width: 720px) {
+  .waiting-know { flex-wrap: wrap; }
+}
+
+/* ---------------------------------------------------------------- at work, above the composer */
+/* Each run a lane with light moving through it while it runs. */
+.waiting-work { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1_5); }
+.waiting-work__item { position: relative; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2_5) var(--space-3) var(--space-2_5) var(--space-4); border-radius: var(--radius-lg); border: 1px solid color-mix(in oklab, var(--kind-run) 30%, var(--border)); background: var(--bg-surface); overflow: hidden; }
+.waiting-work__lane { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: color-mix(in oklab, var(--kind-run) 18%, transparent); }
+.waiting-work__fill { position: absolute; top: 0; bottom: 0; width: 30%; background: linear-gradient(90deg, transparent, var(--kind-run), transparent); animation: waiting-lane 2.2s var(--ease-in-out) infinite; }
+@keyframes waiting-lane { from { left: -30%; } to { left: 100%; } }
+.waiting-work__text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; font-size: var(--text-md); line-height: var(--leading-md); color: var(--text-2); }
+.waiting-work__line { display: block; }
+.waiting-work__text strong { color: var(--text-1); font-weight: var(--weight-semibold); }
+.waiting-work__meta { font-size: var(--text-sm); color: var(--text-3); }
+.waiting-work__clock { font-size: var(--text-lg); font-weight: var(--weight-semibold); color: var(--kind-run); }
+
+/* ---------------------------------------------------------------- a dictation at the desk */
+.desk-dictation { display: grid; gap: var(--space-1_5); padding: var(--space-3) var(--space-4); border-radius: var(--radius-xl); background: var(--bg-raised); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-md); }
+.desk-dictation.is-listening { border-color: color-mix(in srgb, var(--phase-listening) 45%, transparent); }
+.desk-dictation.is-writing { border-color: color-mix(in srgb, var(--phase-thinking) 45%, transparent); }
+.desk-dictation__state { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-2); }
+.desk-dictation.is-listening .desk-dictation__state { color: var(--phase-listening); }
+.desk-dictation.is-writing .desk-dictation__state { color: var(--phase-thinking); }
+.desk-dictation__level { flex: none; width: 48px; height: 6px; border-radius: var(--radius-full); background: var(--bg-sunken); overflow: hidden; }
+.desk-dictation__level > span { display: block; height: 100%; background: var(--phase-listening); transform-origin: left center; transform: scaleX(var(--dictation-level, 0)); transition: transform 70ms linear; }
+.desk-dictation__words { margin: 0; font-size: var(--text-md); line-height: var(--leading-md); color: var(--text-1); overflow-wrap: anywhere; }
+.desk-dictation__words.is-empty { color: var(--text-3); }
+.desk-dictation__said { margin: 0; font-size: var(--text-sm); color: var(--text-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .waiting-work__fill { animation: none !important; }
+  .desk-dictation__level > span { transition: none; }
+}

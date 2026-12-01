@@ -1246,7 +1246,7 @@ export function DoneStep({ w }: { w: Wizard }) {
       lead={<HeroPresence phase={all ? "passive" : "passive"} ok={all} />}
       title={all ? "Ghost is ready" : w.progress.canTalk ? "Ghost can talk with you" : "Setup is saved"}
       description={all ? `Say ${quoted("Hey Ghost")} whenever you need it.` : "What isn’t set up yet is below. Each one is a click from here, or from Settings."}
-      primary={{ label: "Go to Today", onClick: () => finish("/") }}
+      primary={{ label: "Talk to Ghost", onClick: () => finish("/") }}
       autoFocus={w.focusOnOpen}
       notices={
         error ? (

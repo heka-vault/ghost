@@ -69,23 +69,11 @@ const DEV = import.meta.env.DEV;
 
 export const ROUTES: RouteDef[] = [
   {
-    // Today: the briefing, the desk's home (docs/design/overhaul-2026-11.md, the combined direction).
-    id: "today",
+    // The conversation screen: Ghost's own page, where every wake lands, and the desk's home (ADR
+    // 0079: the interface is the conversation). The rail's presence is the way here.
+    id: "session",
     patterns: ["/"],
     path: "/",
-    owner: "today",
-    title: "Today",
-    kind: "screen",
-    chrome: "app",
-    needsDaemon: true,
-    nav: { label: "Today", icon: Sun, group: "main" },
-    component: lazy(() => import("../screens/today")),
-  },
-  {
-    // The conversation screen: Ghost's own page, where every wake lands. The rail's presence is the way here.
-    id: "session",
-    patterns: ["/session"],
-    path: "/session",
     owner: "session",
     title: "Conversation",
     kind: "screen",
@@ -118,21 +106,6 @@ export const ROUTES: RouteDef[] = [
     chrome: "app",
     needsDaemon: true,
     component: lazy(() => import("../screens/conversations")),
-  },
-  {
-    // On its own: everything Ghost does without being asked, one list, made by asking Ghost (the
-    // owner's simplification, 2026-11-14). It was Watching (#/watching), and #/departments before
-    // ADR 0035; both redirect here. The code keeps the owner's name, watching.
-    id: "watching",
-    patterns: ["/on-its-own"],
-    path: "/on-its-own",
-    owner: "watching",
-    title: "On its own",
-    kind: "screen",
-    chrome: "app",
-    needsDaemon: true,
-    nav: { label: "On its own", icon: Repeat, group: "main" },
-    component: lazy(() => import("../screens/watching")),
   },
   {
     id: "apps",
@@ -401,13 +374,17 @@ export const REDIRECTS: { from: string; to: (p: Record<string, string>) => strin
   // The version, its build and the updates moved from General to About.
   { from: "/settings/general/about", to: () => "/settings/about" },
   { from: "/settings/general/updates", to: () => "/settings/about/updates" },
-  // What needs you is Today's first block now (the combined direction, 2026-11-12).
+  // What needs you was Today's first block (2026-11-12); Today and On its own were removed for
+  // the conversation (ADR 0079), where what waits for the operator arrives as messages.
   { from: "/waiting", to: () => "/" },
+  { from: "/session", to: () => "/" },
+  { from: "/on-its-own", to: () => "/" },
   // Apps was a page of Settings until the owner moved it out (2026-11-12).
   { from: "/settings/apps/:name?", to: (p) => (p.name ? `/apps/${encodeURIComponent(p.name)}` : "/apps") },
-  // Watching became On its own (2026-11-14); #/departments was its slot before ADR 0035.
-  { from: "/watching/:rest?", to: () => "/on-its-own" },
-  { from: "/departments/:slug?/:more?", to: () => "/on-its-own" },
+  // Watching became On its own (2026-11-14), then left for the conversation (ADR 0079);
+  // #/departments was its slot before ADR 0035.
+  { from: "/watching/:rest?", to: () => "/" },
+  { from: "/departments/:slug?/:more?", to: () => "/" },
   // #/servers and #/policy were these screens' addresses before ADR 0034.
   { from: "/servers", to: () => "/apps" },
   { from: "/skills", to: () => "/settings/developer/skills" },

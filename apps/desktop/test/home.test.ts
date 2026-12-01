@@ -14,7 +14,7 @@ const lines = [
 
 describe("Ghost’s page is the conversation screen", () => {
   it("sends Ghost to the conversation screen and every other agent to its page", () => {
-    expect(agentPath("ghost")).toBe("/session");
+    expect(agentPath("ghost")).toBe("/");
     expect(agentPath("accounting")).toBe("/agents/accounting");
   });
 

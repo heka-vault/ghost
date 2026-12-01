@@ -27,9 +27,9 @@ curl -fsS -o /dev/null "$URL/" || { echo "screenshots: nothing answers at $URL; 
 # Only what the README and the site show (README.md, site/src/pages/index.astro); a picture
 # nothing links to goes stale and is left out (2026-11-14).
 SHOTS=(
-  "home|passive|/|4000"
-  "session|thread|/session|9000"
-  "watching|passive|/on-its-own|4000"
+  "home|thread|/|9000"
+  "agent|passive|/agents/accounting|4000"
+  "apps|passive|/apps|4000"
 )
 
 FLOATING=(floating-hero floating-speaking floating-yes floating-question floating-loop)

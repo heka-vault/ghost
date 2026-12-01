@@ -10,7 +10,7 @@
  * as amended 2026-11-25), floats when the floating room is on and can show now (the platform
  * has it, nothing it is kept out of is capturing the screen), unless the main window is the one
  * the operator is using: the window is the place you open on purpose, and a dictation there is
- * seen in Today's live strip. The first run's wake beat is the one exception: its moment floats
+ * seen on Ghost's conversation. The first run's wake beat is the one exception: its moment floats
  * over the window. Everything else is the desk.
  *
  * Plain TypeScript: the floating surface feeds it the shell's state.

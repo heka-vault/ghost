@@ -27,6 +27,8 @@
 .rail__presence.is-current { background: var(--bg-nav-selected); box-shadow: var(--shadow-nav-selected); color: var(--text-1); }
 /* The mark (GhostChip): its own tile, light and arc carry the state; nothing round it. */
 .rail__wisp { position: relative; display: grid; place-items: center; }
+/* What waits for the operator in the conversation (ADR 0079): counted on Ghost, where it arrives. */
+.rail__wisp > .rail__count { top: 0; right: calc(var(--space-1) * -1); }
 .rail__state { font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-medium); text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail__presence.is-off .rail__state { color: var(--danger); }
 .rail__tip { display: flex; flex-direction: column; gap: var(--space-0_5); }

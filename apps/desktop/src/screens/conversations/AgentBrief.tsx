@@ -1,23 +1,21 @@
 /**
  * The head of an agent's page: the agent as someone with a job. What it is doing now (a run
- * with its live clock and what it is touching, or idle since when), what it did today (its
- * own slice of Today's timeline), when it works on its own (its schedules in words), how much
- * it read today (ADR 0060), and its voice, persona, memory and reach, each one click from its
- * settings. Every word and number comes from records Ghost keeps; nothing is estimated.
+ * with its live clock and what it is touching, or idle since when), what it did today, how
+ * much it read today (ADR 0060), and its voice, persona, memory and reach, each one click from
+ * its settings. When it works on its own is not shown here: that is set up and changed by
+ * asking it (ADR 0079). Every word and number comes from records Ghost keeps; nothing is estimated.
  */
 import type { ConversationDetail } from "@ghost/client-ts";
-import { Brain, CalendarClock, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { Brain, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { useGhost } from "@ghost/ui";
 import { useEffect, useState } from "react";
 
 import { Link } from "../../app/router";
 import { useToday } from "../../app/today";
 import { Button, cx, formatTime, relativeTime, useLive } from "../../ui";
-import { clock } from "../today/model";
-import { rowSentence } from "../today/Timeline";
+import { clock, rowSentence } from "../../app/day/model";
 import { appWords } from "../../ui/always";
-import { bytes, count, reachSentence } from "../today/telemetry";
-import { whenWords } from "../watching/model";
+import { bytes, count, reachSentence } from "../../app/day/telemetry";
 import { briefOf } from "./brief";
 
 /** Its day as shown here before “and N more”. */
@@ -37,7 +35,6 @@ export function AgentBrief({ slug, name, detail, voiceTitle, onPersona, onMemory
   }, [b.running]);
   const persona = (detail.persona ?? "").trim().split(/\n+/)[0] ?? "";
   const notes = detail.notes?.length ?? 0;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const reachApps = today.reach.apps;
 
   return (
@@ -98,7 +95,7 @@ export function AgentBrief({ slug, name, detail, voiceTitle, onPersona, onMemory
           {b.today.length ? (
             <ol className="conv-brief__day">
               {b.today.slice(0, TODAY_SHOWN).map((m) => {
-                // The timeline's own sentence, so a row reads the same here and on Today.
+                // A moment's one sentence, the same wherever a moment is said.
                 const s = rowSentence(m, name);
                 return (
                   <li key={m.id} className={cx("conv-brief__moment", `is-${m.kind}`, `tone-${m.tone}`)} title={m.mono ?? undefined}>
@@ -112,36 +109,9 @@ export function AgentBrief({ slug, name, detail, voiceTitle, onPersona, onMemory
               })}
             </ol>
           ) : (
-            <p className="conv-brief__empty">Nothing yet today. What it does on its own, and what it changes, shows here.</p>
+            <p className="conv-brief__empty">Nothing yet today. What it does, on its own or for you, shows here.</p>
           )}
-          {b.today.length > TODAY_SHOWN && <p className="conv-brief__more">and {b.today.length - TODAY_SHOWN} more on Today</p>}
-        </section>
-
-        <section className="conv-brief__part" aria-labelledby={`brief-when-${slug}`}>
-          <h2 id={`brief-when-${slug}`} className="conv-brief__title">
-            On its own
-          </h2>
-          {b.schedules.length ? (
-            <ul className="conv-brief__list">
-              {b.schedules.map((s) => (
-                <li key={s.id}>
-                  <CalendarClock aria-hidden />
-                  <span>
-                    <span className="conv-brief__strong" data-user-content>
-                      {s.name}
-                    </span>{" "}
-                    · {whenWords(s, zone).text}
-                    {!s.enabled && " · paused"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="conv-brief__empty">No schedule. Tell it {"“"}check this every morning{"”"} in a session, or ask on On its own.</p>
-          )}
-          <Link to="/on-its-own" className="conv-brief__link">
-            All it does on its own
-          </Link>
+          {b.today.length > TODAY_SHOWN && <p className="conv-brief__more">and {b.today.length - TODAY_SHOWN} more</p>}
         </section>
 
         <section className="conv-brief__part" aria-labelledby={`brief-who-${slug}`}>

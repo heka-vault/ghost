@@ -1,7 +1,7 @@
 import type { QuestionView, WaitingItemView } from "@ghost/client-ts";
 import { describe, expect, it } from "vitest";
 
-import { canSend, expiresIn, sourceLabel } from "../src/screens/today/needs";
+import { canSend, expiresIn, sourceLabel } from "../src/app/day/needs";
 
 const question = (over: Partial<QuestionView> = {}): QuestionView => ({
   key: "question:abc",

@@ -1,28 +1,26 @@
-import type { ReachCall, ScheduleInfo, ScheduleRunInfo } from "@ghost/client-ts";
+import type { ReachCall, ScheduleRunInfo } from "@ghost/client-ts";
 import { AGENT_SHAPES, lookOf, parseLook } from "@ghost/ui";
 import { describe, expect, it } from "vitest";
 
 import { briefOf } from "../src/screens/conversations/brief";
 import { MockReach } from "../src/design/mock/reach";
-import type { Moment } from "../src/screens/today/model";
+import type { Moment } from "../src/app/day/model";
 
 const run = (over: Partial<ScheduleRunInfo>): ScheduleRunInfo => ({ id: "r1", source: "schedule", agent: "ledger", name: "vendor inbox", status: "running", scheduled_for: "2026-11-12T15:00:00Z", started_at: "2026-11-12T15:00:00Z", finished_at: null, retries: 0, model_calls: 1, tool_calls: 2, answer: null, ...over });
 const call = (over: Partial<ReachCall>): ReachCall => ({ at: "2026-11-12T15:01:00Z", session_id: "run-r1", agent: "ledger", app: "github", tool: "search_issues", read: true, ok: true, items: 30, bytes: 7000, ms: 300, ...over });
 const moment = (id: string, agent: string | null, at: string, children?: Moment[]): Moment => ({ id, kind: "change", at, agent, title: id, tone: "ok", children });
 
 describe("an agent's brief", () => {
-  it("is its run, what that run touches, its own moments and schedules, and its reach", () => {
+  it("is its run, what that run touches, its own moments and its reach", () => {
     const b = briefOf("ledger", {
       working: [run({ id: "r0", agent: "legal" }), run({})],
       moments: [moment("c1", "ledger", "2026-11-12T14:00:00Z"), moment("cl", "ledger", "2026-11-12T15:00:00Z", [moment("c2", "ledger", "2026-11-12T15:00:00Z"), moment("c3", "ledger", "2026-11-12T14:50:00Z")]), moment("x", "legal", "2026-11-12T15:30:00Z")],
-      schedules: [{ id: "s1", agent: "ledger" } as ScheduleInfo, { id: "s2", agent: "legal" } as ScheduleInfo],
       reachDay: null,
       calls: [call({}), call({ at: "2026-11-12T15:02:00Z", tool: "issue_read", items: 1 }), call({ agent: "legal", session_id: "run-r0" })],
     });
     expect(b.running?.id).toBe("r1");
     expect(b.touching?.tool).toBe("issue_read");
     expect(b.today.map((m) => m.id)).toEqual(["c2", "c3", "c1"]);
-    expect(b.schedules.map((s) => s.id)).toEqual(["s1"]);
     expect(b.reach.calls).toBe(2);
     expect(b.reach.items).toBe(31);
   });

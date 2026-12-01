@@ -5,7 +5,7 @@
  * hostname). They belong on the developer page or behind a row's Details.
  *
  * The tests run in Node with no DOM, so this reads what the everyday pages render from the mock's
- * own fixtures: the On its own list drawn whole (renderToStaticMarkup) from the busy scenario, and
+ * own fixtures: what waits for the operator, as Ghost's conversation says it, from the busy scenario, and
  * the words the Settings, Apps and first-run pages build from the same data (the microphone's
  * choices and its sentence, how Ghost reaches you, where an app runs). Text inside
  * `data-user-content` (someone's own words) and inside a closed disclosure is left out, as on
@@ -26,7 +26,6 @@ import { liveRow, rowOf, STAGES } from "@ghost/ui";
 
 import { CATALOG } from "../src/design/mock/fixtures/apps";
 import { seededTimings } from "../src/design/mock/live";
-import { schedules, watching } from "../src/design/mock/fixtures/folder";
 import { ROUTES } from "../src/design/mock/fixtures/policy";
 import settingsFixture from "../src/design/mock/fixtures/settings";
 import { scenarioByName } from "../src/design/mock/scenarios";
@@ -34,13 +33,11 @@ import { placesOf, placeWords } from "../src/screens/apps/provenance";
 import { inputName } from "../src/screens/onboarding/state";
 import { micInUse, micOptions, wakeMicOptions } from "../src/screens/settings/model";
 import { deviceWords, plainDeviceText, reachSentence } from "../src/screens/settings/plain";
-import { OnItsOwnList } from "../src/screens/watching/List";
-import { problemOf } from "../src/screens/watching/problems";
-import { doingsOf, placeProblems, sentenceOf } from "../src/screens/watching/sentence";
+import { senderOf, waitingShown } from "../src/screens/session/Waiting";
+import { sourceLabel } from "../src/app/day/needs";
 import auditFixture from "../src/design/mock/fixtures/audit";
 import waitingFixture from "../src/design/mock/fixtures/waiting";
-import { momentsOf } from "../src/screens/today/model";
-import { rowSentence } from "../src/screens/today/Timeline";
+import { momentsOf, needLine, needsOf, rowSentence } from "../src/app/day/model";
 import { PendingChange } from "../src/ui/PendingChange";
 
 /** What may never show on an everyday page, outside the developer page and Details. */
@@ -73,27 +70,19 @@ const ctx = { zone: "America/Detroit", locale: "en-US", agentName: (s: string) =
 const noop = () => undefined;
 
 describe("the everyday pages say things in the operator's words", () => {
-  it("draws On its own from the busy mock with no variable, id, path, password name or 24-hour time", () => {
+  it("says what waits for the operator, as messages in Ghost's conversation, with no variable, id or path (ADR 0079)", () => {
     const busy = scenarioByName("busy");
-    const w = watching(busy);
-    const all = doingsOf(schedules(busy).view.schedules, w.watches, w.hooks);
-    const problems = [...schedules(busy).view.problems, ...w.problems].map((raw) => problemOf(raw, ctx));
-    const placed = placeProblems(all, problems);
-    const html = renderToStaticMarkup(
-      createElement(OnItsOwnList, {
-        rows: all.map((d) => ({ d, s: sentenceOf(d, ctx), problem: placed.byKey.get(d.key) ?? null })),
-        problems: placed.rows,
-        busyKey: null,
-        online: true,
-        on: { toggle: noop, run: noop, stop: noop, edit: noop, history: noop, details: noop, remove: noop, problemDetails: noop },
-      }),
-    );
-    const text = visibleText(html);
-    expect(text).toContain("At a time");
-    expect(text).toContain("When something happens");
-    expect(offenders(text)).toEqual([]);
-    // What the review found there, gone from the surface.
-    for (const gone of ["Yours, in Ghost’s folder", "Checked for its signature", "deliveries", "Looks every", "STRIPE_HOOK_SECRET", "When something new turns up"]) expect(text).not.toContain(gone);
+    const shown = waitingShown(needsOf(waitingFixture(busy)));
+    expect(shown.length).toBeGreaterThan(0);
+    for (const i of shown) {
+      // The item's own title is someone's words (data-user-content); who sent it and where from are Ghost's.
+      const from = senderOf(i);
+      const words = `${from.name ?? from.slug} ${sourceLabel(i)}`;
+      expect(offenders(words), words).toEqual([]);
+      expect(needLine(i).length).toBeGreaterThan(0);
+    }
+    // Oldest first, so the newest sits right above the composer.
+    expect(shown.map((i) => i.first_seen)).toEqual([...shown.map((i) => i.first_seen)].sort());
   });
 
   it("names every microphone the mock knows by the system's name, never its id", () => {
@@ -133,7 +122,7 @@ describe("the everyday pages say things in the operator's words", () => {
     }
   });
 
-  it("keeps Developer's timing overlay, which shows on Today and the conversation when switched on, to the same words", () => {
+  it("keeps Developer's timing overlay, which shows on the conversation when switched on, to the same words", () => {
     // ADR 0073 as amended: numbers, stage labels and the model's name only.
     const rows = [...seededTimings("s1").map(rowOf), liveRow([{ kind: "you_stopped", session_id: "s1", at: new Date().toISOString() }], null)!];
     const heads = ["s", ...STAGES.map(([, l]) => l), "model"].join(" ");
@@ -152,8 +141,8 @@ describe("the everyday pages say things in the operator's words", () => {
       "src/screens/settings/RemoveGhost.tsx",
       "src/screens/settings/WakeTakesRow.tsx",
       "src/screens/settings/GhostVoice.tsx",
-      "src/screens/watching/List.tsx",
-      "src/screens/watching/sentence.ts",
+      "src/screens/session/Waiting.tsx",
+      "src/screens/session/DeskDictation.tsx",
       "src/screens/onboarding/frame.tsx",
     ];
     for (const f of files) {
@@ -170,7 +159,7 @@ describe("the everyday pages say things in the operator's words", () => {
   });
 });
 
-describe("the card that asks for a yes, and Today's rows, in the same words (ADR 0070 as amended)", () => {
+describe("the card that asks for a yes, and a day's moments, in the same words (ADR 0070 as amended)", () => {
   // Rendered as everywhere in the window, Details closed: the tool's id and the target are behind it.
   const card = (props: Partial<Parameters<typeof PendingChange>[0]> = {}) =>
     renderToStaticMarkup(
@@ -213,7 +202,7 @@ describe("the card that asks for a yes, and Today's rows, in the same words (ADR
     expect(face(card())).not.toContain("app#17");
   });
 
-  it("says Today's rows without a target, tool id or watch name", () => {
+  it("says a day's moments without a target, tool id or watch name", () => {
     const busy = scenarioByName("busy");
     const day = new Date();
     const moments = momentsOf({ audit: auditFixture(busy), runs: [], waiting: waitingFixture(busy), questions: [] }, day);

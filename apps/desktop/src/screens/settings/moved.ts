@@ -65,7 +65,7 @@ export const MOVED: Moved[] = [
   m("Notifications", "Ghost asks at the desk, desktop notification, the phone app", "/settings/general/reach", "General › How Ghost reaches you"),
   m("Notifications", "How long before the next way, quiet hours, calls limits, what is carried, the greeting, urgency, ntfy, call, SMS, WhatsApp", "/settings/developer/notifications", "Developer › Notification routes (linked from General)"),
   // Audit log
-  m("Audit log", "Every change and its outcome, filters", "/settings/developer/audit", "Developer › Audit log (Today’s timeline shows the same)"),
+  m("Audit log", "Every change and its outcome, filters", "/settings/developer/audit", "Developer › Audit log"),
   // The tray, until now its only place
   m("Tray", "Start at login", "/settings/general/login", "General, and the tray"),
 ];
