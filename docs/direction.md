@@ -58,6 +58,37 @@ like any write. And Ghost does not run what it makes: a script it wrote runs onl
 the gated scripts server (`ghost-scripts`), and a page it built is opened by the
 operator.
 
+## Talking, not pages
+
+*Added 2026-12-01 with the owner; the rule is [ADR 0079](adr/0079-the-interface-is-the-conversation.md).*
+
+A chief of staff does not hand the principal a dashboard. They come to the door and say it: the
+build broke, the refund needs a yes, here is your morning. Ghost should work the same way. The
+interface is the conversation, typed or spoken; the product is what Ghost can do and how well
+it says it, not how many screens it has.
+
+What that means for how Ghost is built:
+
+- **Capability goes into the system, not into a page.** Something new Ghost can do is a tool of
+  its own app, through the gate, that its agents use (ADR 0045, ADR 0052). Something Ghost found
+  is an item on the waiting list. Neither needs a screen to exist.
+- **Surfacing is communication.** What Ghost found, or needs the operator for, reaches them as a
+  message in Ghost's conversation, a spoken sentence when they are there, a notification or a
+  call when it matters (the routes, ADR 0051), and the phone. A briefing is Ghost telling them
+  about their day, not a page they open.
+- **Decisions happen in conversation.** "Yes, close it", "not now", "what's waiting on me?",
+  "stop checking the build every morning". The buttons stay until the words are trusted for each
+  kind of decision, and the gate and the evidence rules decide what counts as a yes, never the
+  model.
+- **A page is the exception.** It earns its place where talking would be worse or unsafe:
+  connecting an app and signing in, settings and permissions, an agent's identity, and the
+  developer's views into Ghost. Before adding one, ask whether Ghost could say it instead.
+
+Where this stands on 2026-12-01: Today and On its own are removed, Ghost's conversation is home,
+and the waiting list arrives there as messages with their buttons. Still to build: a daily brief
+said or sent by Ghost, settling a waiting item by replying in words, and asking Ghost about
+what it does on its own (ADR 0079, Still to build).
+
 ## Always listening, always observing
 
 Ghost's passive state is the model for everything new here. At the desk the mic is

@@ -23,7 +23,7 @@ After that it just works, at every start. **Change key** opens GNOME's own place
 Ghost appears over your desktop while it listens (the floating room, Settings › General).
 It shows your words as it reads them, a phrase at each pause, then types the whole text once
 into the window that has the keyboard and goes away. If Ghost's own window has the keyboard,
-its Today page shows the same.
+its conversation shows the same, above the composer.
 
 ## What to expect
 

@@ -2,8 +2,8 @@
 
 ADR 0059. Ghost big and present, without a window: a thin line of light at the bottom edge
 of a monitor until its name is called, then Ghost comes forward over the desktop with no
-application chrome, and goes back to the line when the session ends. The windowed app (Today,
-the briefing) stays the place you open on purpose. These are the two ways to see Ghost; since
+application chrome, and goes back to the line when the session ends. The windowed app (Ghost's
+conversation, ADR 0079) stays the place you open on purpose. These are the two ways to see Ghost; since
 2026-11-14 there is no room view inside the window (ADR 0059 as amended that day).
 
 ![Ghost beside the work, beams lit to the six places a turn reached](screenshots/floating-hero.webp)
@@ -24,8 +24,8 @@ Ghost.
 
 When it is on and you call Ghost while the main window isn't the one you are using, the
 session comes forward over the desktop. If the main window is focused, the session stays in
-it: Today's talk bar becomes a live strip (what Ghost is doing, a yes or a question waiting with
-its buttons) and the conversation screen shows the session as it goes. Nothing fills the window
+it: Ghost's conversation shows the session as it goes, with a yes or a question waiting and
+its buttons. Nothing fills the window
 by itself.
 
 ## The first run's moment (2026-11-14)
@@ -106,8 +106,8 @@ never kept. Under Wisp, “Listening”, then “Writing it down” (violet), th
 (“Typed”; “On your clipboard” with Ghost's sentence and Press Ctrl+V; “Nothing heard”;
 “Stopped” and why). It goes a second after it typed or heard nothing, three after the
 clipboard or a stop. No beams, no cards, no buttons: nothing on it takes a click. A session's
-own scene wins over a dictation. When the main window has the keyboard, Today's live strip
-shows the same. In the mock: `?mock=dictation` plays every ending in turn;
+own scene wins over a dictation. When the main window has the keyboard, Ghost's conversation
+shows the same, above its composer. In the mock: `?mock=dictation` plays every ending in turn;
 `dictation-listening`, `-writing`, `-typed`, `-clipboard`, `-nothing`, `-stopped` one each.
 
 **Nothing runs off the screen** (`src/floating/layout.ts`, tested on 1920×1080, 1280×720,
