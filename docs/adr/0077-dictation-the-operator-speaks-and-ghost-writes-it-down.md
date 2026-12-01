@@ -334,3 +334,48 @@ there was no sound to say when to start speaking.
   waits on that measurement.
 - **Faster to appear.** The floating view's arrival is 475 ms and its leaving 375 ms, half of
   what they were, with the entrance of its words and cards halved too (ADR 0059's motion).
+
+## Amended 2026-12-01: into Ghost's own window, and the words Ghost should know
+
+The same day, after looking at how another assistant's desktop app dictates (its Linux build
+dictates only into its own message box: its page opens the microphone, a cloud service reads
+it, and the text goes into a field it owns, so it needs no key from the desktop and types into
+no other app; its dictation into other apps is not in that build, pastes rather than types,
+and keeps a personal dictionary). The operator asked for the same shape with Ghost's own
+parts.
+
+- **Dictate into** (`into` on `/dictation/key`, Settings › Sound › Dictation, kept with the
+  key's choice): **the app I'm in** (`cursor`, as before, and what a Ghost has until its
+  operator chooses) or **Ghost's window** (`ghost`). It is the key's; a command's dictation
+  ends on the clipboard as before.
+- **Into Ghost's window nothing is typed.** As the dictation starts, the main window comes
+  forward on Ghost's conversation (the shell reads the live view's `scene` and `into` and
+  shows the window the way "Ghost, open the app" does, ADR 0059; the page goes to `#/`) and
+  the message box is focused. The words read so far fill the box as each piece is read,
+  after anything the person had written there; a box still holding the last dictation
+  untouched starts over. It is never floated. At the stop the tidy runs as ever, the box
+  takes the text as tidied, the text goes onto the clipboard (whole: nothing is folded to
+  ASCII, since nothing is typed), and the wake's falling chime says so, after the output's
+  sound is put back (`Muter::chime`, by `GHOST_CHIME`). No notification: the window says it.
+  The box's voice control is Stop while it listens (`POST /dictation/stop`), and once there
+  is text the box has a Copy button for the text as the person left it. Enter still sends
+  the box to Ghost as a typed turn, which is then a turn like any other, kept in the
+  transcript: that is the operator's own act, and never happens while the dictation runs.
+- **How the text reaches the window.** On the live view's own channel and nowhere else: the
+  view says where the dictation goes (`into`), and with the `writing` scene carries the text
+  as it is copied, once. The same channel, the same reader (the operator's own desktop) and
+  the same rule as the words so far: shown, never kept, not the bus, the store, the audit, a
+  log, the phone, an outside client or a tool.
+- **Words Ghost should know** (`dictionary` on `/dictation/key`): up to 200 terms of 50
+  characters, each with up to five ways it may be heard, one line each, set by the
+  operator's routes only (`desk::dictionary_ok`). They follow the tidy's instructions as a
+  list (`review::system_with`): write a term as given where the text has it misheard, never
+  add one that was not said. They go to the tidy's model with the dictation, so to a cloud
+  provider when that is what "Tidy with" names; at a tidy level of 0 no model is asked and
+  they are unused.
+- **Not taken:** pasting into another app with the clipboard put back after. Into Ghost's
+  window the person pastes themselves; where the cursor is, typing was sent ahead today and
+  is to be measured first.
+
+What only the operator's desktop can show: that GNOME gives the raised window the keyboard
+(the text lands in the box either way), and the chime's timing.

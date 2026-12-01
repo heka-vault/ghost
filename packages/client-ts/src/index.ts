@@ -984,6 +984,10 @@ export class GhostClient {
   changeDictationKey() {
     return unwrap(this.api.POST("/dictation/key/change"));
   }
+  /** Stop the dictation going on and read it: answers once the text is typed or on the clipboard. The words are never in the answer. */
+  stopDictation() {
+    return unwrap(this.api.POST("/dictation/stop"));
+  }
   // ------------------------------------------------------------------ removing Ghost (#147)
   /** What Ghost left on this computer, by kind, with sizes. The removal is the app's (`remove_ghost`). */
   uninstallView() {

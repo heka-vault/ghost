@@ -417,6 +417,8 @@ button.thread-call[aria-expanded="true"] .thread-call__app { color: var(--text-1
 .session-composer__input:disabled { cursor: not-allowed; }
 /* 12px between the voice control and Send, so a focus ring never crowds the filled button. */
 .session-composer__voice { flex: none; margin-right: var(--space-1); }
+/* Copy the field's text: quiet, before the voice control (ADR 0077 as amended 2026-12-01). */
+.session-composer__copy { flex: none; color: var(--text-2); }
 /* The mic is off (ADR 0057): the control is the struck mic in red, as the sidebar's switch. */
 .session-composer__voice.is-mic-off { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .session-start__mic-off {

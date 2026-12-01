@@ -98,6 +98,55 @@ export function tidyWhere(v: Pick<DictationKeyView, "tidy_source" | "tidy_with" 
   return "No model is set up, so Ghost types what it heard.";
 }
 
+/** Where the key's words go (ADR 0077 as amended 2026-12-01), in the operator's words. */
+export const DICTATE_INTO = [
+  { value: "cursor", label: "The app I’m in", text: "Ghost types your words where your cursor is, in whatever app you’re in." },
+  { value: "ghost", label: "Ghost’s window", text: "Ghost’s window comes forward and your words fill its message box as you speak. When you stop, the text is copied, ready to paste anywhere." },
+] as const;
+
+export type DictateInto = (typeof DICTATE_INTO)[number]["value"];
+
+export function dictateInto(v: Pick<DictationKeyView, "into">): (typeof DICTATE_INTO)[number] {
+  return DICTATE_INTO.find((d) => d.value === v.into) ?? DICTATE_INTO[0];
+}
+
+/** The dictionary's bounds, the daemon's (`ghost_api::dictation`). */
+export const DICTIONARY_MAX = 200;
+export const TERM_MAX = 50;
+export const SOUNDS_LIKE_MAX = 5;
+
+type Term = NonNullable<DictationKeyView["dictionary"]>[number];
+
+/** The dictionary as the field shows it: a term a line, its sounds-likes after a colon. */
+export function dictionaryText(terms: readonly Term[] | undefined): string {
+  return (terms ?? []).map((t) => (t.sounds_like?.length ? `${t.term}: ${t.sounds_like.join(", ")}` : t.term)).join("\n");
+}
+
+/**
+ * The field's lines as a dictionary: "Parakeet" or "Parakeet: pair of keet, parakeets". Empty
+ * lines go; the daemon keeps it within its bounds (too long, a repeat and anything past the
+ * limits are left out there), and `problem` says the first thing it would drop.
+ */
+export function parseDictionary(text: string): { terms: Term[]; problem: string | null } {
+  const terms: Term[] = [];
+  let problem: string | null = null;
+  for (const line of text.split("\n")) {
+    const [head, ...rest] = line.split(":");
+    const term = head.trim();
+    if (!term) continue;
+    const sounds_like = rest
+      .join(":")
+      .split(",")
+      .map((w) => w.trim())
+      .filter(Boolean);
+    if (term.length > TERM_MAX || sounds_like.some((w) => w.length > TERM_MAX)) problem ??= `“${term.slice(0, 20)}…” is too long: ${TERM_MAX} characters at most.`;
+    else if (sounds_like.length > SOUNDS_LIKE_MAX) problem ??= `“${term}” has more than ${SOUNDS_LIKE_MAX} ways it may be heard.`;
+    terms.push({ term, sounds_like });
+  }
+  if (terms.length > DICTIONARY_MAX) problem ??= `That’s more than ${DICTIONARY_MAX} words.`;
+  return { terms, problem };
+}
+
 /**
  * The tidy level's words (2026-12-01): 0 is pure dictation, 100 rewrites freely. The bands
  * are the daemon's (`ghostd::dictation::review::band`), held together by a test.

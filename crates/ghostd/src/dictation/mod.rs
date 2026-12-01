@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ghost_api::Phase;
 use ghost_api::dictation::{
-    DictationLiveView, DictationOutcome, DictationPort, DictationReason, DictationResult,
-    DictationScene, DictationState, DictationView,
+    DictationInto, DictationLiveView, DictationOutcome, DictationPort, DictationReason,
+    DictationResult, DictationScene, DictationState, DictationView,
 };
 use ghost_voice::stt::{SharedRecognizer, TRAILING_SECS, dithered};
 use ghost_voice::transport::MediaIn;
@@ -192,6 +192,15 @@ pub trait Host: Send + Sync {
     fn ready_chime(&self) -> Option<Chime> {
         None
     }
+    /// The chime that says the text is on the clipboard (the wake's falling one), played
+    /// after the output's sound is put back; None when chimes are off.
+    fn done_chime(&self) -> Option<Chime> {
+        None
+    }
+    /// Where the key's words go, by the operator's choice.
+    fn dictate_into(&self) -> DictationInto {
+        DictationInto::Cursor
+    }
 }
 
 /// A sound played to its end on the thread that calls it.
@@ -242,6 +251,11 @@ pub trait Muter: Send + Sync {
     fn chime_then_mute(&self, chime: Chime) {
         std::thread::spawn(chime);
         self.mute();
+    }
+    /// Play `chime` after every mute and restore asked for so far, so it is heard: the
+    /// recording's mute is put back first.
+    fn chime(&self, chime: Chime) {
+        std::thread::spawn(chime);
     }
 }
 
@@ -460,6 +474,9 @@ struct Inner {
     generation: u64,
     /// Who started the current (or last) generation: what the end shows and says.
     origin: Origin,
+    /// Where the current (or last) generation's words go (the key's; a command's is the
+    /// clipboard, drawn as `cursor`).
+    into: DictationInto,
     phase: Stage,
     last: Option<DictationResult>,
 }
@@ -547,6 +564,7 @@ impl Dictation {
             inner: Mutex::new(Inner {
                 generation: 0,
                 origin: Origin::Command,
+                into: DictationInto::Cursor,
                 phase: Stage::Idle,
                 last: None,
             }),
@@ -622,11 +640,14 @@ impl Dictation {
     /// heard and a cancel are the scene's).
     fn ended(&self, origin: Origin, r: DictationResult) {
         use DictationOutcome as O;
+        let into = lock(&self.inner).into;
         let quiet = origin == Origin::Key
             && match r.outcome {
                 O::Typed | O::NothingHeard => true,
                 O::Cancelled => r.reason != Some(DictationReason::Failed),
-                O::OnClipboard | O::NotOnClipboard | O::Refused => false,
+                // In Ghost's window the clipboard is the plan, and the window says so.
+                O::OnClipboard => into == DictationInto::Ghost && r.reason.is_none(),
+                O::NotOnClipboard | O::Refused => false,
             };
         if !quiet {
             self.notes.show(Note::Ended(r));
@@ -642,6 +663,7 @@ impl Dictation {
             key: origin == Origin::Key,
             level: None,
             text: None,
+            into,
             seconds: r.seconds,
             limit_secs: self.limit.as_secs_f64(),
             sentence: Some(r.sentence()),
@@ -657,11 +679,13 @@ impl Dictation {
         text: Option<String>,
         seconds: f64,
     ) {
+        let into = lock(&self.inner).into;
         self.parts.live.show(DictationLiveView {
             scene,
             key: origin == Origin::Key,
             level,
             text,
+            into,
             seconds,
             limit_secs: self.limit.as_secs_f64(),
             sentence: None,
@@ -727,9 +751,14 @@ impl Dictation {
                 return self.refuse(origin, DictationReason::NoSpeechModel);
             }
             let cancel = CancellationToken::new();
+            let into = match origin {
+                Origin::Key => self.host.dictate_into(),
+                Origin::Command => DictationInto::Cursor,
+            };
             let mut inner = lock(&self.inner);
             inner.generation += 1;
             inner.origin = origin;
+            inner.into = into;
             inner.phase = Stage::Starting(Starting {
                 generation: inner.generation,
                 cancel: cancel.clone(),
@@ -1099,11 +1128,18 @@ impl Dictation {
         if !text.is_empty() {
             result.chars = text.chars().count();
             let began = Instant::now();
-            let (outcome, why) = self.deliver(origin, text).await;
+            let (outcome, why) = self.deliver(origin, text, seconds).await;
             deliver = Some(began.elapsed());
             result.outcome = outcome;
             if why.is_some() {
                 result.reason = why;
+            }
+            // On the clipboard, from the key: the falling chime says so, after the sound is back.
+            if origin == Origin::Key
+                && outcome == DictationOutcome::OnClipboard
+                && let Some(chime) = self.host.done_chime()
+            {
+                self.parts.muter.chime(chime);
             }
         }
         info!(
@@ -1193,12 +1229,25 @@ impl Dictation {
     }
 
     /// Where the text goes: typed from the key when every character has a key and the typing
-    /// works, the clipboard otherwise, and always from a command.
+    /// works, the clipboard otherwise, and always from a command. Into Ghost's window
+    /// (2026-12-01) nothing is typed: the text is shown there as it is, on the live view's
+    /// own channel, and put on the clipboard.
     async fn deliver(
         &self,
         origin: Origin,
         text: Zeroizing<String>,
+        seconds: f64,
     ) -> (DictationOutcome, Option<DictationReason>) {
+        if origin == Origin::Key && lock(&self.inner).into == DictationInto::Ghost {
+            self.live(
+                origin,
+                DictationScene::Writing,
+                None,
+                Some(text.to_string()),
+                seconds,
+            );
+            return self.to_clipboard(text, None).await;
+        }
         if origin == Origin::Key {
             match typing::plan(&text) {
                 typing::Plan::Type(t) => match self.parts.typer.type_text(&t).await {
@@ -1681,6 +1730,32 @@ pub struct DaemonHost {
     pub d: Weak<Daemon>,
 }
 
+impl DaemonHost {
+    /// The wake's own chime, rising or falling, by the same switch (`GHOST_CHIME`), on the
+    /// device Ghost speaks through. One that doesn't end within [`CHIME_MOST`] is let go, so
+    /// the mute's thread is never held up.
+    fn chime(&self, up: bool) -> Option<Chime> {
+        let d = self.d.upgrade()?;
+        if !d.cfg().chime {
+            return None;
+        }
+        let play = d.ports.play.clone();
+        let device = d.voice().output_device.clone();
+        let rt = tokio::runtime::Handle::current();
+        Some(Box::new(move || {
+            let played = rt.block_on(tokio::time::timeout(
+                CHIME_MOST,
+                play(ghost_audio::chime(up), ghost_audio::CHIME_RATE, device),
+            ));
+            match played {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!("dictation: a chime failed: {e}"),
+                Err(_) => warn!("dictation: a chime took too long"),
+            }
+        }))
+    }
+}
+
 #[async_trait]
 impl Host for DaemonHost {
     fn refusal(&self, origin: Origin) -> Option<DictationReason> {
@@ -1775,29 +1850,20 @@ impl Host for DaemonHost {
         }
     }
 
-    /// The wake's own rising chime, by the same switch (`GHOST_CHIME`): the operator turned
-    /// chimes off, or on, for both. On the device Ghost speaks through, which the mute that
-    /// follows it silences; a chime that doesn't end within [`CHIME_MOST`] is let go, so the
-    /// mute is never held up.
+    /// The rising chime: the mute that follows it silences the device it plays on.
     fn ready_chime(&self) -> Option<Chime> {
-        let d = self.d.upgrade()?;
-        if !d.cfg().chime {
-            return None;
-        }
-        let play = d.ports.play.clone();
-        let device = d.voice().output_device.clone();
-        let rt = tokio::runtime::Handle::current();
-        Some(Box::new(move || {
-            let played = rt.block_on(tokio::time::timeout(
-                CHIME_MOST,
-                play(ghost_audio::chime(true), ghost_audio::CHIME_RATE, device),
-            ));
-            match played {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => warn!("dictation: the ready chime failed: {e}"),
-                Err(_) => warn!("dictation: the ready chime took too long"),
-            }
-        }))
+        self.chime(true)
+    }
+
+    fn done_chime(&self) -> Option<Chime> {
+        self.chime(false)
+    }
+
+    fn dictate_into(&self) -> DictationInto {
+        self.d
+            .upgrade()
+            .map(|d| d.dictation_key().choice().dictate_into())
+            .unwrap_or_default()
     }
 
     fn pauses(&self) -> Option<Box<dyn Pauses>> {

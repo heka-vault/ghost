@@ -108,6 +108,15 @@ pub async fn events_start(app: AppHandle, running: State<'_, EventsRunning>) -> 
     Ok(())
 }
 
+/// Whether an event is a dictation starting into Ghost's own window.
+fn dictation_opens_window(v: &serde_json::Value) -> bool {
+    v.get("type").and_then(|t| t.as_str()) == Some("dictation")
+        && v.get("dictation").is_some_and(|d| {
+            d.get("into").and_then(|i| i.as_str()) == Some("ghost")
+                && d.get("scene").and_then(|s| s.as_str()) == Some("starting")
+        })
+}
+
 /// Tray tooltip follows the daemon's phase; cheap to parse here rather than round-trip.
 fn update_tray(app: &AppHandle, payload: &str) {
     let v: serde_json::Value = match serde_json::from_str(payload) {
@@ -119,6 +128,16 @@ fn update_tray(app: &AppHandle, payload: &str) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || crate::tray::show_window(&handle));
         return;
+    }
+    // A dictation into Ghost's own window (ADR 0077 as amended 2026-12-01): the window
+    // comes forward as it starts, the same way. Only the scene and where it goes are read.
+    if dictation_opens_window(&v) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || crate::tray::show_window(&handle));
+        return;
+    }
+    if v.get("type").and_then(|t| t.as_str()) == Some("dictation") {
+        return; // about fifteen a second while recording: nothing here for the tray
     }
     let phase = v
         .get("phase")
@@ -147,5 +166,26 @@ fn update_tray(app: &AppHandle, payload: &str) {
             other => other,
         };
         let _ = tray.set_tooltip(Some(label));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dictation_opens_window;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_dictation_starting_into_ghosts_window_brings_it_forward() {
+        let view = |scene: &str, into: &str| json!({"type": "dictation", "dictation": {"scene": scene, "into": into}});
+        assert!(dictation_opens_window(&view("starting", "ghost")));
+        assert!(!dictation_opens_window(&view("listening", "ghost")));
+        assert!(!dictation_opens_window(&view("starting", "cursor")));
+        // An older daemon's view names no place: where the cursor is.
+        assert!(!dictation_opens_window(
+            &json!({"type": "dictation", "dictation": {"scene": "starting"}})
+        ));
+        assert!(!dictation_opens_window(
+            &json!({"type": "status", "into": "ghost", "scene": "starting"})
+        ));
     }
 }

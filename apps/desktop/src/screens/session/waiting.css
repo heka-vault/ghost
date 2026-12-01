@@ -58,6 +58,9 @@
 .desk-dictation__words { margin: 0; font-size: var(--text-md); line-height: var(--leading-md); color: var(--text-1); overflow-wrap: anywhere; }
 .desk-dictation__words.is-empty { color: var(--text-3); }
 .desk-dictation__said { margin: 0; font-size: var(--text-sm); color: var(--text-2); }
+/* Into Ghost's own window: the words are in the message box, so the card is one quiet line. */
+.desk-dictation.is-in-box { padding: var(--space-2) var(--space-4); box-shadow: none; }
+.desk-dictation.is-in-box .desk-dictation__said { margin-left: var(--space-2); font-weight: var(--weight-regular); }
 
 @media (prefers-reduced-motion: reduce) {
   .waiting-work__fill { animation: none !important; }

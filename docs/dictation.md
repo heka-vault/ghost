@@ -25,6 +25,20 @@ It shows your words as it reads them, a phrase at each pause, then types the who
 into the window that has the keyboard and goes away. If Ghost's own window has the keyboard,
 its conversation shows the same, above the composer.
 
+## Where your words go
+
+**Dictate into** (Settings › Sound › Dictation) has two choices:
+
+- **The app I'm in**: as above. Ghost types the text where your cursor is.
+- **Ghost's window**: Ghost's own window comes forward on its conversation and your words
+  fill the message box as you speak, a phrase at each pause. Press the key again, or the
+  Stop button in the box, when you're done. The tidied text replaces what was heard, it is
+  copied to your clipboard, and Ghost plays its falling chime: paste it anywhere. Nothing is
+  typed into another app. You can edit the text in the box and press the **Copy** button to
+  copy it again as you left it, or press Enter to send it to Ghost as a message. The next
+  dictation starts a fresh box unless you changed the text or wrote something there, in
+  which case it adds to it.
+
 ## What to expect
 
 - **Up to two minutes** a time. At two minutes Ghost stops by itself and types what you said.
@@ -58,6 +72,10 @@ its conversation shows the same, above the composer.
 
   A Ghost set up before there was a choice keeps doing what it did: OpenRouter when its key is
   set, otherwise Ghost's own model (shown as "Ghost's model"), and Off if the tidy was off.
+- **Words Ghost should know** (Settings › Sound › Dictation): names and terms to spell your
+  way, one a line, up to 200. After a colon, how it may be heard: `Parakeet: pair of keet,
+  parakeets`. The tidy writes a term as you gave it where the text has it misheard. They go
+  to the tidy's model along with your words, and aren't used at a level of 0.
 - **Fillers go** even with the tidy off (the cleanup): "um", "uh", "er", "hmm". A word said
   three times in a row ("I I I") is kept once. At a level of 0 they stay. Line breaks, tabs
   and control characters are never typed: no Enter is ever sent, so typing into a terminal
