@@ -2046,7 +2046,7 @@
         "properties": {
           "into": {
             "$ref": "#/components/schemas/DictationInto",
-            "description": "Where this dictation's words go: the desktop draws it floating beside the work\n(`cursor`) or brings its window forward and fills its message box (`ghost`)."
+            "description": "Where this dictation's words go: typed where the cursor is (`cursor`), or into the\nmessage box of Ghost's own window and onto the clipboard (`ghost`). The desktop draws\neither floating beside the work."
           },
           "key": {
             "description": "From the dictation key (true) or a command (`ghostd dictate`, the API).",

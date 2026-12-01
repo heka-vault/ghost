@@ -123,8 +123,9 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   // A dictation on screen (ADR 0077 as amended 2026-11-25); a session's own scene wins over it.
   // The stage is for showing a session to people: a dictation's words never go there.
   const dict = useDictation();
-  // One going into Ghost's own window (2026-12-01) is that window's to show, never floated.
-  const dictating = !stage && connected && dict.shown && !deskSession && dict.view?.into !== "ghost";
+  // Into Ghost's message box too (`into: ghost`): the words show here, beside the work, while
+  // they fill the box in the main window behind (the operator, 2026-12-01).
+  const dictating = !stage && connected && dict.shown && !deskSession;
   const micOff = !!status?.not_listening;
   // ADR 0074: debug mode is on, so Ghost wears it, as it wears “Screen shared”.
   const debugOn = !!status?.debug_audio;

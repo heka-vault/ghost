@@ -414,7 +414,7 @@ describe("dictating into Ghost's own window (ADR 0077 as amended 2026-12-01)", (
   it("names where the key's words go, the cursor until chosen", async () => {
     const { DICTATE_INTO, dictateInto } = await import("../src/screens/settings/dictation");
     expect(DICTATE_INTO.map((d) => d.value)).toEqual(["cursor", "ghost"]);
-    expect(dictateInto({ into: "ghost" }).label).toBe("Ghost’s window");
+    expect(dictateInto({ into: "ghost" }).label).toBe("Ghost’s message box");
     expect(dictateInto({}).value).toBe("cursor");
     for (const d of DICTATE_INTO) expect(d.text).not.toMatch(/portal|keysym|GNOME|clipboard manager/i);
   });

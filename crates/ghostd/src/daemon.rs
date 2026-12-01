@@ -804,7 +804,21 @@ impl Daemon {
                             desk,
                         }),
                         live: Arc::new(crate::dictation::desk::DeskLive(Arc::downgrade(self))),
-                        muter: self.ports.dictation_mute.clone(),
+                        // The mute, and around it the players paused as a session pauses them.
+                        muter: Arc::new(crate::dictation::desk::PausePlayers::new(
+                            self.ports.dictation_mute.clone(),
+                            self.ports.players.clone(),
+                            {
+                                let d = Arc::downgrade(self);
+                                Arc::new(move || d.upgrade().is_some_and(|d| d.cfg().pause_players))
+                            },
+                            {
+                                let d = Arc::downgrade(self);
+                                Arc::new(move || {
+                                    d.upgrade().is_some_and(|d| d.state.session_id().is_some())
+                                })
+                            },
+                        )),
                     },
                     crate::dictation::LIMIT,
                 )
