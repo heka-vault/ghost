@@ -65,7 +65,7 @@ export function tidyOptions(v: TidyChoiceView): TidyGroup[] {
     for (const m of CLAUDE_CODE_MODELS) sub.push({ value: `subscription:${m.id}`, label: `Claude Code · ${m.label}` });
   }
   if (v.tidy_source === "subscription" && !v.tidy_model) sub.push({ value: "subscription:", label: v.tidy_with ? `Ghost’s model (${v.tidy_with})` : "Ghost’s model" });
-  if (sub.length) groups.push({ label: "Your Claude Code, about 3 s", options: sub });
+  if (sub.length) groups.push({ label: "Your Claude Code, about 2 s", options: sub });
   const locked = !v.openrouter;
   groups.push({
     label: locked ? "OpenRouter, once its key is added" : "OpenRouter, under a second",
@@ -87,13 +87,33 @@ export function tidyBody(value: string, another = ""): { tidy_source: "off" | "s
 }
 
 /** Under the select: where the words go and about how long, plainly. */
-export function tidyWhere(v: Pick<DictationKeyView, "tidy_source" | "tidy_with" | "openrouter">): string {
+export function tidyWhere(v: Pick<DictationKeyView, "tidy_source" | "tidy_with" | "openrouter"> & { tidy_level?: number }): string {
   if (v.tidy_source === "off") return "Ghost types what it heard, as it heard it.";
+  if (v.tidy_level === 0) return "Pure dictation: no model is asked.";
   if (v.tidy_source === "openrouter")
     return v.openrouter ? "Your words go to OpenRouter, under a second." : "Add your OpenRouter key below to tidy there. Until then Ghost types what it heard.";
-  if (v.tidy_with === "Claude Code") return "Your words go to Anthropic through your Claude Code, about 3 s.";
-  if (v.tidy_with) return `Your words go to ${v.tidy_with} to be tidied, within 3 s.`;
+  // Claude Code starts as you begin speaking (2026-12-01), so most of its start is behind you.
+  if (v.tidy_with === "Claude Code") return "Your words go to Anthropic through your Claude Code: about 2 s after you stop, longer for a long dictation.";
+  if (v.tidy_with) return `Your words go to ${v.tidy_with} to be tidied: a few seconds at most.`;
   return "No model is set up, so Ghost types what it heard.";
+}
+
+/**
+ * The tidy level's words (2026-12-01): 0 is pure dictation, 100 rewrites freely. The bands
+ * are the daemon's (`ghostd::dictation::review::band`), held together by a test.
+ */
+export const TIDY_BANDS = [
+  { from: 0, name: "Pure dictation", text: "Every word as heard, fillers too. No model is asked." },
+  { from: 1, name: "Fix mistakes", text: "Misheard words, punctuation and capitals only." },
+  { from: 40, name: "Clean", text: "Fillers, false starts and misheard words go; your words and order stay." },
+  { from: 70, name: "Polished", text: "Well-formed sentences that say what you meant, in your voice." },
+  { from: 90, name: "Rewrite", text: "Rewritten freely to get your point across, every point kept." },
+] as const;
+
+export function tidyBand(level: number): (typeof TIDY_BANDS)[number] {
+  let band: (typeof TIDY_BANDS)[number] = TIDY_BANDS[0];
+  for (const b of TIDY_BANDS) if (level >= b.from) band = b;
+  return band;
 }
 
 /** A model id as OpenRouter writes them; null when it may be saved. */

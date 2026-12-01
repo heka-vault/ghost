@@ -62,6 +62,9 @@ pub struct Choice {
     /// Claude Code's model for the subscription's tidy (one of [`CLAUDE_CODE_ALIASES`]); None
     /// is Ghost's own model, the fast one when set.
     pub tidy_alias: Option<String>,
+    /// How much the tidy may change, 0 (pure dictation) to 100 (rewrite freely); None is
+    /// [`review::DEFAULT_LEVEL`] (2026-12-01).
+    pub tidy_level: Option<u8>,
 }
 
 impl Default for Choice {
@@ -72,6 +75,7 @@ impl Default for Choice {
             tidy_source: None,
             tidy_model: None,
             tidy_alias: None,
+            tidy_level: None,
         }
     }
 }
@@ -88,8 +92,17 @@ impl Choice {
         }
     }
 
-    /// A change from Settings › Sound: the older switch first, then "Tidy with" and its model.
+    /// The tidy level, 0 to 100.
+    pub fn level(&self) -> u8 {
+        self.tidy_level.unwrap_or(review::DEFAULT_LEVEL).min(100)
+    }
+
+    /// A change from Settings › Sound: the older switch first, then "Tidy with" and its
+    /// model, then the level.
     pub fn apply(&mut self, body: &DictationKeyBody) {
+        if let Some(l) = body.tidy_level {
+            self.tidy_level = Some(l.min(100));
+        }
         if let Some(t) = body.tidy {
             if !t {
                 self.tidy_source = Some(TidySource::Off);
@@ -492,6 +505,7 @@ impl KeyDesk {
             tidy_model_default: OPENROUTER_TIDY_MODEL.into(),
             openrouter,
             subscription,
+            tidy_level: choice.level(),
         }
     }
 
@@ -691,29 +705,61 @@ impl Typer for PortalTyper {
     }
 }
 
-/// The operator's model for the tidy, by their switch.
+/// The operator's model for the tidy, by their switch and level.
 pub struct ModelReviewer {
     pub d: Weak<Daemon>,
     pub desk: Weak<KeyDesk>,
 }
 
-#[async_trait]
-impl Reviewer for ModelReviewer {
-    async fn review(&self, text: &str) -> Option<Zeroizing<String>> {
+impl ModelReviewer {
+    /// Where the tidy goes now, by the operator's "Tidy with" (ADR 0078): OpenRouter, Claude
+    /// Code with the model they chose, or Ghost's own model.
+    fn target(&self) -> Option<(ghost_core::connection::Target, HashMap<String, String>)> {
         let choice = self.desk.upgrade()?.choice();
         let d = self.d.upgrade()?;
         let env = d.env();
-        // By the operator's "Tidy with" (ADR 0078): OpenRouter, Claude Code with the model they
-        // chose, or Ghost's own model. The same budget and guard-rails apply to each.
         let target = tidy_target(&choice, &env, || ghost_target(&d.voice(), &env))?;
+        Some((target, env))
+    }
+}
+
+#[async_trait]
+impl Reviewer for ModelReviewer {
+    fn level(&self) -> u8 {
+        self.desk
+            .upgrade()
+            .map(|k| k.choice().level())
+            .unwrap_or(review::DEFAULT_LEVEL)
+    }
+
+    /// Claude Code's program, started as the recording begins with the level's instructions:
+    /// its start, most of a cold tidy's time, overlaps the speaking. Other models answer
+    /// over HTTP and have nothing to start.
+    async fn warm(&self, level: u8) -> Option<review::Warmed> {
+        let system = review::system(level)?;
+        let (target, env) = self.target()?;
+        let cc = crate::daemon::claude_code_for(&target, &env)?;
+        let ready = cc.ready(&system).await.ok()?;
+        Some(Box::new(ready))
+    }
+
+    async fn review(
+        &self,
+        text: &str,
+        level: u8,
+        warm: Option<review::Warmed>,
+    ) -> Option<Zeroizing<String>> {
+        let system = review::system(level)?;
+        if let Some(ready) = warm.and_then(|w| w.downcast::<ghost_llm::claude_code::Ready>().ok()) {
+            return ready.answer(text).await.ok().map(Zeroizing::new);
+        }
+        let (target, env) = self.target()?;
+        // The same budget and guard-rails apply to each source.
         let answer = if let Some(cc) = crate::daemon::claude_code_for(&target, &env) {
-            cc.complete(review::SYSTEM, text).await.ok()
+            cc.complete(&system, text).await.ok()
         } else {
             let model = ghost_llm::model::shared(&target).ok()?;
-            model
-                .complete(review::SYSTEM, text, review::MAX_TOKENS)
-                .await
-                .ok()
+            model.complete(&system, text, review::MAX_TOKENS).await.ok()
         };
         answer.map(Zeroizing::new)
     }
@@ -734,7 +780,14 @@ impl Live for DeskLive {
 /// one worker thread so a mute and its restore never pass each other. What it changed is
 /// kept in a file in the runtime folder, so a crash's mute is put back at the next start.
 pub struct SinkMute {
-    tx: std::sync::mpsc::Sender<bool>,
+    tx: std::sync::mpsc::Sender<MuteOrder>,
+}
+
+/// What the mute's thread does next, in the order asked.
+enum MuteOrder {
+    /// Play the chime to its end (when there is one), then mute.
+    Mute(Option<super::Chime>),
+    Restore,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -764,15 +817,19 @@ impl SinkMute {
     }
 
     pub fn new() -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+        let (tx, rx) = std::sync::mpsc::channel::<MuteOrder>();
         std::thread::Builder::new()
             .name("ghost-dictation-mute".into())
             .spawn(move || {
-                while let Ok(mute) = rx.recv() {
-                    if mute {
-                        Self::mute_now();
-                    } else {
-                        Self::restore_now();
+                while let Ok(order) = rx.recv() {
+                    match order {
+                        MuteOrder::Mute(chime) => {
+                            if let Some(chime) = chime {
+                                chime();
+                            }
+                            Self::mute_now();
+                        }
+                        MuteOrder::Restore => Self::restore_now(),
                     }
                 }
             })
@@ -827,10 +884,13 @@ impl Default for SinkMute {
 
 impl Muter for SinkMute {
     fn mute(&self) {
-        let _ = self.tx.send(true);
+        let _ = self.tx.send(MuteOrder::Mute(None));
     }
     fn restore(&self) {
-        let _ = self.tx.send(false);
+        let _ = self.tx.send(MuteOrder::Restore);
+    }
+    fn chime_then_mute(&self, chime: super::Chime) {
+        let _ = self.tx.send(MuteOrder::Mute(Some(chime)));
     }
 }
 
@@ -863,6 +923,31 @@ mod tests {
     }
 
     #[test]
+    fn the_tidy_level_is_polished_until_set_and_kept_within_100() {
+        let mut c = Choice::default();
+        assert_eq!(c.level(), review::DEFAULT_LEVEL);
+        c.apply(&DictationKeyBody {
+            tidy_level: Some(0),
+            ..DictationKeyBody::default()
+        });
+        assert_eq!(c.level(), 0);
+        c.apply(&DictationKeyBody {
+            tidy_level: Some(250),
+            ..DictationKeyBody::default()
+        });
+        assert_eq!(c.level(), 100);
+        // A change that doesn't name the level keeps it.
+        c.apply(&DictationKeyBody {
+            tidy: Some(true),
+            ..DictationKeyBody::default()
+        });
+        assert_eq!(c.level(), 100);
+        // A choice kept before there was a level reads as the default.
+        let old: Choice = serde_json::from_str(r#"{"on":true,"tidy":true}"#).unwrap();
+        assert_eq!(old.level(), review::DEFAULT_LEVEL);
+    }
+
+    #[test]
     fn the_switch_is_off_and_the_tidy_on_until_the_operator_says() {
         assert_eq!(
             Choice::default(),
@@ -872,6 +957,7 @@ mod tests {
                 tidy_source: None,
                 tidy_model: None,
                 tidy_alias: None,
+                tidy_level: None,
             }
         );
         let old: Choice = serde_json::from_str("{}").unwrap();

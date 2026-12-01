@@ -41,6 +41,8 @@ export function keyViewFor(params: URLSearchParams): DictationKeyView {
     state,
     key: state === "ready" ? "Press F9" : null,
     typing: params.get("typing") === "refused" ? "refused" : state === "ready" ? "allowed" : "unknown",
+    // The daemon's default is polished (80); `&level=` sets another for a screenshot.
+    tidy_level: Math.max(0, Math.min(100, Number(params.get("level") ?? 80) || 0)),
     ...tidyFor(params.get("tidy"), params.get("tidy") === "openrouter" || params.get("tidy") === "another"),
   };
 }
@@ -89,6 +91,7 @@ export class MockDictation {
   }
 
   private async set(b: DictationKeyBody): Promise<DictationKeyView> {
+    if (b.tidy_level != null) this.key = { ...this.key, tidy_level: Math.max(0, Math.min(100, b.tidy_level)) };
     if (b.tidy === false) this.key = { ...this.key, tidy: false, tidy_source: "off", tidy_with: null, tidy_model: "" };
     const model = b.tidy_model?.trim();
     if (b.tidy_source === "off") this.key = { ...this.key, tidy: false, tidy_source: "off", tidy_with: null, tidy_model: "" };

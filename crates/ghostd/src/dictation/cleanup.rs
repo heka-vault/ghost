@@ -23,6 +23,17 @@ const SLACK: usize = 8;
 
 type Tokens = Zeroizing<Vec<String>>;
 
+/// Dictated text at the operator's tidy level: [`clean`]ed, or at a level of 0 (pure
+/// dictation, 2026-12-01) only [`sanitize`]d, so every filler and repeated word is kept and
+/// still nothing can end a line.
+pub fn dictated(read: &str, keep_fillers: bool) -> Zeroizing<String> {
+    if keep_fillers {
+        sanitize(read)
+    } else {
+        clean(read)
+    }
+}
+
 /// The dictated text, cleaned. Empty when nothing is left.
 ///
 /// Every string made on the way is wiped when it is dropped: the sanitized copy, each token
@@ -229,6 +240,17 @@ fn glue(tokens: Tokens) -> Zeroizing<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pure_dictation_keeps_the_fillers_and_still_ends_no_line() {
+        let read = "um so I I I think\nwe should uh ship";
+        assert_eq!(
+            &*dictated(read, true),
+            "um so I I I think we should uh ship"
+        );
+        assert_eq!(&*dictated(read, false), &*clean(read));
+        assert!(!dictated(read, false).contains("um"));
+    }
     use super::*;
 
     #[test]

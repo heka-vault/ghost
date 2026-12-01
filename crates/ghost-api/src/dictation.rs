@@ -376,6 +376,16 @@ pub struct DictationKeyView {
     #[serde(default)]
     #[schema(required)]
     pub subscription: bool,
+    /// How much the tidy may change: 0 is pure dictation (no model, fillers kept), then
+    /// fixing mistakes (1-39), cleaning (40-69), polishing (70-89) and rewriting freely
+    /// (90-100).
+    #[serde(default = "tidy_level_default")]
+    #[schema(required, maximum = 100)]
+    pub tidy_level: u8,
+}
+
+fn tidy_level_default() -> u8 {
+    80
 }
 
 fn tidy_source_default() -> TidySource {
@@ -399,6 +409,10 @@ pub struct DictationKeyBody {
     /// Claude Code's alias (`haiku`); empty is the default.
     #[serde(default)]
     pub tidy_model: Option<String>,
+    /// How much the tidy may change, 0 to 100 (more is taken as 100).
+    #[serde(default)]
+    #[schema(maximum = 100)]
+    pub tidy_level: Option<u8>,
 }
 
 /// What the daemon does for the dictation key (`ghostd::dictation::desk`).

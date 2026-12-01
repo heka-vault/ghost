@@ -12,7 +12,7 @@ import { composeFixtures } from "../src/design/mock/fixtures";
 import { scenarioByName } from "../src/design/mock/scenarios";
 import { labelOf, sceneOf } from "../src/floating/scene";
 import { DictationRows } from "../src/screens/settings/Dictation";
-import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, OPENROUTER_MODELS, keyBusy, keyName, keyNotes, keyShown, tidyBody, tidyOptions, tidyValue, tidyWhere } from "../src/screens/settings/dictation";
+import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, OPENROUTER_MODELS, TIDY_BANDS, keyBusy, keyName, keyNotes, keyShown, tidyBand, tidyBody, tidyOptions, tidyValue, tidyWhere } from "../src/screens/settings/dictation";
 
 // settings/model.ts reads the address at load (its draft's key); Node has no window.
 vi.hoisted(() => {
@@ -157,6 +157,7 @@ describe("Settings › Sound › Dictation", () => {
     tidy_model_default: "anthropic/claude-haiku-5.5",
     openrouter: false,
     subscription: true,
+    tidy_level: 80,
   };
   const rows = (v: DictationKeyView, pending: "on" | "off" | "tidy" | "change" | null = null, keyControl: string | null = null) =>
     renderToStaticMarkup(createElement(DictationRows, { view: v, pending, online: true, onTurn: () => undefined, onTidy: () => undefined, onChange: () => undefined, keyControl: keyControl && createElement("p", null, keyControl) }));
@@ -186,11 +187,12 @@ describe("Settings › Sound › Dictation", () => {
   });
 
   it("says where the tidy sends the words and about how long, never a password", () => {
-    expect(tidyWhere(ready)).toBe("Your words go to Anthropic through your Claude Code, about 3 s.");
+    expect(tidyWhere(ready)).toBe("Your words go to Anthropic through your Claude Code: about 2 s after you stop, longer for a long dictation.");
     expect(tidyWhere({ tidy_source: "openrouter", tidy_with: "OpenRouter", openrouter: true })).toBe("Your words go to OpenRouter, under a second.");
     expect(tidyWhere({ tidy_source: "openrouter", tidy_with: null, openrouter: false })).toBe("Add your OpenRouter key below to tidy there. Until then Ghost types what it heard.");
     expect(tidyWhere({ tidy_source: "off", tidy_with: null, openrouter: true })).toBe("Ghost types what it heard, as it heard it.");
-    expect(tidyWhere({ tidy_source: "subscription", tidy_with: "Anthropic", openrouter: false })).toBe("Your words go to Anthropic to be tidied, within 3 s.");
+    expect(tidyWhere({ tidy_source: "subscription", tidy_with: "Anthropic", openrouter: false })).toBe("Your words go to Anthropic to be tidied: a few seconds at most.");
+    expect(tidyWhere({ ...ready, tidy_level: 0 })).toBe("Pure dictation: no model is asked.");
     expect(tidyWhere({ tidy_source: "subscription", tidy_with: null, openrouter: false })).toBe("No model is set up, so Ghost types what it heard.");
     for (const tidy_source of ["off", "subscription", "openrouter"] as const)
       for (const openrouter of [true, false])
@@ -210,7 +212,7 @@ describe("Settings › Sound › Dictation", () => {
       ANOTHER_OPENROUTER,
     ]);
     expect(opts.find((o) => o.value === "subscription:haiku")?.label).toBe("Claude Code · Haiku");
-    expect(opts.find((o) => o.value === "subscription:haiku")?.group).toBe("Your Claude Code, about 3 s");
+    expect(opts.find((o) => o.value === "subscription:haiku")?.group).toBe("Your Claude Code, about 2 s");
     // No key: OpenRouter's are there, disabled; with it, enabled.
     expect(opts.filter((o) => o.value.startsWith("openrouter")).every((o) => o.disabled)).toBe(true);
     expect(flat({ ...ready, openrouter: true }).filter((o) => o.value.startsWith("openrouter")).every((o) => !o.disabled)).toBe(true);
@@ -367,5 +369,18 @@ describe("the words in the glow", () => {
     expect(older.startsWith("…")).toBe(true);
     expect(older.length + newest.length).toBeLessThanOrEqual(51);
     expect(before.endsWith(older.slice(1))).toBe(true);
+  });
+});
+
+describe("how much to tidy (2026-12-01)", () => {
+  it("reads the level in the daemon's bands, from pure dictation to rewriting freely", () => {
+    // The daemon's bands: ghostd::dictation::review::band.
+    expect(TIDY_BANDS.map((b) => b.from)).toEqual([0, 1, 40, 70, 90]);
+    expect(tidyBand(0).name).toBe("Pure dictation");
+    expect(tidyBand(5).name).toBe("Fix mistakes");
+    expect(tidyBand(39).name).toBe("Fix mistakes");
+    expect(tidyBand(40).name).toBe("Clean");
+    expect(tidyBand(80).name).toBe("Polished");
+    expect(tidyBand(100).name).toBe("Rewrite");
   });
 });

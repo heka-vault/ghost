@@ -96,6 +96,9 @@ impl super::Host for Host {
         self.pieces
             .then(|| Box::new(Loud { quiet: 0 }) as Box<dyn Pauses>)
     }
+    fn ready_chime(&self) -> Option<super::Chime> {
+        Some(Box::new(|| {}))
+    }
 }
 
 #[derive(Default)]
@@ -118,11 +121,25 @@ impl Typer for Typed {
 struct Tidy {
     answer: Option<&'static str>,
     asked: AtomicUsize,
+    level: u8,
+    warmed: AtomicUsize,
 }
 
 #[async_trait]
 impl Reviewer for Tidy {
-    async fn review(&self, _text: &str) -> Option<Zeroizing<String>> {
+    fn level(&self) -> u8 {
+        self.level
+    }
+    async fn warm(&self, _level: u8) -> Option<super::review::Warmed> {
+        self.warmed.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+    async fn review(
+        &self,
+        _text: &str,
+        _level: u8,
+        _warm: Option<super::review::Warmed>,
+    ) -> Option<Zeroizing<String>> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.answer.map(|a| Zeroizing::new(a.to_string()))
     }
@@ -141,14 +158,23 @@ impl Live for Views {
 struct Sound {
     muted: AtomicUsize,
     restored: AtomicUsize,
+    /// What happened, in order: "chime", "mute", "restore".
+    order: Mutex<Vec<&'static str>>,
 }
 
 impl Muter for Sound {
     fn mute(&self) {
         self.muted.fetch_add(1, Ordering::SeqCst);
+        self.order.lock().unwrap().push("mute");
     }
     fn restore(&self) {
         self.restored.fetch_add(1, Ordering::SeqCst);
+        self.order.lock().unwrap().push("restore");
+    }
+    fn chime_then_mute(&self, chime: super::Chime) {
+        chime();
+        self.order.lock().unwrap().push("chime");
+        self.mute();
     }
 }
 
@@ -189,6 +215,7 @@ struct Setup {
     pieces: bool,
     fail_typing: bool,
     tidy: Option<&'static str>,
+    level: u8,
 }
 
 impl Default for Setup {
@@ -198,6 +225,7 @@ impl Default for Setup {
             pieces: false,
             fail_typing: false,
             tidy: None,
+            level: super::review::DEFAULT_LEVEL,
         }
     }
 }
@@ -222,6 +250,8 @@ fn world(s: Setup) -> World {
     let tidy = Arc::new(Tidy {
         answer: s.tidy,
         asked: AtomicUsize::new(0),
+        level: s.level,
+        warmed: AtomicUsize::new(0),
     });
     let views = Arc::new(Views::default());
     let sound = Arc::new(Sound::default());
@@ -379,6 +409,57 @@ async fn typing_that_fails_falls_back_to_the_clipboard() {
 }
 
 #[tokio::test]
+async fn pure_dictation_types_every_filler_and_asks_no_model() {
+    let w = world(Setup {
+        texts: vec!["um so I I I think uh we ship"],
+        tidy: Some("I think we ship."),
+        level: 0,
+        ..Setup::default()
+    });
+    w.d.start_key().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    w.d.stop().await;
+    assert_eq!(
+        *w.typed.typed.lock().unwrap(),
+        ["um so I I I think uh we ship"]
+    );
+    assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 0);
+    assert_eq!(w.tidy.warmed.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_tidys_model_starts_with_the_recording_and_is_asked_once() {
+    let w = world(Setup {
+        texts: vec!["so um I think we we should ship it friday"],
+        tidy: Some("I think we should ship it Friday."),
+        ..Setup::default()
+    });
+    w.d.start_key().await;
+    settle(|| w.tidy.warmed.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(
+        w.tidy.asked.load(Ordering::SeqCst),
+        0,
+        "nothing is asked while recording"
+    );
+    w.d.stop().await;
+    assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *w.typed.typed.lock().unwrap(),
+        ["I think we should ship it Friday."]
+    );
+}
+
+#[tokio::test]
+async fn the_ready_chime_plays_before_the_mute_and_the_sound_is_put_back_last() {
+    let w = world(Setup::default());
+    w.d.start_key().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    w.d.stop().await;
+    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(*w.sound.order.lock().unwrap(), ["chime", "mute", "restore"]);
+}
+
+#[tokio::test]
 async fn the_models_small_fix_is_typed_and_a_rewrite_is_not() {
     let w = world(Setup {
         texts: vec!["send it to the hole team"],
@@ -490,7 +571,12 @@ async fn a_cancel_while_the_model_tidies_types_nothing() {
     struct Slow;
     #[async_trait]
     impl Reviewer for Slow {
-        async fn review(&self, text: &str) -> Option<Zeroizing<String>> {
+        async fn review(
+            &self,
+            text: &str,
+            _level: u8,
+            _warm: Option<super::review::Warmed>,
+        ) -> Option<Zeroizing<String>> {
             tokio::time::sleep(Duration::from_millis(400)).await;
             Some(Zeroizing::new(text.to_string()))
         }

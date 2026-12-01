@@ -3333,6 +3333,11 @@ export interface components {
              */
             tidy?: boolean | null;
             /**
+             * Format: int32
+             * @description How much the tidy may change, 0 to 100 (more is taken as 100).
+             */
+            tidy_level?: number | null;
+            /**
              * @description The tidy's model for its source: an OpenRouter id (`anthropic/claude-haiku-5.5`) or
              *     Claude Code's alias (`haiku`); empty is the default.
              */
@@ -3357,6 +3362,13 @@ export interface components {
             subscription: boolean;
             /** @description The tidy is on: `tidy_source` is not `off`. */
             tidy: boolean;
+            /**
+             * Format: int32
+             * @description How much the tidy may change: 0 is pure dictation (no model, fillers kept), then
+             *     fixing mistakes (1-39), cleaning (40-69), polishing (70-89) and rewriting freely
+             *     (90-100).
+             */
+            tidy_level: number;
             /**
              * @description The model the tidy asks for its source: OpenRouter's model id, or Claude Code's alias
              *     (`opus`, `sonnet`, `haiku`); "" when the subscription's tidy uses Ghost's own model.

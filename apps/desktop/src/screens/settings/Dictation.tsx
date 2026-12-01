@@ -5,15 +5,16 @@
  * waiting); once GNOME has given a key it shows in GNOME's words with Change key, which opens
  * GNOME's own picker. "Tidy with" chooses where the words go first (Off, the operator's Claude
  * Code with one of its models, or OpenRouter with its key, ADR 0078 as amended) and says where
- * and about how long. Each change applies at once, like the rest of this page's sections below
+ * and about how long; "How much to tidy" is the level, 0 (pure dictation) to 100 (rewrite
+ * freely), sent once the slider rests. Each change applies at once, like the rest of this page's sections below
  * the form.
  */
 import type { DictationKeyBody, DictationKeyView, PasswordInfo, PasswordsView } from "@ghost/client-ts";
 import { useGhost } from "@ghost/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, Card, Field, Input, Kbd, ListRow, Notice, Section, Select, Spinner, Switch, errorText, useLive, useToast } from "../../ui";
-import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, TYPES_WHERE, keyBusy, keyName, keyNotes, keyShown, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere } from "./dictation";
+import { Button, Card, Field, Input, Kbd, ListRow, Notice, Section, Select, Slider, Spinner, Switch, errorText, useLive, useToast } from "../../ui";
+import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, TYPES_WHERE, keyBusy, keyName, keyNotes, keyShown, tidyBand, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere } from "./dictation";
 import { PasswordRow } from "./Passwords";
 import { Row } from "./parts";
 import { SECTION_TITLE, sectionDomId } from "./model";
@@ -186,6 +187,19 @@ export function DictationRows({
     setAnother(null);
   };
   const showKey = !!keyControl && (!view.openrouter || view.tidy_source === "openrouter");
+  // The level as it is dragged, sent once it rests (a drag is many values, the daemon wants one).
+  const [level, setLevel] = useState<number | null>(null);
+  const resting = useRef(0);
+  useEffect(() => () => window.clearTimeout(resting.current), []);
+  const shownLevel = level ?? view.tidy_level;
+  const moveLevel = (v: number) => {
+    setLevel(v);
+    window.clearTimeout(resting.current);
+    resting.current = window.setTimeout(() => {
+      onTidy({ tidy_level: v });
+      setLevel(null);
+    }, 400);
+  };
 
   return (
     <Section id={sectionDomId("dictation")} title={SECTION_TITLE.dictation} description="Speak, and Ghost types it for you. Your voice is read on this computer." className="set-section">
@@ -226,7 +240,7 @@ export function DictationRows({
         )}
         <ListRow
           title="Tidy with"
-          description={<span aria-live="polite">{tidyWhere(view)}</span>}
+          description={<span aria-live="polite">{tidyWhere({ ...view, tidy_level: shownLevel })}</span>}
           trailing={
             <Select size="sm" value={value} onChange={(e) => choose(e.target.value)} disabled={!online || !!pending} aria-label="Tidy with">
               {tidyOptions(view).map((g) =>
@@ -247,6 +261,23 @@ export function DictationRows({
                 ),
               )}
             </Select>
+          }
+        />
+        <ListRow
+          title="How much to tidy"
+          description={<span aria-live="polite">{tidyBand(shownLevel).text}</span>}
+          trailing={
+            <Slider
+              value={shownLevel}
+              onChange={moveLevel}
+              min={0}
+              max={100}
+              step={5}
+              disabled={!online}
+              format={(v) => tidyBand(v).name}
+              readoutWidth="8.5em"
+              aria-label="How much to tidy, from pure dictation to rewriting freely"
+            />
           }
         />
         {typed != null && (

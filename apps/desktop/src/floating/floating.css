@@ -167,7 +167,7 @@ body {
 .flt-label__mic { color: var(--flt-red); text-shadow: 0 0 10px var(--flt-red); }
 
 /* Open in Ghost and Done: quiet until pointed at; the only clicks besides a card's. */
-.flt-acts { margin: 0; display: flex; gap: 8px; white-space: nowrap; animation: flt-arrive 500ms 300ms cubic-bezier(.16,.84,.24,1) both; }
+.flt-acts { margin: 0; display: flex; gap: 8px; white-space: nowrap; animation: flt-arrive 250ms 150ms cubic-bezier(.16,.84,.24,1) both; }
 .flt-pill {
   font: 600 11px/14px var(--flt-mono);
   letter-spacing: 0.12em;
@@ -193,7 +193,7 @@ body {
   display: grid;
   justify-items: center;
   gap: 2px;
-  animation: flt-node-in 420ms cubic-bezier(.16,.84,.24,1) both;
+  animation: flt-node-in 210ms cubic-bezier(.16,.84,.24,1) both;
 }
 .flt-node__name {
   font: 800 calc(20px * var(--flt-s)) / 1.15 var(--flt-display);
@@ -250,7 +250,7 @@ body {
   justify-items: center;
   text-align: center;
   padding: calc(14px * var(--flt-s)) calc(18px * var(--flt-s));
-  animation: flt-arrive 420ms cubic-bezier(.16,.84,.24,1) both;
+  animation: flt-arrive 210ms cubic-bezier(.16,.84,.24,1) both;
 }
 .flt-ask__q {
   margin: 0;
@@ -321,7 +321,7 @@ body {
   font: 600 calc(15px * max(var(--flt-s), 0.85)) / 1.35 var(--flt-display);
   color: var(--flt-ink);
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.9), 0 0 6px rgb(0 0 0 / 0.8);
-  animation: flt-arrive 300ms cubic-bezier(.16,.84,.24,1) both;
+  animation: flt-arrive 150ms cubic-bezier(.16,.84,.24,1) both;
 }
 /* A dictation's words so far (ADR 0077 as amended 2026-11-25, the operator's choice of the
    same day): under Wisp, in its glow, no box. Two lines at most, anchored at the bottom so the
@@ -343,7 +343,7 @@ body {
   mask-image: linear-gradient(to bottom, transparent 0, #000 55%);
 }
 .flt-dictation__older { opacity: 0.6; }
-.flt-dictation__newest { animation: flt-word-in 520ms cubic-bezier(.16,.84,.24,1) both; }
+.flt-dictation__newest { animation: flt-word-in 260ms cubic-bezier(.16,.84,.24,1) both; }
 @keyframes flt-word-in {
   from { opacity: 0; filter: blur(6px); }
   to { opacity: 1; filter: blur(0); }
@@ -397,7 +397,7 @@ body {
   border: 1px solid rgb(234 252 255 / 0.18);
   border-radius: 16px;
   box-shadow: 0 10px 40px rgb(0 0 0 / 0.6);
-  animation: flt-arrive 400ms cubic-bezier(.16,.84,.24,1) both;
+  animation: flt-arrive 200ms cubic-bezier(.16,.84,.24,1) both;
 }
 .flt-sharecard__q {
   margin: 0;
@@ -467,7 +467,7 @@ body {
   display: grid;
   justify-items: center;
   gap: 18px;
-  animation: flt-arrive 700ms cubic-bezier(.16,.84,.24,1) both;
+  animation: flt-arrive 350ms cubic-bezier(.16,.84,.24,1) both;
 }
 .flt-rest__wisp { opacity: 0.9; filter: drop-shadow(0 0 28px rgb(95 227 255 / 0.35)); }
 .flt-rest__say {

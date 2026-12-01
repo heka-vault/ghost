@@ -59,8 +59,9 @@ const RES = Number(params.get("res") ?? 0.4);
 const DRAW_FIELD = params.get("field") !== "0";
 const DRAW_WISP = params.get("wisp") !== "0";
 
-const WAKE_MS = 950;
-const DISMISS_MS = 750;
+// Halved on 2026-12-01 (the owner: "twice as fast"): the zoom and its sweep, and the leaving.
+const WAKE_MS = 475;
+const DISMISS_MS = 375;
 
 /** Each scene's light, RGB 0..1: the design system's phase hues, pushed to neon on black. */
 const TINT: Record<Scene, [number, number, number]> = {
@@ -379,7 +380,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
       // The pulse on the element itself: a custom property here re-cascaded through all of Wisp's SVG every frame.
       if (wisp.current) wisp.current.style.scale = (1 + 0.035 * A.level + 0.02 * A.you).toFixed(4);
       const sinceArrive = performance.now() - moved.current.arrive;
-      const shock = L.arriving ? (sinceArrive - WAKE_MS * 0.62) / 700 : -1;
+      const shock = L.arriving ? (sinceArrive - WAKE_MS * 0.62) / 350 : -1;
       const scan = L.arriving ? Math.min(1.05, sinceArrive / (WAKE_MS * 0.9)) : -1;
       const fall = L.leaving ? Math.min(1, (performance.now() - moved.current.leave) / DISMISS_MS) : 0;
       const core: [number, number] = [g.core[0], g.core[1] + (window.innerHeight - g.core[1]) * fall * fall];
@@ -502,7 +503,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
     if (!root.current || stage) return;
     const send = () => setRegion(forward || asking ? hitRects(root.current!) : []);
     send();
-    const id = window.setTimeout(send, 450); // after the arrival settles
+    const id = window.setTimeout(send, 225); // after the arrival settles
     return () => window.clearTimeout(id);
   }, [forward, asking, scene, pending?.id, question?.key, layout]);
 
