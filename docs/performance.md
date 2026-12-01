@@ -186,9 +186,17 @@ heaptrack.
 
 - **Measure first.** A change made for speed comes with before and after numbers from
   `make perf` or `make latency`. Without numbers it is a guess.
-- **Every release runs `make perf` and `make perf-soak`.** The reports go in
-  `docs/benchmarks/perf/`, named by date and version. When a stage goes over its budget, or
-  the soak fails, the release fixes it or the release notes say why it didn't.
+- **Every release runs `make perf`; one that touches the speech models or the pipeline runs
+  `make perf-soak` too** (the owner, 2026-12-01: the soak is 35 minutes of a memory test
+  that says nothing new about a release that changed neither). That is a change under
+  `crates/ghost-voice`, `crates/ghost-infer` or `crates/ghost-audio`, in the daemon's
+  session code (`crates/ghostd/src/session.rs`), in a model's pin or the ONNX Runtime
+  (`scripts/models.sh`, `scripts/onnxruntime.sh`), or anything else a session's audio runs
+  through, since the last release that ran one
+  (`git diff --stat <that tag> origin/main -- <those paths>`). The reports go in
+  `docs/benchmarks/perf/`, named by date and version; a release with no soak says so in its
+  perf report and names the last one. When a stage goes over its budget, or the soak fails,
+  the release fixes it or the release notes say why it didn't.
 - **Changes on the voice path say what they cost.** Anything that adds a step to a turn
   (a processor, a model call, a network hop) states its effect on latency in its PR or
   commit message.
