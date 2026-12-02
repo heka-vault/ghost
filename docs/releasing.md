@@ -258,8 +258,8 @@ assertions or no bundle type): Settings says it is a development build.
 ## Error reports
 
 A released Ghost sends error reports to the project's PostHog error tracking (ADR 0067,
-[error-reports.md](error-reports.md)). The project key is the repository secret
-`POSTHOG_PROJECT_KEY`; the release workflow's build step passes it as `GHOST_POSTHOG_KEY`, which
+[error-reports.md](error-reports.md)). The project token is the repository secret
+`POSTHOG_PROJECT_TOKEN`; the release workflow's build step passes it as `GHOST_POSTHOG_PROJECT_TOKEN`, which
 `ghost-reports` compiles into `ghostd` and the shell (`option_env!`), and refuses to build
 without it. Nothing else has it: `make bundle`, CI and a checkout's build have no sender. A dry
 run builds with the key too, and its install test only checks that it is there (`ghostd
@@ -275,15 +275,15 @@ comes from is the project's to drop).
 
 **Trying it from the checkout** without the real project: run a stub (anything that answers
 `POST /i/v0/e/` with 200) and start the daemon or the app with
-`GHOST_POSTHOG_KEY=dev GHOST_REPORTS_URL=http://127.0.0.1:<port>`. Never set the real key in
+`GHOST_POSTHOG_PROJECT_TOKEN=dev GHOST_REPORTS_URL=http://127.0.0.1:<port>`. Never set the real key in
 `settings.env` or a unit file.
 
 **Two PostHog secrets, one variable, and what each may do:**
 
 | Name | What it is | Who reads it |
 | --- | --- | --- |
-| secret `POSTHOG_PROJECT_KEY` | the project key (`phc_…`), which can only send events | the build step, as `GHOST_POSTHOG_KEY`, compiled into `ghostd` and the shell; refused unless it starts `phc_` |
-| secret `POSTHOG_API_KEY` | a **personal** API key with error tracking write and organization read | the upload step only, for a tag, as `POSTHOG_CLI_API_KEY`; never the build, never compiled in, never printed; refused if it starts `phc_` |
+| secret `POSTHOG_PROJECT_TOKEN` | the project token (`phc_…`), which can only send events | the build step, as `GHOST_POSTHOG_PROJECT_TOKEN`, compiled into `ghostd` and the shell; refused unless it starts `phc_` |
+| secret `POSTHOG_PERSONAL_API_KEY` | a **personal** API key with error tracking write and organization read | the upload step only, for a tag, as `POSTHOG_CLI_API_KEY`; never the build, never compiled in, never printed; refused if it starts `phc_` |
 | variable `POSTHOG_PROJECT_ID` | the project's number | the upload step, as `POSTHOG_CLI_PROJECT_ID` |
 
 **Readable page frames** (ADR 0067). `tauri.release.conf.json` builds the pages with
