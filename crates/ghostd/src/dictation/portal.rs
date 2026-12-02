@@ -44,8 +44,6 @@ pub const SHORTCUT_DESCRIPTION: &str = "Dictate (hold to talk, tap to lock)";
 pub const DIALOG_WAIT: Duration = Duration::from_secs(15 * 60);
 /// How long a request may take when no dialog is expected.
 pub const QUIET_WAIT: Duration = Duration::from_secs(10);
-/// How many key events typing sends before it waits for the first one's answer.
-pub const TYPING_WINDOW: usize = 64;
 
 /// Keyboard, for RemoteDesktop's `types`.
 const KEYBOARD: u32 = 1;
@@ -378,39 +376,28 @@ impl Portal {
     /// Type `keysyms` into the window that has the keyboard, each pressed and released, in a
     /// session opened for this and closed after. Returns the next restore token.
     ///
-    /// The presses and releases are sent [`TYPING_WINDOW`] at a time without waiting for each
-    /// answer (2026-12-01): one connection's messages reach the portal in the order they were
-    /// sent, so the keys arrive in order, and the text is not held up by a round trip per
-    /// key. On a failure nothing more is sent, and every key that may be down is released.
+    /// Each press and release waits for the portal's answer before the next is sent. Sending
+    /// them ahead without waiting (64 at a time, 2026-12-01) scrambled the text: the portal
+    /// hands each call on to the compositor on its own, so keys overtook each other ("Please
+    /// move teh detoTursday at loyp3"). One at a time types about 1,600 characters a second.
+    /// On a failure nothing more is sent, and a key left down is released.
     pub async fn type_keysyms(
         &self,
         keysyms: &[i32],
         restore: Option<&str>,
     ) -> Result<Option<String>, PortalError> {
         let (session, next) = self.typing_session(restore).await?;
-        let mut calls: Vec<futures::future::BoxFuture<'_, zbus::Result<()>>> =
-            Vec::with_capacity(keysyms.len() * 2);
-        for &k in keysyms {
-            for state in [1u32, 0u32] {
-                calls.push(Box::pin(self.key(&session, k, state)));
-            }
-        }
-        let mut sent = futures::stream::iter(calls).buffered(TYPING_WINDOW);
         let mut result = Ok(());
-        let mut done = 0usize;
-        while let Some(r) = sent.next().await {
-            if let Err(e) = r {
-                result = Err(PortalError::from(e));
-                break;
-            }
-            done += 1;
-        }
-        drop(sent);
-        if result.is_err() {
-            // Whatever was in flight may have pressed a key: release each from where it failed.
-            let first = done / 2;
-            for &k in keysyms.iter().skip(first).take(TYPING_WINDOW / 2 + 1) {
-                let _ = self.key(&session, k, 0).await;
+        'keys: for &k in keysyms {
+            for state in [1u32, 0u32] {
+                if let Err(e) = self.key(&session, k, state).await {
+                    if state == 1 {
+                        // The press may have landed: release it before giving up.
+                        let _ = self.key(&session, k, 0).await;
+                    }
+                    result = Err(PortalError::from(e));
+                    break 'keys;
+                }
             }
         }
         self.close(&session).await;
