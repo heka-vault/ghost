@@ -327,11 +327,14 @@ there was no sound to say when to start speaking.
   (`Muter::chime_then_mute`), so a stop during it still finds the sound put back last; a
   chime that hasn't ended in 800 ms is let go. The recording runs from the first frame, so
   words said over the chime are kept.
-- **Typing sent ahead.** The key events go to the portal 64 at a time without waiting for each
-  answer (`portal::TYPING_WINDOW`); one connection's messages arrive in order. On a failure
-  every key that may be down is released. The log line says how long the tidy and the
-  delivery took, in milliseconds, so the pause can be measured; pasting instead of typing
-  waits on that measurement.
+- **Typing sent ahead** (taken back the same day). The key events went to the portal 64 at a
+  time without waiting for each answer, on the reasoning that one connection's messages
+  arrive in order. They reach the portal in order, but the portal hands each on to the
+  compositor on its own, and the keys overtook each other: the operator's dictation was
+  typed as "Please move teh detoTursday at loyp3". Each press and release waits for its
+  answer again, about 1,600 characters a second. The log line says how long the tidy and
+  the delivery took, in milliseconds, so the pause can be measured; pasting instead of
+  typing waits on that measurement.
 - **Faster to appear.** The floating view's arrival is 475 ms and its leaving 375 ms, half of
   what they were, with the entrance of its words and cards halved too (ADR 0059's motion).
 
@@ -374,8 +377,8 @@ parts.
   provider when that is what "Tidy with" names; at a tidy level of 0 no model is asked and
   they are unused.
 - **Not taken:** pasting into another app with the clipboard put back after. Into Ghost's
-  window the person pastes themselves; where the cursor is, typing was sent ahead today and
-  is to be measured first.
+  window the person pastes themselves; where the cursor is, typing is to be measured
+  first.
 
 What only the operator's desktop can show: that GNOME gives the raised window the keyboard
 (the text lands in the box either way), and the chime's timing.
