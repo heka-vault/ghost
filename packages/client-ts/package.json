@@ -1,6 +1,6 @@
 {
   "name": "@ghost/client-ts",
-  "version": "2026.12.2",
+  "version": "2026.12.3",
   "private": true,
   "description": "Typed client for the Ghost control API, generated from packages/api/openapi.json",
   "type": "module",
