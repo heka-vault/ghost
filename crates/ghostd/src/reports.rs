@@ -208,7 +208,7 @@ mod tests {
         let s = stub().await;
         let url = s.uri();
         let r = reporter(tmp.path(), |k| match k {
-            "GHOST_POSTHOG_KEY" => Some("k".into()),
+            "GHOST_POSTHOG_PROJECT_TOKEN" => Some("k".into()),
             "GHOST_REPORTS_URL" => Some(url.clone()),
             _ => None,
         });
@@ -249,7 +249,7 @@ mod tests {
         let s = stub().await;
         let url = s.uri();
         let r = reporter(tmp.path(), |k| match k {
-            "GHOST_POSTHOG_KEY" => Some("phc_secret_key".into()),
+            "GHOST_POSTHOG_PROJECT_TOKEN" => Some("phc_secret_key".into()),
             "GHOST_REPORTS_URL" => Some(url.clone()),
             _ => None,
         });
@@ -286,7 +286,7 @@ mod tests {
         let s = stub().await;
         let url = s.uri();
         let r = reporter(tmp.path(), |k| match k {
-            "GHOST_POSTHOG_KEY" => Some("phc_secret_key".into()),
+            "GHOST_POSTHOG_PROJECT_TOKEN" => Some("phc_secret_key".into()),
             "GHOST_REPORTS_URL" => Some(url.clone()),
             _ => None,
         });

@@ -8,8 +8,8 @@
 //! ([`report::Context`]), and a random install id made when reporting is on.
 //!
 //! **Only a released build sends.** The project's key is compiled in from the build's
-//! environment (`GHOST_POSTHOG_KEY`, set by the release workflow from a repository secret);
-//! without it there is no sender: a checkout's build, a fork's and CI's report nothing. For
+//! environment (`GHOST_POSTHOG_PROJECT_TOKEN`, set by the release workflow from a repository
+//! secret); without it there is no sender: a checkout's build, a fork's and CI's report nothing. For
 //! a developer, the same variable in the process's environment turns it on, with
 //! `GHOST_REPORTS_URL` pointing it at a local stub.
 //!
@@ -53,7 +53,7 @@ pub use scrub::{Redact, Scrubber};
 pub const DEFAULT_URL: &str = "https://us.i.posthog.com";
 /// The capture endpoint for one event.
 pub const CAPTURE_PATH: &str = "/i/v0/e/";
-pub const KEY_VAR: &str = "GHOST_POSTHOG_KEY";
+pub const KEY_VAR: &str = "GHOST_POSTHOG_PROJECT_TOKEN";
 pub const URL_VAR: &str = "GHOST_REPORTS_URL";
 
 pub const MAX_PER_DAY: u32 = 30;
@@ -72,10 +72,11 @@ pub const KEY_SHOWN_AS: &str = "(Ghost's project key)";
 
 /// The key this build was compiled with: the release workflow's only.
 pub fn compiled_key() -> Option<&'static str> {
-    option_env!("GHOST_POSTHOG_KEY").filter(|k| !k.trim().is_empty())
+    option_env!("GHOST_POSTHOG_PROJECT_TOKEN").filter(|k| !k.trim().is_empty())
 }
 
-/// The compiled key, else the process's `GHOST_POSTHOG_KEY` (a developer trying it).
+/// The compiled key, else the process's `GHOST_POSTHOG_PROJECT_TOKEN` (a developer trying
+/// it).
 pub fn key_from(env: impl Fn(&str) -> Option<String>) -> Option<String> {
     compiled_key()
         .map(str::to_string)

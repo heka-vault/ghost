@@ -73,12 +73,12 @@ emptied (a slice panic's location is Ghost's own code and its message names the 
 cutting); a quote left open cuts the message there. Deterministic code only, no model.
 
 **Only a released build sends.** The project's key is compiled in from the build's
-environment (`option_env!("GHOST_POSTHOG_KEY")`); `.github/workflows/release.yml` sets it
-from the repository secret `POSTHOG_PROJECT_KEY` for the step that builds both binaries, a dry run
+environment (`option_env!("GHOST_POSTHOG_PROJECT_TOKEN")`); `.github/workflows/release.yml` sets it
+from the repository secret `POSTHOG_PROJECT_TOKEN` for the step that builds both binaries, a dry run
 too, so the wiring is proven before a tag. Its install test points `GHOST_REPORTS_URL` at
 nothing and checks only `ghostd reports status`. With no key there is no sender: nothing is
 built, spooled, kept or sent; a checkout's build, a fork's and CI's report nothing. A developer
-turns it on in a checkout build by setting `GHOST_POSTHOG_KEY` in the process's environment,
+turns it on in a checkout build by setting `GHOST_POSTHOG_PROJECT_TOKEN` in the process's environment,
 with `GHOST_REPORTS_URL` pointing at a local stub. The key is a PostHog project key, which can
 only write events; it is in the release binary by design, and in no file of the repository, log
 line, PR or issue.
@@ -140,7 +140,7 @@ by the id alone, and never fetches a URL that is not `http(s)`. Ghost has no pos
   `dist` before the shell embeds it, and refuses to finish while a `.map` is left; the
   workflow checks that neither package nor the shell's embedded assets carry one. For a tag
   only, `posthog-cli sourcemap upload` (0.20.0, pinned by SHA-256, `scripts/posthog-cli.sh`)
-  sends them with the personal key (`POSTHOG_API_KEY`, error tracking write and organization
+  sends them with the personal key (`POSTHOG_PERSONAL_API_KEY`, error tracking write and organization
   read), in its own step, as the release `ghost-desktop` at Ghost's version. A dry run builds
   and checks the same files and uploads nothing.
 

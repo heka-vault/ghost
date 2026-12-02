@@ -134,11 +134,12 @@ async fn no_key_means_no_sender() {
 
 #[test]
 fn a_build_from_the_checkout_has_no_key_compiled_in() {
-    // CI and `cargo test` build without GHOST_POSTHOG_KEY: only the release workflow sets it.
+    // CI and `cargo test` build without GHOST_POSTHOG_PROJECT_TOKEN: only the release workflow
+    // sets it.
     assert!(ghost_reports::compiled_key().is_none());
     assert_eq!(ghost_reports::key_from(|_| None), None);
     assert_eq!(
-        ghost_reports::key_from(|k| (k == "GHOST_POSTHOG_KEY").then(|| "dev".into())),
+        ghost_reports::key_from(|k| (k == "GHOST_POSTHOG_PROJECT_TOKEN").then(|| "dev".into())),
         Some("dev".into())
     );
 }
