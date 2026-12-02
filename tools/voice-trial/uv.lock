@@ -12,7 +12,7 @@ wheels = [
 
 [[package]]
 name = "ghost-voice-trial"
-version = "2026.12.2"
+version = "2026.12.3"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
