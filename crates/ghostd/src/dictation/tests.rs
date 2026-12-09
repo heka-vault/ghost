@@ -63,10 +63,16 @@ struct Reader {
     text: String,
     gate: Option<Arc<AtomicBool>>,
     reads: Arc<AtomicUsize>,
+    /// The longest read asked for, in samples (the trailing silence included).
+    longest: Arc<Mutex<usize>>,
 }
 
 impl Recognizer for Reader {
-    fn transcribe(&mut self, _audio: &[f32]) -> ghost_infer::Result<String> {
+    fn transcribe(&mut self, audio: &[f32]) -> ghost_infer::Result<String> {
+        {
+            let mut l = self.longest.lock().unwrap();
+            *l = (*l).max(audio.len());
+        }
         if let Some(g) = &self.gate {
             while !g.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -171,15 +177,18 @@ struct World {
     notes: Arc<Notes>,
     gate: Arc<AtomicBool>,
     reads: Arc<AtomicUsize>,
+    longest: Arc<Mutex<usize>>,
 }
 
 fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, board: Board) -> World {
     let gate = Arc::new(AtomicBool::new(!gated));
     let reads = Arc::new(AtomicUsize::new(0));
+    let longest = Arc::new(Mutex::new(0));
     let model: SharedRecognizer = Arc::new(Mutex::new(Reader {
         text: text.into(),
         gate: Some(gate.clone()),
         reads: reads.clone(),
+        longest: longest.clone(),
     }));
     let host = Arc::new(Fake {
         refusal: Mutex::new(None),
@@ -204,6 +213,7 @@ fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, board: Board
         notes,
         gate,
         reads,
+        longest,
     }
 }
 
@@ -425,6 +435,92 @@ async fn the_limit_stops_it_and_what_was_said_is_read() {
         outcome(&w.d.stop().await).1,
         Some(DictationReason::NotDictating)
     );
+}
+
+#[tokio::test]
+async fn speech_with_no_pause_is_read_a_piece_at_a_time_and_never_held_whole() {
+    // Ten minutes from 2026-12-09: what a dictation holds must not grow with it. With no pause
+    // to cut at (no speech detector here), the audio is cut every PIECE_MOST and read while
+    // recording goes on, so no read is ever longer than a piece.
+    let w = world_with(
+        "A long thought.",
+        false,
+        true,
+        Duration::from_secs(75),
+        Board::default(),
+    );
+    w.d.start().await;
+    settle_long(|| w.d.view().result.is_some()).await;
+    let r = w.d.view().result.unwrap();
+    assert_eq!(r.outcome, DictationOutcome::OnClipboard);
+    assert_eq!(r.reason, Some(DictationReason::Limit));
+    assert!((r.seconds - 75.0).abs() < 1e-9, "{}", r.seconds);
+    // 75 s in pieces of at most 30 s: three reads at least, the last at the end.
+    let reads = w.reads.load(Ordering::SeqCst);
+    assert!((3..=8).contains(&reads), "{reads} reads");
+    let longest = *w.longest.lock().unwrap();
+    assert!(
+        longest <= samples_in(PIECE_MOST) + samples_in(TRAILING_PAD),
+        "a read of {longest} samples"
+    );
+    let board = w.board.set.lock().unwrap();
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].matches("A long thought.").count(), reads);
+}
+
+/// The trailing silence every read is given (`read` adds it).
+const TRAILING_PAD: Duration = Duration::from_millis((TRAILING_SECS * 1000.0) as u64);
+
+async fn settle_long(what: impl Fn() -> bool) {
+    for _ in 0..2_000 {
+        if what() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never settled");
+}
+
+#[test]
+fn a_piece_with_no_pause_is_cut_at_its_quietest_moment() {
+    let second = RATE as usize;
+    // Loud everywhere but a quiet stretch from 25.0 s to 25.2 s.
+    let mut s = vec![8_000i16; 30 * second];
+    for x in &mut s[25 * second..25 * second + second / 5] {
+        *x = 10;
+    }
+    let at = quietest_cut(&s, 10 * second);
+    assert!(
+        (25 * second..25 * second + second / 5).contains(&at),
+        "cut at {:.3} s",
+        at as f64 / second as f64
+    );
+    // The quiet before the window is not chosen.
+    let mut s = vec![8_000i16; 30 * second];
+    for x in &mut s[5 * second..6 * second] {
+        *x = 0;
+    }
+    assert!(quietest_cut(&s, 10 * second) >= 20 * second);
+    // Too short to choose: its end.
+    assert_eq!(quietest_cut(&[1, 2, 3], 10 * second), 3);
+}
+
+#[test]
+fn a_split_keeps_what_comes_after_the_cut() {
+    let mut rest = Zeroizing::new((0..10i16).collect::<Vec<_>>());
+    let piece = split_piece(&mut rest, 6, Zeroizing::new(Vec::with_capacity(16)));
+    assert_eq!(*piece, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(*rest, [6, 7, 8, 9]);
+    let piece = split_piece(&mut rest, 99, Zeroizing::new(Vec::new()));
+    assert_eq!(*piece, [6, 7, 8, 9]);
+    assert!(rest.is_empty());
+}
+
+#[test]
+fn the_limit_is_said_in_minutes() {
+    assert_eq!(span(600.0), "10 minutes");
+    assert_eq!(span(60.0), "1 minute");
+    assert_eq!(span(90.0), "90 seconds");
 }
 
 #[tokio::test]

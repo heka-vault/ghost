@@ -210,6 +210,7 @@ impl Notifier for Notes {
 
 struct World {
     d: Arc<Dictation>,
+    escape: Arc<Esc>,
     host: Arc<Host>,
     talking: Arc<AtomicBool>,
     reads: Arc<AtomicUsize>,
@@ -243,6 +244,31 @@ impl Default for Setup {
     }
 }
 
+/// Escape as the coordinator holds it: every arm and disarm, in order.
+#[derive(Default)]
+struct Esc(Mutex<Vec<(&'static str, u64)>>);
+
+impl Escape for Esc {
+    fn arm(&self, generation: u64) {
+        self.0.lock().unwrap().push(("arm", generation));
+    }
+    fn disarm(&self, generation: u64) {
+        self.0.lock().unwrap().push(("disarm", generation));
+    }
+}
+
+impl Esc {
+    /// Whether Escape is held for `generation` after everything so far.
+    fn held(&self, generation: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|(_, g)| *g == generation)
+            .is_some_and(|(what, _)| *what == "arm")
+    }
+}
+
 fn world(s: Setup) -> World {
     let talking = Arc::new(AtomicBool::new(true));
     let reads = Arc::new(AtomicUsize::new(0));
@@ -271,6 +297,7 @@ fn world(s: Setup) -> World {
     let sound = Arc::new(Sound::default());
     let board = Arc::new(Board::default());
     let notes = Arc::new(Notes::default());
+    let escape = Arc::new(Esc::default());
     let d = Dictation::with_parts(
         host.clone(),
         board.clone(),
@@ -280,11 +307,13 @@ fn world(s: Setup) -> World {
             reviewer: tidy.clone(),
             live: views.clone(),
             muter: sound.clone(),
+            escape: escape.clone(),
         },
         LIMIT,
     );
     World {
         d,
+        escape,
         host,
         talking,
         reads,
@@ -323,17 +352,16 @@ async fn settle(what: impl Fn() -> bool) {
 }
 
 #[tokio::test]
-async fn the_key_types_what_was_said_and_the_clipboard_is_untouched() {
+async fn the_key_types_what_was_said_and_puts_it_on_the_clipboard_too() {
     let w = world(Setup::default());
     assert_eq!(w.d.start_key().await.state, DictationState::Recording);
     tokio::time::sleep(Duration::from_millis(80)).await;
     let v = w.d.stop().await;
     assert_eq!(outcome(&v), (DictationOutcome::Typed, None));
     assert_eq!(*w.typed.typed.lock().unwrap(), ["Hello there."]);
-    assert!(
-        w.board.0.lock().unwrap().is_empty(),
-        "the clipboard is not touched"
-    );
+    // Typing can't tell whether a window took it, so it is on the clipboard too (2026-12-09).
+    assert_eq!(*w.board.0.lock().unwrap(), ["Hello there."]);
+    assert!(v.result.unwrap().clipboard);
     // The scene says it all: no notification at the start or for the typed text.
     assert!(w.notes.0.lock().unwrap().is_empty());
     assert_eq!(
@@ -347,7 +375,10 @@ async fn the_key_types_what_was_said_and_the_clipboard_is_untouched() {
     );
     let last = w.views.0.lock().unwrap().last().cloned().unwrap();
     assert!(last.key);
-    assert_eq!(last.sentence.as_deref(), Some("Typed 12 characters."));
+    assert_eq!(
+        last.sentence.as_deref(),
+        Some("Typed 12 characters, and they're on your clipboard.")
+    );
 }
 
 #[tokio::test]
@@ -382,7 +413,8 @@ async fn english_only_an_accent_comes_off_and_the_text_is_typed() {
     let v = w.d.stop().await;
     assert_eq!(outcome(&v), (DictationOutcome::Typed, None));
     assert_eq!(*w.typed.typed.lock().unwrap(), ["Meet me at the cafe."]);
-    assert!(w.board.0.lock().unwrap().is_empty());
+    // The clipboard has it as said, accent and all: only typing is held to the keyboard's keys.
+    assert_eq!(*w.board.0.lock().unwrap(), ["Meet me at the caf\u{e9}."]);
 }
 
 #[tokio::test]
@@ -661,6 +693,7 @@ async fn a_cancel_while_the_model_tidies_types_nothing() {
             reviewer: Arc::new(Slow),
             live: w.views.clone(),
             muter: w.sound.clone(),
+            escape: w.escape.clone(),
         },
         LIMIT,
     );
@@ -676,6 +709,118 @@ async fn a_cancel_while_the_model_tidies_types_nothing() {
     stopping.await.unwrap();
     assert!(w.typed.typed.lock().unwrap().is_empty());
     assert!(w.board.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn escape_drops_a_dictation_and_nothing_is_typed_or_copied() {
+    // 2026-12-09: "never mind". Escape is held from the start; a press drops the recording,
+    // nothing is read into a window or onto the clipboard, and Escape is let go.
+    let w = world(Setup::default());
+    assert_eq!(w.d.start_key().await.state, DictationState::Recording);
+    assert!(w.escape.held(1), "held while recording");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let v = w.d.escape(1).await;
+    assert_eq!(
+        outcome(&v),
+        (DictationOutcome::Cancelled, Some(DictationReason::Operator))
+    );
+    assert_eq!(w.d.state(), DictationState::Idle);
+    assert!(!w.escape.held(1), "let go once it is over");
+    assert!(w.typed.typed.lock().unwrap().is_empty());
+    assert!(w.board.0.lock().unwrap().is_empty());
+    assert_eq!(
+        w.tidy.asked.load(Ordering::SeqCst),
+        0,
+        "nor sent to the model"
+    );
+    // The scene says it; no notification for a cancel the operator asked for.
+    assert_eq!(scenes(&w).last(), Some(&DictationScene::Stopped));
+    assert!(w.notes.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn escape_while_the_model_tidies_drops_it_too() {
+    struct Slow;
+    #[async_trait]
+    impl Reviewer for Slow {
+        fn level(&self) -> u8 {
+            super::review::DEFAULT_LEVEL
+        }
+        async fn review(
+            &self,
+            text: &str,
+            _level: u8,
+            _warm: Option<super::review::Warmed>,
+        ) -> Option<Zeroizing<String>> {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Some(Zeroizing::new(text.to_string()))
+        }
+    }
+    let w = world(Setup::default());
+    let d = Dictation::with_parts(
+        w.host.clone(),
+        w.board.clone(),
+        w.notes.clone(),
+        Parts {
+            typer: w.typed.clone(),
+            reviewer: Arc::new(Slow),
+            live: w.views.clone(),
+            muter: w.sound.clone(),
+            escape: w.escape.clone(),
+        },
+        LIMIT,
+    );
+    d.start_key().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let stopping = {
+        let d = d.clone();
+        tokio::spawn(async move { d.stop().await })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(d.state(), DictationState::Reading, "the model is tidying");
+    assert!(w.escape.held(1), "still held while it can be dropped");
+    d.escape(1).await;
+    stopping.await.unwrap();
+    assert!(w.typed.typed.lock().unwrap().is_empty());
+    assert!(w.board.0.lock().unwrap().is_empty());
+    assert!(!w.escape.held(1));
+}
+
+#[tokio::test]
+async fn escape_is_let_go_once_the_text_is_written_and_a_late_press_changes_nothing() {
+    let w = world(Setup::default());
+    w.d.start_key().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let v = w.d.stop().await;
+    assert_eq!(outcome(&v).0, DictationOutcome::Typed);
+    assert!(!w.escape.held(1), "Escape is the apps' own again");
+    // A press for a dictation that is over, or for an earlier one, is nothing.
+    let late = w.d.escape(1).await;
+    assert_eq!(
+        late.result.map(|r| r.outcome),
+        Some(DictationOutcome::Typed)
+    );
+    assert_eq!(*w.typed.typed.lock().unwrap(), ["Hello there."]);
+    w.d.start_key().await;
+    assert!(w.escape.held(2));
+    w.d.escape(1).await;
+    assert_eq!(
+        w.d.state(),
+        DictationState::Recording,
+        "not this one's press"
+    );
+    w.d.cancel(DictationReason::Operator).await;
+    assert!(!w.escape.held(2));
+}
+
+#[tokio::test]
+async fn a_refused_start_never_holds_escape() {
+    let w = world(Setup::default());
+    // A command while not listening is refused before anything opens.
+    w.host.off.store(true, Ordering::SeqCst);
+    let v = w.d.start().await;
+    assert_ne!(v.state, DictationState::Recording);
+    assert!(w.escape.0.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -1855,6 +1855,16 @@
         ],
         "type": "object"
       },
+      "DictationEscape": {
+        "description": "Whether Escape may stop a dictation (2026-12-09): GNOME's dialog, asked once. Escape is\nheld only while a dictation can still be dropped, and is every app's own otherwise.",
+        "enum": [
+          "unknown",
+          "allowed",
+          "refused",
+          "unavailable"
+        ],
+        "type": "string"
+      },
       "DictationEvent": {
         "description": "Dictation's live view (ADR 0077 as amended 2026-11-25): the words as they are read, to the\noperator's own `/events` WebSocket only, from its own channel, never the bus.",
         "properties": {
@@ -1969,6 +1979,10 @@
             },
             "type": "array"
           },
+          "escape": {
+            "$ref": "#/components/schemas/DictationEscape",
+            "description": "Whether Escape stops a dictation."
+          },
           "into": {
             "$ref": "#/components/schemas/DictationInto",
             "description": "Where the key's words go: typed where the cursor is, or into Ghost's own window and\nthen the clipboard."
@@ -2038,7 +2052,8 @@
           "tidy_with",
           "tidy_source",
           "subscription",
-          "tidy_level"
+          "tidy_level",
+          "escape"
         ],
         "type": "object"
       },
@@ -2141,9 +2156,13 @@
         "description": "What a dictation, or a request, ended with: kinds and numbers, never words.",
         "properties": {
           "chars": {
-            "description": "Characters put on the clipboard (after the cleanup).",
+            "description": "Characters written down (after the cleanup), typed or on the clipboard.",
             "minimum": 0,
             "type": "integer"
+          },
+          "clipboard": {
+            "description": "The text is on the clipboard: when it was typed too (2026-12-09), and whenever it\nwent there instead.",
+            "type": "boolean"
           },
           "first_frame_ms": {
             "description": "From the start request to the first frame captured, in milliseconds: how much of a\nfirst word could be lost.",
@@ -11484,6 +11503,27 @@
           }
         },
         "summary": "Change the dictation key",
+        "tags": [
+          "dictation"
+        ]
+      }
+    },
+    "/dictation/key/escape": {
+      "post": {
+        "operationId": "dictation_key_escape",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictationKeyView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Let Escape stop a dictation",
         "tags": [
           "dictation"
         ]

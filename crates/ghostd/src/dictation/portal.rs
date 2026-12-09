@@ -38,6 +38,21 @@ pub const APP_ID: &str = "heka-ghost-desktop";
 pub const SHORTCUT: &str = "dictate";
 /// What GNOME's dialog and Settings › Keyboard call it.
 pub const SHORTCUT_DESCRIPTION: &str = "Dictate (hold to talk, tap to lock)";
+
+/// Escape, which stops a dictation and keeps nothing (2026-12-09), is bound under an app id
+/// of its own. GNOME keeps one list of shortcuts per app id and replaces it with whatever a
+/// bind asks for, and a session holds every shortcut it bound until it closes: bound beside
+/// the key, Escape would be taken from every app all the time, and bound alone under Ghost's
+/// own id it would erase the key. So it lives here, in a session opened as a dictation starts
+/// and closed as it ends; while no dictation runs, Escape is every app's own. Measured on
+/// GNOME 50.1 (`.scratch/ptt-spike/spike3.py`): GNOME's dialog the first time, then a bind in
+/// 6 ms, and the key's own list untouched. The portal registers an app id only when a desktop
+/// entry by that name exists ([`super::desk::escape_entry`] writes a hidden one).
+pub const ESCAPE_APP_ID: &str = "heka-ghost-desktop.Cancel";
+/// The one shortcut bound under [`ESCAPE_APP_ID`].
+pub const ESCAPE_SHORTCUT: &str = "cancel";
+pub const ESCAPE_DESCRIPTION: &str = "Stop dictating (nothing is kept)";
+pub const ESCAPE_TRIGGER: &str = "Escape";
 /// How long a request may wait for the operator at a dialog. Long: a request closed while
 /// GNOME's dialog is still up leaves a remote-desktop session made and never started, which
 /// GNOME keeps until its portal restarts and which reads as a screen share (seen 2026-11-25).
@@ -105,24 +120,40 @@ impl Portal {
         let conn = Connection::session()
             .await
             .map_err(|_| PortalError::Unavailable)?;
-        let none: HashMap<&str, Value> = HashMap::new();
-        if conn
-            .call_method(
-                Some(DEST),
-                PATH,
-                Some(REGISTRY),
-                "Register",
-                &(APP_ID, none),
-            )
-            .await
-            .is_err()
-        {
+        if Self::register(&conn, APP_ID).await.is_err() {
             tracing::info!("dictation: the portal has no app registry; it names Ghost itself");
         }
         Ok(Self {
             conn,
             tokens: AtomicU64::new(0),
         })
+    }
+
+    /// A connection of its own registered as Escape's app id ([`ESCAPE_APP_ID`]). Unlike the
+    /// key's, it is refused when the id can't be registered: under the process's own id,
+    /// Escape's bind would replace the key's.
+    pub async fn connect_escape() -> Result<Self, PortalError> {
+        let conn = Connection::session()
+            .await
+            .map_err(|_| PortalError::Unavailable)?;
+        Self::register(&conn, ESCAPE_APP_ID).await?;
+        Ok(Self {
+            conn,
+            tokens: AtomicU64::new(0),
+        })
+    }
+
+    async fn register(conn: &Connection, app_id: &str) -> Result<(), PortalError> {
+        let none: HashMap<&str, Value> = HashMap::new();
+        conn.call_method(
+            Some(DEST),
+            PATH,
+            Some(REGISTRY),
+            "Register",
+            &(app_id, none),
+        )
+        .await?;
+        Ok(())
     }
 
     fn token(&self, what: &str) -> String {
@@ -226,12 +257,30 @@ impl Portal {
     /// Open a GlobalShortcuts session and bind the dictation key, `preferred` ("F9") as the
     /// suggestion. The first time GNOME asks in a dialog; after that it binds quietly.
     pub async fn bind(&self, preferred: &str) -> Result<Shortcuts, PortalError> {
+        self.bind_one(SHORTCUT, SHORTCUT_DESCRIPTION, preferred, DIALOG_WAIT)
+            .await
+    }
+
+    /// Bind Escape in a session of its own ([`ESCAPE_APP_ID`]'s connection), waiting `wait`
+    /// for an answer: GNOME's dialog the first time, quiet after.
+    pub async fn bind_escape(&self, wait: Duration) -> Result<Shortcuts, PortalError> {
+        self.bind_one(ESCAPE_SHORTCUT, ESCAPE_DESCRIPTION, ESCAPE_TRIGGER, wait)
+            .await
+    }
+
+    async fn bind_one(
+        &self,
+        id: &str,
+        description: &str,
+        preferred: &str,
+        wait: Duration,
+    ) -> Result<Shortcuts, PortalError> {
         let session = self.create_session(GS, "keys").await?;
         let token = self.token("bind");
         let mut props: HashMap<&str, Value> = HashMap::new();
-        props.insert("description", Value::from(SHORTCUT_DESCRIPTION));
+        props.insert("description", Value::from(description));
         props.insert("preferred_trigger", Value::from(preferred));
-        let shortcuts = vec![(SHORTCUT, props)];
+        let shortcuts = vec![(id, props)];
         let mut opts: HashMap<&str, Value> = HashMap::new();
         opts.insert("handle_token", Value::from(token.as_str()));
         let r = self
@@ -240,7 +289,7 @@ impl Portal {
                 "BindShortcuts",
                 &(&session, shortcuts, "", opts),
                 &token,
-                DIALOG_WAIT,
+                wait,
             )
             .await;
         let r = match r {
@@ -256,7 +305,7 @@ impl Portal {
             .and_then(|v| <Vec<(String, HashMap<String, OwnedValue>)>>::try_from(v).ok())
             .and_then(|list| {
                 list.into_iter()
-                    .find(|(id, _)| id == SHORTCUT)
+                    .find(|(found, _)| found == id)
                     .and_then(|(_, p)| p.get("trigger_description").cloned())
             })
             .and_then(|v| String::try_from(v).ok())
@@ -286,6 +335,24 @@ impl Portal {
         session: OwnedObjectPath,
         origin: Instant,
     ) -> Result<impl futures::Stream<Item = KeyEvent> + use<>, PortalError> {
+        self.events(session, SHORTCUT, origin).await
+    }
+
+    /// Escape's presses and releases on `session`.
+    pub async fn escape_events(
+        &self,
+        session: OwnedObjectPath,
+        origin: Instant,
+    ) -> Result<impl futures::Stream<Item = KeyEvent> + use<>, PortalError> {
+        self.events(session, ESCAPE_SHORTCUT, origin).await
+    }
+
+    async fn events(
+        &self,
+        session: OwnedObjectPath,
+        shortcut: &'static str,
+        origin: Instant,
+    ) -> Result<impl futures::Stream<Item = KeyEvent> + use<>, PortalError> {
         let rule = MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(DEST)
@@ -303,7 +370,7 @@ impl Portal {
                 let member = m.header().member()?.to_string();
                 let (s, id, _ts, _opts): (OwnedObjectPath, String, u64, Results) =
                     m.body().deserialize().ok()?;
-                if s != session || id != SHORTCUT {
+                if s != session || id != shortcut {
                     return None;
                 }
                 let at = origin.elapsed();

@@ -629,6 +629,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dictation/key/escape": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Let Escape stop a dictation */
+        post: operations["dictation_key_escape"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dictation/start": {
         parameters: {
             query?: never;
@@ -3313,6 +3330,12 @@ export interface components {
             path: string;
         };
         /**
+         * @description Whether Escape may stop a dictation (2026-12-09): GNOME's dialog, asked once. Escape is
+         *     held only while a dictation can still be dropped, and is every app's own otherwise.
+         * @enum {string}
+         */
+        DictationEscape: "unknown" | "allowed" | "refused" | "unavailable";
+        /**
          * @description Dictation's live view (ADR 0077 as amended 2026-11-25): the words as they are read, to the
          *     operator's own `/events` WebSocket only, from its own channel, never the bus.
          */
@@ -3369,6 +3392,8 @@ export interface components {
         DictationKeyView: {
             /** @description The words Ghost should know, for the tidy. */
             dictionary?: components["schemas"]["DictationTerm"][];
+            /** @description Whether Escape stops a dictation. */
+            escape: components["schemas"]["DictationEscape"];
             /**
              * @description Where the key's words go: typed where the cursor is, or into Ghost's own window and
              *     then the clipboard.
@@ -3455,8 +3480,13 @@ export interface components {
         DictationReason: "not_listening" | "busy" | "hearing_test" | "no_speech_model" | "no_microphone" | "microphone_failed" | "already_dictating" | "still_reading" | "not_dictating" | "limit" | "microphone_ended" | "operator" | "listening_turned_off" | "session_opened" | "stopping" | "no_display" | "clipboard_failed" | "too_long" | "failed" | "no_keys" | "typing_failed";
         /** @description What a dictation, or a request, ended with: kinds and numbers, never words. */
         DictationResult: {
-            /** @description Characters put on the clipboard (after the cleanup). */
+            /** @description Characters written down (after the cleanup), typed or on the clipboard. */
             chars: number;
+            /**
+             * @description The text is on the clipboard: when it was typed too (2026-12-09), and whenever it
+             *     went there instead.
+             */
+            clipboard?: boolean;
             /**
              * Format: int64
              * @description From the start request to the first frame captured, in milliseconds: how much of a
@@ -6118,6 +6148,7 @@ export type SchemaDiagnosePart = components['schemas']['DiagnosePart'];
 export type SchemaDiagnosePreview = components['schemas']['DiagnosePreview'];
 export type SchemaDiagnoseRequest = components['schemas']['DiagnoseRequest'];
 export type SchemaDiagnoseSaved = components['schemas']['DiagnoseSaved'];
+export type SchemaDictationEscape = components['schemas']['DictationEscape'];
 export type SchemaDictationEvent = components['schemas']['DictationEvent'];
 export type SchemaDictationInto = components['schemas']['DictationInto'];
 export type SchemaDictationKeyBody = components['schemas']['DictationKeyBody'];
@@ -7551,6 +7582,26 @@ export interface operations {
         };
     };
     dictation_key_change: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationKeyView"];
+                };
+            };
+        };
+    };
+    dictation_key_escape: {
         parameters: {
             query?: never;
             header?: never;

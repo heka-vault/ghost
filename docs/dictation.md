@@ -19,10 +19,16 @@ After that it just works, at every start. **Change key** opens GNOME's own place
 
 - **Hold** the key while you speak, and let go when you're done.
 - Or **tap** it: recording stays on until you tap again. Handy for something long.
+- **Changed your mind? Press Escape.** Until Ghost starts typing, Escape stops the dictation
+  and keeps nothing: nothing is typed, copied, or sent to the model. GNOME asks once to let
+  Ghost use Escape (when you turn the key on, or with **Allow** in Settings › Sound). Ghost
+  holds Escape only while it is dictating; the rest of the time Escape works in your apps as
+  always.
 
 Ghost appears over your desktop while it listens (the floating room, Settings › General).
 It shows your words as it reads them, a phrase at each pause, then types the whole text once
-into the window that has the keyboard and goes away. If Ghost's own window has the keyboard,
+into the window that has the keyboard, puts it on your clipboard too, and goes away. If
+nothing had a cursor, press Ctrl+V where you want it. If Ghost's own window has the keyboard,
 its conversation shows the same, above the composer.
 
 ## Where your words go
@@ -42,7 +48,9 @@ its conversation shows the same, above the composer.
 
 ## What to expect
 
-- **Up to two minutes** a time. At two minutes Ghost stops by itself and types what you said.
+- **Up to ten minutes** a time. At ten minutes Ghost stops by itself and types what you said.
+  Ghost reads as you go, so a long dictation is written down about as quickly as a short one
+  once you stop, and doesn't use more of your computer's memory than a short one.
 - **A chime when you can speak.** Ghost's rising chime plays as soon as the microphone is
   open, then your speakers are muted. It's the same chime as Ghost's wake, and the same switch
   turns both off.
@@ -59,8 +67,9 @@ its conversation shows the same, above the composer.
   - **90–100, Rewrite**: rewritten freely to get your point across, every point kept and
     nothing added.
 
-  The model gets three seconds for a sentence and up to ten for a long dictation. The
-  choices of model:
+  The model gets three seconds for a sentence and up to ten for a long dictation. Past about
+  three minutes of speech (3,600 characters) the text is typed as Ghost heard it, without the
+  model, and your words aren't sent. The choices of model:
   - **Off**: Ghost types what it heard.
   - **Claude Code · Haiku, Sonnet or Opus**: your own Claude Code with that model (offered
     while it is Ghost's model or on this computer). Ghost starts it when you start speaking,
@@ -130,8 +139,8 @@ control API, `GET /dictation`.
 | Ghost couldn't type it. On your clipboard: … Press Ctrl+V. | Typing isn't allowed (turn the switch off and on to be asked again) or failed. |
 | Ghost couldn't reach the clipboard: there is no display. | Ghost runs without a desktop (the headless service with no `DISPLAY`). |
 
-Turning listening off, starting a conversation, or quitting Ghost while you dictate cancels
-the dictation, and nothing is typed or put on the clipboard.
+Pressing Escape, turning listening off, starting a conversation, or quitting Ghost while you
+dictate cancels the dictation, and nothing is typed or put on the clipboard.
 
 Ghost listens for its name again only once dictation's microphone has closed. If it ever
 doesn't, the waiting list says "Dictation's microphone didn't close" until it does, and
@@ -139,7 +148,8 @@ quitting Ghost always works.
 
 ## Where your words go
 
-- **To the window you're typing in**, or the clipboard when they can't be typed.
+- **To the window you're typing in, and to the clipboard**, or only the clipboard when they
+  can't be typed.
 - **To your own screen**, as you speak: Ghost's floating room or its window shows them, and
   keeps nothing.
 - **To the model you chose under Tidy with**, unless it is Off. Settings › Sound says where in

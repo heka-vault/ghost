@@ -159,8 +159,8 @@ pub struct DictationTiming {
     pub open: Duration,
     /// Each piece's read while recording went on.
     pub pieces: Vec<Duration>,
-    /// The model's tidy: how it went (`taken`, `changed_too_much`, `timed_out`, `none`) and
-    /// how long it took; None when there was none to ask for.
+    /// The model's tidy: how it went (`taken`, `changed_too_much`, `timed_out`, `too_long`,
+    /// `none`) and how long it took; None when there was none to ask for.
     pub tidy: Option<(&'static str, Duration)>,
     /// Typing it, or setting the clipboard.
     pub deliver: Option<Duration>,

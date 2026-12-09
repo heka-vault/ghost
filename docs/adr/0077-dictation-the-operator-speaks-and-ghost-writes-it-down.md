@@ -411,3 +411,43 @@ floating view runs through XWayland and already comes forward on the other one (
   asked however short the dictation (`desk::PausePlayers`). A session open as the dictation
   ends keeps them paused, and its own end plays them. The mute stays for what is not a
   player.
+
+## Amended 2026-12-09: Escape, the clipboard every time, ten minutes
+
+The operator's three asks: "never mind" without the text going through the tidy and into the
+window; the text on the clipboard even when no text box had the cursor; and dictations long
+enough to be useful in a meeting, ten minutes to start.
+
+- **Escape stops a dictation and keeps nothing.** From the start until the text is being
+  written down (opening the microphone, recording, reading, the tidy), a press drops it as
+  `ghostd dictate cancel` does: nothing typed, copied or sent to the model, no notification,
+  the scene's Stopped. Once the text is being typed it is too late, and Escape is let go.
+  GNOME's shortcut portal is the only way to hear a key while another app has the keyboard,
+  and it keeps one list of shortcuts per app id, replaced by each bind, with every shortcut
+  a session bound held until it closes. So Escape has an app id of its own
+  (`heka-ghost-desktop.Cancel`, `portal::ESCAPE_APP_ID`), which the portal registers only
+  when a desktop entry by that name exists: Ghost writes a hidden one in
+  `~/.local/share/applications` (listed by `ghostd uninstall`, ADR 0071). A session binding
+  only Escape is opened as a dictation starts and closed as it ends (`desk::PortalEscape`;
+  6 ms on GNOME 50.1, `.scratch/ptt-spike/spike3.py`), so Escape is every app's own the rest
+  of the time and is never held past the dictation's limit and a minute. GNOME asks once, in
+  a third dialog when the switch is turned on, or from Settings › Sound's Allow for a key
+  turned on before; never in the middle of a dictation. A dictation from a command uses it
+  too once allowed.
+- **On the clipboard every time.** Typing can't tell whether a window took the text, so from
+  the key it is typed and then put on the clipboard too (`DictationResult.clipboard`), as it
+  is said (accents kept; only typing is held to the keyboard's keys).
+- **Ten minutes** (`LIMIT`), and what a dictation holds no longer grows with it. Only the
+  audio since the last piece is kept; speech with no pause is cut at its quietest tenth of a
+  second in its last ten once it reaches 30 s (`PIECE_MOST`, `quietest_cut`) and read while
+  recording goes on, so no read is longer than that and Parakeet's working memory per read
+  is bounded the same however long the dictation (Parakeet runs without ONNX Runtime's
+  arena, #195, so it is given back after each read). What is held for the whole dictation is
+  its words.
+- **A text longer than the tidy can answer is typed as read** (`review::MOST_CHARS`, 3,600
+  characters, about three minutes of speech): the tidy's answer is cut at 1,024 tokens and
+  waited for ten seconds at most, so a longer one was always going to be typed as read after
+  that wait. Now its words aren't sent at all.
+- **Not taken yet:** a meeting mode. Dictation mutes the output, pauses the players, hears
+  only the operator's microphone and ends on the clipboard: the opposite of what listening
+  in on a call needs. That is its own decision (the meeting notes, #44).

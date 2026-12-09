@@ -112,8 +112,12 @@ pub struct DictationResult {
     pub reason: Option<DictationReason>,
     /// Seconds of audio recorded.
     pub seconds: f64,
-    /// Characters put on the clipboard (after the cleanup).
+    /// Characters written down (after the cleanup), typed or on the clipboard.
     pub chars: usize,
+    /// The text is on the clipboard: when it was typed too (2026-12-09), and whenever it
+    /// went there instead.
+    #[serde(default)]
+    pub clipboard: bool,
     /// From the start request to the first frame captured, in milliseconds: how much of a
     /// first word could be lost.
     #[schema(required)]
@@ -133,6 +137,7 @@ impl DictationResult {
             reason,
             seconds: 0.0,
             chars: 0,
+            clipboard: false,
             first_frame_ms: None,
             queue_ms: None,
             read_ms: None,
@@ -153,9 +158,17 @@ impl DictationResult {
         use DictationOutcome as O;
         use DictationReason as R;
         match (self.outcome, self.reason) {
+            (O::Typed, Some(R::Limit)) if self.clipboard => format!(
+                "Stopped at the limit. Typed {} characters, and they're on your clipboard.",
+                self.chars
+            ),
             (O::Typed, Some(R::Limit)) => {
                 format!("Stopped at the limit. Typed {} characters.", self.chars)
             }
+            (O::Typed, _) if self.clipboard => format!(
+                "Typed {} characters, and they're on your clipboard.",
+                self.chars
+            ),
             (O::Typed, _) => format!("Typed {} characters.", self.chars),
             (O::OnClipboard, Some(R::NoKeys)) => format!(
                 "Some characters can't be typed here. On your clipboard: {} characters. Press \
@@ -362,6 +375,22 @@ pub enum DictationTyping {
     Refused,
 }
 
+/// Whether Escape may stop a dictation (2026-12-09): GNOME's dialog, asked once. Escape is
+/// held only while a dictation can still be dropped, and is every app's own otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationEscape {
+    /// Not asked yet: Settings › Sound offers Allow.
+    #[default]
+    Unknown,
+    /// Allowed: Escape stops a dictation and nothing is kept.
+    Allowed,
+    /// The operator said no at GNOME's dialog.
+    Refused,
+    /// This desktop can't give it (no shortcut portal).
+    Unavailable,
+}
+
 /// Where the dictation key's tidy sends the words (Settings › Sound › Dictation, "Tidy with").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -424,6 +453,10 @@ pub struct DictationKeyView {
     /// The words Ghost should know, for the tidy.
     #[serde(default)]
     pub dictionary: Vec<DictationTerm>,
+    /// Whether Escape stops a dictation.
+    #[serde(default)]
+    #[schema(required)]
+    pub escape: DictationEscape,
 }
 
 fn tidy_level_default() -> u8 {
@@ -472,6 +505,8 @@ pub trait DictationKeyPort: Send + Sync {
     async fn set(&self, body: DictationKeyBody) -> DictationKeyView;
     /// GNOME's own place to change the key.
     async fn change(&self) -> DictationKeyView;
+    /// Ask GNOME to let Escape stop a dictation (its dialog).
+    async fn escape(&self) -> DictationKeyView;
 }
 
 fn key_port(deps: &SharedDeps) -> ApiResult<&dyn DictationKeyPort> {
@@ -507,6 +542,15 @@ async fn dictation_key_set(
     responses((status = 200, description = "Successful Response", body = DictationKeyView)))]
 async fn dictation_key_change(State(deps): State<SharedDeps>) -> ApiResult<Json<DictationKeyView>> {
     Ok(Json(key_port(&deps)?.change().await))
+}
+
+/// Ask the desktop to let Escape stop a dictation (GNOME's dialog the first time), and answer
+/// once it is settled. Escape is held only while a dictation can still be dropped.
+#[utoipa::path(post, path = "/dictation/key/escape", operation_id = "dictation_key_escape",
+    tag = "dictation", summary = "Let Escape stop a dictation",
+    responses((status = 200, description = "Successful Response", body = DictationKeyView)))]
+async fn dictation_key_escape(State(deps): State<SharedDeps>) -> ApiResult<Json<DictationKeyView>> {
+    Ok(Json(key_port(&deps)?.escape().await))
 }
 
 fn port(deps: &SharedDeps) -> ApiResult<&dyn DictationPort> {
@@ -565,6 +609,7 @@ pub fn router() -> OpenApiRouter<SharedDeps> {
         .routes(routes!(dictation_cancel))
         .routes(routes!(dictation_key_get, dictation_key_set))
         .routes(routes!(dictation_key_change))
+        .routes(routes!(dictation_key_escape))
 }
 
 #[cfg(test)]

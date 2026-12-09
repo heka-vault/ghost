@@ -199,6 +199,24 @@ export function keyBusy(v: Pick<DictationKeyView, "state"> | null, pending: bool
   return pending || v?.state === "binding";
 }
 
+/**
+ * Escape's row (2026-12-09): what Escape does, and whether Allow is offered. Shown with the key;
+ * Allow asks GNOME (its dialog) for a key turned on before Escape could stop a dictation, or
+ * after a no. Null when the desktop can't give it.
+ */
+export function escapeRow(v: Pick<DictationKeyView, "escape">): { text: string; allow: boolean } | null {
+  switch (v.escape) {
+    case "allowed":
+      return { text: "Press Escape while Ghost listens or tidies to stop. Nothing is typed or copied.", allow: false };
+    case "refused":
+      return { text: "GNOME said no to Escape. Allow it to stop a dictation with Escape.", allow: true };
+    case "unknown":
+      return { text: "Let Escape stop a dictation. GNOME asks you once.", allow: true };
+    default:
+      return null;
+  }
+}
+
 /** The key and Change key are shown once GNOME has given Ghost a key. */
 export function keyShown(v: Pick<DictationKeyView, "on" | "state" | "key">): boolean {
   return v.on && v.state === "ready" && !!v.key;
