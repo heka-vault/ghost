@@ -1,0 +1,11 @@
+# Ghost's nightly release (docs/releasing.md, Nightly): cuts a release only when something was
+# merged since the last tag. Installed by `make nightly-install`; a maintainer's tool, not Ghost.
+[Unit]
+Description=Ghost's nightly release (only when something merged)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/ghost-nightly/nightly-release.sh
+TimeoutStartSec=4h

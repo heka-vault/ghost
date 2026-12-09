@@ -15,7 +15,7 @@ the record of how they were measured.
 | [2026-10-30-stt-review.md](2026-10-30-stt-review.md) | Where the operator's words go between the mic and Parakeet (#52) |
 | [latency-harness.md](latency-harness.md) | How the live timeline and `make perf` work |
 | [hear-harness.md](hear-harness.md), [hear/](hear/) | How well Ghost hears: `make perf-hear` over the operator's takes or Kokoro's, the pass rule for a speech-in change (#60); and when it would take a turn for over, `make perf-turns` on the same takes (ADR 0049) |
-| [perf/](perf/) | Every release's `make perf` and `make perf-soak` reports |
+| [perf/](perf/) | `make perf` and `make perf-soak` reports, run when a change needed them (per release until 2026-12-09) |
 | [perf/2026-11-30-soak.md](perf/2026-11-30-soak.md) | The first `make perf-soak`: memory over twenty rounds of sessions, after #195's fixes (#196) |
 | [perf/2026-11-12-voice-speed.md](perf/2026-11-12-voice-speed.md) | A confident turn closes sooner, the first clause rendered ahead, a fast model in front (ADR 0049, ADR 0050): every scenario before and after each, under assumed model times |
 

@@ -23,3 +23,17 @@ Every release runs it and keeps the report.
 - Delay added on purpose (the turn grace, holding a short reply until it's complete) is a
   setting with a measured cost. It isn't hidden.
 - Speed never overrides the privacy, gate or secrets rules.
+
+## Amended 2026-12-09: measured when a change needs it, not every release
+
+The owner: most changes no longer touch the engine (documentation, the desktop, apps), and
+releases are now cut nightly when anything merged (`scripts/nightly-release.sh`). A report
+on every release measured the same engine again and held each release up by the run.
+
+- A release carries no `make perf` or `make perf-soak` report.
+- `make perf` is run for a change to a turn's path and `make perf-soak` for one to the speech
+  models or the pipeline ([performance.md](../performance.md), How we work on it), with the
+  numbers in the PR.
+- Everything else above stands: a change made for speed shows before and after numbers, a
+  step added to a turn says what it costs, and speed never overrides the privacy, gate or
+  secrets rules.
