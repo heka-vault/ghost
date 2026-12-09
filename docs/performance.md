@@ -2,8 +2,7 @@
 
 Ghost is a voice. A reply that starts two seconds late feels broken, however good its
 words are. Talking to Ghost, from the desk, the phone or the desktop app, should be as quick
-as the work allows, and every release makes it quicker or says why it couldn't
-([ADR 0018](adr/0018-performance-is-a-feature.md)).
+as the work allows ([ADR 0018](adr/0018-performance-is-a-feature.md)).
 
 Ghost is pre-1.0. Most changes today are fixes to make the proof of concept work. That is
 why the budgets below are measured from the start, not added at the end.
@@ -186,17 +185,15 @@ heaptrack.
 
 - **Measure first.** A change made for speed comes with before and after numbers from
   `make perf` or `make latency`. Without numbers it is a guess.
-- **Every release runs `make perf`; one that touches the speech models or the pipeline runs
-  `make perf-soak` too** (the owner, 2026-12-01: the soak is 35 minutes of a memory test
-  that says nothing new about a release that changed neither). That is a change under
-  `crates/ghost-voice`, `crates/ghost-infer` or `crates/ghost-audio`, in the daemon's
-  session code (`crates/ghostd/src/session.rs`), in a model's pin or the ONNX Runtime
-  (`scripts/models.sh`, `scripts/onnxruntime.sh`), or anything else a session's audio runs
-  through, since the last release that ran one
-  (`git diff --stat <that tag> origin/main -- <those paths>`). The reports go in
-  `docs/benchmarks/perf/`, named by date and version; a release with no soak says so in its
-  perf report and names the last one. When a stage goes over its budget, or the soak fails,
-  the release fixes it or the release notes say why it didn't.
+- **The reports are run when a change needs them, not for a release** (the owner,
+  2026-12-09: most changes don't touch the engine, and a release is cut nightly). Run
+  `make perf` for a change to a turn's path, and `make perf-soak` for one to the speech
+  models or the pipeline: `crates/ghost-voice`, `crates/ghost-infer` or `crates/ghost-audio`,
+  the daemon's session code (`crates/ghostd/src/session.rs`), a model's pin or the ONNX
+  Runtime (`scripts/models.sh`, `scripts/onnxruntime.sh`), or anything else a session's
+  audio runs through. Its numbers go in the PR; a report worth keeping goes in
+  `docs/benchmarks/perf/`, named by date. When a stage goes over its budget, or the soak
+  fails, the change fixes it or says why it didn't.
 - **Changes on the voice path say what they cost.** Anything that adds a step to a turn
   (a processor, a model call, a network hop) states its effect on latency in its PR or
   commit message.

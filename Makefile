@@ -58,6 +58,7 @@ endef
         dev daemon desktop desktop-web reload start stop restart \
         wake say status check latency restore-volumes \
         lint fmt test deny typecheck contract web ci api-schema version release screenshots marks \
+        nightly-install nightly-remove nightly-status \
         deploy deploy-rollback deploy-status service-on service-off service-logs service-install \
         perf perf-micro perf-memory perf-soak perf-llm perf-providers perf-hear perf-turns perf-room record wake-eval record-takes wake-takes-eval wake-check-replay wake-dynamics \
         wake-train wake-detectors wake-use wake-rollback \
@@ -237,6 +238,25 @@ version: ## the version and the next release's; V=2026.10.1 (or V=next) writes i
 
 release: ## on main once the version PR has merged: tag HEAD vYYYY.M.N after checks; pushes nothing
 	@python3 tools/version.py release
+
+NIGHTLY := $(HOME)/.local/share/ghost-nightly
+nightly-install: ## install the nightly release timer (02:00; releases only when something merged)
+	install -D -m 755 scripts/nightly-release.sh $(NIGHTLY)/nightly-release.sh
+	mkdir -p $(HOME)/.config/systemd/user
+	install -m 644 infra/systemd/ghost-nightly-release.service infra/systemd/ghost-nightly-release.timer $(HOME)/.config/systemd/user/
+	systemctl --user daemon-reload
+	systemctl --user enable --now ghost-nightly-release.timer
+	@systemctl --user list-timers ghost-nightly-release.timer --no-pager
+
+nightly-remove: ## stop and remove the nightly release timer
+	-systemctl --user disable --now ghost-nightly-release.timer
+	rm -f $(HOME)/.config/systemd/user/ghost-nightly-release.service $(HOME)/.config/systemd/user/ghost-nightly-release.timer
+	rm -rf $(NIGHTLY)
+	systemctl --user daemon-reload
+
+nightly-status: ## when the nightly release runs next, and what its last run said
+	@systemctl --user list-timers ghost-nightly-release.timer --no-pager
+	@journalctl --user -u ghost-nightly-release.service -n 20 --no-pager
 
 ##@ The always-on Ghost (the ghostd user service, the headless mode)
 

@@ -1,0 +1,11 @@
+# Every night at 02:00; a night the computer was off runs at the next start (Persistent).
+[Unit]
+Description=Ghost's nightly release, every night at 02:00
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -40,12 +40,10 @@ highest `vYYYY.M.N` tag of this month, or `.0` when this month has none.
 `main` takes changes only through pull requests that pass CI, so a release has two steps.
 
 1. **Bump the version in a PR.** On a branch, run `make version V=next`, commit (for example
-   `chore(release): 2026.10.1`), push and open a PR. The same PR carries the release's
-   `make perf` report, run on the commit being released, in `docs/benchmarks/perf/`, and,
-   only when the release touches the speech models or the pipeline, its `make perf-soak`
-   report ([performance.md](performance.md), Rules, says which changes those are; the soak
-   takes 30 to 40 minutes and must pass). CI checks every copy agrees. Merge it
-   like any other PR.
+   `chore(release): 2026.10.1`), push and open a PR. CI checks every copy agrees. Merge it
+   like any other PR. A release carries no performance report (the owner, 2026-12-09):
+   `make perf` and `make perf-soak` are run when a change needs them
+   ([performance.md](performance.md)), not for a release.
 2. **Tag it.** On `main`, pulled up to date, run `make release`. It checks that:
    - you are on `main` with no uncommitted changes to tracked files
    - `HEAD` is the same commit as `origin/main` after a fetch, so the tagged commit is the one
@@ -107,7 +105,26 @@ real machine: [omarchy-checklist.md](omarchy-checklist.md).
 If the month turns between the merge and the tag, `make release` refuses: the merged
 `2026.10.x` is no longer this month's. Bump again with `make version V=next` in a PR.
 
-Nothing tags or pushes on its own: no workflow bumps a version or makes a tag.
+No workflow bumps a version or makes a tag. The nightly release below does both, from the
+maintainer's own computer and sign-in.
+
+## Nightly
+
+`scripts/nightly-release.sh`, run by a user timer at 02:00 (`make nightly-install`;
+`make nightly-status`, `make nightly-remove`), cuts a release only when `main` has
+anything the last `v*` tag doesn't, and does nothing otherwise. It works in a clone of its
+own (`~/.cache/ghost-nightly/ghost`), never a checkout someone is working in:
+
+1. `make version V=next` on a branch `chore/release-<version>`, committed and pushed, with a
+   PR queued to merge once CI passes (the same checks as any PR; nothing is bypassed).
+2. It waits for the merge, up to three hours, then runs `make release` on `main` and pushes
+   the tag, which starts `release.yml` as above.
+
+It uses the `gh` sign-in of the person who installed it. A run cut short is picked up by
+the next: an open release PR is waited for, and a merged version that was never tagged is
+tagged. A failure is a desktop notification and a line in `make nightly-status`; a night the
+computer was off runs at its next start. `scripts/nightly-release.sh --dry-run` says what it
+would do and changes nothing. After changing the script, `make nightly-install` again.
 
 ## The bundle
 
