@@ -34,6 +34,9 @@ pub const PACKAGE: &str = "heka-ghost-desktop";
 pub const ECHO_UNIT: &str = "ghost-echo-cancel.service";
 /// The headless daemon's user unit (`infra/systemd/ghostd.service`, a checkout's).
 pub const DAEMON_UNIT: &str = "ghostd.service";
+/// The hidden desktop entry under which Escape stops a dictation (2026-12-09): GNOME's
+/// shortcut portal registers an app id only when an entry by its name exists.
+pub const ESCAPE_ENTRY: &str = "heka-ghost-desktop.Cancel.desktop";
 /// The optional GNOME Shell helper (`apps/desktop/gnome-shell/`).
 pub const GNOME_EXTENSION: &str = "ghost-desktop@heka.dev";
 /// The link the echo canceller's unit is conditioned on: it points at this install's `ghostd`
@@ -459,6 +462,13 @@ pub fn inventory(p: &Places, look: &dyn Look) -> Vec<Item> {
         } else {
             Vec::new()
         },
+        Removal::Paths,
+    ));
+    items.push(item(
+        Category::OtherTools,
+        "escape-entry",
+        "The hidden entry that lets Escape stop a dictation",
+        vec![p.data_home.join("applications").join(ESCAPE_ENTRY)],
         Removal::Paths,
     ));
 

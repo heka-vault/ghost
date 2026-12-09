@@ -799,6 +799,7 @@ impl Daemon {
                     self.ports.dictation_notes.clone(),
                     crate::dictation::Parts {
                         typer: Arc::new(crate::dictation::desk::PortalTyper(desk.clone())),
+                        escape: Arc::new(crate::dictation::desk::PortalEscape::new(desk.clone())),
                         reviewer: Arc::new(crate::dictation::desk::ModelReviewer {
                             d: Arc::downgrade(self),
                             desk,

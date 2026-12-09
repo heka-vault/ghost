@@ -52,11 +52,20 @@ pub use review::{NoReviewer, Reviewer};
 use crate::daemon::{Daemon, lock};
 
 /// The longest a dictation records, held, locked by a tap or run from a command; it then
-/// stops by itself and what was said is read (two minutes to start, 2026-11-25).
-pub const LIMIT: Duration = Duration::from_secs(120);
+/// stops by itself and what was said is read (two minutes to start, 2026-11-25; ten from
+/// 2026-12-09). What it holds does not grow with it: the audio is read a piece at a time and
+/// let go ([`PIECE_MOST`]), so only the words so far are kept for the whole dictation.
+pub const LIMIT: Duration = Duration::from_secs(600);
 /// A piece is read at a pause only once it is at least this long; shorter ones wait for the
 /// next pause or the end.
 pub const PIECE_MIN: Duration = Duration::from_millis(600);
+/// The longest piece Parakeet is given: speech with no pause this long is cut at its quietest
+/// moment in the last [`CUT_WINDOW`] and read. It bounds both the audio held while recording
+/// and what one read costs (ONNX Runtime's working memory grows with the length read), however
+/// long the dictation.
+pub const PIECE_MOST: Duration = Duration::from_secs(30);
+/// Where a piece with no pause is cut: the quietest tenth of a second in its last ten seconds.
+pub const CUT_WINDOW: Duration = Duration::from_secs(10);
 /// How often the live view's level is sent while recording (about fifteen a second).
 pub const LEVEL_EVERY: Duration = Duration::from_millis(66);
 /// The rate the capture gives and Parakeet reads.
@@ -266,12 +275,29 @@ impl Muter for NoMute {
     fn restore(&self) {}
 }
 
+/// Escape, held while a dictation can still be dropped (2026-12-09): from the start until the
+/// text is being written down. A press calls [`Dictation::escape`] with the generation it was
+/// armed for. Disarming lets Escape go back to every app; both are idempotent, and a disarm
+/// for another generation changes nothing.
+pub trait Escape: Send + Sync {
+    fn arm(&self, generation: u64);
+    fn disarm(&self, generation: u64);
+}
+
+pub struct NoEscape;
+
+impl Escape for NoEscape {
+    fn arm(&self, _generation: u64) {}
+    fn disarm(&self, _generation: u64) {}
+}
+
 /// What the coordinator uses beside its host: each has a default that does nothing.
 pub struct Parts {
     pub typer: Arc<dyn Typer>,
     pub reviewer: Arc<dyn Reviewer>,
     pub live: Arc<dyn Live>,
     pub muter: Arc<dyn Muter>,
+    pub escape: Arc<dyn Escape>,
 }
 
 impl Default for Parts {
@@ -281,6 +307,7 @@ impl Default for Parts {
             reviewer: Arc::new(NoReviewer),
             live: Arc::new(NoLive),
             muter: Arc::new(NoMute),
+            escape: Arc::new(NoEscape),
         }
     }
 }
@@ -316,8 +343,8 @@ impl Notifier for DesktopNotes {
             Note::Recording => (
                 "Dictating",
                 format!(
-                    "Speak, then run the shortcut again to stop. Up to {} seconds.",
-                    LIMIT.as_secs()
+                    "Speak, then run the shortcut again to stop. Up to {}.",
+                    span(LIMIT.as_secs_f64())
                 ),
                 LIMIT.as_millis() + 5_000,
             ),
@@ -373,12 +400,13 @@ enum End {
 type PieceRead = (Zeroizing<String>, Duration);
 
 struct Captured {
-    samples: Zeroizing<Vec<i16>>,
+    /// What was recorded since the last piece: read at the end.
+    rest: Zeroizing<Vec<i16>>,
+    /// How long the whole recording was.
+    seconds: f64,
     end: End,
     /// The pieces read at pauses while recording, in order.
     pieces: Vec<tokio::task::JoinHandle<Option<PieceRead>>>,
-    /// Where the last piece ended: the rest is read at the end.
-    cut: usize,
 }
 
 /// What a start holds once the first frame is in. Fields drop in this order: the capture,
@@ -625,6 +653,7 @@ impl Dictation {
 
     /// Decide `generation`'s result: remembered, sent to whoever waits, shown.
     fn decide(&self, generation: u64, r: DictationResult) {
+        self.parts.escape.disarm(generation);
         let origin = {
             let mut inner = lock(&self.inner);
             inner.last = Some(r);
@@ -766,6 +795,8 @@ impl Dictation {
             });
             (inner.generation, cancel)
         };
+        // Escape stops it from here until the text is written down.
+        self.parts.escape.arm(generation);
         self.live(origin, DictationScene::Starting, None, None, 0.0);
         let Some(me) = self.me.upgrade() else {
             return self.view();
@@ -1020,12 +1051,12 @@ impl Dictation {
         let captured = rec.captured.await.ok();
         let failed = captured.is_none();
         let captured = captured.unwrap_or(Captured {
-            samples: Zeroizing::new(Vec::new()),
+            rest: Zeroizing::new(Vec::new()),
+            seconds: 0.0,
             end: End::Stopped,
             pieces: Vec::new(),
-            cut: 0,
         });
-        let seconds = captured.samples.len() as f64 / f64::from(RATE);
+        let seconds = captured.seconds;
         self.live(origin, DictationScene::Writing, None, None, seconds);
         let mut result = DictationResult {
             seconds,
@@ -1040,18 +1071,12 @@ impl Dictation {
         let mut read_failed = failed;
         // The rest since the last piece, read now; then the pieces read while recording, in
         // order, and the rest after them.
-        let Captured {
-            samples,
-            pieces,
-            cut,
-            ..
-        } = captured;
+        let Captured { rest, pieces, .. } = captured;
         let tail = match self.host.recognizer() {
             Some(model) => {
                 let read = tokio::task::spawn_blocking(move || {
-                    let rest = &samples[cut.min(samples.len())..];
                     let out = if !rest.is_empty() {
-                        let (text, queue, took) = read(&model, rest);
+                        let (text, queue, took) = read(&model, &rest);
                         (cleanup::dictated(&text, keep_fillers), queue, took)
                     } else {
                         (
@@ -1060,7 +1085,7 @@ impl Dictation {
                             Duration::ZERO,
                         )
                     };
-                    drop(samples); // wiped here, off the runtime
+                    drop(rest); // wiped here, off the runtime
                     out
                 })
                 .await;
@@ -1125,13 +1150,16 @@ impl Dictation {
             }
             inner.phase = Stage::Writing { generation };
         }
+        // Too late to drop it now: Escape is the app's again while the text is typed.
+        self.parts.escape.disarm(generation);
         let mut deliver = None;
         if !text.is_empty() {
             result.chars = text.chars().count();
             let began = Instant::now();
-            let (outcome, why) = self.deliver(origin, text, seconds).await;
+            let (outcome, why, clipboard) = self.deliver(origin, text, seconds).await;
             deliver = Some(began.elapsed());
             result.outcome = outcome;
+            result.clipboard = clipboard;
             if why.is_some() {
                 result.reason = why;
             }
@@ -1203,6 +1231,12 @@ impl Dictation {
         if review::system(level).is_none() {
             return (text, "none");
         }
+        // Too long to come back whole within the tidy's limits: typed as read, and the model
+        // started for it is ended unasked.
+        if !review::fits(text.chars().count()) {
+            info!("dictation: too long to tidy; typing what was read");
+            return (text, "too_long");
+        }
         let reviewer = self.parts.reviewer.clone();
         let asked = tokio::time::timeout(review::wait(text.chars().count()), async {
             let warm = match warm {
@@ -1230,7 +1264,7 @@ impl Dictation {
     }
 
     /// Where the text goes: typed from the key when every character has a key and the typing
-    /// works, the clipboard otherwise, and always from a command. Into Ghost's message box
+    /// works, and on the clipboard every time, from the key or a command. Into Ghost's message box
     /// (2026-12-01) nothing is typed: the text goes there as it is, on the live view's own
     /// channel, and onto the clipboard.
     async fn deliver(
@@ -1238,7 +1272,10 @@ impl Dictation {
         origin: Origin,
         text: Zeroizing<String>,
         seconds: f64,
-    ) -> (DictationOutcome, Option<DictationReason>) {
+    ) -> (DictationOutcome, Option<DictationReason>, bool) {
+        let on = |(o, why): (DictationOutcome, Option<DictationReason>)| {
+            (o, why, o == DictationOutcome::OnClipboard)
+        };
         if origin == Origin::Key && lock(&self.inner).into == DictationInto::Ghost {
             self.live(
                 origin,
@@ -1247,25 +1284,35 @@ impl Dictation {
                 Some(text.to_string()),
                 seconds,
             );
-            return self.to_clipboard(text, None).await;
+            return on(self.to_clipboard(text, None).await);
         }
         if origin == Origin::Key {
             match typing::plan(&text) {
                 typing::Plan::Type(t) => match self.parts.typer.type_text(&t).await {
-                    Ok(()) => return (DictationOutcome::Typed, None),
+                    Ok(()) => {
+                        // On the clipboard too (2026-12-09): typing can't tell whether anything
+                        // with a cursor took it, so the text is never only in a window that may
+                        // have dropped it.
+                        let (o, why) = self.to_clipboard(text, None).await;
+                        let copied = o == DictationOutcome::OnClipboard;
+                        if !copied {
+                            info!("dictation: typed, but not on the clipboard ({why:?})");
+                        }
+                        return (DictationOutcome::Typed, None, copied);
+                    }
                     Err(why) => {
                         info!("dictation: couldn't type it ({why:?}); the clipboard instead");
-                        return self
+                        return on(self
                             .to_clipboard(text, Some(DictationReason::TypingFailed))
-                            .await;
+                            .await);
                     }
                 },
                 typing::Plan::Clipboard => {
-                    return self.to_clipboard(text, Some(DictationReason::NoKeys)).await;
+                    return on(self.to_clipboard(text, Some(DictationReason::NoKeys)).await);
                 }
             }
         }
-        self.to_clipboard(text, None).await
+        on(self.to_clipboard(text, None).await)
     }
 
     async fn to_clipboard(
@@ -1289,10 +1336,31 @@ impl Dictation {
     /// waits for that through the live-capture registry. A dictation already writing to the
     /// clipboard is too late to stop: the cancel waits for it (bounded) and says how it ended.
     pub async fn cancel(&self, why: DictationReason) -> DictationView {
+        self.cancel_only(why, None).await
+    }
+
+    /// Escape, pressed while `generation` could still be dropped (`Escape::arm`): it is
+    /// cancelled and nothing is kept, as `ghostd dictate cancel` does. A press that comes
+    /// once that dictation is being written down, or is over, changes nothing.
+    pub async fn escape(&self, generation: u64) -> DictationView {
+        self.cancel_only(DictationReason::Operator, Some(generation))
+            .await
+    }
+
+    async fn cancel_only(&self, why: DictationReason, only: Option<u64>) -> DictationView {
         let mut done = self.done.subscribe();
         let writing = {
             let _op = self.ops.lock().await;
             let mut inner = lock(&self.inner);
+            let other = |stage: &Stage| {
+                only.is_some_and(|g| {
+                    stage.generation() != Some(g) || matches!(stage, Stage::Writing { .. })
+                })
+            };
+            if other(&inner.phase) {
+                drop(inner);
+                return self.view();
+            }
             match std::mem::replace(&mut inner.phase, Stage::Idle) {
                 Stage::Idle => {
                     drop(inner);
@@ -1468,11 +1536,12 @@ fn read_piece(
 }
 
 /// Record until stopped, the limit (in samples, or in time for a capture that stalls), or
-/// the microphone going away; cut a piece at each pause after speech and read it while
-/// recording goes on; send the level to the live view; send what was recorded, then close
-/// the capture and give the microphone back, and if it ended by itself, finish the
-/// dictation. The buffer is the whole limit from the start, so it never grows and leaves no
-/// copy behind; it is wiped when dropped. A panic here settles the stage (`Settle`), and
+/// the microphone going away; cut a piece at each pause after speech, or at the quietest
+/// moment of one that runs to [`PIECE_MOST`], and read it while recording goes on; send the
+/// level to the live view; send what was recorded, then close the capture and give the
+/// microphone back, and if it ended by itself, finish the dictation. Only the audio since the
+/// last piece is held: each piece goes to its read and is wiped there, so what a dictation
+/// holds stays the same however long it runs. A panic here settles the stage (`Settle`), and
 /// unwinding drops the capture before the lease; the output's sound is put back either way.
 async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captured>) {
     let Recorder {
@@ -1488,24 +1557,28 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
     let mut settle = Settle::new(&me, generation);
     let _unmute = Unmute(me.clone());
     let max = (limit.as_secs_f64() * f64::from(RATE)) as usize;
-    let piece_min = (PIECE_MIN.as_secs_f64() * f64::from(RATE)) as usize;
+    let piece_min = samples_in(PIECE_MIN);
+    let piece_most = samples_in(PIECE_MOST);
     let deadline = tokio::time::Instant::now() + limit;
     let since = Instant::now();
-    let mut samples: Zeroizing<Vec<i16>> = Zeroizing::new(Vec::with_capacity(max));
-    let take = |frame: &[i16], samples: &mut Vec<i16>| {
-        let room = max - samples.len();
-        samples.extend_from_slice(&frame[..frame.len().min(room)]);
+    let fresh = || Zeroizing::new(Vec::with_capacity(piece_most.min(max) + RATE as usize));
+    // What was recorded since the last piece, and how much in all.
+    let mut rest: Zeroizing<Vec<i16>> = fresh();
+    let mut total = 0usize;
+    let take = |frame: &[i16], rest: &mut Vec<i16>, total: &mut usize| {
+        let n = frame.len().min(max - *total);
+        rest.extend_from_slice(&frame[..n]);
+        *total += n;
     };
-    take(&opened.first, &mut samples);
+    take(&opened.first, &mut rest, &mut total);
     opened.first = Zeroizing::new(Vec::new()); // the old one is wiped as it drops
     let heard = Arc::new(Mutex::new(Heard::default()));
     let mut pieces = Vec::new();
-    let mut cut = 0usize;
     let mut speech = false;
     let mut shown = Instant::now();
     let mut end = End::Stopped;
     loop {
-        if samples.len() >= max {
+        if total >= max {
             end = End::Limit;
             break;
         }
@@ -1519,29 +1592,40 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
             f = opened.media.next_frame() => match f {
                 Some(f) => {
                     let f = Zeroizing::new(f.samples);
-                    take(&f, &mut samples);
-                    if let Some(p) = pauses.as_mut() {
-                        if p.speaking(&f) {
+                    take(&f, &mut rest, &mut total);
+                    // A pause after speech ends a piece; speech with no pause is cut at its
+                    // quietest moment once it is as long as a piece may be.
+                    let paused = match pauses.as_mut().map(|p| p.speaking(&f)) {
+                        Some(true) => {
                             speech = true;
-                        } else if speech && samples.len() - cut >= piece_min {
-                            // A pause after speech: this piece is read now.
-                            speech = false;
-                            if let Some(m) = &model {
-                                let piece = Zeroizing::new(samples[cut..].to_vec());
-                                pieces.push(read_piece(
-                                    m.clone(),
-                                    piece,
-                                    pieces.len(),
-                                    heard.clone(),
-                                    me.clone(),
-                                    generation,
-                                    origin,
-                                    since,
-                                    keep_fillers,
-                                ));
-                                cut = samples.len();
-                            }
+                            false
                         }
+                        Some(false) if speech && rest.len() >= piece_min => {
+                            speech = false;
+                            true
+                        }
+                        _ => false,
+                    };
+                    let at = if paused {
+                        Some(rest.len())
+                    } else if rest.len() >= piece_most {
+                        Some(quietest_cut(&rest, samples_in(CUT_WINDOW)))
+                    } else {
+                        None
+                    };
+                    if let (Some(at), Some(m)) = (at, &model) {
+                        let piece = split_piece(&mut rest, at, fresh());
+                        pieces.push(read_piece(
+                            m.clone(),
+                            piece,
+                            pieces.len(),
+                            heard.clone(),
+                            me.clone(),
+                            generation,
+                            origin,
+                            since,
+                            keep_fillers,
+                        ));
                     }
                     if shown.elapsed() >= LEVEL_EVERY {
                         shown = Instant::now();
@@ -1564,13 +1648,13 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
             },
         }
     }
-    // A cancelled dictation dropped the receiver: the samples go, wiped, and the pieces
+    // A cancelled dictation dropped the receiver: the audio goes, wiped, and the pieces
     // still being read are dropped unread.
     let _ = captured.send(Captured {
-        samples,
+        rest,
+        seconds: total as f64 / f64::from(RATE),
         end,
         pieces,
-        cut,
     });
     close_off(opened);
     settle.disarm();
@@ -1582,6 +1666,54 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
             tokio::spawn(d.finish(Some(generation)));
         }
     }
+}
+
+/// How many samples `d` is at [`RATE`].
+fn samples_in(d: Duration) -> usize {
+    (d.as_secs_f64() * f64::from(RATE)) as usize
+}
+
+/// The piece before `at`, taken out of `rest`; what comes after it stays in `rest`, which
+/// starts again in `fresh`. The piece is `rest`'s own buffer, so nothing is copied but the
+/// few seconds after the cut, and the old buffer is wiped when its read drops it.
+fn split_piece(
+    rest: &mut Zeroizing<Vec<i16>>,
+    at: usize,
+    mut fresh: Zeroizing<Vec<i16>>,
+) -> Zeroizing<Vec<i16>> {
+    let at = at.min(rest.len());
+    fresh.extend_from_slice(&rest[at..]);
+    let mut piece = std::mem::replace(rest, fresh);
+    // Truncating keeps the tail in the buffer's spare room, which `Zeroizing` wipes too.
+    piece.truncate(at);
+    piece
+}
+
+/// Where to cut speech that has gone on with no pause: the start of its quietest tenth of a
+/// second (the least energy) in its last `window` samples, or its end when it is too short to
+/// choose.
+fn quietest_cut(samples: &[i16], window: usize) -> usize {
+    const STEP: usize = (RATE / 20) as usize; // 50 ms
+    const SPAN: usize = (RATE / 10) as usize; // 100 ms
+    let len = samples.len();
+    if len < SPAN {
+        return len;
+    }
+    let from = len.saturating_sub(window);
+    let mut best = (u64::MAX, len);
+    let mut at = from;
+    while at + SPAN <= len {
+        let energy: u64 = samples[at..at + SPAN]
+            .iter()
+            .map(|&s| (i64::from(s) * i64::from(s)) as u64)
+            .sum();
+        if energy < best.0 {
+            best = (energy, at);
+        }
+        at += STEP;
+    }
+    // Cut in the middle of the quiet, so neither side keeps half a word.
+    (best.1 + SPAN / 2).min(len)
 }
 
 /// One whole read on the shared Parakeet, as `ghost_voice::stt::recognize` makes it (the
@@ -1640,15 +1772,25 @@ impl DictationPort for DictationDesk {
 
 // --- the command line ------------------------------------------------------------------------
 
+/// A length of time as said: "10 minutes", "1 minute", "90 seconds".
+pub fn span(secs: f64) -> String {
+    let secs = secs.round() as u64;
+    match (secs / 60, secs % 60) {
+        (1, 0) => "1 minute".into(),
+        (m, 0) if m > 0 => format!("{m} minutes"),
+        _ => format!("{secs} seconds"),
+    }
+}
+
 /// What `ghostd dictate` prints for an answer, and its exit code: 0 recording or done, 1 a
 /// refusal or nothing written down. Ghost's own sentences and numbers, never words.
 pub fn describe(v: &DictationView) -> (String, i32) {
     match (v.state, v.result) {
         (DictationState::Recording, None) => (
             format!(
-                "Dictating: speak, then `ghostd dictate stop` (or the shortcut again). Up to {:.0} \
-                 seconds. The microphone was ready {} ms after the request.",
-                v.limit_secs,
+                "Dictating: speak, then `ghostd dictate stop` (or the shortcut again). Up to {}. \
+                 The microphone was ready {} ms after the request.",
+                span(v.limit_secs),
                 v.first_frame_ms.unwrap_or(0)
             ),
             0,

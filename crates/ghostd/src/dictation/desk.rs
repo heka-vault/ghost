@@ -11,27 +11,33 @@
 //!   pick any key, and Change key opens GNOME's own place for it.
 //! - Typing's restore token is a password (ADR 0036): in the vault as [`TYPING_TOKEN`], never
 //!   logged.
+//! - Escape stops a dictation and keeps nothing (2026-12-09): asked for once (GNOME's third
+//!   dialog, at the switch or from Settings › Sound for a key turned on before), then held
+//!   only while a dictation can still be dropped ([`PortalEscape`], under its own app id,
+//!   [`super::portal::ESCAPE_APP_ID`]); the rest of the time Escape is every app's own.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::StreamExt;
 use ghost_api::dictation::{
-    DICTIONARY_MAX, DictationInto, DictationKeyBody, DictationKeyPort, DictationKeyState,
-    DictationKeyView, DictationLiveView, DictationReason, DictationState, DictationTerm,
-    DictationTyping, SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
+    DICTIONARY_MAX, DictationEscape, DictationInto, DictationKeyBody, DictationKeyPort,
+    DictationKeyState, DictationKeyView, DictationLiveView, DictationReason, DictationState,
+    DictationTerm, DictationTyping, SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
 };
 use ghost_core::connection::{CLAUDE_CODE, ModelConnection, Target};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
 use super::key::{Action, KeyEvent, KeyMachine};
-use super::portal::{Portal, PortalError, Shortcuts};
-use super::{Live, Muter, Reviewer, Typer, review, typing};
+use super::portal::{DIALOG_WAIT, Portal, PortalError, QUIET_WAIT, Shortcuts};
+use super::{Escape, Live, Muter, Reviewer, Typer, review, typing};
 use crate::daemon::{Daemon, lock};
 
 /// The setting's key in the store.
@@ -70,6 +76,9 @@ pub struct Choice {
     pub into: Option<DictationInto>,
     /// The words Ghost should know, for the tidy ([`dictionary_ok`] keeps them in bounds).
     pub dictionary: Vec<DictationTerm>,
+    /// Escape may stop a dictation: GNOME's dialog answered yes (true) or no (false); None is
+    /// not asked yet.
+    pub escape: Option<bool>,
 }
 
 impl Default for Choice {
@@ -83,6 +92,7 @@ impl Default for Choice {
             tidy_level: None,
             into: None,
             dictionary: Vec::new(),
+            escape: None,
         }
     }
 }
@@ -295,6 +305,8 @@ struct Status {
     state: DictationKeyState,
     key: Option<String>,
     typing: DictationTyping,
+    /// Escape can't be had on this desktop (no portal, or its app id can't be registered).
+    escape_unavailable: bool,
 }
 
 /// The bound key: the portal it was bound on, and the loop reading it.
@@ -309,6 +321,8 @@ pub struct KeyDesk {
     status: Mutex<Status>,
     choice: Mutex<Choice>,
     bound: tokio::sync::Mutex<Option<Bound>>,
+    /// The connection Escape is bound on, registered as its own app id; made at first use.
+    escape_portal: tokio::sync::Mutex<Option<Arc<Portal>>>,
 }
 
 impl KeyDesk {
@@ -319,9 +333,11 @@ impl KeyDesk {
                 state: DictationKeyState::Off,
                 key: None,
                 typing: DictationTyping::Unknown,
+                escape_unavailable: false,
             }),
             choice: Mutex::new(Choice::default()),
             bound: tokio::sync::Mutex::new(None),
+            escape_portal: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -422,6 +438,11 @@ impl KeyDesk {
                 }
             }
         }
+        // Escape, the first time (GNOME's third dialog): asked while the operator is at the
+        // switch, never in the middle of a dictation.
+        if asking && self.choice().escape != Some(true) {
+            self.ask_escape().await;
+        }
         let task = tokio::spawn(key_loop(
             self.d.clone(),
             portal.clone(),
@@ -499,6 +520,77 @@ impl KeyDesk {
         }
     }
 
+    /// Escape's connection, registered as its own app id; its hidden desktop entry is written
+    /// first, since the portal registers only an id with one. A portal that has only just seen
+    /// the entry is asked again a second later.
+    async fn escape_portal(&self) -> Result<Arc<Portal>, PortalError> {
+        let mut held = self.escape_portal.lock().await;
+        if let Some(p) = held.as_ref() {
+            return Ok(p.clone());
+        }
+        let wrote = tokio::task::spawn_blocking(write_escape_entry)
+            .await
+            .map_err(|_| PortalError::Failed("entry"))?;
+        if let Err(e) = wrote {
+            warn!("dictation key: Escape's desktop entry could not be written ({e})");
+            return Err(PortalError::Failed("entry"));
+        }
+        let portal = match Portal::connect_escape().await {
+            Ok(p) => p,
+            Err(PortalError::Unavailable) => return Err(PortalError::Unavailable),
+            Err(_) => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Portal::connect_escape().await?
+            }
+        };
+        let portal = Arc::new(portal);
+        *held = Some(portal.clone());
+        Ok(portal)
+    }
+
+    /// Ask GNOME to let Escape stop a dictation (its dialog the first time), bind it once and
+    /// let it go at once. The answer is kept: a yes, a no, or nothing for a dialog left open or
+    /// a failure, which is asked again next time.
+    async fn ask_escape(&self) {
+        let portal = match self.escape_portal().await {
+            Ok(p) => p,
+            Err(e) => {
+                info!("dictation key: Escape is not available here ({e:?})");
+                lock(&self.status).escape_unavailable = true;
+                return;
+            }
+        };
+        lock(&self.status).escape_unavailable = false;
+        let answer = match portal.bind_escape(DIALOG_WAIT).await {
+            Ok(s) => {
+                portal.unbind(s).await;
+                Some(true)
+            }
+            Err(PortalError::Refused) => Some(false),
+            Err(e) => {
+                info!("dictation key: Escape was not answered ({e:?})");
+                None
+            }
+        };
+        if answer.is_some() {
+            let mut choice = self.choice();
+            choice.escape = answer;
+            self.save(choice);
+        }
+    }
+
+    /// Escape's state for the view.
+    fn escape_state(&self) -> DictationEscape {
+        if lock(&self.status).escape_unavailable {
+            return DictationEscape::Unavailable;
+        }
+        match self.choice().escape {
+            Some(true) => DictationEscape::Allowed,
+            Some(false) => DictationEscape::Refused,
+            None => DictationEscape::Unknown,
+        }
+    }
+
     /// The provider the tidy's words go to, by the operator's choice; None when it is off or
     /// has nothing to go to.
     fn tidy_with(&self, choice: &Choice, env: &HashMap<String, String>) -> Option<String> {
@@ -541,6 +633,7 @@ impl KeyDesk {
             || ghost_core::subscriptions::which(ghost_core::other_tools::program::BINARY, &env)
                 .is_some();
         let tidy_with = self.tidy_with(&choice, &env);
+        let escape = self.escape_state();
         let st = lock(&self.status);
         DictationKeyView {
             on: choice.on,
@@ -557,6 +650,7 @@ impl KeyDesk {
             tidy_level: choice.level(),
             into: choice.dictate_into(),
             dictionary: choice.dictionary.clone(),
+            escape,
         }
     }
 
@@ -589,6 +683,13 @@ impl KeyDesk {
         }
         self.view()
     }
+
+    /// Settings › Sound's Allow, for a key turned on before Escape could stop a dictation, or
+    /// after a no: GNOME's dialog.
+    pub async fn allow_escape(&self) -> DictationKeyView {
+        self.ask_escape().await;
+        self.view()
+    }
 }
 
 /// The control API's side of the key.
@@ -604,6 +705,9 @@ impl DictationKeyPort for KeyPort {
     }
     async fn change(&self) -> DictationKeyView {
         self.0.change().await
+    }
+    async fn escape(&self) -> DictationKeyView {
+        self.0.allow_escape().await
     }
 }
 
@@ -674,6 +778,149 @@ async fn key_loop(d: Weak<Daemon>, portal: Arc<Portal>, session: zbus::zvariant:
             None => {}
         }
     }
+}
+
+// --- Escape, while a dictation can still be dropped ----------------------------------------
+
+/// Where Escape's hidden desktop entry goes: `$XDG_DATA_HOME/applications`, or
+/// `~/.local/share/applications`.
+pub fn escape_entry() -> Option<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(
+        data.join("applications")
+            .join(ghost_core::leftovers::ESCAPE_ENTRY),
+    )
+}
+
+/// What the entry says: hidden from every list of apps, named for GNOME's Settings ›
+/// Keyboard, where Escape's shortcut is listed under it.
+pub const ESCAPE_ENTRY_TEXT: &str = "[Desktop Entry]
+Type=Application
+Name=Ghost: stop dictating
+Comment=Lets Escape stop a dictation while Ghost records. Ghost wrote this; ghostd uninstall removes it.
+Icon=heka-ghost-desktop
+Exec=heka-ghost-desktop
+NoDisplay=true
+";
+
+/// Write Escape's entry unless it is there as Ghost writes it.
+fn write_escape_entry() -> std::io::Result<()> {
+    let path = escape_entry().ok_or_else(|| std::io::Error::other("no home folder"))?;
+    if std::fs::read_to_string(&path).is_ok_and(|t| t == ESCAPE_ENTRY_TEXT) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("desktop.tmp");
+    std::fs::write(&tmp, ESCAPE_ENTRY_TEXT)?;
+    std::fs::rename(&tmp, &path)
+}
+
+/// The longest Escape is held for one dictation past its own limit, should a disarm never
+/// come: Escape is never kept from the operator's apps for good.
+const ESCAPE_MOST: Duration = Duration::from_secs(60);
+
+/// Escape through the portal: bound in a session opened as a dictation starts and closed as
+/// it ends, under its own app id, only once the operator allowed it.
+pub struct PortalEscape {
+    pub desk: Weak<KeyDesk>,
+    armed: Mutex<Option<(u64, CancellationToken)>>,
+}
+
+impl PortalEscape {
+    pub fn new(desk: Weak<KeyDesk>) -> Self {
+        Self {
+            desk,
+            armed: Mutex::new(None),
+        }
+    }
+}
+
+impl Escape for PortalEscape {
+    fn arm(&self, generation: u64) {
+        let Some(desk) = self.desk.upgrade() else {
+            return;
+        };
+        if desk.choice().escape != Some(true) {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let stop = CancellationToken::new();
+        if let Some((_, old)) = lock(&self.armed).replace((generation, stop.clone())) {
+            old.cancel();
+        }
+        rt.spawn(hold_escape(self.desk.clone(), generation, stop));
+    }
+
+    fn disarm(&self, generation: u64) {
+        let mut armed = lock(&self.armed);
+        if armed.as_ref().is_some_and(|(g, _)| *g == generation)
+            && let Some((_, stop)) = armed.take()
+        {
+            stop.cancel();
+        }
+    }
+}
+
+/// Hold Escape for `generation` until `stop`, a press, or [`ESCAPE_MOST`] past the limit. The
+/// session it opens is always closed here, whatever happens: the bind is never dropped half
+/// made (it has its own bound), and only the wait after it is cut short.
+async fn hold_escape(desk: Weak<KeyDesk>, generation: u64, stop: CancellationToken) {
+    let (portal, dictation) = {
+        let Some(k) = desk.upgrade() else {
+            return;
+        };
+        let Some(dictation) = k.d.upgrade().map(|d| d.dictation()) else {
+            return;
+        };
+        match k.escape_portal().await {
+            Ok(p) => (p, dictation),
+            Err(e) => {
+                info!("dictation: Escape could not be held ({e:?})");
+                return;
+            }
+        }
+    };
+    let shortcuts = match portal.bind_escape(QUIET_WAIT).await {
+        Ok(s) => s,
+        Err(e) => {
+            info!("dictation: Escape could not be held ({e:?})");
+            return;
+        }
+    };
+    if !stop.is_cancelled()
+        && let Ok(events) = portal
+            .escape_events(shortcuts.session.clone(), Instant::now())
+            .await
+    {
+        tokio::pin!(events);
+        let most = tokio::time::sleep(super::LIMIT + ESCAPE_MOST);
+        tokio::pin!(most);
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = &mut most => break,
+                ev = events.next() => match ev {
+                    Some(KeyEvent::Down(_)) => {
+                        info!("dictation: Escape pressed");
+                        tokio::spawn(async move {
+                            dictation.escape(generation).await;
+                        });
+                        break;
+                    }
+                    Some(_) => {}
+                    None => break,
+                },
+            }
+        }
+    }
+    portal.unbind(shortcuts).await;
 }
 
 // --- which keys the desktop already uses --------------------------------------------------
@@ -1218,6 +1465,7 @@ mod tests {
                 tidy_level: None,
                 into: None,
                 dictionary: Vec::new(),
+                escape: None,
             }
         );
         let old: Choice = serde_json::from_str("{}").unwrap();

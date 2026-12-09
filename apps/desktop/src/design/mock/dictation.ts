@@ -25,13 +25,13 @@ export type DictationDesign = "loop" | "listening" | "writing" | "typed" | "clip
 
 const WORDS = "Let's move the design review to Thursday afternoon and ask Dana to bring the new onboarding numbers, then send the notes to the whole team before Friday.";
 const SENTENCES: Partial<Record<DictationScene, string>> = {
-  typed: "Typed 152 characters.",
+  typed: "Typed 152 characters, and they're on your clipboard.",
   clipboard: "Some characters can't be typed here. On your clipboard: 152 characters. Press Ctrl+V.",
   nothing_heard: "Nothing heard.",
   stopped: "Stopped: a session opened.",
 };
 
-const LIMIT = 120;
+const LIMIT = 600;
 
 export function keyViewFor(params: URLSearchParams): DictationKeyView {
   const k = params.get("dictkey");
@@ -46,6 +46,8 @@ export function keyViewFor(params: URLSearchParams): DictationKeyView {
     // `&into=ghost`: the key's words go into Ghost's own window (ADR 0077 as amended 2026-12-01).
     into: params.get("into") === "ghost" ? "ghost" : "cursor",
     dictionary: params.get("into") === "ghost" ? [{ term: "Parakeet", sounds_like: ["pair of keet"] }, { term: "ghostd", sounds_like: [] }] : [],
+    // `&escape=unknown|refused`: Escape not allowed yet (2026-12-09).
+    escape: params.get("escape") === "unknown" || params.get("escape") === "refused" ? (params.get("escape") as "unknown" | "refused") : "allowed",
     ...tidyFor(params.get("tidy"), params.get("tidy") === "openrouter" || params.get("tidy") === "another"),
   };
 }
@@ -89,6 +91,7 @@ export class MockDictation {
   handle(method: string, path: string, body: Record<string, unknown>): Promise<DictationKeyView> | DictationKeyView | undefined {
     if (method === "GET" && path === "/dictation/key") return this.current();
     if (method === "PUT" && path === "/dictation/key") return this.set(body as DictationKeyBody);
+    if (method === "POST" && path === "/dictation/key/escape") return this.wait(900).then(() => (this.key = { ...this.key, escape: "allowed" }));
     if (method === "POST" && path === "/dictation/key/change") return this.wait(900).then(() => (this.key = { ...this.key, key: this.key.key === "Press F9" ? "Press Ctrl+Alt+D" : "Press F9" }));
     return undefined;
   }

@@ -19,6 +19,17 @@ pub const DEFAULT_LEVEL: u8 = 80;
 /// The longest answer taken, in tokens: two minutes of speech is about 400 words.
 pub const MAX_TOKENS: u32 = 1024;
 
+/// The longest text sent for a tidy: what an answer of [`MAX_TOKENS`] can hold back (about four
+/// characters a token, with room), and what the model can write within [`wait`]'s ten seconds.
+/// About three minutes of speech; a longer dictation is typed as read, and its words are not
+/// sent anywhere.
+pub const MOST_CHARS: usize = 3_600;
+
+/// Whether a text of `chars` characters is short enough to be tidied.
+pub fn fits(chars: usize) -> bool {
+    chars <= MOST_CHARS
+}
+
 /// What a level does, in bands. The number within a band moves only how much change is
 /// accepted ([`max_change`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

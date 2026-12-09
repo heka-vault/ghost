@@ -12,7 +12,7 @@ import { composeFixtures } from "../src/design/mock/fixtures";
 import { scenarioByName } from "../src/design/mock/scenarios";
 import { labelOf, sceneOf } from "../src/floating/scene";
 import { DictationRows } from "../src/screens/settings/Dictation";
-import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, OPENROUTER_MODELS, TIDY_BANDS, keyBusy, keyName, keyNotes, keyShown, tidyBand, tidyBody, tidyOptions, tidyValue, tidyWhere } from "../src/screens/settings/dictation";
+import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, OPENROUTER_MODELS, TIDY_BANDS, escapeRow, keyBusy, keyName, keyNotes, keyShown, tidyBand, tidyBody, tidyOptions, tidyValue, tidyWhere } from "../src/screens/settings/dictation";
 
 // settings/model.ts reads the address at load (its draft's key); Node has no window.
 vi.hoisted(() => {
@@ -158,9 +158,25 @@ describe("Settings › Sound › Dictation", () => {
     openrouter: false,
     subscription: true,
     tidy_level: 80,
+    escape: "allowed",
   };
-  const rows = (v: DictationKeyView, pending: "on" | "off" | "tidy" | "change" | null = null, keyControl: string | null = null) =>
-    renderToStaticMarkup(createElement(DictationRows, { view: v, pending, online: true, onTurn: () => undefined, onTidy: () => undefined, onChange: () => undefined, keyControl: keyControl && createElement("p", null, keyControl) }));
+  const rows = (v: DictationKeyView, pending: "on" | "off" | "tidy" | "change" | "escape" | null = null, keyControl: string | null = null) =>
+    renderToStaticMarkup(
+      createElement(DictationRows, { view: v, pending, online: true, onTurn: () => undefined, onTidy: () => undefined, onChange: () => undefined, onAllowEscape: () => undefined, keyControl: keyControl && createElement("p", null, keyControl) }),
+    );
+
+  it("says Escape stops a dictation, and offers Allow until GNOME has said yes", () => {
+    const allowed = rows(ready);
+    expect(allowed).toContain("Stop and keep nothing");
+    expect(allowed).toContain(">Esc<");
+    expect(allowed).not.toContain(">Allow<");
+    expect(rows({ ...ready, escape: "unknown" })).toContain(">Allow<");
+    expect(escapeRow({ escape: "refused" })?.allow).toBe(true);
+    expect(escapeRow({ escape: "unavailable" })).toBeNull();
+    expect(rows({ ...ready, escape: "unavailable" })).not.toContain("Stop and keep nothing");
+    // Only with the key: a switch that is off shows no Escape.
+    expect(rows({ ...ready, on: false, state: "off", key: null })).not.toContain("Stop and keep nothing");
+  });
 
   it("shows the key in GNOME's words, short, with Change key, and hold or tap", () => {
     expect(keyName("Press F9")).toBe("F9");

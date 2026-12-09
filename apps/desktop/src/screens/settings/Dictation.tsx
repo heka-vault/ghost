@@ -14,7 +14,7 @@ import { useGhost } from "@ghost/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button, Card, Field, Input, Kbd, ListRow, Notice, Section, Select, Slider, Spinner, Switch, Textarea, errorText, useLive, useToast } from "../../ui";
-import { ANOTHER_OPENROUTER, BINDING, DICTATE_INTO, HOLD_OR_TAP, TYPES_WHERE, type DictateInto, dictateInto, dictionaryText, keyBusy, keyName, keyNotes, keyShown, parseDictionary, tidyBand, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere } from "./dictation";
+import { ANOTHER_OPENROUTER, BINDING, DICTATE_INTO, HOLD_OR_TAP, TYPES_WHERE, type DictateInto, dictateInto, dictionaryText, escapeRow, keyBusy, keyName, keyNotes, keyShown, parseDictionary, tidyBand, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere } from "./dictation";
 import { PasswordRow } from "./Passwords";
 import { Row } from "./parts";
 import { SECTION_TITLE, sectionDomId } from "./model";
@@ -60,6 +60,16 @@ export function DictationSection() {
       setPending(null);
     }
   };
+  const allowEscape = async () => {
+    setPending("escape");
+    try {
+      setView(await client.allowDictationEscape());
+    } catch (e) {
+      toast({ tone: "danger", title: "Couldn’t ask for Escape", description: errorText(e) });
+    } finally {
+      setPending(null);
+    }
+  };
   const change = async () => {
     setPending("change");
     try {
@@ -79,6 +89,7 @@ export function DictationSection() {
       onTurn={(on) => void turn(on)}
       onTidy={(b) => void tidy(b)}
       onChange={() => void change()}
+      onAllowEscape={() => void allowEscape()}
       keyControl={<OpenRouterKey view={view} online={online} onView={setView} />}
     />
   );
@@ -141,7 +152,7 @@ function OpenRouterKey({ view, online, onView }: { view: DictationKeyView; onlin
   );
 }
 
-export type DictationPending = "on" | "off" | "tidy" | "change" | null;
+export type DictationPending = "on" | "off" | "tidy" | "change" | "escape" | null;
 
 /** The section as drawn from the key's view and what is in flight; the calls are the caller's. */
 export function DictationRows({
@@ -151,6 +162,7 @@ export function DictationRows({
   onTurn,
   onTidy,
   onChange,
+  onAllowEscape,
   keyControl,
 }: {
   view: DictationKeyView;
@@ -159,6 +171,8 @@ export function DictationRows({
   onTurn: (on: boolean) => void;
   onTidy: (body: DictationKeyBody) => void;
   onChange: () => void;
+  /** Ask GNOME to let Escape stop a dictation. */
+  onAllowEscape?: () => void;
   /** OpenRouter's key, right under "Tidy with" while it isn't set or OpenRouter tidies. */
   keyControl?: ReactNode;
 }) {
@@ -166,6 +180,7 @@ export function DictationRows({
   const asking = pending === "on" || view.state === "binding";
   const name = keyName(view.key);
   const notes = keyNotes(view);
+  const escape = escapeRow(view);
   const [another, setAnother] = useState<string | null>(null);
   const current = tidyValue(view);
   const value = another != null ? ANOTHER_OPENROUTER : current;
@@ -247,6 +262,20 @@ export function DictationRows({
               <Button size="sm" variant="secondary" loading={pending === "change"} disabled={!online || !!pending} onClick={onChange}>
                 Change key
               </Button>
+            }
+          />
+        )}
+        {keyShown(view) && escape && (
+          <ListRow
+            title="Stop and keep nothing"
+            description={<span aria-live="polite">{escape.text}</span>}
+            meta={<Kbd>Esc</Kbd>}
+            trailing={
+              escape.allow && onAllowEscape ? (
+                <Button size="sm" variant="secondary" loading={pending === "escape"} disabled={!online || !!pending} onClick={onAllowEscape}>
+                  Allow
+                </Button>
+              ) : undefined
             }
           />
         )}

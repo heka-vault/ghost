@@ -199,7 +199,8 @@ anything of Ghost's still running, then delete what you want gone:
   `~/.config/systemd/user/ghostd.service.d`.
 - Other tools: the `ghost` entry in `~/.cursor/mcp.json`, `~/.codex/config.toml` or Claude
   Code (`claude mcp remove --scope user ghost`); `~/.cursor/mcp.json.ghost-backup-*`,
-  `~/.codex/config.toml.ghost-backup-*`; `~/.local/share/ghost/clients`.
+  `~/.codex/config.toml.ghost-backup-*`; `~/.local/share/ghost/clients`;
+  `~/.local/share/applications/heka-ghost-desktop.Cancel.desktop`.
 - Speech models: `~/.cache/ghost`.
 - The app's storage: `~/.local/share/dev.heka.ghost`, `~/.cache/dev.heka.ghost`,
   `~/.config/dev.heka.ghost`, `~/.local/share/heka-ghost-desktop`,
