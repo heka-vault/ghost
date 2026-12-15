@@ -13,6 +13,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+/// The processing cost charged per consumed frame under test, near the
+/// measured median on the reference workstation.
+const TEST_COST_MS: f64 = 1.0;
+
 use super::map::{
     Arrival, Expect, Layout, Map, Mark, Pixels, Pointer, PointerReading, Seen, TextIn, Ticket,
     Verdict, Why, Words,
@@ -636,7 +640,11 @@ pub fn run(mut script: Script) -> Report {
                 let update = map.consume(arrival, &|| false);
                 let cost = start.elapsed().as_secs_f64() * 1000.0;
                 report.cost_ms.push(cost);
-                clock += (cost * 1000.0).ceil() as i64;
+                // Under test the simulated clock advances by a fixed cost, so a
+                // slow or loaded machine cannot change what the map answers. The
+                // benchmark build charges the real cost.
+                let charged = if cfg!(test) { TEST_COST_MS } else { cost };
+                clock += (charged * 1000.0).ceil() as i64;
                 busy_until = clock;
                 match update {
                     Some(_) => report.consumed += 1,

@@ -494,13 +494,9 @@ fn replayed_sequences_never_offer_stale_or_misplaced_controls() {
         match name {
             "two scales, quiet" => {
                 assert!(refused(Why::Quiet) > 0, "{r:?}");
-                // The replay adds the map's real processing cost to its
-                // simulated clock, so an unoptimised build refuses later.
-                // Never earlier than the 100 ms bound.
-                let latest = if cfg!(debug_assertions) { 400.0 } else { 104.0 };
                 for ms in &r.refuse_idle_ms {
                     assert!(
-                        (100.0..=latest).contains(ms),
+                        (100.0..=104.0).contains(ms),
                         "{name}: refused after {ms} ms"
                     );
                 }
