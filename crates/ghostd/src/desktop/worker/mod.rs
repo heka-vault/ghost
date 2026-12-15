@@ -3,7 +3,7 @@
 //! boundary. After an uncertain action, inspect the effect before accepting
 //! a new instruction.
 mod server;
-mod wire;
+pub(crate) mod wire;
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -12,9 +12,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ghost_core::passwords::Passwords;
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
@@ -22,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub use super::atspi::Failure as ObservationError;
 use super::targets::{Choice, Context, Outcome};
 use super::windows;
+use super::{overlay, portal};
 pub use server::{Backend, Native, serve};
 use wire::{Reply, Request, receive, send};
 
@@ -86,6 +88,7 @@ pub struct Worker {
     deadlines: Deadlines,
     mailbox: Arc<Mailbox>,
     task: JoinHandle<io::Result<()>>,
+    grants: watch::Receiver<portal::Status>,
 }
 
 fn socket(stream: UnixStream) -> io::Result<tokio::net::UnixStream> {
@@ -96,7 +99,38 @@ fn socket(stream: UnixStream) -> io::Result<tokio::net::UnixStream> {
 impl Worker {
     /// Pass a command for the internal `ghostd --desktop-worker` entry
     /// point or a disposable harness using [serve]. No public listener.
-    pub async fn start(mut command: Command, deadlines: Deadlines) -> io::Result<Self> {
+    pub async fn start(command: Command, deadlines: Deadlines) -> io::Result<Self> {
+        Self::launch(command, deadlines, None).await
+    }
+
+    /// Only the native desktop child receives a portal socket. Its stdout
+    /// descriptor is reserved for this full-duplex channel, never console IO.
+    pub async fn start_native(
+        vault: Option<Arc<Passwords>>,
+        mode: portal::Mode,
+        deadlines: Deadlines,
+    ) -> io::Result<Self> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg("--desktop-worker");
+        Self::launch(command, deadlines, vault.map(|v| (v, mode))).await
+    }
+
+    pub fn grants(&self) -> watch::Receiver<portal::Status> {
+        self.grants.clone()
+    }
+
+    async fn launch(
+        mut command: Command,
+        deadlines: Deadlines,
+        grant: Option<(Arc<Passwords>, portal::Mode)>,
+    ) -> io::Result<Self> {
+        let (stdout, portal_socket) = if grant.is_some() {
+            let (owner, peer) = UnixStream::pair()?;
+            command.arg("--portal");
+            (Stdio::from(OwnedFd::from(peer)), Some(socket(owner)?))
+        } else {
+            (Stdio::null(), None)
+        };
         let (parent, child) = UnixStream::pair()?;
         let mut stream = socket(parent)?;
         let mut child = command
@@ -104,7 +138,7 @@ impl Worker {
             .envs(crate::passwords::child_env())
             .env(OWNER, std::process::id().to_string())
             .stdin(Stdio::from(OwnedFd::from(child)))
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
@@ -120,8 +154,21 @@ impl Worker {
             }
         };
         let mailbox = Arc::new(Mailbox::default());
-        let task = tokio::spawn(supervise(child, stream, mailbox.clone(), generation));
+        let (status, grants) = watch::channel(portal::Status::Off);
+        let stop = mailbox.stop.clone();
+        let control = supervise(child, stream, mailbox.clone(), generation);
+        let task = if let (Some(socket), Some((vault, mode))) = (portal_socket, grant) {
+            status.send_replace(portal::Status::Opening);
+            tokio::spawn(async move {
+                let owner = portal::channel::owner(socket, vault, mode, status, stop);
+                let (result, ()) = tokio::join!(control, owner);
+                result
+            })
+        } else {
+            tokio::spawn(control)
+        };
         Ok(Self {
+            grants,
             generation,
             deadlines,
             mailbox,
@@ -157,6 +204,23 @@ impl Worker {
             Ok(Reply::Navigated(result)) => result,
             Err(Failure::Busy | Failure::Stopped) => Err(windows::Failure::Refused),
             _ => Err(windows::Failure::Uncertain),
+        }
+    }
+
+    pub async fn present(
+        &self,
+        id: ObservationId,
+        command: overlay::Command,
+    ) -> Result<overlay::Page, overlay::Failure> {
+        if id.generation != self.generation {
+            return Err(overlay::Failure::Changed);
+        }
+        match self
+            .submit(Request::Present { id, command }, self.deadlines.observe)
+            .await
+        {
+            Ok(Reply::Presented(page)) => page,
+            _ => Err(overlay::Failure::Changed),
         }
     }
 
@@ -274,6 +338,7 @@ async fn supervise(
                 }
                 (Request::Windows, Reply::Windows(Err(_)))
                 | (Request::Navigate { .. }, Reply::Navigated(_))
+                | (Request::Present { .. }, Reply::Presented(_))
                 | (Request::Observe, Reply::Unavailable(_))
                 | (Request::Perform { .. }, Reply::Performed(_)) => Ok(reply),
                 _ => Err(io::Error::from(io::ErrorKind::InvalidData)),

@@ -11,6 +11,8 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {Overlay} from './overlay.js';
+
 const NAME = 'dev.heka.Ghost.Desktop';
 const PATH = '/dev/heka/Ghost/Desktop';
 const IFACE = `<node>
@@ -18,6 +20,14 @@ const IFACE = `<node>
     <method name="Where"><arg type="s" direction="out" name="json"/></method>
     <method name="Snapshot"><arg type="s" direction="out" name="json"/></method>
     <method name="Windows"><arg type="s" direction="out" name="json"/></method>
+    <method name="Anchor"><arg type="s" direction="out" name="json"/></method>
+    <method name="ShowOverlay">
+      <arg type="s" name="revision"/><arg type="s" name="drawing"/>
+      <arg type="u" direction="out" name="placed"/>
+    </method>
+    <method name="KeepOverlay">
+      <arg type="s" name="revision"/><arg type="b" direction="out" name="kept"/>
+    </method>
     <method name="Focus">
       <arg type="s" name="revision"/><arg type="s" name="handle"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -47,11 +57,17 @@ export default class GhostDesktop extends Extension {
         this._focusGeneration = 0;
         this._workspaceGeneration = 0;
         this._displayGeneration = 0;
+        this._overlay = new Overlay();
         this._workspaceIds = ['active-workspace-changed', 'workspaces-reordered',
             'workspace-added', 'workspace-removed'].map(signal =>
-            global.workspace_manager.connect(signal, () => this._workspaceGeneration++));
-        this._displayId = Main.layoutManager.connect('monitors-changed', () =>
-            this._displayGeneration++);
+            global.workspace_manager.connect(signal, () => {
+                this._workspaceGeneration++;
+                this._overlay.clear();
+            }));
+        this._displayId = Main.layoutManager.connect('monitors-changed', () => {
+            this._displayGeneration++;
+            this._overlay.clear();
+        });
         // The same geometry signal GNOME uses for its on-screen keyboard.
         // Forget the last position on focus change. Never request surrounding text.
         this._caret = null;
@@ -61,6 +77,7 @@ export default class GhostDesktop extends Extension {
         this._focusId = global.display.connect('notify::focus-window', () => {
             this._caret = null;
             this._focusGeneration++;
+            this._overlay.clear();
         });
         this._object = Gio.DBusExportedObject.wrapJSObject(IFACE, this);
         this._object.export(Gio.DBus.session, PATH);
@@ -68,6 +85,7 @@ export default class GhostDesktop extends Extension {
     }
 
     disable() {
+        this._overlay.clear();
         for (const id of this._workspaceIds)
             global.workspace_manager.disconnect(id);
         Main.layoutManager.disconnect(this._displayId);
@@ -187,6 +205,39 @@ export default class GhostDesktop extends Extension {
 
     Windows() {
         return JSON.stringify(this._windows()?.view ?? null);
+    }
+
+    _anchor() {
+        if (Main.overview.visible)
+            return null;
+        const view = this._windows()?.view;
+        const focus = view?.focus;
+        const w = global.display.get_focus_window();
+        if (!w || !focus?.showing || !focus.frame || focus.monitor == null ||
+            !view.monitors[focus.monitor]?.scale ||
+            !view.windows.some(place => place.focused && place.target === focus.handle))
+            return null;
+        const pid = w.get_pid();
+        if (!(pid > 0))
+            return null;
+        return {version: 1, revision: view.revision, pid, frame: focus.frame};
+    }
+
+    Anchor() {
+        return JSON.stringify(this._anchor());
+    }
+
+    ShowOverlayAsync([revision, drawing], invocation) {
+        const anchor = this._anchor();
+        let placed = 0;
+        if (anchor?.revision === revision)
+            placed = this._overlay.show(invocation.get_sender(), anchor, drawing);
+        invocation.return_value(new GLib.Variant('(u)', [placed]));
+    }
+
+    KeepOverlayAsync([revision], invocation) {
+        const kept = this._overlay.keep(invocation.get_sender(), revision, this._anchor());
+        invocation.return_value(new GLib.Variant('(b)', [kept]));
     }
 
     Focus(revision, handle) {

@@ -9,8 +9,9 @@
 //! [`WakeListener`] runs a fresh passive pipeline each time `wait()` is called, until a
 //! phrase matches: the capture, the VAD, then Parakeet and the phrase matcher, or the
 //! detector. Everything is rebuilt per wait, and the microphone is released before the
-//! session opens it. Transcripts end at the matcher: they are never forwarded, kept, logged
-//! (except under `GHOST_DEBUG_AUDIO`, through `debug::audio`) or sent anywhere.
+//! session opens it. Passive transcripts end at the matcher. After explicit desktop
+//! entry the same listener feeds final local utterances to the coordinator instead,
+//! with no detector, wake takes or conversation forwarding.
 //!
 //! `wait()` returns what the operator said after the wake phrase, or `None`.
 
@@ -474,6 +475,60 @@ impl Stage for WakeMatchStage {
     }
 }
 
+/// One completed local segment. Keep the onset so an echo or an answer
+/// started before a menu was offered cannot become a command after a slow read.
+pub(crate) struct Utterance {
+    pub words: zeroize::Zeroizing<String>,
+    pub began: tokio::time::Instant,
+    pub endpoint: tokio::time::Instant,
+    pub recognized: tokio::time::Instant,
+}
+
+enum ListenFor {
+    Wake(OnMatch),
+    Commands(mpsc::Sender<Utterance>),
+}
+
+struct Commands {
+    tx: mpsc::Sender<Utterance>,
+    began: Option<tokio::time::Instant>,
+    endpoint: Option<tokio::time::Instant>,
+}
+
+#[async_trait]
+impl Stage for Commands {
+    fn name(&self) -> &'static str {
+        "desktop_commands"
+    }
+
+    async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+        if direction != Direction::Down {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        match frame {
+            Frame::VadStarted { .. } => {
+                self.began = Some(now);
+                self.endpoint = None;
+            }
+            Frame::VadStopped { .. } => self.endpoint = Some(now),
+            Frame::Transcript(words) => {
+                let _ = self
+                    .tx
+                    .send(Utterance {
+                        words: zeroize::Zeroizing::new(words),
+                        began: self.began.take().unwrap_or(now),
+                        endpoint: self.endpoint.take().unwrap_or(now),
+                        recognized: now,
+                    })
+                    .await;
+            }
+            Frame::AudioIn(_) | Frame::Interim(_) | Frame::EarlyTranscript(_) => {}
+            _ => out.forward(frame, direction).await,
+        }
+    }
+}
+
 // --- the listener -----------------------------------------------------------------------
 
 /// Where the passive pipeline's audio comes from: `ghost.mic` through `ghost_audio`, or a
@@ -676,8 +731,21 @@ impl WakeListener {
     /// processor waits out the rest of `wake_vad_stop_secs` before it ends their
     /// utterance.
     pub fn build(&self, on_match: OnMatch) -> Result<Built, String> {
+        self.build_with(ListenFor::Wake(on_match))
+    }
+
+    /// The same passive capture and Parakeet, even with trained wake.
+    /// Bypass the detector and its tape. The caller still owns stop().
+    pub(crate) fn commands(&self) -> Result<mpsc::Receiver<Utterance>, String> {
+        let (tx, rx) = mpsc::channel(1);
+        let built = self.build_with(ListenFor::Commands(tx))?;
+        self.start(built);
+        Ok(rx)
+    }
+
+    fn build_with(&self, listen: ListenFor) -> Result<Built, String> {
         let s = &self.settings;
-        let stop = if self.detector.is_some() {
+        let stop = if self.detector.is_some() || matches!(listen, ListenFor::Commands(_)) {
             s.vad_stop_secs
         } else {
             s.wake_vad_stop_secs
@@ -698,8 +766,16 @@ impl WakeListener {
             }),
             Box::new(VadStage::new((self.vad_factory)(vad_params), vad_params)),
         ];
-        match &self.detector {
-            Some(spec) => stages.push(Box::new(
+        match (&self.detector, listen) {
+            (_, ListenFor::Commands(tx)) => {
+                stages.push((self.stt_factory)(vad_params));
+                stages.push(Box::new(Commands {
+                    tx,
+                    began: None,
+                    endpoint: None,
+                }));
+            }
+            (Some(spec), ListenFor::Wake(on_match)) => stages.push(Box::new(
                 DetectorWakeProcessor::new(
                     spec.detector(),
                     on_match,
@@ -710,7 +786,7 @@ impl WakeListener {
                 .with_on_check(lock(&self.on_check).clone())
                 .with_on_timing(lock(&self.on_timing).clone()),
             )),
-            None => {
+            (None, ListenFor::Wake(on_match)) => {
                 stages.push((self.stt_factory)(vad_params));
                 stages.push(Box::new(WakeMatchStage::new(
                     self.phrases(),
@@ -727,6 +803,26 @@ impl WakeListener {
             vad_params,
             stage_names,
         })
+    }
+
+    fn start(&self, built: Built) -> watch::Receiver<bool> {
+        let (done_tx, done_rx) = watch::channel(false);
+        let token = built.token.clone();
+        let run = built.pipeline.run(token.clone());
+        let task = tokio::spawn(async move {
+            run.await;
+            let _ = done_tx.send(true);
+        });
+        *lock(&self.running) = Some(Running {
+            token,
+            done: done_rx.clone(),
+            task,
+        });
+        let first = lock(&self.on_running).take();
+        if let Some(f) = first {
+            f();
+        }
+        done_rx
     }
 
     /// Until a phrase matches. `on_heard` runs when the detector has decided, before the
@@ -768,23 +864,7 @@ impl WakeListener {
                     continue;
                 }
             };
-            let (done_tx, done_rx) = watch::channel(false);
-            let token = built.token.clone();
-            let run = built.pipeline.run(token.clone());
-            let task = tokio::spawn(async move {
-                run.await;
-                let _ = done_tx.send(true);
-            });
-            *lock(&self.running) = Some(Running {
-                token,
-                done: done_rx.clone(),
-                task,
-            });
-            let first = lock(&self.on_running).take();
-            if let Some(f) = first {
-                f();
-            }
-            let mut done = done_rx;
+            let mut done = self.start(built);
             let matched = tokio::select! {
                 m = rx.recv() => m,
                 _ = done.wait_for(|d| *d) => None,
@@ -1398,6 +1478,14 @@ mod tests {
             built.vad_params.stop_secs,
             VoiceSettings::default().vad_stop_secs
         );
+        drop(built);
+        let (tx, _rx) = mpsc::channel(1);
+        let commands = l.build_with(ListenFor::Commands(tx)).unwrap();
+        assert_eq!(
+            commands.stage_names,
+            ["audio_in", "vad", "stt", "desktop_commands"]
+        );
+        assert_eq!(built_stt.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

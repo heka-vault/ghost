@@ -79,12 +79,81 @@ seconds without resending the request. On uncertainty, inspect the desktop
 before accepting another instruction. A missing helper, unsupported version
 or new Shell session retires the old history.
 
+## Temporary control numbers
+
+The [overlay](../../../crates/ghostd/src/desktop/overlay.rs) uses the worker's
+existing control aliases. Only decimal numbers, emphasis and rectangles reach
+Shell. The app's words stay in the private spoken menu. These marks never
+receive clicks or key focus. They do not open a capture session or depend on
+the floating room being visible.
+
+### Worker contract
+
+- Call `Worker::present(id, command)` with the current control observation.
+  Each worker retains one overlay and checks the ID before giving the
+  command to the same AT-SPI backend that made the observation. A missing
+  renderer leaves the spoken menu available.
+- Read `Page.items` in order. `Show` and `Buttons` start groups of five,
+  `Next` advances while `more` is true. `Describe(n)` and `Highlight(n)`
+  return a single selected alias. Resolve “that” from `selected` within
+  this observation. `Size(px)` clamps to 16–40. `Pin(n)` keeps one temporary
+  outline across groups, listed separately in `pin`. `Undo` removes it.
+  Neither command changes the application. `LastGroup` and `NoPin` leave
+  the current menu intact.
+- Keep the complete `View` and observation ID for the next command, including
+  `perform`. Never rebuild the view from a page. On `Changed`, retire the
+  observation and ask for a fresh one. Call synchronous `overlay.stop()`
+  before replacing or invalidating controls, dispatching, switching to windows,
+  or ending the session. It drops the renewal task and clears the pin and
+  selection. Worker cancellation can still kill a stalled child directly.
+- `Page.drawn` reports the numbers actually placed at that instant. Missing
+  helpers, unsupported geometry, collisions and a 400 ms visual budget can
+  leave some or all numbers speech-only. An invalidated display stays hidden
+  until a fresh request. Never click a drawing's coordinates.
+
+### Shell contract
+
+`Anchor()` returns JSON with `version: 1`, the current Windows revision,
+focused window PID and logical frame, or null. The worker verifies the live
+accessibility tree, process identity and window size before translating
+window-relative extents. A scale factor never multiplies logical pixels.
+A control must fit inside the window and one display.
+
+`ShowOverlay(revision, json)` replaces the drawing and returns a D-Bus
+unsigned bit mask. Bit zero corresponds to the first requested mark.
+The request fits in 2,048 characters and holds up to six marks.
+
+```json
+{"size":22,"marks":[{"number":"4","rect":[120,160,90,40],"highlight":true,"pin":false}]}
+```
+
+The drawing belongs to the caller's unique bus name. The worker rechecks
+bounds every 350 ms and calls `KeepOverlay(revision)` on that connection.
+A failed renewal, lost owner, focus change, scroll, window move, workspace
+or monitor change, overview, session change or disable retires the drawing.
+Shell expires a stalled lease after 1.5 seconds. In the accessibility stream,
+window and focus signals remain global. When showing numbers the worker
+tracks object signals from the observed app so Shell's own labels cannot
+invalidate themselves. A different app requires a new scan.
+
 ## Check without a running desktop
 
 From the repository root run `apps/desktop/gnome-shell/check.sh`. It needs GJS,
 `glib-compile-resources` and `dbus-run-session`. The script runs the extension
 on a private bus with mock Shell objects, tests the reads and requests and removes its
 temporary files. It does not install or enable the helper.
+
+### Disposable Shell check on 2026-12-15
+
+A private GNOME Shell 50 session ran the GTK lab editor on two virtual
+outputs at scale 1. An instrumented copy compared Clutter's reactive pick
+inside the label and the stage key focus before and after drawing. Both
+stayed unchanged on each output. The pick was the Wayland surface.
+The Review button's window-relative origin was (0, 177). The label moved
+from (590, 496) to (2030, 389) after a fresh request on the second display.
+Shell rejected the old revision and refused to renew an expired drawing.
+Drawing generated 28 accessibility object events from Shell and none from
+the editor. This probe called the helper directly and sent no physical input.
 
 ## GNOME 50 workstation probe
 
@@ -113,9 +182,30 @@ to another display and compare monitor geometry and scale.
 
 If Shell cannot find the helper, check `gnome-extensions list --user` and
 `${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/ghost-desktop@heka.dev/`.
-Both `metadata.json` and `extension.js` must be directly inside that folder.
+Check that `metadata.json`, `extension.js` and `overlay.js` are directly inside that folder.
 Files alone do not demonstrate activation. Check for a pending re-login,
 mismatched Shell version, disabled user extensions or a loading error with
 `journalctl --user -b -o cat | grep -F ghost-desktop@heka.dev`. If only
 `Where()` works, an older version may still be loaded. The floating bubble
 can keep using it. Remove via `gnome-extensions uninstall ghost-desktop@heka.dev`.
+
+## Operator checklist after worker and voice integration
+
+Use a disposable editor with two Save buttons and a focused text field.
+Keep a mock recipient and local receipt counter for any action checks.
+
+1. Show choices, narrow to buttons, hear the next group and describe a Save.
+   Confirm each Save keeps its own number. Highlight that number, change
+   the size, pin it and undo. Compare the readout with the labels.
+2. Type into the original field while numbers are present. Click through a
+   label on a harmless control. Check the field retained focus before the
+   click and exactly one underlying action ran.
+3. Scroll, open a modal, switch workspaces, move across displays with
+   different scales and lock. Require the old marks to disappear. Request
+   the current choices again and check alignment on both displays.
+4. Stop, disconnect the worker, then try with the helper unavailable.
+   Check for stray actors, stale aliases and continued spoken navigation.
+5. Compare Ghost-only capture with an additional external viewer under each
+   floating-room sharing preference. Numeric Shell marks can be visible in a
+   monitor share. The floating room still uses its existing capture detector.
+   Mutter session counts alone cannot establish which stream Ghost owns.

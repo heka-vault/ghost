@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ghostd::desktop::overlay;
 use ghostd::desktop::targets::{Candidate, Context, Evidence, Outcome};
 use ghostd::desktop::windows;
 use ghostd::desktop::worker::{Backend, Deadlines, Failure, ObservationError, Worker, serve};
@@ -151,6 +152,19 @@ async fn internal_child_uses_only_the_current_observation_once() {
     let current = worker.observe().await.unwrap();
     let number = current.choices[0].number;
     assert_eq!(old.choices, current.choices);
+    assert_eq!(
+        worker
+            .present(old.id, overlay::Command::Show)
+            .await
+            .unwrap_err(),
+        overlay::Failure::Changed
+    );
+    let page = worker
+        .present(current.id, overlay::Command::Buttons)
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].number, number);
+    assert!(page.drawn.is_empty());
     assert_eq!(
         worker.perform(old.id, number, "click").await,
         Outcome::TargetChanged

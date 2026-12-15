@@ -159,3 +159,102 @@ async fn the_bridge_receives_only_spoken_wakes_and_manual_triggers_still_open_se
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn one_capture_hears_continuous_local_commands_with_or_without_t3_until_mic_off() {
+    use crate::wake::{FileWakeDetector, SpokenWakeDetector, WAKE_FILE, WakeListener};
+    use ghost_voice::frames::{Audio, Direction, Frame, Out, Stage};
+    use ghost_voice::transport::MediaIn;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Capture(Arc<AtomicUsize>);
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    #[async_trait]
+    impl MediaIn for Capture {
+        async fn next_frame(&mut self) -> Option<Audio> {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Some(Audio::new(vec![0; 320], 16_000))
+        }
+    }
+
+    struct Script(Arc<AtomicUsize>);
+    #[async_trait]
+    impl Stage for Script {
+        fn name(&self) -> &'static str {
+            "stt"
+        }
+
+        async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+            if matches!(frame, Frame::AudioIn(_)) {
+                let step = self.0.fetch_add(1, Ordering::SeqCst);
+                let words = [
+                    "Hey Ghost, desktop mode",
+                    "two",
+                    "pause commands",
+                    "resume commands",
+                    "microphone off",
+                ];
+                if let Some(text) = words.get(step) {
+                    out.push(Frame::Transcript(text.to_string())).await;
+                }
+            } else {
+                out.forward(frame, direction).await;
+            }
+        }
+    }
+
+    for t3 in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (d, sessions) = daemon(tmp.path());
+        let heard = t3.then(|| with_bridge(&d));
+        let live = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let listener = Arc::new(
+            WakeListener::new(
+                d.voice(),
+                Arc::new(move |_| Box::new(Script(step.clone()))),
+                vec!["hey ghost".into()],
+                {
+                    let live = live.clone();
+                    Arc::new(move || {
+                        assert_eq!(
+                            live.fetch_add(1, Ordering::SeqCst),
+                            0,
+                            "overlapping captures"
+                        );
+                        Ok(Box::new(Capture(live.clone())))
+                    })
+                },
+                0.0,
+                None,
+            )
+            .with_vad_factory(Arc::new(|_| None)),
+        );
+        let manual = FileWakeDetector::new(tmp.path().join(WAKE_FILE));
+        *crate::daemon::lock(&d.listener) = Some(listener.clone());
+        *crate::daemon::lock(&d.manual) = Some(manual.clone());
+        let wake = Arc::new(SpokenWakeDetector::new(listener.clone(), manual, None));
+        let run = {
+            let d = d.clone();
+            tokio::spawn(async move { d.passive(wake).await })
+        };
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        d.stop.cancel();
+        run.await.unwrap();
+        assert!(d.mic.is_off(), "t3={t3}");
+        assert_eq!(
+            listener.builds(),
+            2,
+            "one wake, one continuous capture, t3={t3}"
+        );
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert!(sessions.0.lock().unwrap().is_empty());
+        if let Some(heard) = heard {
+            assert!(heard.0.lock().unwrap().is_empty());
+        }
+    }
+}

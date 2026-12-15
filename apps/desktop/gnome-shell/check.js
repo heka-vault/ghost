@@ -24,7 +24,10 @@ function signals() {
 const workspace = {index: () => 2};
 let monitorCount = 2;
 let movedTo, resizedTo, activated, launched;
+let left = -720;
 const window = (seq, parent = null) => ({
+    ...signals(),
+    get_pid: () => 42,
     get_window_type: () => parent ? 4 : 0,
     is_skip_taskbar: () => false,
     is_override_redirect: () => false,
@@ -37,8 +40,8 @@ const window = (seq, parent = null) => ({
     move_to_monitor(index) { movedTo = index; },
     move_resize_frame(_user, ...rect) { resizedTo = rect; },
     get_stable_sequence: () => seq,
-    get_frame_rect: () => ({x: -720, y: 25, width: 640, height: 480}),
-    get_monitor: () => 0,
+    get_frame_rect: () => ({x: left, y: 25, width: 640, height: 480}),
+    get_monitor: () => left < 0 ? 0 : 1,
     is_fullscreen: () => false,
     located_on_workspace: ws => ws === workspace,
     showing_on_its_workspace: () => true,
@@ -52,14 +55,33 @@ const display = {
     list_all_windows: () => windows,
     get_n_monitors: () => monitorCount,
     get_monitor_scale: () => scale,
-    get_monitor_geometry: () => ({x: -1024, y: 0, width: 1024, height: 768}),
+    get_monitor_geometry: i => ({x: (i - 1) * 1024, y: 0, width: 1024, height: 768}),
 };
 const inputMethod = {...signals(), currentFocus: true};
 const app = id => ({
     get_app_info: () => ({get_id: () => id, should_show: () => true}),
     activate() { launched = id; },
 });
+const actors = new Set();
+class Actor {
+    constructor(props) {
+        Object.assign(this, props);
+        this.clutter_text = {reactive: true};
+    }
+    get_preferred_size() { return [0, 0, 40, 36]; }
+    set_position(x, y) { Object.assign(this, {x, y}); }
+    set_size(width, height) { Object.assign(this, {width, height}); }
+    connect(name, fn) { check(name === 'destroy', 'Unexpected actor event'); this.onDestroy = fn; }
+    destroy() { check(actors.delete(this), 'Destroyed twice'); this.onDestroy(); }
+}
 globalThis.global = {
+    St: {Label: Actor, Widget: Actor},
+    Clutter: {EventType: {SCROLL: 1}, EVENT_PROPAGATE: false},
+    stage: signals(),
+    uiGroup: {
+        add_child(actor) { actors.add(actor); },
+        set_child_below_sibling() {},
+    },
     Meta: {WindowType: {NORMAL: 0, DIALOG: 3, MODAL_DIALOG: 4}},
     Shell: {
         WindowTracker: {get_default: () => ({get_window_app: () => app('editor.desktop')})},
@@ -67,9 +89,9 @@ globalThis.global = {
             lookup_app: id => id === 'missing.desktop' ? null : app(id),
         })},
     },
-    layoutManager: signals(),
-    sessionMode: {isLocked: false},
-    overview: {hide() {}},
+    layoutManager: {...signals(), monitors: [0, 1].map(display.get_monitor_geometry)},
+    sessionMode: {...signals(), isLocked: false},
+    overview: {...signals(), hide() {}},
     activateWindow(w) { activated = w; },
     display,
     inputMethod,
@@ -82,10 +104,12 @@ const {default: GhostDesktop} = await import('./ghost-desktop@heka.dev/extension
 const extension = new GhostDesktop();
 Gio._promisify(Gio.DBusConnection.prototype, 'call');
 async function read(method = 'Snapshot', ...args) {
-    const parameters = args.length ? new GLib.Variant(method === 'Move' ? '(su)' : '(ss)', args) : null;
-    const bus = Gio.DBus.session;
+    return call(Gio.DBus.session, method, ...args);
+}
+async function call(bus, method, ...args) {
+    const parameters = args.length ? new GLib.Variant(({Move: '(su)', KeepOverlay: '(s)'})[method] ?? '(ss)', args) : null;
     // Address the exported object directly, independent of async bus name acquisition.
-    const reply = await bus.call(bus.get_unique_name(), '/dev/heka/Ghost/Desktop',
+    const reply = await bus.call(Gio.DBus.session.get_unique_name(), '/dev/heka/Ghost/Desktop',
         'dev.heka.Ghost.Desktop', method, parameters, null, Gio.DBusCallFlags.NONE, 2000, null);
     const [result] = reply.deepUnpack();
     return args.length ? result : JSON.parse(result);
@@ -112,6 +136,75 @@ scale = 1.5;
 const moved = await read();
 check(moved.monitors[0].scale === 1.5 && moved.focus.handle === second.focus.handle &&
     moved.focus_generation === second.focus_generation, 'Scale changed the window identity');
+const mark = (number, dx, y) => ({
+    number, rect: [left + dx, y, 120, 36], highlight: number === '7', pin: false,
+});
+const drawing = () => ({size: 28, marks: [mark('7', 0, 40), mark('9', 30, 40)]});
+const show = async (data = drawing(), bus = Gio.DBus.session) =>
+    call(bus, 'ShowOverlay', (await read('Anchor')).revision, JSON.stringify(data));
+const labels = () => [...actors].filter(a => a.text);
+const firstAnchor = await read('Anchor');
+check(firstAnchor.pid === 42 && firstAnchor.frame[0] === -720 && await show() === 3,
+    'Failed to draw numbered choices');
+const [a, b] = labels();
+check(a.text === '7' && b.text === '9' && (a.x + a.width <= b.x || a.y + a.height <= b.y) &&
+    a.style.includes('28px') &&
+    actors.size === 3, 'Missing highlight, wrong numbers or overlapping labels');
+check([...actors].every(actor => !actor.reactive && !actor.can_focus &&
+    (!actor.text || !actor.clutter_text.reactive)) && focused === windows[1] && !activated &&
+    (await read()).focus_generation === second.focus_generation, 'Stole focus or intercepted input');
+check(await read('KeepOverlay', firstAnchor.revision), 'Cannot renew a current drawing');
+check(global.stage['captured-event'](null, {type: () => 0}) === false && actors.size === 3 &&
+    global.stage['captured-event'](null, {type: () => 1}) === false && !actors.size,
+    'Captured input or kept marks after scrolling');
+check(await show() === 3, 'Cannot redraw');
+left = 80;
+focused['position-changed']();
+check(!actors.size && !await read('ShowOverlay', firstAnchor.revision, JSON.stringify(drawing())),
+    'Accepted stale anchor after move');
+check(await show() === 3 && labels()[0].x === 80, 'Failed to follow target to second display');
+left = -720;
+focused['position-changed']();
+for (const [obj, signal] of [
+    [focused, 'size-changed'], [global.overview, 'showing'], [global.sessionMode, 'updated'],
+    [display, 'notify::focus-window'], [global.layoutManager, 'monitors-changed'],
+    [global.workspace_manager, 'active-workspace-changed'],
+]) {
+    check(await show() === 3, `Cannot show before ${signal}`);
+    obj[signal]();
+    check(!actors.size && !global.stage['captured-event'] && !focused['position-changed'],
+        `Stale actors or signals after ${signal}`);
+}
+for (const data of [
+    null, {size: 200, marks: drawing().marks}, {size: 22, marks: [mark('0', 20, 80)]},
+    {size: 22, marks: [mark('a', 20, 80)]}, {size: 22, marks: [mark('1', -10, 80)]},
+    {size: 22, marks: [mark('1', 0, 80), mark('1', 40, 80)]},
+    {size: 22, marks: Array.from({length: 7}, (_, i) => mark(String(i + 1), 0, 40))},
+]) {
+    check(!await show(data) && !actors.size, `Accepted malformed drawing ${JSON.stringify(data)}`);
+}
+const packed = {size: 22, marks: ['1', '2', '3', '4', '5'].map(n => mark(n, 0, 25))};
+check(await show(packed) === 15 && labels().length === 4, 'Crowded labels must be omitted');
+const other = Gio.DBusConnection.new_for_address_sync(GLib.getenv('DBUS_SESSION_BUS_ADDRESS'),
+    Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION | Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT,
+    null, null);
+check(!await call(other, 'KeepOverlay', (await read('Anchor')).revision),
+    'Another worker renewed a stale lease');
+check(await show(drawing(), other) === 3, 'Independent owner cannot draw');
+other.close_sync(null);
+for (let i = 0; actors.size && i < 50; i++)
+    await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5, () => {
+        resolve();
+        return GLib.SOURCE_REMOVE;
+    }));
+check(!actors.size, 'Leaked drawing on worker death');
+check(await show() === 3, 'Cannot show before scale change');
+const beforeScale = await read('Anchor');
+scale = 2;
+check(!await read('KeepOverlay', beforeScale.revision) &&
+    !actors.size, 'Kept an old drawing after scale changed');
+global.layoutManager['monitors-changed']();
+scale = 1.5;
 const view = await read('Windows');
 check(view.windows.length === 2 && view.windows[1].focused &&
     view.windows[1].handle === second.focus.handle, 'Identical windows merged');
@@ -161,15 +254,21 @@ global.sessionMode.isLocked = false;
 
 focused = null;
 display['notify::focus-window']();
-check((await read()).focus === null, 'Stale window after focus loss');
+check((await read()).focus === null && (await read('Anchor')) === null,
+    'Stale window after focus loss');
 
 extension.disable();
 check(!display['notify::focus-window'] && !inputMethod['cursor-location-changed'] &&
     !global.layoutManager['monitors-changed'] && !global.workspace_manager['workspace-added'], 'Leaked signal');
 focused = windows[0];
+windows.splice(2);
 extension.enable();
 const fresh = await read();
 check(fresh.session !== first.session && fresh.focus.handle !== first.focus.handle,
     'A handle survived re-enable');
+check(await show() === 3, 'Cannot draw before disable');
+for (const actor of [...actors])
+    actor.destroy(); // Shell may tear down uiGroup before disabling the extension.
 extension.disable();
+check(!actors.size && !global.stage['captured-event'], 'Leaked actors on disable');
 print('GNOME helper passed on the private bus');

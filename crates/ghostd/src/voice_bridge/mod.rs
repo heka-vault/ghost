@@ -152,6 +152,10 @@ struct Recent {
 struct Inner {
     recent: VecDeque<Recent>,
     asking: Asking,
+    desktop: bool,
+    /// Desktop entry revokes the previous question, even across a quick exit.
+    owner: CancellationToken,
+    suspended: bool,
     speaking: bool,
     spoke_at: Option<Instant>,
     /// The playback in progress, cut by "stop speaking".
@@ -191,6 +195,9 @@ impl Bridge {
             inner: Mutex::new(Inner {
                 recent: VecDeque::new(),
                 asking: Asking::Idle,
+                desktop: false,
+                owner: CancellationToken::new(),
+                suspended: false,
                 speaking: false,
                 spoke_at: None,
                 current: None,
@@ -219,9 +226,38 @@ impl Bridge {
                 .is_some_and(|t| t.elapsed() < self.config.echo_grace)
     }
 
+    /// Reserve the voice and all follow-up utterances for local navigation.
+    /// New announcements wait. A previously spoken question loses its answer.
+    pub(crate) fn desktop(&self, active: bool) {
+        let mut inner = self.lock();
+        inner.desktop = active;
+        if active {
+            inner.owner.cancel();
+            inner.owner = CancellationToken::new();
+            inner.suspended = true;
+            drop(inner);
+            self.silence();
+        }
+    }
+
+    fn floor(&self) -> Floor {
+        if self.lock().desktop {
+            Floor::Busy
+        } else {
+            self.desk.floor()
+        }
+    }
+
     /// A spoken wake's words, from the local speech detector only. Returns at once; the
     /// router's work and the speaking happen in tasks of their own.
     pub fn heard(self: &Arc<Self>, words: &str) -> Heard {
+        let owner = {
+            let inner = self.lock();
+            if inner.desktop {
+                return Heard::NotAddressed;
+            }
+            inner.owner.clone()
+        };
         let text = words.trim();
         if text.is_empty() || ghost_voice::intents::only_the_name(text) {
             if self.own_voice_now() {
@@ -254,6 +290,26 @@ impl Bridge {
         let this = Arc::clone(self);
         let words = Zeroizing::new(text.to_string());
         tokio::spawn(async move {
+            // A router question or thread picker can outlive its speech.
+            // Reject a stale answer until a fresh question or picker has
+            // actually played. Repeat can replay an unrelated last reply.
+            let suspended = this.lock().suspended;
+            if suspended {
+                use crate::commands::Input;
+                let answer = matches!(
+                    crate::commands::parse(&words),
+                    Input::Choose(_) | Input::Command(_)
+                );
+                if answer && this.commands.pending() {
+                    this.spawn_ghost_line(
+                        "That question was interrupted. Say never mind to leave it.",
+                    );
+                    return;
+                }
+            }
+            if owner.is_cancelled() {
+                return;
+            }
             let cancel = this.stop.child_token();
             let outcome = this.commands.hear(&words, &cancel).await;
             drop(words);
@@ -262,7 +318,16 @@ impl Bridge {
                 outcome.kind,
                 outcome.say.len()
             );
-            this.say_outcome(outcome).await;
+            let offers = matches!(
+                outcome.kind,
+                crate::commands::Kind::Asking | crate::commands::Kind::Choosing
+            );
+            if this.say_outcome(outcome).await == Said::Spoken && offers {
+                let mut inner = this.lock();
+                if !owner.is_cancelled() {
+                    inner.suspended = false;
+                }
+            }
         });
         Heard::Sent
     }
@@ -300,13 +365,13 @@ impl Bridge {
     }
 
     /// A router outcome, with what a recent `say` already said taken out.
-    async fn say_outcome(&self, outcome: Outcome) {
+    async fn say_outcome(&self, outcome: Outcome) -> Said {
         let lines = self.dedup_reply(outcome.say);
         if lines.is_empty() {
-            return;
+            return Said::Silenced;
         }
         let cancel = self.stop.child_token();
-        self.speak_block(Block { lines }, &cancel, false).await;
+        self.speak_block(Block { lines }, &cancel, false).await
     }
 
     // --- deduplication ------------------------------------------------------------------------
@@ -382,7 +447,7 @@ impl Bridge {
             if cancel.is_cancelled() || self.lock().generation != generation {
                 return Said::Silenced;
             }
-            let floor = self.desk.floor();
+            let floor = self.floor();
             if floor == Floor::Free || (!need_ears && floor.speakable()) {
                 break;
             }
@@ -401,6 +466,9 @@ impl Bridge {
         let play = cancel.child_token();
         {
             let mut inner = self.lock();
+            if inner.desktop || inner.generation != generation {
+                return Said::Silenced;
+            }
             inner.speaking = true;
             inner.current = Some(play.clone());
         }
@@ -408,7 +476,7 @@ impl Bridge {
         let watch = async {
             loop {
                 tokio::time::sleep(self.config.poll).await;
-                let floor = self.desk.floor();
+                let floor = self.floor();
                 if !floor.speakable() || self.lock().generation != generation {
                     play.cancel();
                     std::future::pending::<()>().await;
@@ -442,7 +510,7 @@ impl Bridge {
             lines: vec![Speech::thread(text.to_string())],
         };
         drop(text);
-        match self.desk.floor() {
+        match self.floor() {
             Floor::Gone => Err(VoiceError::Unavailable),
             Floor::Dictating | Floor::Busy => {
                 let this = Arc::clone(self);
@@ -476,16 +544,23 @@ impl Bridge {
         let choices: Vec<String> = ask.choices.iter().map(|c| c.to_string()).collect();
         // The router takes it once it has no other question or choice going. It is marked as
         // playing before the router has it, so no command heard meanwhile becomes its answer.
-        let (outcome, mut answer) = loop {
+        let (outcome, mut answer, owner) = loop {
             if cancel.is_cancelled() {
                 return Ok(AskOutcome::Cancelled);
             }
-            match self.desk.floor() {
+            match self.floor() {
                 Floor::Gone => return Err(VoiceError::Unavailable),
                 Floor::Free => {
-                    self.lock().asking = Asking::Playing;
+                    let owner = {
+                        let mut inner = self.lock();
+                        if inner.desktop {
+                            continue;
+                        }
+                        inner.asking = Asking::Playing;
+                        inner.owner.clone()
+                    };
                     match self.commands.ask(&ask.question, &choices) {
-                        Ok(asked) => break asked,
+                        Ok((outcome, answer)) => break (outcome, answer, owner),
                         Err(AskError::Empty) => return Err(VoiceError::Unavailable),
                         Err(AskError::Busy) => self.lock().asking = Asking::Idle,
                     }
@@ -497,9 +572,11 @@ impl Bridge {
                 _ = cancel.cancelled() => return Ok(AskOutcome::Cancelled),
             }
         };
-        let said = self
-            .speak_block(Block { lines: outcome.say }, &cancel, true)
-            .await;
+        let said = tokio::select! {
+            biased;
+            _ = owner.cancelled() => Said::Silenced,
+            result = self.speak_block(Block { lines: outcome.say }, &cancel, true) => result,
+        };
         if said != Said::Spoken {
             // Cut by "stop speaking", a dictation, its cancel or no voice: the harness is told
             // it was cancelled, and nothing more is said for it.
@@ -510,17 +587,25 @@ impl Bridge {
                 _ => Ok(AskOutcome::Cancelled),
             };
         }
-        self.lock().asking = Asking::Listening;
+        {
+            let mut inner = self.lock();
+            if !owner.is_cancelled() {
+                inner.asking = Asking::Listening;
+                inner.suspended = false;
+            }
+        }
         debug!(
             "voice bridge: question from channel {} heard; listening for its answer",
             ask.channel
         );
         let got = loop {
             tokio::select! {
+                biased;
+                _ = owner.cancelled() => break None,
                 a = &mut answer => break a.ok(),
                 _ = cancel.cancelled() => break None,
                 _ = tokio::time::sleep(self.config.poll) => {
-                    if self.desk.floor() == Floor::Dictating {
+                    if self.floor() == Floor::Dictating {
                         break None;
                     }
                 }
@@ -540,9 +625,9 @@ impl Bridge {
             Some(AskAnswer::Cancelled) => Ok(AskOutcome::Cancelled),
             None => {
                 drop(answer);
-                let dictating = self.desk.floor() == Floor::Dictating;
+                let dictating = self.floor() == Floor::Dictating;
                 // Withdrawn by its asker: say so. By a dictation: say nothing.
-                self.withdraw(!dictating);
+                self.withdraw(!dictating && !owner.is_cancelled());
                 Ok(AskOutcome::Cancelled)
             }
         }
@@ -554,7 +639,7 @@ impl Bridge {
         let Some(outcome) = self.commands.withdraw_closed() else {
             return;
         };
-        if !say || !self.desk.floor().speakable() {
+        if !say || !self.floor().speakable() {
             return;
         }
         // A task of its own, under Ghost's token: the question's request has ended. Its line is

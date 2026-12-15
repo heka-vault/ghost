@@ -39,6 +39,21 @@ async fn request<R: serde::de::DeserializeOwned + Type>(
     reply.body().deserialize().map_err(|_| Failure::Changed)
 }
 
+/// Window-relative logical pixels. Screen coordinates can be (0, 0) for
+/// every control on Wayland. An unsupported Component has no visual anchor.
+pub(super) async fn bounds(bus: &Bus, node: &Node) -> Option<[i32; 4]> {
+    let (x, y, width, height): (i32, i32, i32, i32) = request(
+        bus,
+        node,
+        "org.a11y.atspi.Component",
+        "GetExtents",
+        &(1u32,),
+    )
+    .await
+    .ok()?;
+    Some([x, y, width, height])
+}
+
 async fn property(
     bus: &Bus,
     node: &Node,

@@ -1,12 +1,13 @@
 //! One outstanding request per private socket. Discard the connection on
 //! any framing error, wrong reply or interrupted exchange.
 use std::io;
+use zeroize::Zeroizing;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::super::windows;
+use super::super::{overlay, windows};
 use super::{Observation, ObservationError, ObservationId, Outcome};
 
 const VERSION: u16 = 1;
@@ -19,6 +20,10 @@ pub(super) enum Request {
     Navigate {
         id: ObservationId,
         command: windows::Command,
+    },
+    Present {
+        id: ObservationId,
+        command: overlay::Command,
     },
     Observe,
     Perform {
@@ -34,13 +39,14 @@ pub(super) enum Reply {
     Unavailable(ObservationError),
     Windows(Result<(ObservationId, windows::Menu), windows::Failure>),
     Navigated(Result<(), windows::Failure>),
+    Presented(Result<overlay::Page, overlay::Failure>),
     Observed(Observation),
     Performed(Outcome),
 }
 
-pub(super) async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
+pub(crate) async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
     // Bound the encoder too, even if a backend returns a huge tree.
-    let mut bytes = vec![0; LIMIT];
+    let mut bytes = Zeroizing::new(vec![0; LIMIT]);
     let mut writer = &mut bytes[..];
     serde_json::to_writer(&mut writer, value)?;
     let size = LIMIT - writer.len();
@@ -49,7 +55,7 @@ pub(super) async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io:
     socket.write_all(&bytes[..size]).await
 }
 
-pub(super) async fn receive<T: DeserializeOwned>(socket: &mut UnixStream) -> io::Result<T> {
+pub(crate) async fn receive<T: DeserializeOwned>(socket: &mut UnixStream) -> io::Result<T> {
     if socket.read_u16().await? != VERSION {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -57,7 +63,7 @@ pub(super) async fn receive<T: DeserializeOwned>(socket: &mut UnixStream) -> io:
     if size > LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut bytes = vec![0; size];
+    let mut bytes = Zeroizing::new(vec![0; size]);
     socket.read_exact(&mut bytes).await?;
     serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
