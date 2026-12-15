@@ -3,6 +3,8 @@
 - **Status:** The operator selected the product direction on 2026-12-14
   ([Ghost as a voice interface](../design/ghost-voice-interface.md)) and authorized implementation. Technical details below remain proposals until verified.
 - **Date:** 2026-12-14
+- [ADR 0082](0082-local-desktop-access-by-voice.md) supersedes §10 for
+  hands-free desktop access on this workstation.
 - **Supersedes, where they disagree:** ADR 0016 and 0020 (the phone), ADR 0047 (schedules and
   runs), ADR 0027, 0028 and 0029's watches, ADR 0048 (outside tools as named clients), ADR 0051's
   phone and run routes, ADR 0059's large floating room and stage, ADR 0061, ADR 0070 (sticky

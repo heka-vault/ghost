@@ -12,6 +12,7 @@ pub mod controller;
 pub mod daemon;
 pub mod debug_audio;
 pub mod deciders;
+pub mod desktop;
 pub mod diagnose;
 pub mod dictation;
 pub mod environment_keys;

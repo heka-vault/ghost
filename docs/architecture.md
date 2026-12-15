@@ -2,6 +2,10 @@
 
 **Status:** first increment under way, 2026-10-16; the daemon rewritten in Rust and shipped inside the desktop app, 2026-10-29 (ADR 0038, ADR 0039). This replaces the deployment and stack parts of [original/technical-specification.md](original/technical-specification.md). The product behavior in [original/prd.md](original/prd.md) still applies unless an ADR says otherwise.
 
+The [desktop access review](design/ghost-desktop-access.md) and
+[ADR 0082](adr/0082-local-desktop-access-by-voice.md) describe the plan for
+hands-free operation on GNOME.
+
 ## Voice refactor in progress
 
 [ADR 0081](adr/0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md) and
