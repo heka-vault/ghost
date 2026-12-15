@@ -58,6 +58,16 @@ impl View {
     /// Retire a number permanently if its object disappears or changes
     /// meaning. A change of context retires every outstanding number.
     pub fn refresh(&mut self, context: Context, candidates: Vec<Candidate>) {
+        self.revision += 1;
+        // A missing Shell or worker identity cannot identify a live target.
+        if context.session.is_empty()
+            || context.window.is_empty()
+            || context.modal.as_deref() == Some("")
+        {
+            self.choices.clear();
+            self.context = context;
+            return;
+        }
         let previous: HashMap<_, _> = self
             .choices
             .drain(..)
@@ -111,7 +121,6 @@ impl View {
             });
         }
         self.context = context;
-        self.revision += 1;
     }
 
     pub fn choices(&self) -> &[Choice] {
@@ -304,6 +313,8 @@ mod tests {
         for change in [
             "session",
             "window",
+            "missing session",
+            "missing window",
             "focus",
             "modal",
             "disabled",
@@ -321,6 +332,8 @@ mod tests {
             match change {
                 "session" => scope.session = "restarted".into(),
                 "window" => scope.window = "other".into(),
+                "missing session" => scope.session.clear(),
+                "missing window" => scope.window.clear(),
                 "focus" => scope.focus_generation += 1,
                 "modal" => scope.modal = Some("dialog".into()),
                 "disabled" => target.enabled = false,
@@ -338,6 +351,9 @@ mod tests {
                     targets.push(save("a"));
                 }
                 view.refresh(scope, targets);
+                if change.starts_with("missing") {
+                    assert!(view.choices().is_empty(), "{change}");
+                }
                 Outcome::TargetChanged
             };
             let result = ticket
