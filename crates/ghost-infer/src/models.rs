@@ -120,157 +120,51 @@ pub fn resolve_for_process(name: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::fs;
-
     use super::*;
-    use crate::runtime::BUNDLE_NAME;
+    use crate::runtime::tests::{env, layout, put};
 
-    struct Layout {
-        _dir: tempfile::TempDir,
-        exe: PathBuf,
-        bundle: PathBuf,
-        home: PathBuf,
-        home_cache: PathBuf,
-        other_cache_dir: PathBuf,
-        other_cache: PathBuf,
-        own_dir: PathBuf,
-    }
+    #[test]
+    fn model_lookup_uses_the_explicit_folder_then_resolves_each_file_in_bundle_or_cache() {
+        let l = layout();
+        let bundle = l.bundle.join(FOLDER);
+        let cache = l.home_cache.join(FOLDER);
+        let find = |file: &str, vars: &[(&str, &str)]| {
+            resolve(file, env(vars), Some(&l.exe), Some(&l.home)).unwrap()
+        };
+        let custom = [("GHOST_CACHE_DIR", l.other_cache.to_str().unwrap())];
+        let home = put(&cache, SILERO);
+        let other = put(&l.other_cache.join(FOLDER), SILERO);
+        assert_eq!(find(SILERO, &custom), other);
+        assert_eq!(find(SILERO, &[("GHOST_CACHE_DIR", "")]), home);
 
-    /// A temp tree shaped like an installed bundle and a home: `usr/bin/ghostd`,
-    /// `usr/lib/heka-ghost-desktop/models/`, `home/.cache/ghost/models/`, a second cache
-    /// and a folder of the operator's own; nothing in them yet.
-    fn layout() -> Layout {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let exe = root.join("usr/bin/ghostd");
-        fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        fs::write(&exe, b"").unwrap();
-        let bundle = root.join("usr/lib").join(BUNDLE_NAME).join(FOLDER);
-        let home = root.join("home");
-        let home_cache = home.join(".cache/ghost").join(FOLDER);
-        let other_cache_dir = root.join("elsewhere");
-        let other_cache = other_cache_dir.join(FOLDER);
-        let own_dir = root.join("mine");
-        Layout {
-            _dir: dir,
-            exe,
-            bundle,
-            home,
-            home_cache,
-            other_cache_dir,
-            other_cache,
-            own_dir,
+        let bundled = put(&bundle, SILERO);
+        assert_eq!(find(SILERO, &custom), bundled);
+        assert_eq!(find(SILERO, &[(ENV_VAR, "")]), bundled);
+        // An explicit folder wins even if it does not exist.
+        let own = l.home.join("mine");
+        assert_eq!(
+            find(SILERO, &[(ENV_VAR, own.to_str().unwrap())]),
+            own.join(SILERO)
+        );
+
+        // Finding a bundled file says nothing about its siblings.
+        put(&cache, SMART_TURN);
+        let expected = [
+            bundled,
+            put(&bundle, SMART_TURN),
+            put(&cache, MELSPECTROGRAM),
+            put(&cache, EMBEDDING),
+            put(&bundle, HEY_GHOST),
+            put(&cache, GHOST_CAN_YOU),
+            put(&bundle, GHOST_WHAT),
+        ];
+        for (name, path) in FILES.iter().zip(expected) {
+            assert_eq!(find(name, &[]), path, "{name}");
         }
     }
 
-    fn put(dir: &Path, name: &str) -> PathBuf {
-        fs::create_dir_all(dir).unwrap();
-        let path = dir.join(name);
-        fs::write(&path, b"not a model").unwrap();
-        path
-    }
-
-    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
-        let map: HashMap<String, String> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        move |name: &str| map.get(name).map(OsString::from)
-    }
-
     #[test]
-    fn the_variable_wins_as_given_even_over_a_bundle_and_a_cache() {
-        let l = layout();
-        put(&l.bundle, SILERO);
-        put(&l.home_cache, SILERO);
-        let got = resolve(
-            SILERO,
-            env(&[(ENV_VAR, l.own_dir.to_str().unwrap())]),
-            Some(&l.exe),
-            Some(&l.home),
-        )
-        .unwrap();
-        // Taken as given: the folder needn't even exist.
-        assert_eq!(got, l.own_dir.join(SILERO));
-    }
-
-    #[test]
-    fn an_empty_variable_is_unset() {
-        let l = layout();
-        let cached = put(&l.home_cache, SMART_TURN);
-        let got = resolve(
-            SMART_TURN,
-            env(&[(ENV_VAR, "")]),
-            Some(&l.exe),
-            Some(&l.home),
-        )
-        .unwrap();
-        assert_eq!(got, cached);
-    }
-
-    #[test]
-    fn the_bundle_beside_the_executable_wins_over_the_cache() {
-        let l = layout();
-        let bundled = put(&l.bundle, MELSPECTROGRAM);
-        put(&l.home_cache, MELSPECTROGRAM);
-        let got = resolve(MELSPECTROGRAM, env(&[]), Some(&l.exe), Some(&l.home)).unwrap();
-        assert_eq!(got, bundled);
-    }
-
-    #[test]
-    fn each_file_is_found_on_its_own() {
-        // A bundle with some of the files and a cache with the others: each resolves where
-        // it is, and nothing is assumed from a sibling.
-        let l = layout();
-        let a = put(&l.bundle, SILERO);
-        let b = put(&l.bundle, SMART_TURN);
-        let c = put(&l.home_cache, MELSPECTROGRAM);
-        let d = put(&l.home_cache, EMBEDDING);
-        let e = put(&l.bundle, HEY_GHOST);
-        let f = put(&l.home_cache, GHOST_CAN_YOU);
-        let g = put(&l.bundle, GHOST_WHAT);
-        let got: Vec<PathBuf> = FILES
-            .iter()
-            .map(|f| resolve(f, env(&[]), Some(&l.exe), Some(&l.home)).unwrap())
-            .collect();
-        assert_eq!(got, vec![a, b, c, d, e, f, g]);
-    }
-
-    #[test]
-    fn the_cache_under_home_when_there_is_no_bundle() {
-        let l = layout();
-        let cached = put(&l.home_cache, EMBEDDING);
-        let got = resolve(EMBEDDING, env(&[]), Some(&l.exe), Some(&l.home)).unwrap();
-        assert_eq!(got, cached);
-    }
-
-    #[test]
-    fn ghost_cache_dir_moves_the_cache() {
-        let l = layout();
-        let in_home = put(&l.home_cache, SILERO);
-        let elsewhere = put(&l.other_cache, SILERO);
-        let got = resolve(
-            SILERO,
-            env(&[("GHOST_CACHE_DIR", l.other_cache_dir.to_str().unwrap())]),
-            Some(&l.exe),
-            Some(&l.home),
-        )
-        .unwrap();
-        assert_eq!(got, elsewhere);
-        // Set but empty is unset: the home cache again.
-        let got = resolve(
-            SILERO,
-            env(&[("GHOST_CACHE_DIR", "")]),
-            Some(&l.exe),
-            Some(&l.home),
-        )
-        .unwrap();
-        assert_eq!(got, in_home);
-    }
-
-    #[test]
-    fn nothing_found_names_the_script_and_the_variable() {
+    fn nothing_found_is_an_error_naming_the_script_and_the_variable_not_a_panic() {
         let l = layout();
         let err = resolve(SMART_TURN, env(&[]), Some(&l.exe), Some(&l.home)).unwrap_err();
         let text = err.to_string();
@@ -278,17 +172,20 @@ mod tests {
         assert!(text.contains(ENV_VAR), "{text}");
         assert!(text.contains(SMART_TURN), "{text}");
         assert!(
-            text.contains(&l.bundle.join(SMART_TURN).display().to_string()),
+            text.contains(&l.bundle.join(FOLDER).join(SMART_TURN).display().to_string()),
             "{text}"
         );
         assert!(
-            text.contains(&l.home_cache.join(SMART_TURN).display().to_string()),
+            text.contains(
+                &l.home_cache
+                    .join(FOLDER)
+                    .join(SMART_TURN)
+                    .display()
+                    .to_string()
+            ),
             "{text}"
         );
-    }
-
-    #[test]
-    fn no_executable_and_no_home_is_an_error_not_a_panic() {
+        // No executable and no home either.
         let err = resolve(SILERO, env(&[]), None, None).unwrap_err();
         assert!(matches!(err, InferError::Model(_)));
     }

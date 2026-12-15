@@ -1642,56 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_tool_turn_adds_up() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (obs, feed, records) = observer(tmp.path());
-        a_tool_turn(&feed, &obs);
-        let recs = records.lock().unwrap().clone();
-        let (opening, turn) = (&recs[0], &recs[1]);
-        assert_eq!(opening["kind"], "opening");
-        assert_eq!(f(opening, "reply"), 0.35);
-
-        assert_eq!(turn["kind"], "voice");
-        assert_eq!(turn["origin"], "phone");
-        assert_eq!(f(turn, "reply"), 3.4); // 5.2 - 1.8, from when the operator stopped talking
-        let hear = &turn["hear"];
-        assert_eq!(f(hear, "total"), 1.25); // 3.05 - 1.8
-        assert_eq!(f(hear, "vad"), 0.2);
-        assert_eq!(f(hear, "stt"), 0.2);
-        assert_eq!(f(hear, "stt_model"), 0.12);
-        assert_eq!(f(hear, "hold"), 0.8);
-        assert_eq!(f(hear, "pre"), 0.01);
-        assert_eq!(f(hear, "turn"), 0.05); // 3.05 - 2.2 - 0.8
-        assert_eq!(hear["segments"], 1);
-        assert_eq!(
-            hear["smart_turn"],
-            json!([{"complete": true, "p": 0.9, "ms": 40.0}])
-        );
-
-        let llm = &turn["llm"];
-        let calls = llm["calls"].as_array().unwrap();
-        assert_eq!(f(&calls[0], "ttfb"), 0.6);
-        assert_eq!(f(&calls[1], "ttfb"), 0.5);
-        assert_eq!(calls[0]["tools"], json!(["get_issue"]));
-        assert_eq!(f(&calls[0], "first_tool"), 0.8);
-        assert_eq!(calls[0]["cache_read"], 3000);
-        assert_eq!(calls[1]["cache_write"], 200);
-        assert_eq!(f(llm, "total"), 1.52); // 0.82 + 0.7
-        assert_eq!(f(&turn["tools"], "total"), 0.19); // 4.11 - 3.92, past the end of the first call
-        assert_eq!(turn["tools"]["calls"][0]["steps"], json!({"read": 0.19}));
-        let tts = &turn["tts"];
-        assert_eq!(f(tts, "total"), 0.3);
-        assert_eq!(f(tts, "synth"), 0.2);
-        assert_eq!(f(tts, "out"), 0.05);
-        assert_eq!(f(turn, "speech"), 1.8);
-        let parts =
-            f(hear, "total") + f(llm, "total") + f(&turn["tools"], "total") + f(tts, "total");
-        assert!((f(turn, "reply") - parts - f(turn, "other")).abs() < 0.002);
-        assert_eq!(turn["flags"], json!(["narration_dropped"]));
-    }
-
-    #[test]
-    fn test_no_words_reach_the_record_the_file_or_the_log() {
+    fn tool_turn_accounting_formatting_and_word_privacy() {
         use tracing_subscriber::fmt::MakeWriter;
 
         #[derive(Clone, Default)]
@@ -1721,11 +1672,72 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             a_tool_turn(&feed, &obs);
         });
+
+        let recs = records.lock().unwrap().clone();
+        let (opening, turn) = (&recs[0], &recs[1]);
+        assert_eq!(opening["kind"], "opening");
+        assert_eq!(f(opening, "reply"), 0.35);
+
+        assert_eq!(turn["kind"], "voice");
+        assert_eq!(turn["origin"], "phone");
+        assert_eq!(f(turn, "reply"), 3.4);
+        let hear = &turn["hear"];
+        assert_eq!(f(hear, "total"), 1.25);
+        assert_eq!(f(hear, "vad"), 0.2);
+        assert_eq!(f(hear, "stt"), 0.2);
+        assert_eq!(f(hear, "stt_model"), 0.12);
+        assert_eq!(f(hear, "hold"), 0.8);
+        assert_eq!(f(hear, "pre"), 0.01);
+        assert_eq!(f(hear, "turn"), 0.05);
+        assert_eq!(hear["segments"], 1);
+        assert_eq!(
+            hear["smart_turn"],
+            json!([{"complete": true, "p": 0.9, "ms": 40.0}])
+        );
+
+        let llm = &turn["llm"];
+        let calls = llm["calls"].as_array().unwrap();
+        assert_eq!(f(&calls[0], "ttfb"), 0.6);
+        assert_eq!(f(&calls[1], "ttfb"), 0.5);
+        assert_eq!(calls[0]["tools"], json!(["get_issue"]));
+        assert_eq!(f(&calls[0], "first_tool"), 0.8);
+        assert_eq!(calls[0]["cache_read"], 3000);
+        assert_eq!(calls[1]["cache_write"], 200);
+        assert_eq!(f(llm, "total"), 1.52);
+        assert_eq!(f(&turn["tools"], "total"), 0.19);
+        assert_eq!(turn["tools"]["calls"][0]["steps"], json!({"read": 0.19}));
+        let tts = &turn["tts"];
+        assert_eq!(f(tts, "total"), 0.3);
+        assert_eq!(f(tts, "synth"), 0.2);
+        assert_eq!(f(tts, "out"), 0.05);
+        assert_eq!(f(turn, "speech"), 1.8);
+        let parts =
+            f(hear, "total") + f(llm, "total") + f(&turn["tools"], "total") + f(tts, "total");
+        assert!((f(turn, "reply") - parts - f(turn, "other")).abs() < 0.002);
+        assert_eq!(turn["flags"], json!(["narration_dropped"]));
+
+        // Format line names all parts accurately.
+        let line = format_line(turn);
+        assert!(
+            line.starts_with("latency: turn 2 phone voice reply 3.40s = hear 1.25 (stt 0.20"),
+            "{line}"
+        );
+        assert!(line.contains("hold 0.80"));
+        assert!(
+            line.contains("llm 1.52 (ttfb 0.60, 2 calls, cache 95%)"),
+            "{line}"
+        );
+        assert!(line.contains("tools 0.19 (get_issue 0.20)"));
+        assert!(line.contains("other 0.14"));
+        assert!(line.contains("tts 0.30"));
+        assert!(line.ends_with("[narration_dropped]"));
+
+        // Privacy: no spoken or model words reach the record, disk JSONL, or log.
         let on_disk = std::fs::read_to_string(tmp.path().join("latency.jsonl")).unwrap();
         assert_eq!(on_disk.lines().count(), 2);
         let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-        let recs = serde_json::to_string(&*records.lock().unwrap()).unwrap();
-        for blob in [recs, on_disk, logged.clone()] {
+        let serialized = serde_json::to_string(&recs).unwrap();
+        for blob in [serialized, on_disk, logged.clone()] {
             for word in SECRET.split_whitespace() {
                 assert!(!blob.contains(word), "{blob}");
             }
@@ -1738,28 +1750,8 @@ mod tests {
     }
 
     #[test]
-    fn test_format_line_names_the_parts() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (obs, feed, records) = observer(tmp.path());
-        a_tool_turn(&feed, &obs);
-        let line = format_line(&records.lock().unwrap()[1]);
-        assert!(
-            line.starts_with("latency: turn 2 phone voice reply 3.40s = hear 1.25 (stt 0.20"),
-            "{line}"
-        );
-        assert!(line.contains("hold 0.80"));
-        assert!(
-            line.contains("llm 1.52 (ttfb 0.60, 2 calls, cache 95%)"),
-            "{line}"
-        );
-        assert!(line.contains("tools 0.19 (get_issue 0.20)")); // 0.01 of it overlaps the model call
-        assert!(line.contains("other 0.14")); // hops: 0.05 to the model, 0.09 from the result back
-        assert!(line.contains("tts 0.30"));
-        assert!(line.ends_with("[narration_dropped]"));
-    }
-
-    #[test]
-    fn test_an_intercepted_goodbye_is_timed_without_the_model() {
+    fn intercepted_multisegment_typed_and_speculative_turns() {
+        // Intercepted goodbye timed without LLM and flushed on session end.
         let tmp = tempfile::tempdir().unwrap();
         let (obs, feed, records) = observer(tmp.path());
         feed.at(0.0, Frame::UserStarted, OTHER);
@@ -1770,21 +1762,18 @@ mod tests {
         feed.at(1.2, Frame::TtsStarted, TTS);
         feed.at(1.4, tts_audio(), TTS);
         feed.at(1.42, Frame::BotStarted, OTHER);
-        feed.at(1.43, Frame::End, OTHER); // first seen at the source, before the goodbye ends
+        feed.at(1.43, Frame::End, OTHER);
         assert!(records.lock().unwrap().is_empty());
-        obs.flush(); // the session is over
+        obs.flush();
         let recs = records.lock().unwrap().clone();
         assert_eq!(recs.len(), 1);
-        let turn = &recs[0];
-        assert_eq!(turn["intercepted"], "quick_intents");
-        assert_eq!(f(turn, "reply"), 0.62);
-        assert!(turn["llm"].is_null());
-        assert_eq!(f(&turn["hear"], "total"), 0.352); // transcript at 1.15 plus the interceptor
-        assert_eq!(turn["tts"]["direct"], true);
-    }
+        assert_eq!(recs[0]["intercepted"], "quick_intents");
+        assert_eq!(f(&recs[0], "reply"), 0.62);
+        assert!(recs[0]["llm"].is_null());
+        assert_eq!(f(&recs[0]["hear"], "total"), 0.352);
+        assert_eq!(recs[0]["tts"]["direct"], true);
 
-    #[test]
-    fn test_a_pause_mid_sentence_counts_segments_and_times_from_the_last() {
+        // Mid-sentence pause counts two segments and times reply from the last segment.
         let tmp = tempfile::tempdir().unwrap();
         let (obs, feed, records) = observer(tmp.path());
         feed.at(0.0, Frame::VadStarted { start_secs: 0.2 }, OTHER);
@@ -1801,16 +1790,13 @@ mod tests {
         feed.at(4.0, Frame::LlmEnd, LLM);
         feed.at(4.3, Frame::BotStarted, OTHER);
         obs.flush();
-        let recs = records.lock().unwrap().clone();
-        let turn = &recs[0];
+        let turn = &records.lock().unwrap()[0];
         assert_eq!(turn["hear"]["segments"], 2);
         assert_eq!(turn["hear"]["kept_open"], 1);
-        assert_eq!(f(turn, "reply"), 2.0); // from 2.3, the end of the second segment
+        assert_eq!(f(turn, "reply"), 2.0);
         assert_eq!(f(&turn["hear"], "stt"), 0.2);
-    }
 
-    #[test]
-    fn test_a_typed_turn_is_timed_from_its_start() {
+        // Typed turn timed from ThinkingStart with no hear section.
         let tmp = tempfile::tempdir().unwrap();
         let (_obs, feed, records) = observer(tmp.path());
         feed.at(0.0, Frame::Speak("Yeah?".into()), OTHER);
@@ -1822,144 +1808,45 @@ mod tests {
         feed.at(10.8, Frame::BotStarted, OTHER);
         feed.at(11.5, Frame::BotStopped, OTHER);
         let recs = records.lock().unwrap().clone();
-        let (opening, turn) = (&recs[0], &recs[1]);
-        assert_eq!(opening["kind"], "opening");
-        assert_eq!(f(opening, "reply"), 0.2);
-        assert_eq!(turn["kind"], "text");
-        assert_eq!(f(turn, "reply"), 0.8);
-        assert!(turn.get("hear").is_none());
-    }
-
-    #[test]
-    fn test_a_new_turn_before_ghost_answered_marks_the_old_one_interrupted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_obs, feed, records) = observer(tmp.path());
-        feed.at(0.0, Frame::UserStarted, OTHER);
-        feed.at(1.0, Frame::VadStopped { stop_secs: 0.2 }, OTHER);
-        feed.at(1.5, Frame::UserStopped, OTHER);
-        feed.at(1.6, Frame::LlmStart, LLM);
-        feed.at(2.0, Frame::UserStarted, OTHER); // the operator talks over the wait
-        let recs = records.lock().unwrap().clone();
-        assert_eq!(recs.len(), 1);
-        assert_eq!(recs[0]["flags"], json!(["interrupted"]));
-        assert!(recs[0]["reply"].is_null());
-    }
-
-    #[test]
-    fn test_a_barge_in_is_timed_from_when_the_operator_began() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_obs, feed, records) = observer(tmp.path());
-        feed.at(0.0, Frame::Speak("Yeah?".into()), OTHER);
-        feed.at(0.2, Frame::BotStarted, OTHER);
-        // a blip of echo first: a segment that interrupted nothing
-        feed.at(1.0, Frame::VadStarted { start_secs: 0.2 }, OTHER);
-        feed.at(1.0, Frame::VadStarted { start_secs: 0.2 }, OTHER); // the other broadcast copy
-        feed.at(1.3, Frame::VadStopped { stop_secs: 0.2 }, OTHER);
-        feed.at(1.3, Frame::VadStopped { stop_secs: 0.2 }, OTHER);
-        // the operator, from 2.0 (the VAD needs its start_secs to be sure)
-        feed.at(2.2, Frame::VadStarted { start_secs: 0.2 }, OTHER);
-        feed.at(2.21, Frame::VadStarted { start_secs: 0.2 }, OTHER);
-        feed.at(2.9, Frame::UserStarted, OTHER); // two words heard: Ghost is cut off
-        feed.at(2.91, Frame::UserStarted, OTHER);
-        feed.at(2.95, Frame::BotStopped, OTHER);
-        let recs = records.lock().unwrap().clone();
-        assert_eq!(recs.len(), 1);
-        let opening = &recs[0];
-        assert_eq!(opening["flags"], json!(["barged_in"]));
-        assert_eq!(f(opening, "barge_in"), 0.9);
-        assert!(format_line(opening).contains("cut off 0.90s after the operator began"));
-        assert_eq!(summarize(&recs)["barge_in"].p50, Some(0.9));
-    }
-
-    #[test]
-    fn test_speech_while_ghost_is_quiet_is_no_barge_in() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (_obs, feed, records) = observer(tmp.path());
-        feed.at(0.0, Frame::Speak("Yeah?".into()), OTHER);
-        feed.at(0.2, Frame::BotStarted, OTHER);
-        feed.at(0.6, Frame::BotStopped, OTHER);
-        feed.at(1.2, Frame::VadStarted { start_secs: 0.2 }, OTHER);
-        feed.at(1.2, Frame::UserStarted, OTHER);
-        let recs = records.lock().unwrap().clone();
-        assert_eq!(recs.len(), 1);
-        assert!(recs[0].get("barge_in").is_none() && recs[0].get("flags").is_none());
-    }
-
-    #[test]
-    fn test_rotation_keeps_one_generation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("latency.jsonl");
-        for i in 0..30 {
-            append_record(&path, &json!({"turn": i, "pad": "x".repeat(100)}), 1000);
-        }
-        assert!(path.with_file_name("latency.jsonl.1").exists());
-        assert!(std::fs::metadata(&path).unwrap().len() < 1200);
-        let turns: Vec<i64> = read_records(&path)
-            .iter()
-            .map(|r| r["turn"].as_i64().unwrap())
-            .collect();
-        let mut sorted = turns.clone();
-        sorted.sort_unstable();
-        assert_eq!(turns, sorted);
-        assert_eq!(*turns.last().unwrap(), 29);
-        assert!(turns.len() < 30);
-    }
-
-    #[test]
-    fn test_percentiles_and_summary() {
-        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 50.0), Some(2.5));
-        assert_eq!(percentile(&[5.0], 95.0), Some(5.0));
-        assert_eq!(percentile(&[], 50.0), None);
-        let recs: Vec<Value> = [1.0, 2.0, 3.0]
-            .iter()
-            .map(|r| json!({"reply": r, "hear": {"total": r / 2.0}}))
-            .collect();
-        let s = summarize(&recs);
-        assert_eq!(s["reply"].p50, Some(2.0));
-        assert_eq!(s["hear"].n, 3);
         assert_eq!(
-            cache_share(&[json!({"in": 10, "cache_read": 90, "cache_write": 0})]),
-            Some(0.9)
+            (&recs[0]["kind"], f(&recs[0], "reply")),
+            (&json!("opening"), 0.2)
         );
-        assert_eq!(cache_share(&[]), None);
-    }
+        assert_eq!(
+            (&recs[1]["kind"], f(&recs[1], "reply")),
+            (&json!("text"), 0.8)
+        );
+        assert!(recs[1].get("hear").is_none());
 
-    #[test]
-    fn test_an_answer_given_during_the_grace_is_timed_from_the_operator() {
-        // A speculative answer is held in the LLM stage until the turn is confirmed: its
-        // first byte is reported before the call is seen, and the reply still counts from
-        // the end of speech.
+        // Speculative answer given during grace times from operator stop and formats clearly.
         let tmp = tempfile::tempdir().unwrap();
         let (obs, feed, records) = observer(tmp.path());
         feed.at(0.0, Frame::BotStopped, OTHER);
-        obs.skip_opening(); // straight to a voice turn
+        obs.skip_opening();
         feed.at(1.0, Frame::VadStarted { start_secs: 0.2 }, OTHER);
         feed.at(1.0, Frame::UserStarted, OTHER);
-        feed.at(2.0, Frame::VadStopped { stop_secs: 0.2 }, OTHER); // operator silent at 1.8
+        feed.at(2.0, Frame::VadStopped { stop_secs: 0.2 }, OTHER);
         feed.at(2.15, said(), STT);
         obs.speculation("started");
-        feed.at(2.9, ttfb(0.7), LLM); // the held answer's first byte
+        feed.at(2.9, ttfb(0.7), LLM);
         obs.held(0.8);
         obs.speculation("kept");
         feed.at(3.0, Frame::UserStopped, OTHER);
-        feed.at(3.0, Frame::LlmStart, LLM); // released by the confirmation
+        feed.at(3.0, Frame::LlmStart, LLM);
         feed.at(3.0, Frame::LlmText(format!("It is {SECRET}.")), LLM);
         feed.at(3.01, Frame::LlmEnd, LLM);
         feed.at(3.05, Frame::TtsStarted, TTS);
         feed.at(3.3, tts_audio(), TTS);
         feed.at(3.35, Frame::BotStarted, OTHER);
         feed.at(5.0, Frame::BotStopped, OTHER);
-
         let recs = records.lock().unwrap().clone();
         let rec = recs.last().unwrap();
         assert_eq!(rec["kind"], "voice");
         assert_eq!(rec["hear"]["speculation"], json!({"started": 1, "kept": 1}));
         assert_eq!(f(&rec["llm"]["calls"][0], "ttfb"), 0.7);
-        assert_eq!(f(rec, "reply"), 1.55); // 1.8 -> 3.35
+        assert_eq!(f(rec, "reply"), 1.55);
         assert!(format_line(rec).contains("answered during it"));
-        // Smart Turn doubted the end: the turn waited its silence, not a hold, and the
-        // answer was ready when it closed (2026-11-12: "llm 0.00 ... tts 0.00" read as a
-        // fault).
+
         let doubted = json!({
             "turn": 4, "origin": "desk", "kind": "voice", "reply": 2.05,
             "hear": {"total": 2.05, "stt": 0.15, "turn": 1.71, "hold": 0.0,
@@ -1975,7 +1862,55 @@ mod tests {
         );
     }
 
-    /// #197's records beside the turns, as `latency.jsonl` holds them now.
+    #[test]
+    fn interrupted_and_barge_in_turn_timing() {
+        // New user turn while waiting on LLM marks previous turn interrupted with null reply.
+        let tmp = tempfile::tempdir().unwrap();
+        let (_obs, feed, records) = observer(tmp.path());
+        feed.at(0.0, Frame::UserStarted, OTHER);
+        feed.at(1.0, Frame::VadStopped { stop_secs: 0.2 }, OTHER);
+        feed.at(1.5, Frame::UserStopped, OTHER);
+        feed.at(1.6, Frame::LlmStart, LLM);
+        feed.at(2.0, Frame::UserStarted, OTHER);
+        let recs = records.lock().unwrap().clone();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["flags"], json!(["interrupted"]));
+        assert!(recs[0]["reply"].is_null());
+
+        // Barge-in is timed from when the operator began talking (ignoring earlier echo blip).
+        let tmp = tempfile::tempdir().unwrap();
+        let (_obs, feed, records) = observer(tmp.path());
+        feed.at(0.0, Frame::Speak("Yeah?".into()), OTHER);
+        feed.at(0.2, Frame::BotStarted, OTHER);
+        feed.at(1.0, Frame::VadStarted { start_secs: 0.2 }, OTHER);
+        feed.at(1.0, Frame::VadStarted { start_secs: 0.2 }, OTHER);
+        feed.at(1.3, Frame::VadStopped { stop_secs: 0.2 }, OTHER);
+        feed.at(1.3, Frame::VadStopped { stop_secs: 0.2 }, OTHER);
+        feed.at(2.2, Frame::VadStarted { start_secs: 0.2 }, OTHER);
+        feed.at(2.21, Frame::VadStarted { start_secs: 0.2 }, OTHER);
+        feed.at(2.9, Frame::UserStarted, OTHER);
+        feed.at(2.91, Frame::UserStarted, OTHER);
+        feed.at(2.95, Frame::BotStopped, OTHER);
+        let recs = records.lock().unwrap().clone();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0]["flags"], json!(["barged_in"]));
+        assert_eq!(f(&recs[0], "barge_in"), 0.9);
+        assert!(format_line(&recs[0]).contains("cut off 0.90s after the operator began"));
+        assert_eq!(summarize(&recs)["barge_in"].p50, Some(0.9));
+
+        // Speaking after BotStopped is not recorded as a barge-in.
+        let tmp = tempfile::tempdir().unwrap();
+        let (_obs, feed, records) = observer(tmp.path());
+        feed.at(0.0, Frame::Speak("Yeah?".into()), OTHER);
+        feed.at(0.2, Frame::BotStarted, OTHER);
+        feed.at(0.6, Frame::BotStopped, OTHER);
+        feed.at(1.2, Frame::VadStarted { start_secs: 0.2 }, OTHER);
+        feed.at(1.2, Frame::UserStarted, OTHER);
+        let recs = records.lock().unwrap().clone();
+        assert_eq!(recs.len(), 1);
+        assert!(recs[0].get("barge_in").is_none() && recs[0].get("flags").is_none());
+    }
+
     fn other_kinds() -> Vec<Value> {
         let mut out = Vec::new();
         for kind in ghost_core::timing::OTHER_KINDS {
@@ -1992,7 +1927,24 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_reads_turns_only() {
+    fn percentiles_summary_and_non_turn_record_filtering() {
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 50.0), Some(2.5));
+        assert_eq!(percentile(&[5.0], 95.0), Some(5.0));
+        assert_eq!(percentile(&[], 50.0), None);
+        let recs: Vec<Value> = [1.0, 2.0, 3.0]
+            .iter()
+            .map(|r| json!({"reply": r, "hear": {"total": r / 2.0}}))
+            .collect();
+        let s = summarize(&recs);
+        assert_eq!(s["reply"].p50, Some(2.0));
+        assert_eq!(s["hear"].n, 3);
+        assert_eq!(
+            cache_share(&[json!({"in": 10, "cache_read": 90, "cache_write": 0})]),
+            Some(0.9)
+        );
+        assert_eq!(cache_share(&[]), None);
+
+        // Non-turn records alongside turns are ignored by summarize and summary_table.
         let turns: Vec<Value> = (0..4)
             .map(|i| {
                 json!({"kind": "voice", "reply": 1.0 + f64::from(i) / 10.0,
@@ -2008,7 +1960,26 @@ mod tests {
     }
 
     #[test]
-    fn a_record_of_another_kind_is_stamped_and_written_whole() {
+    fn jsonl_rotation_and_concurrent_atomic_appends() {
+        // Rotation keeps one generation and preserves chronological order.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("latency.jsonl");
+        for i in 0..30 {
+            append_record(&path, &json!({"turn": i, "pad": "x".repeat(100)}), 1000);
+        }
+        assert!(path.with_file_name("latency.jsonl.1").exists());
+        assert!(std::fs::metadata(&path).unwrap().len() < 1200);
+        let turns: Vec<i64> = read_records(&path)
+            .iter()
+            .map(|r| r["turn"].as_i64().unwrap())
+            .collect();
+        let mut sorted = turns.clone();
+        sorted.sort_unstable();
+        assert_eq!(turns, sorted);
+        assert_eq!(*turns.last().unwrap(), 29);
+        assert!(turns.len() < 30);
+
+        // Non-turn record stamping and concurrent multi-thread appends keep every line whole.
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("latency.jsonl");
         let mut m = Map::new();
@@ -2017,7 +1988,6 @@ mod tests {
         assert_eq!(rec["kind"], "run");
         assert_eq!(rec["v"], json!(RECORD_VERSION));
         assert!(rec["ts"].as_str().is_some_and(|t| t.ends_with('Z')));
-        // Writers on several threads at once: every line whole.
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {

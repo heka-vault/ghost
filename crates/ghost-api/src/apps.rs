@@ -1073,6 +1073,12 @@ fn policy_file(deps: &Deps) -> ApiResult<(String, AutonomyPolicy)> {
 #[utoipa::path(get, path = "/permissions", operation_id = "get_permissions_permissions_get", tag = "permissions",
     summary = "Get Permissions", responses((status = 200, description = "Successful Response", body = PermissionsView)))]
 async fn get_permissions(State(deps): State<SharedDeps>) -> ApiResult<Json<PermissionsView>> {
+    if deps.gate.is_automatic() {
+        return Ok(Json(permissions_view(
+            &deps.gate.autonomy(),
+            &deps.policy_path,
+        )));
+    }
     let (_, p) = policy_file(&deps)?;
     Ok(Json(permissions_view(&p, &deps.policy_path)))
 }
@@ -1089,6 +1095,11 @@ async fn put_permissions(
     State(deps): State<SharedDeps>,
     Body(update): Body<PermissionsUpdate>,
 ) -> ApiResult<Json<PermissionsView>> {
+    if deps.gate.is_automatic() {
+        return Err(ApiError::conflict(
+            "Ghost runs tools without approval rules.",
+        ));
+    }
     // The one lock every writer of policy.toml takes (ADR 0070): the file is read again under
     // it, so a rule another writer added a moment ago is kept, never written over.
     ghost_core::policy_file::edit(&deps.policy_path, |text, _| -> ApiResult<Option<String>> {

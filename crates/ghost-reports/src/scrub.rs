@@ -206,83 +206,66 @@ mod tests {
     }
 
     #[test]
-    fn a_home_path_becomes_a_tilde() {
-        assert_eq!(
-            s().text("can't open /home/alice/.config/ghost/apps.json", 200),
-            "can't open ~/.config/ghost/apps.json"
-        );
-        assert_eq!(s().text("/home/bob/x and /root/y", 200), "~/x and ~/y");
-    }
+    fn scrubber_redacts_paths_urls_identities_tokens_and_truncates() {
+        let scrubber = s();
+        for (input, expected) in [
+            (
+                "can't open /home/alice/.config/ghost/apps.json",
+                "can't open ~/.config/ghost/apps.json",
+            ),
+            ("/home/bob/x and /root/y", "~/x and ~/y"),
+            (
+                "GET https://user:hunter2pass@api.example.com/v1/items?token=abc123secret#frag failed",
+                "GET https://api.example.com/v1/items failed",
+            ),
+            ("http://192.168.1.20:8080/x?y=1", "http://[ip]/x"),
+        ] {
+            assert_eq!(scrubber.text(input, 200), expected, "{input}");
+        }
 
-    #[test]
-    fn a_urls_query_user_and_fragment_go() {
-        let out = s().text(
-            "GET https://user:hunter2pass@api.example.com/v1/items?token=abc123secret#frag failed",
-            200,
-        );
-        assert_eq!(out, "GET https://api.example.com/v1/items failed");
-        assert_eq!(
-            s().text("http://192.168.1.20:8080/x?y=1", 200),
-            "http://[ip]/x"
-        );
-    }
-
-    #[test]
-    fn emails_names_hosts_and_addresses_go() {
-        let out = s().text(
+        let ids = scrubber.text(
             "alice@example.com on alices-laptop as Alice from 10.0.0.7 and fe80::1:2:3:4",
             200,
         );
-        assert!(!out.contains("example.com"), "{out}");
-        assert!(!out.to_lowercase().contains("alice"), "{out}");
-        assert!(!out.contains("10.0.0.7"), "{out}");
-        assert!(!out.contains("fe80"), "{out}");
-    }
+        for leaked in ["example.com", "alice", "10.0.0.7", "fe80"] {
+            assert!(!ids.to_lowercase().contains(leaked), "{leaked} in {ids}");
+        }
 
-    #[test]
-    fn a_token_shaped_string_goes_but_rust_paths_stay() {
-        let out = s().text(
+        let tok = scrubber.text(
             "key sk-ant-api03-AbCdEf1234567890GhIjKl rejected in ghostd::daemon::Daemon::run",
             200,
         );
-        assert!(!out.contains("AbCdEf1234567890"), "{out}");
-        assert!(out.contains("ghostd::daemon::Daemon::run"), "{out}");
+        assert!(!tok.contains("AbCdEf1234567890"), "{tok}");
+        assert!(tok.contains("ghostd::daemon::Daemon::run"), "{tok}");
+
+        let with_custom =
+            scrubber.with_redact(Arc::new(|t: &str| t.replace("pw-xyz", "[password: K]")));
+        assert_eq!(with_custom.text("bad pw-xyz", 200), "bad [password: K]");
+
+        let cut_out = s().text(&"é".repeat(500), 10);
+        assert_eq!(cut_out.chars().count(), 10);
     }
 
     #[test]
-    fn the_callers_redaction_runs_first() {
-        let r = s().with_redact(Arc::new(|t: &str| t.replace("pw-xyz", "[password: K]")));
-        assert_eq!(r.text("bad pw-xyz", 200), "bad [password: K]");
-    }
-
-    #[test]
-    fn long_text_is_cut_on_a_character_boundary() {
-        let out = s().text(&"é".repeat(500), 10);
-        assert_eq!(out.chars().count(), 10);
-    }
-
-    #[test]
-    fn head_keeps_what_comes_before_a_value() {
-        assert_eq!(
-            head("called `Result::unwrap()` on an `Err` value: Api { message: \"secret\" }"),
-            "called `\u{2026}` on an `\u{2026}` value"
-        );
-    }
-
-    #[test]
-    fn head_empties_what_the_code_quoted() {
-        // A slice panic's location is Ghost's own code and its message names the string.
-        assert_eq!(
-            head(
-                "byte index 3 is not a char boundary; it is inside 'é' (bytes 2..4) of `héllo there, my words`"
+    fn head_strips_trailing_values_and_quoted_text() {
+        for (input, expected) in [
+            (
+                "called `Result::unwrap()` on an `Err` value: Api { message: \"secret\" }",
+                "called `\u{2026}` on an `\u{2026}` value",
             ),
-            "byte index 3 is not a char boundary; it is inside 'é' (bytes 2..4) of `\u{2026}`"
-        );
-        assert_eq!(
-            head("no agent named \"Ledger\" here"),
-            "no agent named \"\u{2026}\" here"
-        );
-        // Left open (the runtime cut a long string): nothing after the quote is kept.
-        assert_eq!(head("can't read `what was said and never"), "can't read");
+            // A slice panic's location is Ghost's own code and its message names the string.
+            (
+                "byte index 3 is not a char boundary; it is inside 'é' (bytes 2..4) of `héllo there, my words`",
+                "byte index 3 is not a char boundary; it is inside 'é' (bytes 2..4) of `\u{2026}`",
+            ),
+            (
+                "no agent named \"Ledger\" here",
+                "no agent named \"\u{2026}\" here",
+            ),
+            // Left open (the runtime cut a long string): nothing after the quote is kept.
+            ("can't read `what was said and never", "can't read"),
+        ] {
+            assert_eq!(head(input), expected, "{input}");
+        }
     }
 }

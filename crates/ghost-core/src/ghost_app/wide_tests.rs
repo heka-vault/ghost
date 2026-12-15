@@ -269,7 +269,7 @@ fn id_of(w: &World, slug: &str) -> String {
 // --- 1. recall ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn recall_finds_an_agents_own_words_and_ghost_finds_anyones() {
+async fn recall_transcripts_and_memory_are_an_agents_own_and_ghost_reads_anyones() {
     let w = world().await;
     let (ledger, brand) = (id_of(&w, "ledger"), id_of(&w, "brand"));
     w.store
@@ -354,12 +354,8 @@ async fn recall_finds_an_agents_own_words_and_ghost_finds_anyones() {
         .await
         .unwrap();
     assert!(nobody["error"].as_str().unwrap().contains("which agent"));
-}
 
-#[tokio::test]
-async fn transcript_read_pages_back_and_memory_read_is_ones_own() {
-    let w = world().await;
-    let ledger = id_of(&w, "ledger");
+    // The transcript pages back, newest last.
     for i in 0..5 {
         w.store
             .add_turn(&ledger, "s1", Role::User, &format!("turn {i}"))
@@ -390,6 +386,7 @@ async fn transcript_read_pages_back_and_memory_read_is_ones_own() {
     .await;
     assert!(refused["error"].is_string());
 
+    // Memory is one's own; Ghost reads any agent's.
     std::fs::write(
         w.convs.dir_for("ledger").join("memory.md"),
         "Pays on the 5th.",
@@ -403,12 +400,8 @@ async fn transcript_read_pages_back_and_memory_read_is_ones_own() {
     assert!(refused["error"].as_str().unwrap().contains("own memory"));
     let ghost = read(&w, "ghost", "ghost_memory_read", json!({"agent": "ledger"})).await;
     assert_eq!(ghost["memory"], "Pays on the 5th.");
-}
 
-#[tokio::test]
-async fn an_outside_client_recalls_only_the_turns_of_runs_it_started() {
-    let w = world().await;
-    let ledger = id_of(&w, "ledger");
+    // An outside client recalls and reads only the turns of runs it started.
     let mine = format!("run-ask-cursor-{}", "a".repeat(32));
     let other = format!("run-ask-cursor-bot-{}", "b".repeat(32));
     w.store
@@ -449,7 +442,7 @@ async fn an_outside_client_recalls_only_the_turns_of_runs_it_started() {
 // --- 2. apps -----------------------------------------------------------------------------
 
 #[tokio::test]
-async fn connecting_an_app_asks_first_and_keeps_the_operators_other_entries() {
+async fn connecting_or_disconnecting_an_app_asks_first_and_keeps_the_operators_other_entries() {
     let w = world().await;
     // The catalog is Ghost's copy, read with no network.
     let found = read(
@@ -460,10 +453,12 @@ async fn connecting_an_app_asks_first_and_keeps_the_operators_other_entries() {
     )
     .await;
     assert_eq!(found["apps"][0]["app"], "app.linear/linear");
-    assert_eq!(
-        w.gate.level(NAME, "app_connect", None, None).unwrap(),
-        Autonomy::Confirm
-    );
+    for tool in ["app_connect", "app_disconnect"] {
+        assert_eq!(
+            w.gate.level(NAME, tool, None, None).unwrap(),
+            Autonomy::Confirm
+        );
+    }
     let sub = change(&w, "ledger", "s1", "app_connect", json!({"app": "linear"})).await;
     // No rule names it: it waits for the operator's yes, and nothing changed yet.
     assert_eq!(sub.autonomy, Autonomy::Confirm);
@@ -512,7 +507,7 @@ async fn connecting_an_app_asks_first_and_keeps_the_operators_other_entries() {
 
     // One that needs a key: nothing written, the operator told.
     let w2 = world_with(
-        "[permissions]\nallow = [\"ghost.app_connect\"]\n",
+        "[permissions]\nallow = [\"ghost.app_connect\", \"ghost.app_disconnect\"]\n",
         Runner::default(),
     )
     .await;
@@ -541,30 +536,15 @@ async fn connecting_an_app_asks_first_and_keeps_the_operators_other_entries() {
     )
     .await;
     assert!(done(&sub).unwrap_err().contains("typed by the operator"));
-}
 
-#[tokio::test]
-async fn disconnecting_asks_first_and_app_tools_reads_an_apps_list() {
-    let w = world_with(
-        "[permissions]\nallow = [\"ghost.app_disconnect\"]\n",
-        Runner::default(),
-    )
-    .await;
-    let tools = read(&w, "ledger", "ghost_app_tools", json!({"name": "wordy"})).await;
+    // An app's tools are read by name; disconnecting keeps the operator's other entries.
+    let tools = read(&w2, "ledger", "ghost_app_tools", json!({"name": "wordy"})).await;
     assert_eq!(tools["tools"][0]["name"], "wordy_search");
     assert!(
-        read(&w, "ledger", "ghost_app_tools", json!({"name": "ghost"})).await["error"].is_string()
-    );
-    assert_eq!(
-        world()
-            .await
-            .gate
-            .level(NAME, "app_disconnect", None, None)
-            .unwrap(),
-        Autonomy::Confirm
+        read(&w2, "ledger", "ghost_app_tools", json!({"name": "ghost"})).await["error"].is_string()
     );
     let sub = change(
-        &w,
+        &w2,
         "ledger",
         "s1",
         "app_disconnect",
@@ -573,10 +553,10 @@ async fn disconnecting_asks_first_and_app_tools_reads_an_apps_list() {
     .await;
     assert_eq!(done(&sub).unwrap()["status"], "disconnected");
     let file: Value =
-        serde_json::from_str(&std::fs::read_to_string(w.cfg.join("apps.json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(w2.cfg.join("apps.json")).unwrap()).unwrap();
     assert!(file["apps"].get("keep").is_none());
     assert_eq!(file["theirs"], 1);
-    assert!(w.apps.spec("keep").is_none());
+    assert!(w2.apps.spec("keep").is_none());
 }
 
 // --- 3. watches --------------------------------------------------------------------------
@@ -679,10 +659,8 @@ async fn an_agent_makes_a_watch_with_a_yes_and_manages_only_its_own() {
         std::fs::read_to_string(w.cfg.join("hooks.json")).unwrap(),
         hooks
     );
-}
 
-#[tokio::test]
-async fn a_watch_that_would_fail_the_check_is_refused_whole() {
+    // A watch that would fail the check is refused whole, allowed or not.
     let w = world_with(
         "[permissions]\nallow = [\"ghost.watch_manage\"]\n",
         Runner::default(),
@@ -690,13 +668,12 @@ async fn a_watch_that_would_fail_the_check_is_refused_whole() {
     .await;
     let before = "{\"theirs\": 1}\n"; // a problem of the operator's own, left as it is
     std::fs::write(w.cfg.join("watches.json"), before).unwrap();
-    let mut refusals = Vec::new();
-    for (k, v) in [
-        ("key", json!("w:{nope}")),
-        ("every", json!(1)),
-        ("read", json!("write_things")),
-        ("app", json!("nowhere")),
-        ("jev", json!({})),
+    for (k, v, why) in [
+        ("key", json!("w:{nope}"), "not a field"),
+        ("every", json!(1), "every"),
+        ("read", json!("write_things"), "read-only"),
+        ("app", json!("nowhere"), "not a connected app"),
+        ("jev", json!({}), "not something an agent's watch sets"),
     ] {
         let mut bad = decl();
         bad[k] = v;
@@ -708,16 +685,9 @@ async fn a_watch_that_would_fail_the_check_is_refused_whole() {
             json!({"action": "create", "name": "bad", "watch": bad}),
         )
         .await;
-        refusals.push(done(&sub).unwrap_err());
+        let refused = done(&sub).unwrap_err();
+        assert!(refused.contains(why), "{k}: {refused}");
     }
-    assert!(refusals[0].contains("not a field"), "{refusals:?}");
-    assert!(refusals[1].contains("every"), "{refusals:?}");
-    assert!(refusals[2].contains("read-only"), "{refusals:?}");
-    assert!(refusals[3].contains("not a connected app"), "{refusals:?}");
-    assert!(
-        refusals[4].contains("not something an agent's watch sets"),
-        "{refusals:?}"
-    );
     assert_eq!(
         std::fs::read_to_string(w.cfg.join("watches.json")).unwrap(),
         before
@@ -727,8 +697,12 @@ async fn a_watch_that_would_fail_the_check_is_refused_whole() {
 // --- 4. routes and quiet; 5. permissions and settings --------------------------------------
 
 #[tokio::test]
-async fn quiet_is_set_and_ended_and_routes_read_carries_no_password() {
-    let w = world().await;
+async fn quiet_is_set_and_ended_and_what_is_read_is_never_a_password_or_an_address() {
+    let w = world_with(
+        "[permissions]\nblock = [\"github.delete_*\"]\nask = [\"ghost.notify\"]\n",
+        Runner::default(),
+    )
+    .await;
     let sub = change(&w, "ledger", "s1", "quiet_until", json!({"until": "45m"})).await;
     assert_eq!(sub.autonomy, Autonomy::Quiet);
     done(&sub).unwrap();
@@ -747,15 +721,7 @@ async fn quiet_is_set_and_ended_and_routes_read_carries_no_password() {
     )
     .await;
     assert!(done(&sub).is_err());
-}
 
-#[tokio::test]
-async fn settings_and_permissions_are_read_and_never_a_password_or_an_address() {
-    let w = world_with(
-        "[permissions]\nblock = [\"github.delete_*\"]\nask = [\"ghost.notify\"]\n",
-        Runner::default(),
-    )
-    .await;
     let perms = read(&w, "ledger", "ghost_permissions_read", json!({})).await;
     assert_eq!(perms["mode"], "open");
     assert_eq!(perms["rules"]["block"], json!(["github.delete_*"]));
@@ -1271,7 +1237,7 @@ async fn an_agent_writes_a_skill_with_a_yes_and_never_a_script() {
 // --- 10. the tool budget; 11. outside clients ---------------------------------------------
 
 #[tokio::test]
-async fn ghosts_own_past_its_core_is_found_by_search_then_offered() {
+async fn ghosts_own_past_its_core_is_found_by_search_and_outside_clients_get_only_their_reads() {
     let w = world().await;
     let src = w
         .apps
@@ -1315,11 +1281,8 @@ async fn ghosts_own_past_its_core_is_found_by_search_then_offered() {
         .find(|s| s.name == NAME)
         .unwrap();
     assert!(!src.deferred.contains(&"ghost_watch_manage".to_string()));
-}
 
-#[tokio::test]
-async fn an_outside_client_is_offered_the_reads_it_may_have_and_none_of_the_rest() {
-    let w = world().await;
+    // An outside client is offered the reads it may have and none of the rest.
     let outside = w
         .server
         .for_outside(outside::Outside::new(Arc::new(WriteGate::new(

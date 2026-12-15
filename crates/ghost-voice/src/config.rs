@@ -667,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_the_pythons() {
+    fn defaults_prerender_and_first_sound() {
         let s = VoiceSettings::default();
         assert_eq!(s.tts_engine, "kokoro");
         assert_eq!(s.tts_voice, "af_heart");
@@ -678,16 +678,10 @@ mod tests {
         assert!(s.prerender(), "Kokoro renders the first clause ahead");
         assert_eq!(s.tts_first_clause_words, 4);
         assert_eq!(s.stt_early_read, crate::stt::EarlyReadMode::Off);
-        assert!(
-            s.llm_fast_reads,
-            "with a fast model set, it makes reads itself"
-        );
-        assert!(s.llm_warm, "the prompt cache is warmed as a session opens");
-        assert!(s.llm_race, "the main model is asked beside the fast one");
-        assert_eq!(
-            s.llm_fast_thinking, None,
-            "the fast model thinks as it chooses"
-        );
+        assert!(s.llm_fast_reads);
+        assert!(s.llm_warm);
+        assert!(s.llm_race);
+        assert_eq!(s.llm_fast_thinking, None);
         assert!(s.turn_speculate);
         assert!(s.turn_reread);
         assert_eq!(s.turn_stop_secs, 1.6);
@@ -709,54 +703,76 @@ mod tests {
         assert!(!s.debug_audio);
         assert_eq!(s.llm_thinking, "between_tools");
         assert_eq!(s.llm_max_tokens, 2000);
+
+        // ADR 0049: prerender is on for Kokoro, off for paid cloud voices unless explicitly set.
+        for (env, want) in [
+            (&[("GHOST_TTS_ENGINE", "elevenlabs")][..], false),
+            (
+                &[
+                    ("GHOST_TTS_ENGINE", "elevenlabs"),
+                    ("GHOST_TTS_PRERENDER", "true"),
+                ][..],
+                true,
+            ),
+            (&[("GHOST_TTS_PRERENDER", "false")][..], false),
+        ] {
+            assert_eq!(
+                VoiceSettings::from_vars(vars(env)).unwrap().prerender(),
+                want,
+                "{env:?}"
+            );
+        }
+
+        // First sound tracks connection latency unless overridden (0 disables).
+        let mut s = VoiceSettings::from_vars(vars(&[])).unwrap();
+        assert_eq!(
+            s.first_sound(),
+            Some(crate::acks::FirstSound::for_connection(None))
+        );
+        s.first_word_secs = Some(1.9);
+        assert_eq!(
+            s.first_sound(),
+            Some(crate::acks::FirstSound::for_connection(Some(1.9)))
+        );
+        assert_eq!(
+            VoiceSettings::from_vars(vars(&[("GHOST_FIRST_SOUND_SECS", "0")]))
+                .unwrap()
+                .first_sound(),
+            None
+        );
+        assert_eq!(
+            VoiceSettings::from_vars(vars(&[("GHOST_FIRST_SOUND_SECS", "0.9")]))
+                .unwrap()
+                .first_sound()
+                .unwrap()
+                .after,
+            std::time::Duration::from_millis(900)
+        );
     }
 
     #[test]
-    fn rendering_ahead_is_kokoros_by_default_and_never_a_paid_voices_unless_set() {
-        // ADR 0049: a reply that is withdrawn has rendered a clause for nothing; with a
-        // paid voice that would be paid characters.
-        assert!(VoiceSettings::default().prerender());
-        let cloud = VoiceSettings::from_vars(vars(&[("GHOST_TTS_ENGINE", "elevenlabs")])).unwrap();
-        assert!(!cloud.prerender());
-        let forced = VoiceSettings::from_vars(vars(&[
-            ("GHOST_TTS_ENGINE", "elevenlabs"),
-            ("GHOST_TTS_PRERENDER", "true"),
-        ]))
-        .unwrap();
-        assert!(forced.prerender());
-        let off = VoiceSettings::from_vars(vars(&[("GHOST_TTS_PRERENDER", "false")])).unwrap();
-        assert!(!off.prerender());
-    }
-
-    #[test]
-    fn the_room_gate_is_the_microphones_unless_overridden() {
+    fn env_overrides_room_echo_turns_and_model_paths() {
         let unset = VoiceSettings::from_vars(vars(&[])).unwrap();
         assert_eq!(unset.room_gate, None);
         assert_eq!(unset.room(), crate::room::RoomSettings::default());
+        assert_eq!(unset.echo_warmup, None);
+
         let on = VoiceSettings::from_vars(vars(&[
             ("GHOST_ROOM_GATE", "on"),
             ("GHOST_ROOM_MARGIN_DB", "14"),
+            ("GHOST_ECHO_WARMUP", "true"),
         ]))
         .unwrap();
         assert_eq!(on.room_gate, Some(true));
         assert_eq!(on.room().margin_db, 14.0);
-    }
-
-    #[test]
-    fn the_echo_warm_up_is_the_paths_unless_overridden_for_debugging() {
-        // Unset: the daemon fills it from the microphone's path (ADR 0064).
-        assert_eq!(
-            VoiceSettings::from_vars(vars(&[])).unwrap().echo_warmup,
-            None
-        );
-        let off = VoiceSettings::from_vars(vars(&[("GHOST_ECHO_WARMUP", "0")])).unwrap();
-        assert_eq!(off.echo_warmup, Some(false));
-        let on = VoiceSettings::from_vars(vars(&[("GHOST_ECHO_WARMUP", "true")])).unwrap();
         assert_eq!(on.echo_warmup, Some(true));
-    }
+        assert_eq!(
+            VoiceSettings::from_vars(vars(&[("GHOST_ECHO_WARMUP", "0")]))
+                .unwrap()
+                .echo_warmup,
+            Some(false)
+        );
 
-    #[test]
-    fn the_turns_waits_are_settings_and_the_one_grace_is_reachable() {
         let s = VoiceSettings::from_vars(vars(&[
             ("GHOST_TURN_CONFIDENT_GRACE_SECS", "0.5"),
             ("GHOST_TURN_CONFIDENT_PROB", "0.95"),
@@ -767,33 +783,29 @@ mod tests {
         assert_eq!((t.confident_grace_secs, t.confident_prob), (0.5, 0.95));
         assert!(t.confident(0.96) && !t.confident(0.9));
         assert_eq!(s.turn_reopen_started_secs, 0.0);
-        // The grace as it was for every turn: the short one set to it.
         let old =
             VoiceSettings::from_vars(vars(&[("GHOST_TURN_CONFIDENT_GRACE_SECS", "1.2")])).unwrap();
         assert!(!old.turn_timing().confident(1.0));
-    }
 
-    #[test]
-    fn parakeet_is_read_from_the_folder_named_else_ghosts_cache() {
-        let s = VoiceSettings::from_vars(vars(&[("GHOST_CACHE_DIR", "/c")])).unwrap();
+        let cached = VoiceSettings::from_vars(vars(&[("GHOST_CACHE_DIR", "/c")])).unwrap();
         assert_eq!(
-            s.parakeet_paths().encoder,
+            cached.parakeet_paths().encoder,
             PathBuf::from("/c/models/parakeet-tdt-0.6b-v3/encoder-model.onnx")
         );
-        let s = VoiceSettings::from_vars(vars(&[
+        let custom = VoiceSettings::from_vars(vars(&[
             ("GHOST_CACHE_DIR", "/c"),
             ("GHOST_STT_DIR", "/elsewhere"),
             ("GHOST_STT_QUANTIZATION", "int8"),
         ]))
         .unwrap();
         assert_eq!(
-            s.parakeet_paths().encoder,
+            custom.parakeet_paths().encoder,
             PathBuf::from("/elsewhere/encoder-model.int8.onnx")
         );
     }
 
     #[test]
-    fn reads_names_and_refuses_bad_ones() {
+    fn reads_names_redacts_secrets_and_refuses_bad_values() {
         let s = VoiceSettings::from_vars(vars(&[
             ("GHOST_TTS_ENGINE", "ElevenLabs"),
             ("ELEVENLABS_API_KEY", "sk_secret_value_0000"),
@@ -808,44 +820,20 @@ mod tests {
         assert_eq!(s.stt_quantization.as_deref(), Some("int8"));
         let shown = format!("{s:?}");
         assert!(!shown.contains("sk_secret"), "{shown}");
-        assert_eq!(
-            VoiceSettings::from_vars(vars(&[("GHOST_TTS_ENGINE", "polly")])).err(),
-            Some(ConfigError::Engine)
-        );
-        assert_eq!(
-            VoiceSettings::from_vars(vars(&[("GHOST_LLM_ENDPOINT", "mars")])).err(),
-            Some(ConfigError::Endpoint)
-        );
-        assert_eq!(
-            VoiceSettings::from_vars(vars(&[("GHOST_VAD_STOP_SECS", "soon")])).err(),
-            Some(ConfigError::Number("GHOST_VAD_STOP_SECS".into()))
-        );
-    }
-
-    #[test]
-    fn the_first_sound_is_per_connection_unless_set() {
-        let with = |v: Option<&str>| {
-            VoiceSettings::from_vars(|n| {
-                (n == "GHOST_FIRST_SOUND_SECS")
-                    .then(|| v.map(String::from))
-                    .flatten()
-            })
-            .unwrap()
-        };
-        let mut s = with(None);
-        assert_eq!(
-            s.first_sound(),
-            Some(crate::acks::FirstSound::for_connection(None))
-        );
-        s.first_word_secs = Some(1.9); // OpenRouter's Haiku 5.5 on 2026-11-12
-        assert_eq!(
-            s.first_sound(),
-            Some(crate::acks::FirstSound::for_connection(Some(1.9)))
-        );
-        assert_eq!(with(Some("0")).first_sound(), None, "0 is off");
-        assert_eq!(
-            with(Some("0.9")).first_sound().unwrap().after,
-            std::time::Duration::from_millis(900)
-        );
+        for (key, val, want) in [
+            ("GHOST_TTS_ENGINE", "polly", ConfigError::Engine),
+            ("GHOST_LLM_ENDPOINT", "mars", ConfigError::Endpoint),
+            (
+                "GHOST_VAD_STOP_SECS",
+                "soon",
+                ConfigError::Number("GHOST_VAD_STOP_SECS".into()),
+            ),
+        ] {
+            assert_eq!(
+                VoiceSettings::from_vars(vars(&[(key, val)])).err(),
+                Some(want),
+                "{key}={val}"
+            );
+        }
     }
 }

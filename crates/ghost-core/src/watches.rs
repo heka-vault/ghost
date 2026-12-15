@@ -1726,76 +1726,46 @@ mod tests {
     // --- the declaration -------------------------------------------------------------
 
     #[test]
-    fn test_a_bad_declaration_is_refused() {
-        let cases = [
-            (json!({"every": 5}), "every"),
-            (json!({"fields": {}}), "fields"),
-            (json!({"key": "ci"}), "key must name"),
-            (json!({"title": "{nope}"}), "not a field"),
-            (
-                json!({"when": [{"field": "nope", "op": "=="}]}),
-                "not a field",
-            ),
-            (json!({"when": [{"field": "id", "op": "~="}]}), "op"),
-            (json!({"response": "act"}), "needs an act block"),
-            (
-                json!({"response": "page"}),
-                "response is tell, record or act",
-            ),
-            (json!({"act": {"agent": "ghost"}}), "instruction"),
-            (
-                json!({"act": {"agent": "Not A Slug", "instruction": "x"}}),
-                "agent",
-            ),
-            (
-                json!({"act": {"instruction": "x", "per_hour": 0}}),
-                "per_hour",
-            ),
-            (
-                json!({"act": {"instruction": "x", "model": "big"}}),
-                "unknown",
-            ),
-            (json!({"surprise": 1}), "unknown"),
-            (
-                json!({"jev": {"question": "q", "fields": ["id"], "choices": {"tell": "x"}}}),
-                "choices",
-            ),
-            (
-                json!({"jev": {"question": "q", "fields": ["body"], "choices": {"tell": "a", "drop": "b"}}}),
-                "fields",
-            ),
-            (
-                json!({"jev": {"question": "q", "fields": ["id"], "choices": {"tell": "a", "grant": "b"}}}),
-                "choices",
-            ),
-        ];
-        for (bad, why) in cases {
-            let err = try_watch(bad.clone()).expect_err(&format!("{bad} should not read"));
-            assert!(err.to_string().contains(why), "{bad}: {err}");
-        }
-    }
-
-    #[test]
     fn test_only_declared_fields_are_kept_and_constraints_drop_a_result() {
         let w = watch();
+        let mut nameless = run(4);
+        nameless.as_object_mut().unwrap().remove("id");
         let rows = w.observe(&json!({"workflow_runs": [
             run(1),
             run_on(2, "main; rm -rf", "test", None),
             run_on(3, "main", "test", Some("javascript:x")),
+            nameless, // missing a key or title field
         ]}));
         let ids: Vec<i64> = rows.iter().map(|r| r["id"].as_i64().unwrap()).collect();
         assert_eq!(ids, vec![1]);
         let keys: HashSet<&str> = rows[0].keys().map(String::as_str).collect();
         assert_eq!(keys, HashSet::from(["id", "branch", "name", "url"])); // "body" never kept
-    }
-
-    #[test]
-    fn test_templates_take_fields_only() {
+        // Templates take fields only.
         let mut fields = Map::new();
         fields.insert("a".into(), json!(1));
         fields.insert("b".into(), Value::Null);
         assert_eq!(render("{a} and {b}", &fields), "1 and ");
         assert_eq!(render("{a.__class__}", &fields), "{a.__class__}"); // no attribute access
+
+        // Checks compare as Python does.
+        let mut f = Map::new();
+        f.insert("n".into(), json!(3));
+        f.insert("s".into(), json!("b"));
+        f.insert("ok".into(), json!(false));
+        let c = |field: &str, op: &str, value: Value| Check {
+            field: field.into(),
+            op: op.into(),
+            value,
+        };
+        assert!(c("n", ">", json!(2.5)).holds(&f));
+        assert!(c("n", "==", json!(3.0)).holds(&f));
+        assert!(c("n", "in", json!([1, 3])).holds(&f));
+        assert!(!c("n", ">", json!("2")).holds(&f)); // a TypeError is false
+        assert!(c("s", "<", json!("c")).holds(&f));
+        assert!(c("ok", "exists", Value::Null).holds(&f));
+        assert!(c("gone", "exists", json!(false)).holds(&f));
+        assert!(!c("gone", "==", Value::Null).holds(&f));
+        assert!(c("ok", "==", json!(false)).holds(&f));
     }
 
     // --- polling --------------------------------------------------------------------------
@@ -1935,6 +1905,16 @@ mod tests {
                 .starts_with("https://github.com/")
         );
         assert_eq!(item.source, "watch:ci");
+        // Rows dropped by a constraint or past the cap resolve nothing.
+        results.set(vec![run_on(7, "main", "test", Some("javascript:x"))]);
+        runner.poll(&w, None).await.unwrap();
+        assert_eq!(open_keys(&items), vec!["ci:ci:7"]);
+        let mut many: Vec<Value> = (100..200).map(run).collect();
+        many.push(run(7)); // 7 is past the cap
+        results.set(many);
+        runner.poll(&w, None).await.unwrap();
+        assert!(open_keys(&items).contains(&"ci:ci:7".to_string()));
+        // Gone from what the app says: resolved.
         results.set(vec![]);
         runner.poll(&w, None).await.unwrap();
         assert!(items.open(None).unwrap().is_empty());
@@ -1942,46 +1922,63 @@ mod tests {
 
     #[tokio::test]
     async fn test_a_read_that_fails_is_an_error_not_a_resolution() {
-        let items = items();
-        let read = reader(vec![run(7)]);
-        let runner = runner(items.clone(), read.clone());
-        let w = watch();
-        runner.poll(&w, None).await.unwrap();
-        read.mode(Mode::Broken);
-        assert!(!runner.poll(&w, None).await.unwrap());
-        assert_eq!(
-            runner.state_of(&w.source()).unwrap().error.as_deref(),
-            Some("server down")
-        );
-        assert_eq!(open_keys(&items), vec!["ci:ci:7"]); // not resolved by a failed look
+        // A read that errs, and an error that doesn't say error (a result without its items).
+        for (mode, error) in [(Mode::Broken, Some("server down")), (Mode::Text, None)] {
+            let items = items();
+            let read = reader(vec![run(7)]);
+            let runner = runner(items.clone(), read.clone());
+            let w = watch();
+            runner.poll(&w, None).await.unwrap();
+            read.mode(mode);
+            assert!(!runner.poll(&w, None).await.unwrap());
+            let said = runner.state_of(&w.source()).unwrap().error;
+            assert!(said.is_some());
+            if let Some(error) = error {
+                assert_eq!(said.as_deref(), Some(error));
+            }
+            assert_eq!(open_keys(&items), vec!["ci:ci:7"]); // not resolved by a failed look
+        }
     }
 
     #[tokio::test]
-    async fn test_for_minutes_waits_before_it_tells() {
+    async fn test_for_minutes_waits_before_it_tells_and_keeps_the_item_across_a_restart() {
         let items = items();
-        let runner = runner(items.clone(), reader(vec![run(7)]));
         let w = watch_with(json!({"for_minutes": 5}));
         let t0 = utcnow();
-        runner.poll(&w, Some(t0)).await.unwrap();
+        let first = runner(items.clone(), reader(vec![run(7)]));
+        first.poll(&w, Some(t0)).await.unwrap();
         assert!(items.open(None).unwrap().is_empty());
-        runner
+        first
             .poll(&w, Some(t0 + chrono::Duration::minutes(6)))
             .await
             .unwrap();
-        assert_eq!(items.open(None).unwrap().len(), 1);
+        let open = items.open(None).unwrap();
+        assert_eq!(open.len(), 1);
+        let told = open[0].clone();
+        let again = runner(items.clone(), reader(vec![run(7)])); // the daemon restarted: no first_match
+        again
+            .poll(&w, Some(t0 + chrono::Duration::minutes(7)))
+            .await
+            .unwrap();
+        assert_eq!(open_keys(&items), vec!["ci:ci:7"]);
+        again
+            .poll(&w, Some(t0 + chrono::Duration::minutes(13)))
+            .await
+            .unwrap();
+        let open = items.open(None).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].first_seen, told.first_seen); // never resolved, so never news again
     }
 
     #[tokio::test]
-    async fn test_no_jev_or_model_call_when_the_check_decides() {
+    async fn test_jev_chooses_among_declared_values_with_only_the_named_fields() {
+        // No Jev or model call when the check decides.
         let jev = Jev::answering(Some("tell"));
         let runner =
             Arc::new(WatchRunner::new(items(), reader(vec![run(7)])).with_jev(Some(jev.clone())));
         runner.poll(&watch(), None).await.unwrap();
         assert!(lock(&jev.sent).is_empty());
-    }
 
-    #[tokio::test]
-    async fn test_jev_chooses_among_declared_values_with_only_the_named_fields() {
         let jev = Jev::answering(Some("record"));
         let items = items();
         let runner = Arc::new(
@@ -2015,7 +2012,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_an_answer_outside_the_choices_or_none_takes_the_default() {
+    async fn test_an_answer_outside_the_choices_none_or_a_failure_takes_the_default() {
         for answer in [Some("grant"), None, Some("drop")] {
             let items = items();
             let runner = Arc::new(
@@ -2028,11 +2025,19 @@ mod tests {
                 .unwrap();
             assert_eq!(items.open(None).unwrap()[0].response, "tell", "{answer:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn test_jev_unavailable_falls_to_the_model_then_the_default() {
+        // A Jev failure takes the default.
         let items = items();
+        let runner = Arc::new(
+            WatchRunner::new(items.clone(), reader(vec![run(7)])).with_jev(Some(Jev::failing())),
+        );
+        let jev = merged(ask(), json!({"default": "record"}));
+        runner
+            .poll(&watch_with(json!({"jev": jev})), None)
+            .await
+            .unwrap();
+        assert_eq!(items.open(None).unwrap()[0].response, "record");
+        // Jev unavailable falls to the model, among the model's own declared values.
+        let items = super::testing::items();
         let runner = Arc::new(
             WatchRunner::new(items.clone(), reader(vec![run(7)]))
                 .with_jev(None)
@@ -2047,21 +2052,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_jev_failure_takes_the_default() {
-        let items = items();
-        let runner = Arc::new(
-            WatchRunner::new(items.clone(), reader(vec![run(7)])).with_jev(Some(Jev::failing())),
-        );
-        let jev = merged(ask(), json!({"default": "record"}));
-        runner
-            .poll(&watch_with(json!({"jev": jev})), None)
-            .await
-            .unwrap();
-        assert_eq!(items.open(None).unwrap()[0].response, "record");
-    }
-
-    #[tokio::test]
     async fn test_set_watches_resolves_the_items_of_a_removed_watch() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let on_change: OnChange = {
+            let n = n.clone();
+            Arc::new(move || {
+                n.fetch_add(1, AtomicOrdering::SeqCst);
+            })
+        };
+        // A runner without watches is quiet.
+        let _ = WatchRunner::new(items(), reader(vec![])).with_on_change(on_change);
+        assert_eq!(n.load(AtomicOrdering::SeqCst), 0);
         let items = items();
         let runner = runner(items.clone(), reader(vec![run(7)]));
         let w = watch();
@@ -2075,45 +2076,17 @@ mod tests {
     // --- an open item is not resolved by what the watch didn't look at -------------------
 
     #[tokio::test]
-    async fn test_for_minutes_keeps_an_open_item_across_a_restart() {
-        let items = items();
-        let w = watch_with(json!({"for_minutes": 5}));
-        let t0 = utcnow();
-        let first = runner(items.clone(), reader(vec![run(7)]));
-        first.poll(&w, Some(t0)).await.unwrap();
-        first
-            .poll(&w, Some(t0 + chrono::Duration::minutes(6)))
-            .await
-            .unwrap();
-        let open = items.open(None).unwrap();
-        assert_eq!(open.len(), 1);
-        let told = open[0].clone();
-        let again = runner(items.clone(), reader(vec![run(7)])); // the daemon restarted: no first_match
-        again
-            .poll(&w, Some(t0 + chrono::Duration::minutes(7)))
-            .await
-            .unwrap();
-        assert_eq!(open_keys(&items), vec!["ci:ci:7"]);
-        again
-            .poll(&w, Some(t0 + chrono::Duration::minutes(13)))
-            .await
-            .unwrap();
-        let open = items.open(None).unwrap();
-        assert_eq!(open.len(), 1);
-        assert_eq!(open[0].first_seen, told.first_seen); // never resolved, so never news again
-    }
-
-    #[tokio::test]
-    async fn test_an_open_item_stays_when_the_question_budget_runs_out() {
-        let items = items();
-        let results: Vec<Value> = (1..13)
-            .map(|i| run_on(i, "main", &format!("t{i}"), None))
-            .collect(); // more than MAX_ASKED
+    async fn test_an_open_item_stays_when_its_question_cannot_be_asked_again() {
         let jev_spec = merged(
             ask(),
             json!({"choices": {"tell": "new", "drop": "known"}, "default": "drop"}),
         );
         let w = watch_with(json!({"jev": jev_spec}));
+        // The question budget runs out: more than MAX_ASKED, then a restart remembers none.
+        let items = items();
+        let results: Vec<Value> = (1..13)
+            .map(|i| run_on(i, "main", &format!("t{i}"), None))
+            .collect();
         let runner = Arc::new(
             WatchRunner::new(items.clone(), reader(results.clone()))
                 .with_jev(Some(Jev::answering(Some("tell")))),
@@ -2124,72 +2097,20 @@ mod tests {
         let restarted = Arc::new(
             WatchRunner::new(items.clone(), reader(results))
                 .with_jev(Some(Jev::answering(Some("tell")))),
-        ); // nothing remembered
+        );
         restarted.poll(&w, None).await.unwrap();
         assert_eq!(items.open(None).unwrap().len(), 12);
-    }
-
-    #[tokio::test]
-    async fn test_an_open_item_stays_when_jev_fails_once() {
+        // Jev answers once and then fails: the default does not drop the open item.
         let jev = Jev::once(vec!["tell"]);
-        let items = items();
-        let jev_spec = merged(
-            ask(),
-            json!({"choices": {"tell": "new", "drop": "known"}, "default": "drop"}),
-        );
-        let w = watch_with(json!({"jev": jev_spec}));
-        WatchRunner::new(items.clone(), reader(vec![run(7)]))
-            .with_jev(Some(jev.clone()))
-            .poll(&w, None)
-            .await
-            .unwrap();
-        assert_eq!(items.open(None).unwrap().len(), 1);
-        WatchRunner::new(items.clone(), reader(vec![run(7)]))
-            .with_jev(Some(jev))
-            .poll(&w, None)
-            .await
-            .unwrap();
-        assert_eq!(items.open(None).unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_a_result_without_its_items_is_a_failed_read() {
-        let items = items();
-        let read = reader(vec![run(7)]);
-        let runner = runner(items.clone(), read.clone());
-        let w = watch();
-        runner.poll(&w, None).await.unwrap();
-        read.mode(Mode::Text);
-        assert!(!runner.poll(&w, None).await.unwrap());
-        assert!(runner.state_of(&w.source()).unwrap().error.is_some());
-        assert_eq!(open_keys(&items), vec!["ci:ci:7"]);
-    }
-
-    #[tokio::test]
-    async fn test_rows_dropped_by_a_constraint_or_the_cap_resolve_nothing() {
-        let items = items();
-        let results = reader(vec![run(7)]);
-        let runner = runner(items.clone(), results.clone());
-        let w = watch();
-        runner.poll(&w, None).await.unwrap();
-        results.set(vec![run_on(7, "main", "test", Some("javascript:x"))]); // breaks its constraint: dropped, not gone
-        runner.poll(&w, None).await.unwrap();
-        assert_eq!(open_keys(&items), vec!["ci:ci:7"]);
-        let mut many: Vec<Value> = (100..200).map(run).collect();
-        many.push(run(7)); // 7 is past the cap
-        results.set(many);
-        runner.poll(&w, None).await.unwrap();
-        assert!(open_keys(&items).contains(&"ci:ci:7".to_string()));
-    }
-
-    #[test]
-    fn test_a_result_missing_a_key_or_title_field_is_dropped() {
-        let w = watch();
-        let mut nameless = run(8);
-        nameless.as_object_mut().unwrap().remove("id");
-        let rows = w.observe(&json!({"workflow_runs": [run(7), nameless]}));
-        let ids: Vec<i64> = rows.iter().map(|r| r["id"].as_i64().unwrap()).collect();
-        assert_eq!(ids, vec![7]);
+        let items = super::testing::items();
+        for _ in 0..2 {
+            WatchRunner::new(items.clone(), reader(vec![run(7)]))
+                .with_jev(Some(jev.clone()))
+                .poll(&w, None)
+                .await
+                .unwrap();
+            assert_eq!(items.open(None).unwrap().len(), 1);
+        }
     }
 
     #[tokio::test]
@@ -2245,7 +2166,7 @@ mod tests {
     // --- in Ghost's folder ----------------------------------------------------------------
 
     #[test]
-    fn test_watches_json_is_read_and_the_older_word_still_reads() {
+    fn test_watches_json_is_read_the_older_word_still_reads_and_a_bad_declaration_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let Value::Object(mut older) = ci() else {
             unreachable!()
@@ -2263,40 +2184,53 @@ mod tests {
         assert_eq!(watches["ci"].source(), "watch:ci"); // ADR 0035: by name alone
         assert!(problems.iter().any(|p| p.contains("Bad Name")));
         assert!(!problems.iter().any(|p| p.contains("unknown key")));
-    }
 
-    #[test]
-    fn checks_compare_as_python_does() {
-        let mut f = Map::new();
-        f.insert("n".into(), json!(3));
-        f.insert("s".into(), json!("b"));
-        f.insert("ok".into(), json!(false));
-        let c = |field: &str, op: &str, value: Value| Check {
-            field: field.into(),
-            op: op.into(),
-            value,
-        };
-        assert!(c("n", ">", json!(2.5)).holds(&f));
-        assert!(c("n", "==", json!(3.0)).holds(&f));
-        assert!(c("n", "in", json!([1, 3])).holds(&f));
-        assert!(!c("n", ">", json!("2")).holds(&f)); // a TypeError is false
-        assert!(c("s", "<", json!("c")).holds(&f));
-        assert!(c("ok", "exists", Value::Null).holds(&f));
-        assert!(c("gone", "exists", json!(false)).holds(&f));
-        assert!(!c("gone", "==", Value::Null).holds(&f));
-        assert!(c("ok", "==", json!(false)).holds(&f));
-    }
-
-    #[test]
-    fn a_runner_without_watches_is_quiet() {
-        let n = Arc::new(AtomicUsize::new(0));
-        let on_change: OnChange = {
-            let n = n.clone();
-            Arc::new(move || {
-                n.fetch_add(1, AtomicOrdering::SeqCst);
-            })
-        };
-        let _ = WatchRunner::new(items(), reader(vec![])).with_on_change(on_change);
-        assert_eq!(n.load(AtomicOrdering::SeqCst), 0);
+        // A bad declaration is refused, with why.
+        let cases = [
+            (json!({"every": 5}), "every"),
+            (json!({"fields": {}}), "fields"),
+            (json!({"key": "ci"}), "key must name"),
+            (json!({"title": "{nope}"}), "not a field"),
+            (
+                json!({"when": [{"field": "nope", "op": "=="}]}),
+                "not a field",
+            ),
+            (json!({"when": [{"field": "id", "op": "~="}]}), "op"),
+            (json!({"response": "act"}), "needs an act block"),
+            (
+                json!({"response": "page"}),
+                "response is tell, record or act",
+            ),
+            (json!({"act": {"agent": "ghost"}}), "instruction"),
+            (
+                json!({"act": {"agent": "Not A Slug", "instruction": "x"}}),
+                "agent",
+            ),
+            (
+                json!({"act": {"instruction": "x", "per_hour": 0}}),
+                "per_hour",
+            ),
+            (
+                json!({"act": {"instruction": "x", "model": "big"}}),
+                "unknown",
+            ),
+            (json!({"surprise": 1}), "unknown"),
+            (
+                json!({"jev": {"question": "q", "fields": ["id"], "choices": {"tell": "x"}}}),
+                "choices",
+            ),
+            (
+                json!({"jev": {"question": "q", "fields": ["body"], "choices": {"tell": "a", "drop": "b"}}}),
+                "fields",
+            ),
+            (
+                json!({"jev": {"question": "q", "fields": ["id"], "choices": {"tell": "a", "grant": "b"}}}),
+                "choices",
+            ),
+        ];
+        for (bad, why) in cases {
+            let err = try_watch(bad.clone()).expect_err(&format!("{bad} should not read"));
+            assert!(err.to_string().contains(why), "{bad}: {err}");
+        }
     }
 }

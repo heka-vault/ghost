@@ -47,7 +47,8 @@ enabled = ["digest", "phone"]
 #[test]
 fn adding_a_rule_changes_only_its_list_and_keeps_every_other_byte() {
     let (_d, path) = file(HAND_WRITTEN);
-    let w = add_rule(&path, Choice::Allow, &rule("github.issue_write")).unwrap();
+    let r = rule("github.issue_write");
+    let w = add_rule(&path, Choice::Allow, &r).unwrap();
     assert_eq!(w, Written::default());
     let after = text(&path);
     assert_eq!(
@@ -60,10 +61,21 @@ fn adding_a_rule_changes_only_its_list_and_keeps_every_other_byte() {
     let p = AutonomyPolicy::load(&path).unwrap();
     assert_eq!(p.resolve("github", "issue_write", None), Autonomy::Announce);
     assert_eq!(p.pending_ttl, Some(900));
+    // A rule already in the list is not written twice.
+    let again = add_rule(&path, Choice::Allow, &r).unwrap();
+    assert!(again.already);
+    assert_eq!(text(&path), after);
+    assert_eq!(after.matches("github.issue_write").count(), 1);
+    // Removal restores the file byte for byte when the rule was the last thing added.
+    assert!(remove_rule(&path, Choice::Allow, &r, w).unwrap());
+    assert_eq!(text(&path), HAND_WRITTEN);
+    // Not there any more (taken out by hand, or twice): nothing to do, nothing written.
+    assert!(!remove_rule(&path, Choice::Allow, &r, w).unwrap());
+    assert_eq!(text(&path), HAND_WRITTEN);
 }
 
 #[test]
-fn a_list_written_one_per_line_stays_one_per_line() {
+fn a_missing_key_table_or_file_is_added_a_list_keeps_its_layout_and_each_is_taken_back_out() {
     let before = "[permissions]\nblock = [\n  \"gmail\",\n  \"github.delete_*\",\n]\n";
     let (_d, path) = file(before);
     let w = add_rule(&path, Choice::Block, &rule("github.merge_pull_request")).unwrap();
@@ -73,10 +85,6 @@ fn a_list_written_one_per_line_stays_one_per_line() {
     );
     assert!(remove_rule(&path, Choice::Block, &rule("github.merge_pull_request"), w).unwrap());
     assert_eq!(text(&path), before);
-}
-
-#[test]
-fn a_missing_key_a_missing_table_and_a_missing_file_are_added_and_taken_back_out() {
     for before in [
         "# just notes\n\n[permissions]\nmode = \"ask\"\n\n[defaults]\npending_ttl = 600\n",
         "# no permissions table yet\n[defaults]\npending_ttl = 600\n",
@@ -104,56 +112,26 @@ fn a_missing_key_a_missing_table_and_a_missing_file_are_added_and_taken_back_out
 }
 
 #[test]
-fn a_rule_already_in_the_list_is_not_written_twice() {
-    let (_d, path) = file(HAND_WRITTEN);
-    let r = rule("github.issue_write");
-    add_rule(&path, Choice::Allow, &r).unwrap();
-    let once = text(&path);
-    let again = add_rule(&path, Choice::Allow, &r).unwrap();
-    assert!(again.already);
-    assert_eq!(text(&path), once);
-    assert_eq!(once.matches("github.issue_write").count(), 1);
-}
-
-#[test]
-fn removal_restores_the_file_byte_for_byte_when_the_rule_was_the_last_thing_added() {
-    let (_d, path) = file(HAND_WRITTEN);
-    let r = rule("github.issue_write");
-    let w = add_rule(&path, Choice::Block, &r).unwrap();
-    assert_ne!(text(&path), HAND_WRITTEN);
-    assert!(remove_rule(&path, Choice::Block, &r, w).unwrap());
-    assert_eq!(text(&path), HAND_WRITTEN);
-    // Not there any more (taken out by hand, or twice): nothing to do, nothing written.
-    assert!(!remove_rule(&path, Choice::Block, &r, w).unwrap());
-    assert_eq!(text(&path), HAND_WRITTEN);
-}
-
-#[test]
-fn a_file_that_does_not_read_is_never_written() {
-    for broken in [
-        "[permissions\nmode = \"open\"\n",
-        "[permissions]\nmode = \"loud\"\n",
-    ] {
-        let (_d, path) = file(broken);
-        let err = add_rule(&path, Choice::Allow, &rule("github.issue_write")).unwrap_err();
-        assert!(
-            matches!(&err, ChoiceError::Refused(m) if m.contains("doesn’t read")),
-            "{err:?}"
-        );
-        assert_eq!(text(&path), broken);
-        assert!(!backup_path(&path).exists());
-    }
-}
-
-#[test]
-fn an_older_layout_the_rule_would_change_is_refused() {
+fn a_file_that_does_not_read_or_whose_meaning_the_rule_would_change_is_never_written() {
     // Without a [permissions] table, `[defaults] autonomy` sets the mode; adding one would
     // quietly turn "ask" into "open". The writer sees that and refuses.
-    let legacy = "[defaults]\nautonomy = \"confirm\"\n\n[conversations]\ndelete = \"deny\"\n";
-    let (_d, path) = file(legacy);
-    let err = add_rule(&path, Choice::Allow, &rule("github.issue_write")).unwrap_err();
-    assert!(matches!(err, ChoiceError::Refused(m) if m.contains("layout")));
-    assert_eq!(text(&path), legacy);
+    for (before, why) in [
+        ("[permissions\nmode = \"open\"\n", "doesn’t read"),
+        ("[permissions]\nmode = \"loud\"\n", "doesn’t read"),
+        (
+            "[defaults]\nautonomy = \"confirm\"\n\n[conversations]\ndelete = \"deny\"\n",
+            "layout",
+        ),
+    ] {
+        let (_d, path) = file(before);
+        let err = add_rule(&path, Choice::Allow, &rule("github.issue_write")).unwrap_err();
+        assert!(
+            matches!(&err, ChoiceError::Refused(m) if m.contains(why)),
+            "{err:?}"
+        );
+        assert_eq!(text(&path), before);
+        assert!(!backup_path(&path).exists());
+    }
 }
 
 #[test]
@@ -180,7 +158,7 @@ fn the_first_write_backs_the_file_up_once_and_keeps_its_mode() {
 }
 
 #[test]
-fn only_one_tool_of_one_app_is_ever_offered_and_named_by_its_own_name() {
+fn only_one_tool_of_one_app_is_ever_offered_and_a_more_careful_rule_holds_the_allow_back() {
     assert_eq!(
         rule_for("github", "issue_write").unwrap().to_string(),
         "github.issue_write"
@@ -196,21 +174,16 @@ fn only_one_tool_of_one_app_is_ever_offered_and_named_by_its_own_name() {
     ] {
         assert!(rule_for(app, tool).is_none(), "{app}.{tool}");
     }
-    assert_eq!(
-        scope_words("github", "issue_write"),
-        "“issue write” in github"
-    );
-    assert_eq!(
-        scope_words("linear", "createIssue"),
-        "“create issue” in linear"
-    );
-    assert_eq!(scope_words("ghost", "notify"), "“notify” in Ghost");
+    for (app, tool, said) in [
+        ("github", "issue_write", "“issue write” in github"),
+        ("linear", "createIssue", "“create issue” in linear"),
+        ("ghost", "notify", "“notify” in Ghost"),
+    ] {
+        assert_eq!(scope_words(app, tool), said);
+    }
     let long = scope_words("x", "a_very_long_tool_name_with_far_too_many_words_in_it");
     assert!(long.chars().count() < 60, "{long}");
-}
 
-#[test]
-fn a_more_careful_rule_holds_the_allow_back_and_the_card_says_so() {
     let perms = |t: &str| Permissions::parse(&toml::from_str(t).unwrap(), "t").unwrap();
     let none = Map::new();
     let open = offer(&Permissions::default(), "github", "issue_write", &none).unwrap();
@@ -220,19 +193,14 @@ fn a_more_careful_rule_holds_the_allow_back_and_the_card_says_so() {
     let ask_mode = offer(&perms("mode = \"ask\""), "github", "issue_write", &none).unwrap();
     assert!(ask_mode.allow);
     // An ask rule of the operator's beats any allow: offering it would do nothing.
+    let closed = json!({"state": "closed"}).as_object().unwrap().clone();
     for list in [
         "ask = [\"github\"]",
         "ask = [\"github.issue_*\"]",
         "ask = [\"github.issue_write\"]",
         "ask = [\"github.issue_write(state=closed)\"]",
     ] {
-        let o = offer(
-            &perms(list),
-            "github",
-            "issue_write",
-            &json!({"state": "closed"}).as_object().unwrap().clone(),
-        )
-        .unwrap();
+        let o = offer(&perms(list), "github", "issue_write", &closed).unwrap();
         assert!(!o.allow, "{list}");
         assert_eq!(o.held.as_deref(), Some(HELD));
     }
@@ -329,10 +297,8 @@ async fn never_blocks_the_next_call_and_removing_the_choice_puts_the_file_back()
     assert!(!remove_choice(gate.store(), &path, row.id).unwrap());
     let events = gate.store().events(&sub.proposal.id).unwrap();
     assert!(events.iter().any(|e| e.event == "permission_removed"));
-}
 
-#[tokio::test]
-async fn an_allow_a_careful_rule_would_overrule_is_refused_and_nothing_is_written() {
+    // An allow a more careful rule would overrule is refused, and nothing is written.
     let before = "[permissions]\nask = [\"github_issues\"]\n";
     let (_d, path) = file(before);
     let (gate, _w) = gate_on(&path);

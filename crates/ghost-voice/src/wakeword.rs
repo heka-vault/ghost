@@ -63,6 +63,50 @@ impl Scorer for WakeScorer {
     }
 }
 
+// Check the same words before retaining a diagnostic take and when handing
+// the request to dictation. A diagnostic may still include the wake phrase.
+static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:write\W+this\W+down(?:\W+for\W+me)?|take\W+a\W+note|start\W+dictation|(?P<dictate>dictate\W+this(?:\W+for\W+me)?))\b",
+    )
+    .unwrap()
+});
+
+/// What a spoken dictation request asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spoken {
+    /// "Write this down for me", "take a note": an unsent draft in Ghost.
+    Note,
+    /// "Dictate this for me": typed once into the text field that had the keyboard.
+    Dictate,
+}
+
+/// The kind of dictation asked for and the words spoken in the same breath
+/// after it. Only a command at the very start of the spoken request can take
+/// over from conversation.
+pub fn dictation_opening(request: &str) -> Option<(Spoken, &str)> {
+    let request = request.trim_start();
+    let found = NOTE.captures(request)?;
+    let command = found.get(0)?;
+    let kind = if found.name("dictate").is_some() {
+        Spoken::Dictate
+    } else {
+        Spoken::Note
+    };
+    (command.start() == 0).then(|| {
+        (
+            kind,
+            request[command.end()..]
+                .trim_start_matches(|c: char| c.is_whitespace() || ",.:;!?…—–".contains(c)),
+        )
+    })
+}
+
+/// [`dictation_opening`]'s words, whatever kind it is.
+pub fn note_opening(request: &str) -> Option<&str> {
+    dictation_opening(request).map(|(_, rest)| rest)
+}
+
 /// float32 16 kHz -> text; Parakeet, off the async runtime.
 pub type Recognize = Arc<dyn Fn(Vec<f32>) -> String + Send + Sync>;
 pub type OnMatch = Arc<dyn Fn(WakeMatch) -> BoxFuture<'static, ()> + Send + Sync>;
@@ -560,7 +604,9 @@ impl DetectorWakeProcessor {
             return;
         }
         // Transcripts are logged only under GHOST_DEBUG_AUDIO (debug).
-        debug::audio(|| format!("passive: detector hit not confirmed: {text:?}"));
+        if !NOTE.is_match(&text) {
+            debug::audio(|| format!("passive: detector hit not confirmed: {text:?}"));
+        }
         if !final_ {
             info!("wake: not confirmed yet; reading it all when they finish");
             self.checked = true;
@@ -576,7 +622,9 @@ impl DetectorWakeProcessor {
             t.decided = Some(Instant::now());
         }
         self.timed();
-        self.keep_take(false);
+        if !NOTE.is_match(&text) {
+            self.keep_take(false);
+        }
         self.reading = None;
         self.hit = None;
         self.checked = false;
@@ -625,10 +673,6 @@ impl DetectorWakeProcessor {
             .request(&text, fuzzy)
             .or_else(|| match_opening(&text, ADDRESS_PHRASE, fuzzy, OPENERS));
         let name = model.name.clone();
-        debug::audio(|| format!("passive: woken by {name}, heard {text:?}"));
-        if self.reading.is_none() {
-            self.reading = Some(text.clone());
-        }
         let remainder = match m {
             Some(m) => m.remainder,
             // The model heard "Ghost, <opener>" but the transcript lost the name ("Coast,
@@ -637,7 +681,16 @@ impl DetectorWakeProcessor {
             None => String::new(),
         };
         let phrase = model.phrase.clone();
-        self.keep_take(true);
+        // A wake sample contains audio of the first sentence as well as
+        // its reading. Skip both, even when the earlier check was partial.
+        if !NOTE.is_match(&text)
+            && !self.reading.as_deref().is_some_and(|t| NOTE.is_match(t))
+            && note_opening(&remainder).is_none()
+        {
+            debug::audio(|| format!("passive: woken by {name}, heard {text:?}"));
+            self.reading.get_or_insert(text);
+            self.keep_take(true);
+        }
         if let Some(t) = &mut self.timing {
             t.matched = Some(Instant::now());
         }
@@ -885,69 +938,122 @@ mod tests {
         }
     }
 
+    fn short_utterance(tail: f64) -> Vec<Frame> {
+        frames(vec![
+            vec![started()],
+            audio(2.6),
+            vec![stopped()],
+            audio(tail),
+        ])
+    }
+
     #[tokio::test]
-    async fn test_an_accepted_wake_is_handed_to_the_keeper_with_its_score_and_reading() {
+    async fn spoken_note_and_dictation_keep_opening_words_out_of_wake_takes() {
+        for (heard, expected_remainder) in [
+            (
+                "Hey Ghost, write this down for me, book Friday.",
+                "write this down for me, book Friday.",
+            ),
+            (
+                "Hey Ghost, dictate this for me, the meeting is Thursday.",
+                "dictate this for me, the meeting is Thursday.",
+            ),
+        ] {
+            let recognize = Recognizer::new(&[heard]);
+            let keeper = FakeKeeper::new(true);
+            let mut d = detector(FakeScorer::with(&[3], 0.8, "hey_ghost"), &recognize, true);
+            d.keeper = Some(keeper.clone());
+            let events = run(d, short_utterance(0.4)).await;
+            assert_eq!(events.len(), 2, "{heard}");
+            assert!(
+                events[1].ends_with(&format!("|{expected_remainder}")),
+                "{events:?}"
+            );
+            assert!(keeper.kept.lock().unwrap().is_empty(), "{heard}");
+        }
+    }
+
+    #[test]
+    fn a_dictation_request_is_told_apart_from_a_note_only_at_the_start() {
+        for (input, expected) in [
+            (
+                "Dictate this for me, the meeting is Thursday.",
+                Some((Spoken::Dictate, "the meeting is Thursday.")),
+            ),
+            ("dictate this", Some((Spoken::Dictate, ""))),
+            (
+                "Write this down for me: dictate this for me.",
+                Some((Spoken::Note, "dictate this for me.")),
+            ),
+            ("take a note", Some((Spoken::Note, ""))),
+            ("Please dictate this for me.", None),
+            ("Dictate thistle.", None),
+        ] {
+            assert_eq!(dictation_opening(input), expected, "{input:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn wake_takes_keep_accepted_refused_and_respect_keeping_off() {
+        // Accepted wake right after listener start: kept with score, reading, hit, audio, scores, and cut_at_start.
         let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
         let keeper = FakeKeeper::new(true);
         let mut d = detector(FakeScorer::with(&[3], 0.8, "hey_ghost"), &recognize, true);
         d.keeper = Some(keeper.clone());
-        let events = run(
-            d,
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
+        let events = run(d, short_utterance(0.4)).await;
         assert_eq!(events.len(), 2);
-        let kept = keeper.kept.lock().unwrap();
-        assert_eq!(kept.len(), 1);
-        let t = &kept[0];
-        assert!(t.accepted);
-        assert_eq!(t.score, 0.8);
-        assert_eq!(t.model, "hey_ghost");
-        assert_eq!(
-            t.reading.as_deref(),
-            Some("Hey Ghost, what needs my sign-off?")
-        );
-        // the hit is the third score, its window ending 2.24 s in; everything heard before
-        // it is kept (less than the 12 s of an accepted take), and up to 1.5 s after
-        assert_eq!(t.hit, 3 * STEP + WINDOW - STEP);
-        assert!(t.audio.len() > t.hit);
-        assert!(t.scores.contains(&0.8));
-    }
+        {
+            let kept = keeper.kept.lock().unwrap();
+            assert_eq!(kept.len(), 1);
+            let t = &kept[0];
+            assert!(t.accepted);
+            assert!(t.cut_at_start);
+            assert_eq!(t.score, 0.8);
+            assert_eq!(t.model, "hey_ghost");
+            assert_eq!(
+                t.reading.as_deref(),
+                Some("Hey Ghost, what needs my sign-off?")
+            );
+            assert_eq!(t.hit, 3 * STEP + WINDOW - STEP);
+            assert!(t.audio.len() > t.hit);
+            assert!(t.scores.contains(&0.8));
+        }
 
-    #[tokio::test]
-    async fn test_a_take_right_after_the_listener_starts_is_marked_cut() {
-        // After a session the passive listener starts afresh: what came before it was the
-        // session, not a wake attempt, so the take begins at the listener's start and says so.
-        let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
+        // Refused checked-band hit is kept as refused.
+        let recognize = Recognizer::new(&["There you go."]);
         let keeper = FakeKeeper::new(true);
+        let mut d = detector(FakeScorer::with(&[3], 0.4, "hey_ghost"), &recognize, false);
+        d.models[0].checked_from = Some(0.3);
+        d.keeper = Some(keeper.clone());
+        assert!(run(d, short_utterance(1.0)).await.is_empty());
+        {
+            let kept = keeper.kept.lock().unwrap();
+            assert_eq!(kept.len(), 1);
+            assert!(!kept[0].accepted);
+            assert_eq!(kept[0].score, 0.4);
+            assert_eq!(kept[0].reading.as_deref(), Some("There you go."));
+        }
+
+        // With keeping off, nothing is handed over and no scores are retained.
+        let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
+        let keeper = FakeKeeper::new(false);
         let mut d = detector(FakeScorer::with(&[3], 0.8, "hey_ghost"), &recognize, true);
         d.keeper = Some(keeper.clone());
-        run(
-            d,
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        let kept = keeper.kept.lock().unwrap();
-        assert!(kept[0].cut_at_start);
+        let mut p = DetectorWakeProcessor::new(d, Arc::new(|_| Box::pin(async {})), None, 0.9, 0.3);
+        let (out, _rx) = Out::capture();
+        for f in short_utterance(0.4) {
+            p.process(f, Direction::Down, &out).await;
+        }
+        assert!(keeper.kept.lock().unwrap().is_empty());
+        assert!(*keeper.asked.lock().unwrap() > 0);
+        assert!(p.scores.is_empty(), "no scores are kept either");
     }
 
     #[tokio::test]
-    async fn test_a_long_request_keeps_the_whole_twelve_seconds_before_the_hit() {
-        // Found live: the passive buffer held 17.5 s, so 8 s of request after the name
-        // pushed most of the 12 s before it out, and the take came back short.
+    async fn long_wake_request_retains_full_pre_hit_window() {
+        // Found live: a long request after the name must not push the 12 s pre-hit buffer out.
         let recognize = Recognizer::new(&["Hey Ghost, a long request that goes on."]);
         let keeper = FakeKeeper::new(true);
-        // the hit's window ends 20.0 s in
         let call = 1 + (20 * RATE - WINDOW) / STEP;
         let mut d = detector(
             FakeScorer::with(&[call], 0.8, "hey_ghost"),
@@ -972,71 +1078,6 @@ mod tests {
         let pre = (ghost_core::wake_takes::PRE_ACCEPTED_SECS * RATE as f64) as usize;
         assert_eq!(t.hit, pre);
         assert!(!t.cut_at_start);
-    }
-
-    #[tokio::test]
-    async fn test_a_refused_hit_is_kept_as_refused() {
-        let recognize = Recognizer::new(&["There you go."]);
-        let keeper = FakeKeeper::new(true);
-        let mut d = detector(FakeScorer::with(&[3], 0.4, "hey_ghost"), &recognize, false);
-        d.models[0].checked_from = Some(0.3);
-        d.keeper = Some(keeper.clone());
-        let events = run(
-            d,
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-        let kept = keeper.kept.lock().unwrap();
-        assert_eq!(kept.len(), 1);
-        assert!(!kept[0].accepted);
-        assert_eq!(kept[0].score, 0.4);
-        assert_eq!(kept[0].reading.as_deref(), Some("There you go."));
-    }
-
-    #[tokio::test]
-    async fn test_with_keeping_off_nothing_is_handed_over() {
-        let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
-        let keeper = FakeKeeper::new(false);
-        let mut d = detector(FakeScorer::with(&[3], 0.8, "hey_ghost"), &recognize, true);
-        d.keeper = Some(keeper.clone());
-        let mut p = DetectorWakeProcessor::new(d, Arc::new(|_| Box::pin(async {})), None, 0.9, 0.3);
-        let (out, _rx) = Out::capture();
-        for f in frames(vec![
-            vec![started()],
-            audio(2.6),
-            vec![stopped()],
-            audio(0.4),
-        ]) {
-            p.process(f, Direction::Down, &out).await;
-        }
-        assert!(keeper.kept.lock().unwrap().is_empty());
-        assert!(*keeper.asked.lock().unwrap() > 0);
-        assert!(p.scores.is_empty(), "no scores are kept either");
-    }
-
-    #[tokio::test]
-    async fn test_a_confirmed_hit_wakes_with_what_followed() {
-        let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
-        let events = run(
-            detector(FakeScorer::new(&[3]), &recognize, true), // "ghost" ends about 2.2 s in
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:hey ghost|what needs my sign-off?"]
-        );
     }
 
     /// The processor's timings for `frames`, and what it matched.
@@ -1066,17 +1107,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_decided_hit_is_timed_woken_or_refused() {
-        // #197: a wake's hit, its checks and its match; a refused hit's checks too.
+    async fn wake_timings_and_check_health_telemetry() {
+        // #197: woken hit records checks, decided and matched timestamps.
         let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
         let (woke, matched) = timed(
             detector(FakeScorer::new(&[3]), &recognize, true),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
+            short_utterance(0.4),
         )
         .await;
         assert_eq!((woke.len(), matched), (1, 1));
@@ -1087,15 +1123,11 @@ mod tests {
         let (decided, at_match) = (w.decided.unwrap(), w.matched.unwrap());
         assert!(w.at <= decided && decided <= at_match);
 
+        // Refused hit records both partial and final unconfirmed checks.
         let recognize = Recognizer::new(&["He goes to the gym every morning."]);
         let (refused, matched) = timed(
             detector(FakeScorer::new(&[3]), &recognize, true),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
+            short_utterance(1.0),
         )
         .await;
         assert_eq!((refused.len(), matched), (1, 0));
@@ -1108,58 +1140,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(false, false), (true, false)]
         );
-    }
 
-    #[tokio::test]
-    async fn test_an_unconfirmed_hit_is_dropped() {
-        let recognize = Recognizer::new(&["He goes to the gym every morning."]);
-        let events = run(
-            detector(FakeScorer::new(&[3]), &recognize, true),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-        assert_eq!(recognize.calls(), 2); // at the pause, then the whole utterance once it ended
-    }
-
-    #[tokio::test]
-    async fn each_check_reports_its_level_and_word_count_never_its_words() {
-        // ADR 0064: the daemon's microphone health counts loud reads of nothing.
+        // ADR 0064: on_check reports level and word count only (never words).
         let recognize = Recognizer::new(&["", ""]);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let on_check: OnCheck = {
             let seen = seen.clone();
             Arc::new(move |level, words, final_| seen.lock().unwrap().push((level, words, final_)))
         };
-        let on_match: OnMatch = Arc::new(|_| Box::pin(async {}));
         let mut p = DetectorWakeProcessor::new(
             detector(FakeScorer::new(&[3]), &recognize, true),
-            on_match,
+            Arc::new(|_| Box::pin(async {})),
             None,
             0.9,
             0.3,
         )
         .with_on_check(Some(on_check));
         let (out, _rx) = Out::capture();
-        for f in frames(vec![
-            vec![started()],
-            audio(2.6),
-            vec![stopped()],
-            audio(1.0),
-        ]) {
+        for f in short_utterance(1.0) {
             p.process(f, Direction::Down, &out).await;
         }
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 2, "{seen:?}");
-        assert!(
-            !seen[0].2 && seen[1].2,
-            "the first read, then the final one"
-        );
+        assert!(!seen[0].2 && seen[1].2);
         assert!(
             seen.iter()
                 .all(|(level, words, _)| *words == 0 && *level < -100.0)
@@ -1167,45 +1170,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_hit_the_first_check_missed_is_checked_again_when_they_finish() {
-        let recognize = Recognizer::new(&["", "Ghost, I need you to make wake words work."]);
-        let events = run(
-            detector(
-                FakeScorer::with(&[3], 0.9, "ghost_address"),
-                &recognize,
-                true,
+    async fn verified_wake_accepts_rejects_and_retries_at_utterance_end() {
+        assert_eq!(FIRST_SCORE, 25);
+
+        for (model, texts, speech_secs, tail_secs, expected) in [
+            (
+                "hey_ghost",
+                &["Hey Ghost, what needs my sign-off?"][..],
+                2.6,
+                0.4,
+                vec!["heard", "match:hey ghost|what needs my sign-off?"],
             ),
-            frames(vec![
-                vec![started()],
-                audio(3.4),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:ghost|I need you to make wake words work."]
-        );
-        assert_eq!(recognize.calls(), 2); // the first turn reuses the second reading
+            (
+                "hey_ghost",
+                &["He goes to the gym every morning."][..],
+                2.6,
+                1.0,
+                vec![],
+            ),
+            (
+                "ghost_address",
+                &["", "Ghost, I need you to make wake words work."][..],
+                3.4,
+                0.4,
+                vec!["heard", "match:ghost|I need you to make wake words work."],
+            ),
+            (
+                "ghost_address",
+                &[
+                    "Coach, can you work on",
+                    "can you work on some of the things.",
+                ][..],
+                3.4,
+                0.4,
+                vec!["heard", "match:ghost|can you work on some of the things."],
+            ),
+            (
+                "ghost_address",
+                &["Ghost, what is the status of the infra repo?"][..],
+                2.6,
+                0.4,
+                vec!["heard", "match:ghost|what is the status of the infra repo?"],
+            ),
+            (
+                "ghost_address",
+                &["The ghost story we read last night was great."][..],
+                2.6,
+                1.0,
+                vec![],
+            ),
+        ] {
+            let recognize = Recognizer::new(texts);
+            let events = run(
+                detector(FakeScorer::with(&[3], 0.9, model), &recognize, true),
+                frames(vec![
+                    vec![started()],
+                    audio(speech_secs),
+                    vec![stopped()],
+                    audio(tail_secs),
+                ]),
+            )
+            .await;
+            assert_eq!(events, expected, "{model} {texts:?}");
+            assert_eq!(recognize.calls(), 2, "{model} {texts:?}");
+        }
     }
 
     #[tokio::test]
-    async fn test_a_pause_after_the_name_keeps_it_in_the_check() {
+    async fn verified_wake_handles_pauses_and_continuous_speech() {
+        // Pause after the name keeps the name in the check window.
         let recognize = Recognizer::new(&["Ghost. I need you to look at the build."]);
         let events = run(
             detector(
                 FakeScorer::with(&[14], 0.9, "ghost_address"),
                 &recognize,
                 true,
-            ), // the hit at 3.04 s
+            ),
             frames(vec![
                 audio(0.5),
-                vec![started()], // "Ghost." from about 0.3 s
+                vec![started()],
                 audio(0.4),
                 vec![stopped()],
                 audio(1.5),
-                vec![started()], // "I need you to look at the build"
+                vec![started()],
                 audio(1.0),
                 vec![stopped()],
                 audio(0.4),
@@ -1216,51 +1263,23 @@ mod tests {
             events,
             vec!["heard", "match:ghost|I need you to look at the build."]
         );
-        assert!(recognize.secs()[0] >= 3.3); // from before the name, not from the request
-    }
+        assert!(recognize.secs()[0] >= 3.3);
 
-    #[tokio::test]
-    async fn test_a_misspelled_name_passes_when_the_opener_follows() {
-        let recognize = Recognizer::new(&[
-            "Coach, can you work on",
-            "can you work on some of the things.",
-        ]);
-        let events = run(
-            detector(
-                FakeScorer::with(&[3], 0.9, "ghost_address"),
-                &recognize,
-                true,
-            ),
-            frames(vec![
-                vec![started()],
-                audio(3.4),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:ghost|can you work on some of the things."]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_the_check_reads_from_where_the_operator_started_talking() {
+        // Check reads from where the operator started talking, not just 2.5 s before the hit.
         let recognize = Recognizer::new(&["Ghost, I need you to look at the build."]);
         let events = run(
             detector(
                 FakeScorer::with(&[26], 0.9, "ghost_address"),
                 &recognize,
                 true,
-            ), // the hit at 4.0 s
+            ),
             frames(vec![
                 audio(0.5),
-                vec![started()], // "Ghost," from about 0.3 s
+                vec![started()],
                 audio(0.4),
                 vec![stopped()],
                 audio(0.24),
-                vec![started()], // "I need you to look at the build"
+                vec![started()],
                 audio(3.5),
                 vec![stopped()],
                 audio(0.4),
@@ -1271,13 +1290,45 @@ mod tests {
             events,
             vec!["heard", "match:ghost|I need you to look at the build."]
         );
-        assert!(recognize.secs()[0] >= 4.4); // from the start of the speech, not 2.5 s before the hit
+        assert!(recognize.secs()[0] >= 4.4);
+
+        // A short pause after "Hey Ghost." checks early without ending the utterance.
+        let recognize = Recognizer::new(&["Hey Ghost.", "Hey Ghost, any new issues today?"]);
+        let events = run(
+            detector(FakeScorer::new(&[3]), &recognize, true),
+            frames(vec![
+                vec![started()],
+                audio(2.4),
+                vec![stopped()],
+                audio(0.16),
+                vec![started()],
+                audio(1.0),
+                vec![stopped()],
+                audio(0.4),
+            ]),
+        )
+        .await;
+        assert_eq!(
+            events,
+            vec!["heard", "match:hey ghost|any new issues today?"]
+        );
+        assert_eq!(recognize.calls(), 2);
+
+        // Continuous speech with no pause still triggers a check 1 s after the hit.
+        let recognize =
+            Recognizer::new(&["Hey Ghost, read me", "Hey Ghost, read me the latest bug."]);
+        let events = run(
+            detector(FakeScorer::new(&[3]), &recognize, true),
+            frames(vec![vec![started()], audio(3.4)]),
+        )
+        .await;
+        assert_eq!(events, vec!["heard"]);
+        assert_eq!(recognize.calls(), 1);
     }
 
     #[tokio::test]
-    async fn test_without_the_check_the_hit_alone_wakes_at_once() {
-        // The chime can play the moment the detector fires; the first turn still comes
-        // from the whole utterance, where a looser spelling finds the phrase's end.
+    async fn unverified_hit_wakes_immediately_and_extracts_request() {
+        // Without verification, on_heard fires before Parakeet runs, which only splits the remainder.
         let recognize = Recognizer::new(&["He goes, what needs my sign-off?"]);
         let heard_before_stop = Arc::new(Mutex::new(Vec::new()));
         let h = heard_before_stop.clone();
@@ -1301,129 +1352,40 @@ mod tests {
             vec!["heard", "match:hey ghost|what needs my sign-off?"]
         );
         assert_eq!(*heard_before_stop.lock().unwrap(), vec![true]);
-        assert_eq!(recognize.calls(), 1); // only to split off the first turn
-    }
-
-    #[tokio::test]
-    async fn test_a_pause_after_the_phrase_doesnt_end_the_utterance() {
-        let recognize = Recognizer::new(&["Hey Ghost.", "Hey Ghost, any new issues today?"]);
-        let events = run(
-            detector(FakeScorer::new(&[3]), &recognize, true),
-            frames(vec![
-                vec![started()],
-                audio(2.4),
-                vec![stopped()], // the comma: checked here, and confirmed
-                audio(0.16),
-                vec![started()], // ... and they go on
-                audio(1.0),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:hey ghost|any new issues today?"]
-        );
-        assert_eq!(recognize.calls(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_talking_on_is_checked_a_second_after_the_hit() {
-        let recognize =
-            Recognizer::new(&["Hey Ghost, read me", "Hey Ghost, read me the latest bug."]);
-        let events = run(
-            detector(FakeScorer::new(&[3]), &recognize, true),
-            frames(vec![vec![started()], audio(3.4)]), // no pause yet
-        )
-        .await;
-        assert_eq!(events, vec!["heard"]);
         assert_eq!(recognize.calls(), 1);
-    }
 
-    #[tokio::test]
-    async fn test_a_weak_hit_wakes_only_when_parakeet_reads_the_phrase() {
-        // 2026-10-30: "Hey Ghost" over Spotify scored 0.25-0.62 against 0.7. A score at
-        // the checked floor is read back, with the check off for the model.
-        let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
-        let mut d = detector(FakeScorer::with(&[3], 0.4, "hey_ghost"), &recognize, false);
-        d.models[0].checked_from = Some(0.3);
-        let events = run(
-            d,
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:hey ghost|what needs my sign-off?"]
-        );
-        // the music alone at the same score: read, not confirmed, dropped ("There you
-        // go." is what tonight's first drowned call read as; "He goes" would pass at 0.8)
-        let recognize = Recognizer::new(&["There you go, to the gym every morning."]);
-        let mut d = detector(FakeScorer::with(&[3], 0.4, "hey_ghost"), &recognize, false);
-        d.models[0].checked_from = Some(0.3);
-        let events = run(
-            d,
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-        assert_eq!(recognize.calls(), 2);
-        // under music Parakeet writes "Hey guys": a weak hit takes that spelling ...
-        let recognize = Recognizer::new(&["Hey guys.", "Hey guys, what needs my sign-off?"]);
-        let mut d = detector(FakeScorer::with(&[3], 0.4, "hey_ghost"), &recognize, false);
-        d.models[0].checked_from = Some(0.3);
-        let events = run(
-            d,
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:hey ghost|what needs my sign-off?"]
-        );
-        // ... a checked strong hit does not (the 0.9 match keeps room talk out)
-        let recognize = Recognizer::new(&["Hey guys.", "Hey guys."]);
-        let events = run(
-            detector(FakeScorer::with(&[3], 0.9, "hey_ghost"), &recognize, true),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-        // without the floor the same score is no hit at all
-        let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
-        let events = run(
-            detector(FakeScorer::with(&[3], 0.4, "hey_ghost"), &recognize, false),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-        assert_eq!(recognize.calls(), 0);
+        // Remainder extraction across spelling variants and misheard names.
+        for (model, transcript, expected) in [
+            (
+                "hey_ghost",
+                "A ghost, what needs my sign-off?",
+                "match:hey ghost|what needs my sign-off?",
+            ),
+            ("hey_ghost", "A ghost a ghost", "match:hey ghost|"),
+            (
+                "hey_ghost",
+                "Ghost, let's work on the wake word.",
+                "match:hey ghost|let's work on the wake word.",
+            ),
+            (
+                "ghost_address",
+                "Coast, what is the wake word?",
+                "match:ghost|what is the wake word?",
+            ),
+            (
+                "ghost_address",
+                "Toast, check the build.",
+                "match:ghost|Toast, check the build.",
+            ),
+        ] {
+            let recognize = Recognizer::new(&[transcript]);
+            let events = run(
+                detector(FakeScorer::with(&[3], 0.9, model), &recognize, false),
+                short_utterance(0.4),
+            )
+            .await;
+            assert_eq!(events, vec!["heard", expected], "{model} {transcript:?}");
+        }
     }
 
     #[tokio::test]
@@ -1441,255 +1403,104 @@ mod tests {
             d.models[0].checked_from = Some(0.3);
             (d, recognize)
         };
-        let said = || {
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ])
-        };
         let (d, r) = rising(&["Hey coach.", "Hey coach, what time is practice?"]);
-        assert!(run(d, said()).await.is_empty());
+        assert!(run(d, short_utterance(1.0)).await.is_empty());
         assert_eq!(r.calls(), 2);
-        // the operator's take climbing the same way, as Parakeet reads it, wakes
         let (d, _r) = rising(&["A ghost."]);
-        assert_eq!(run(d, said()).await, vec!["heard", "match:hey ghost|"]);
+        assert_eq!(
+            run(d, short_utterance(1.0)).await,
+            vec!["heard", "match:hey ghost|"]
+        );
     }
 
     #[tokio::test]
-    async fn test_a_weak_hit_read_as_a_ghost_wakes() {
-        // 2026-11-12: the operator's "Hey Ghost" scored 0.32-0.59, Parakeet read it "A
-        // ghost." five times in a row and every one was turned down.
-        let weak = |texts: &[&str]| {
+    async fn weak_checked_band_and_per_model_thresholds_and_verify() {
+        // Weak hits in checked_from band wake on valid/fuzzy readings and reject room talk.
+        for (texts, tail, expected) in [
+            (
+                &["Hey Ghost, what needs my sign-off?"][..],
+                0.4,
+                vec!["heard", "match:hey ghost|what needs my sign-off?"],
+            ),
+            (
+                &["There you go, to the gym every morning."][..],
+                1.0,
+                vec![],
+            ),
+            (
+                &["Hey guys.", "Hey guys, what needs my sign-off?"][..],
+                0.4,
+                vec!["heard", "match:hey ghost|what needs my sign-off?"],
+            ),
+            (&["A ghost."][..], 1.0, vec!["heard", "match:hey ghost|"]),
+            (
+                &["A ghost. A ghost."][..],
+                1.0,
+                vec!["heard", "match:hey ghost|"],
+            ),
+            (
+                &["A ghost, list the open pull requests."][..],
+                1.0,
+                vec!["heard", "match:hey ghost|list the open pull requests."],
+            ),
+            (&["I saw a ghost."][..], 1.0, vec![]),
+            (&["It goes."][..], 1.0, vec![]),
+            (&["The ghost story was long."][..], 1.0, vec![]),
+        ] {
             let recognize = Recognizer::new(texts);
             let mut d = detector(FakeScorer::with(&[3], 0.4, "hey_ghost"), &recognize, false);
             d.models[0].checked_from = Some(0.3);
-            (d, recognize)
-        };
-        let said = || {
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ])
-        };
-        let (d, _r) = weak(&["A ghost."]);
-        assert_eq!(run(d, said()).await, vec!["heard", "match:hey ghost|"]);
-        let (d, _r) = weak(&["A ghost. A ghost."]);
-        assert_eq!(run(d, said()).await, vec!["heard", "match:hey ghost|"]);
-        let (d, _r) = weak(&["A ghost, list the open pull requests."]);
-        assert_eq!(
-            run(d, said()).await,
-            vec!["heard", "match:hey ghost|list the open pull requests."]
-        );
-        // room talk the detector half liked is still turned down
-        for talk in ["I saw a ghost.", "It goes.", "The ghost story was long."] {
-            let (d, r) = weak(&[talk]);
-            assert!(run(d, said()).await.is_empty(), "{talk}");
-            assert_eq!(r.calls(), 2, "{talk}");
+            let events = run(d, short_utterance(tail)).await;
+            assert_eq!(events, expected, "{texts:?}");
+            assert_eq!(recognize.calls(), 2, "{texts:?}");
         }
-    }
 
-    #[tokio::test]
-    async fn test_a_hit_read_as_a_ghost_keeps_the_request() {
-        // A strong hit wakes with the check off; the request after "A ghost," is the
-        // first turn, not dropped for want of a "hey".
-        let recognize = Recognizer::new(&["A ghost, what needs my sign-off?"]);
-        let events = run(
-            detector(FakeScorer::new(&[3]), &recognize, false),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:hey ghost|what needs my sign-off?"]
+        // A checked strong hit still rejects "Hey guys." (stricter fuzzy match keeps room talk out).
+        let recognize = Recognizer::new(&["Hey guys.", "Hey guys."]);
+        assert!(
+            run(
+                detector(FakeScorer::with(&[3], 0.9, "hey_ghost"), &recognize, true),
+                short_utterance(1.0),
+            )
+            .await
+            .is_empty()
         );
-        // the phrase said twice is not a request
-        let recognize = Recognizer::new(&["A ghost a ghost"]);
-        let events = run(
-            detector(FakeScorer::new(&[3]), &recognize, false),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(events, vec!["heard", "match:hey ghost|"]);
-    }
 
-    #[tokio::test]
-    async fn test_a_low_score_is_not_a_hit() {
-        let recognize = Recognizer::new(&["Hey Ghost."]);
-        let events = run(
-            Detector {
-                scorer: Box::new(FakeScorer::with(&[3], 0.2, "hey_ghost")),
-                recognize: recognize.recognize(),
-                models: vec![hey()],
-                verify: true,
-                cooldown_secs: 2.0,
-                keeper: None,
-            },
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-        assert_eq!(recognize.calls(), 0); // Parakeet never ran
-    }
-
-    #[tokio::test]
-    async fn test_addressing_ghost_by_name_wakes_with_the_whole_request() {
-        // "Ghost, what is the status of …": the model fires as the opener ends, and the
-        // request starts after the name, not after the opener.
-        let recognize = Recognizer::new(&["Ghost, what is the status of the infra repo?"]);
-        let events = run(
-            detector(
-                FakeScorer::with(&[3], 0.9, "ghost_address"),
-                &recognize,
-                true,
-            ),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:ghost|what is the status of the infra repo?"]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_the_name_inside_a_sentence_is_not_addressing_ghost() {
-        let recognize = Recognizer::new(&["The ghost story we read last night was great."]);
-        let events = run(
-            detector(
-                FakeScorer::with(&[3], 0.9, "ghost_address"),
-                &recognize,
-                true,
-            ),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_hey_ghost_firing_on_the_name_keeps_the_request() {
-        // hey_ghost also fires on the name ("Ghost, let's work on …" scored 0.74 on the
-        // replay), before an opener model gets there; with no "hey ghost" in the
-        // transcript the request is still what follows the name, not a greeting that
-        // drops it.
-        let recognize = Recognizer::new(&["Ghost, let's work on the wake word."]);
-        let events = run(
-            detector(FakeScorer::new(&[3]), &recognize, false),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            events,
-            vec!["heard", "match:hey ghost|let's work on the wake word."]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_without_the_check_a_misheard_name_keeps_the_request() {
-        // The model heard "Ghost, …" but Parakeet wrote something else: shaped like the
-        // name with an opener after it, the request is what follows; otherwise it is all
-        // of it, rather than a greeting that drops what the operator asked.
-        let recognize = Recognizer::new(&["Coast, what is the wake word?"]);
-        let events = run(
-            detector(
-                FakeScorer::with(&[3], 0.9, "ghost_address"),
-                &recognize,
-                false,
-            ),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(events, vec!["heard", "match:ghost|what is the wake word?"]);
-        let recognize = Recognizer::new(&["Toast, check the build."]);
-        let events = run(
-            detector(
-                FakeScorer::with(&[3], 0.9, "ghost_address"),
-                &recognize,
-                false,
-            ),
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert_eq!(events, vec!["heard", "match:ghost|Toast, check the build."]);
-    }
-
-    #[tokio::test]
-    async fn test_each_model_answers_to_its_own_threshold() {
-        let recognize = Recognizer::new(&["Ghost, I need you to look at the build."]);
-        let events = run(
-            Detector {
-                scorer: Box::new(FakeScorer::with(&[3], 0.6, "ghost_address")),
-                recognize: recognize.recognize(),
-                models: vec![
+        // Scores below threshold (or without checked_from) never invoke Parakeet.
+        for (model, score, models, verify) in [
+            ("hey_ghost", 0.4, vec![hey(), address()], false),
+            ("hey_ghost", 0.2, vec![hey()], true),
+            (
+                "ghost_address",
+                0.6,
+                vec![
                     hey(),
                     WakeModel {
                         threshold: 0.7,
                         ..address()
                     },
                 ],
-                verify: true,
-                cooldown_secs: 2.0,
-                keeper: None,
-            },
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(0.4),
-            ]),
-        )
-        .await;
-        assert!(events.is_empty());
-        assert_eq!(recognize.calls(), 0);
-    }
+                true,
+            ),
+        ] {
+            let recognize = Recognizer::new(&["Hey Ghost, what needs my sign-off?"]);
+            let events = run(
+                Detector {
+                    scorer: Box::new(FakeScorer::with(&[3], score, model)),
+                    recognize: recognize.recognize(),
+                    models,
+                    verify,
+                    cooldown_secs: 2.0,
+                    keeper: None,
+                },
+                short_utterance(1.0),
+            )
+            .await;
+            assert!(events.is_empty(), "{model} {score}");
+            assert_eq!(recognize.calls(), 0, "{model} {score}");
+        }
 
-    #[tokio::test]
-    async fn test_a_model_can_be_checked_while_the_others_are_not() {
-        // "hey ghost" wakes at once; a "Ghost, …" hit waits for Parakeet.
+        // Per-model verify overrides the detector's global verify=false.
         let recognize = Recognizer::new(&["He goes to the gym every morning."]);
         let events = run(
             Detector {
@@ -1706,20 +1517,10 @@ mod tests {
                 cooldown_secs: 2.0,
                 keeper: None,
             },
-            frames(vec![
-                vec![started()],
-                audio(2.6),
-                vec![stopped()],
-                audio(1.0),
-            ]),
+            short_utterance(1.0),
         )
         .await;
-        assert!(events.is_empty()); // checked, and turned down
-        assert_eq!(recognize.calls(), 2); // at the pause, then whole
-    }
-
-    #[test]
-    fn the_first_score_completes_the_window() {
-        assert_eq!(FIRST_SCORE, 25);
+        assert!(events.is_empty());
+        assert_eq!(recognize.calls(), 2);
     }
 }

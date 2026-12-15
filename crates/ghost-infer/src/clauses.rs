@@ -398,75 +398,63 @@ mod tests {
     }
 
     #[test]
-    fn abbreviations_and_decimals_stay_buffered() {
-        assert_eq!(
-            run(None, &["Dr. Smith replied: not yet. Okay."]),
-            vec!["Dr. Smith replied: not yet.", "Okay."]
-        );
-        assert_eq!(
-            run(None, &["$29.99 a month, billed yearly."]),
-            vec!["$29.99 a month, billed yearly."]
-        );
-        assert_eq!(
-            run(None, &["Wait... are you sure?"]),
-            vec!["Wait... are you sure?"]
-        );
-        assert_eq!(
-            run(None, &["Wait... Are you sure?"]),
-            vec!["Wait...", "Are you sure?"]
-        );
-    }
-
-    #[test]
-    fn clauses_release_after_min_words() {
-        // "Three are waiting," is three words: under min_words it waits for the next clause.
-        assert_eq!(
-            run(
+    fn sentences_and_clauses_break_where_speech_would() {
+        let cases: &[(Option<usize>, &[&str], &[&str])] = &[
+            // Abbreviations and decimals stay buffered.
+            (
+                None,
+                &["Dr. Smith replied: not yet. Okay."],
+                &["Dr. Smith replied: not yet.", "Okay."],
+            ),
+            (
+                None,
+                &["$29.99 a month, billed yearly."],
+                &["$29.99 a month, billed yearly."],
+            ),
+            (None, &["Wait... are you sure?"], &["Wait... are you sure?"]),
+            (
+                None,
+                &["Wait... Are you sure?"],
+                &["Wait...", "Are you sure?"],
+            ),
+            // A clause is released after min_words: "Three are waiting," is three words, so
+            // under four it waits for the next clause.
+            (
                 Some(4),
-                &["Three are waiting, the first one is red, and that's it."]
+                &["Three are waiting, the first one is red, and that's it."],
+                &["Three are waiting, the first one is red,", "and that's it."],
             ),
-            vec!["Three are waiting, the first one is red,", "and that's it."]
-        );
-        assert_eq!(
-            run(
+            (
                 Some(3),
-                &["Three are waiting, the first one is red, and that's it."]
+                &["Three are waiting, the first one is red, and that's it."],
+                &[
+                    "Three are waiting,",
+                    "the first one is red,",
+                    "and that's it.",
+                ],
             ),
-            vec![
-                "Three are waiting,",
-                "the first one is red,",
-                "and that's it."
-            ]
-        );
-        assert_eq!(
-            run(Some(4), &["Yes, it is. Done."]),
-            vec!["Yes, it is.", "Done."]
-        );
-        assert_eq!(
-            run(Some(4), &["Owner/app:142 is 3,000 lines long."]),
-            vec!["Owner/app:142 is 3,000 lines long."]
-        );
-        assert_eq!(
-            run(Some(2), &["Right - let's go."]),
-            vec!["Right -", "let's go."]
-        );
-    }
-
-    #[test]
-    fn streamed_pieces_join_up() {
-        let out = run(
-            Some(4),
-            &[
-                "Hang on",
-                ", Ghost. I",
-                " need you to look",
-                " at the build.",
-            ],
-        );
-        assert_eq!(
-            out,
-            vec!["Hang on, Ghost.", "I need you to look at the build."]
-        );
+            (Some(4), &["Yes, it is. Done."], &["Yes, it is.", "Done."]),
+            (
+                Some(4),
+                &["Owner/app:142 is 3,000 lines long."],
+                &["Owner/app:142 is 3,000 lines long."],
+            ),
+            (Some(2), &["Right - let's go."], &["Right -", "let's go."]),
+            // Streamed pieces join up.
+            (
+                Some(4),
+                &[
+                    "Hang on",
+                    ", Ghost. I",
+                    " need you to look",
+                    " at the build.",
+                ],
+                &["Hang on, Ghost.", "I need you to look at the build."],
+            ),
+        ];
+        for (min_words, pieces, expected) in cases {
+            assert_eq!(run(*min_words, pieces), *expected, "{pieces:?}");
+        }
     }
 
     fn first(first_words: usize, min_words: Option<usize>, text: &str) -> Vec<String> {
@@ -481,90 +469,75 @@ mod tests {
     }
 
     #[test]
-    fn the_first_clause_of_a_reply_is_cut_early_at_a_comma() {
-        // Three words and a comma are enough for the first piece; the rest of the reply
-        // follows the usual rule (four words before a comma).
-        assert_eq!(
-            first(
+    fn the_first_clause_of_a_reply_is_cut_early_but_not_inside_a_name_or_a_number() {
+        let cases: &[(usize, &str, &[&str])] = &[
+            // Three words and a comma are enough for the first piece; the rest of the reply
+            // follows the usual rule (four words before a comma).
+            (
                 3,
-                Some(4),
-                "Three are waiting, the first one is red, and that's it."
+                "Three are waiting, the first one is red, and that's it.",
+                &[
+                    "Three are waiting,",
+                    "the first one is red,",
+                    "and that's it.",
+                ],
             ),
-            vec![
-                "Three are waiting,",
-                "the first one is red,",
-                "and that's it."
-            ]
-        );
-        // Only the first: a second short clause waits for the usual four words.
-        assert_eq!(
-            first(3, Some(4), "Yes it is, one is red, two are blue."),
-            vec!["Yes it is,", "one is red, two are blue."]
-        );
-    }
-
-    #[test]
-    fn the_first_clause_is_cut_before_a_conjunction() {
-        assert_eq!(
-            first(
-                4,
-                Some(4),
-                "I found three issues waiting and two of them need your sign-off today."
-            ),
-            vec![
-                "I found three issues waiting",
-                "and two of them need your sign-off today."
-            ]
-        );
-        assert_eq!(
-            first(
-                4,
-                Some(4),
-                "The build failed last night because the cache was cold."
-            ),
-            vec!["The build failed last night", "because the cache was cold."]
-        );
-    }
-
-    #[test]
-    fn the_first_clause_is_not_cut_inside_a_name_or_a_number() {
-        // A capitalized word before the conjunction is a name ("Redis and Postgres").
-        assert_eq!(
-            first(
+            // Only the first: a second short clause waits for the usual four words.
+            (
                 3,
-                Some(4),
-                "Choose between Redis and Postgres for the cache."
+                "Yes it is, one is red, two are blue.",
+                &["Yes it is,", "one is red, two are blue."],
             ),
-            vec!["Choose between Redis and Postgres for the cache."]
-        );
-        // A number, in digits or in words, before it.
-        assert_eq!(
-            first(3, Some(4), "Issue one forty two and the webhook are next."),
-            vec!["Issue one forty two and the webhook are next."]
-        );
-        assert_eq!(
-            first(3, Some(4), "We closed 42 and kept the rest open."),
-            vec!["We closed 42 and kept the rest open."]
-        );
-        // After a number's noun is a phrase's end like any other.
-        assert_eq!(
-            first(3, Some(4), "There are 3,000 users and most are active."),
-            vec!["There are 3,000 users", "and most are active."]
-        );
-        // "3,000" and "10:30" are not clause marks, early or not.
-        assert_eq!(
-            first(2, Some(4), "At 10:30 the build ran."),
-            vec!["At 10:30 the build ran."]
-        );
-        // Too few words before the break: no cut.
-        assert_eq!(
-            first(3, Some(4), "Sure, approved it."),
-            vec!["Sure, approved it."]
-        );
-        assert_eq!(
-            first(4, Some(4), "Rain and snow fell all day long."),
-            vec!["Rain and snow fell all day long."]
-        );
+            // Cut before a conjunction.
+            (
+                4,
+                "I found three issues waiting and two of them need your sign-off today.",
+                &[
+                    "I found three issues waiting",
+                    "and two of them need your sign-off today.",
+                ],
+            ),
+            (
+                4,
+                "The build failed last night because the cache was cold.",
+                &["The build failed last night", "because the cache was cold."],
+            ),
+            // A capitalized word before the conjunction is a name ("Redis and Postgres").
+            (
+                3,
+                "Choose between Redis and Postgres for the cache.",
+                &["Choose between Redis and Postgres for the cache."],
+            ),
+            // A number, in digits or in words, before it.
+            (
+                3,
+                "Issue one forty two and the webhook are next.",
+                &["Issue one forty two and the webhook are next."],
+            ),
+            (
+                3,
+                "We closed 42 and kept the rest open.",
+                &["We closed 42 and kept the rest open."],
+            ),
+            // After a number's noun is a phrase's end like any other.
+            (
+                3,
+                "There are 3,000 users and most are active.",
+                &["There are 3,000 users", "and most are active."],
+            ),
+            // "3,000" and "10:30" are not clause marks, early or not.
+            (2, "At 10:30 the build ran.", &["At 10:30 the build ran."]),
+            // Too few words before the break: no cut.
+            (3, "Sure, approved it.", &["Sure, approved it."]),
+            (
+                4,
+                "Rain and snow fell all day long.",
+                &["Rain and snow fell all day long."],
+            ),
+        ];
+        for (first_words, text, expected) in cases {
+            assert_eq!(first(*first_words, Some(4), text), *expected, "{text}");
+        }
     }
 
     #[test]

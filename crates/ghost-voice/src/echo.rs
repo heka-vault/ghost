@@ -482,60 +482,57 @@ mod tests {
     }
 
     #[test]
-    fn test_echo_share_counts_runs_of_spoken_words() {
+    fn echo_share_numbers_stems_and_spoken_words() {
         assert_eq!(
             echo_share("Hey, what can I do?", "Hey. What can I do?"),
             1.0
         );
         assert!(echo_share("yes close it", "Close it with a note saying so?") < 0.8);
         assert_eq!(echo_share("anything", ""), 0.0);
-    }
 
-    #[test]
-    fn test_numbers_are_heard_as_the_voice_says_them() {
-        // Live, 2026-10-30: the leak of "Issue 409 is open" read as "Issue four hundred
-        // and", one word in four, and cut Ghost off; the next reading was answered as the
-        // operator's turn.
-        assert_eq!(echo_share("Issue four hundred and nine", "Issue 409"), 1.0);
-        assert_eq!(
-            echo_share("issue four oh nine is open", "Issue 409 is open"),
-            1.0
-        );
-        assert_eq!(
-            echo_share(
+        // Spoken numbers, ordinals, inflections, and cut words match; different words do not.
+        for (heard, spoken, at_least) in [
+            ("Issue four hundred and nine", "Issue 409", 1.0),
+            ("issue four oh nine is open", "Issue 409 is open", 1.0),
+            (
                 "last updated october twenty ninth",
-                "last updated October 29th."
+                "last updated October 29th.",
+                1.0,
             ),
-            1.0
-        );
-        assert_eq!(echo_share("count to five", "count to 5"), 1.0);
-        // an inflection the transcriber chose is the same word
-        assert_eq!(
-            echo_share(
+            ("count to five", "count to 5", 1.0),
+            (
                 "Agreed, fully stopped.",
-                "Agreed, fully stopping the music while we talk"
+                "Agreed, fully stopping the music while we talk",
+                1.0,
             ),
-            1.0
-        );
-        assert!(echo_share("I do.", "I don't have a note on that.") >= 0.8); // cut mid-word
-        assert!(
-            echo_share(
+            ("I do.", "I don't have a note on that.", 0.8),
+            (
                 "It's closed. It's complete.",
-                "Issue 107 is closed as completed: a bug."
-            ) >= 0.8
-        );
-        assert!(echo_share("no not that one", "Issue 107 is closed as completed.") < 0.8);
-        assert!(echo_share("it is", "it is closed") >= 0.8); // function words alone: whole
-        assert!(echo_share("no stop", "nothing stops you") < 0.8); // only the last word
+                "Issue 107 is closed as completed: a bug.",
+                0.8,
+            ),
+            ("it is", "it is closed", 0.8),
+        ] {
+            assert!(
+                echo_share(heard, spoken) >= at_least,
+                "{heard:?} vs {spoken:?}"
+            );
+        }
+        for (heard, spoken) in [
+            ("no not that one", "Issue 107 is closed as completed."),
+            ("no stop", "nothing stops you"),
+            ("issue four twelve", "Issue 409 is open"),
+        ] {
+            assert!(echo_share(heard, spoken) < 0.8, "{heard:?} vs {spoken:?}");
+        }
         assert_eq!(stem("stopped"), stem("stopping"));
         assert_eq!(stem("issues"), stem("issue"));
         assert_ne!(stem("read"), stem("ready"));
-        assert!(echo_share("issue four twelve", "Issue 409 is open") < 0.8);
         assert_eq!(
             spoken_words("the 1st and 20th"),
             ["the", "1st", "first", "and", "20th", "twentieth"]
         );
-        assert_eq!(spoken_words("in 2026"), ["in", "2026"]); // beyond the forms: digits only
+        assert_eq!(spoken_words("in 2026"), ["in", "2026"]);
 
         let speaking = Speaking::new();
         let (f, _clock) = filter(3.0);
@@ -547,11 +544,70 @@ mod tests {
         assert!(!f.is_echo("wait stop", Some(INTERIM_MIN_WORDS)));
     }
 
+    #[test]
+    fn echo_window_short_answers_acks_and_in_progress_clauses() {
+        // Late echo inside window is dropped; past window or unrelated words are kept.
+        let (mut f, clock) = filter(3.0);
+        f.spoke("Hey. What can I do?");
+        stopped(&mut f, &clock, 100.0);
+        *clock.lock().unwrap() = 101.5;
+        assert!(f.is_echo("Hey, what can I do?", None));
+        *clock.lock().unwrap() = 104.0;
+        assert!(!f.is_echo("Hey, what can I do?", None));
+
+        let (mut f, clock) = filter(3.0);
+        f.spoke("Approved 142. Want to move on to the next one?");
+        stopped(&mut f, &clock, 100.0);
+        *clock.lock().unwrap() = 100.5;
+        assert!(!f.is_echo("no let's look at the dark mode one", None));
+
+        // Short answers pass once Ghost stops, while mid-question leaks are dropped.
+        let (mut f, clock) = filter(3.0);
+        f.spoke("Infra 77 looks fixed. Close it with a note saying so?");
+        f.bot_speaking(true);
+        assert!(!f.is_echo("yes", None));
+        assert!(!f.is_echo("yeah close it", None));
+        assert!(f.is_echo("close it", None));
+        stopped(&mut f, &clock, 100.0);
+        *clock.lock().unwrap() = 100.5;
+        assert!(!f.is_echo("yes", None));
+        assert!(!f.is_echo("close it", None));
+        assert!(f.is_echo("close it with a note", None));
+
+        // Acknowledgment echo is dropped within the window and kept before/after it.
+        let (mut f, clock) = filter(3.0);
+        assert!(!f.is_echo("sure", None));
+        *clock.lock().unwrap() = 200.0;
+        f.acked("Sure.");
+        *clock.lock().unwrap() = 200.9;
+        assert!(f.is_echo("Sure.", None));
+        assert!(f.is_echo("sure sure", Some(INTERIM_MIN_WORDS)));
+        assert!(f.is_echo("okay", None));
+        assert!(!f.is_echo("sure but skip the closed ones", None));
+        assert!(!f.is_echo("wait", None));
+        *clock.lock().unwrap() = 203.5;
+        assert!(!f.is_echo("okay", None));
+
+        // Clauses announced via saying() are known before BotStarted and retained across replies.
+        let speaking = Speaking::new();
+        let (f, _clock) = filter(3.0);
+        let mut f = f.with_speaking(speaking.clone());
+        f.spoke("Yeah?");
+        speaking.set(true);
+        f.saying("Here is everything,");
+        assert!(f.is_echo("here is everything", Some(INTERIM_MIN_WORDS)));
+        assert!(f.is_echo("is everything", None));
+        assert!(!f.is_echo("wait stop", Some(INTERIM_MIN_WORDS)));
+        f.saying("in great detail,");
+        assert!(f.is_echo("everything in great detail", None));
+        f.spoke("Here is everything, in great detail.");
+        assert!(f.is_echo("in great detail", None));
+        f.saying("Next:");
+        assert!(f.is_echo("in great detail", None));
+    }
+
     #[tokio::test]
     async fn test_a_short_final_of_a_segment_that_began_over_ghost_is_its_echo() {
-        // 2026-10-30 19:27: the session opened with "Go ahead."; the interim was dropped,
-        // the 2-word final landed 0.6 s after the voice stopped and passed as the
-        // operator's, so their turn read "Go ahead. Yeah, I don't like ...".
         use crate::frames::drain;
         let (mut f, clock) = filter(3.0);
         let (out, mut rx) = Out::capture();
@@ -565,7 +621,6 @@ mod tests {
         *clock.lock().unwrap() = 101.1;
         f.process(Frame::Transcript("Go ahead.".into()), Direction::Down, &out)
             .await;
-        // a one-word opening ("Listening.") in a segment that began over the voice: its own
         f.saying("Listening.");
         f.bot_speaking(true);
         f.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
@@ -579,7 +634,6 @@ mod tests {
             &out,
         )
         .await;
-        // the operator's short answer in the next segment, after the voice, still passes
         f.process(Frame::VadStopped { stop_secs: 0.5 }, Direction::Down, &out)
             .await;
         *clock.lock().unwrap() = 101.5;
@@ -599,85 +653,6 @@ mod tests {
         assert_eq!(passed, vec!["Go on.".to_string()]);
     }
 
-    #[tokio::test]
-    async fn test_a_segment_inside_the_warmup_after_ghosts_voice_resumes_is_dropped() {
-        // 2026-10-30: "I think." and "Issue four.", garbled residuals of the first half
-        // second after a clause gap, matched none of Ghost's words and cut it off.
-        use crate::frames::drain;
-        let speaking = Speaking::new();
-        let (f, clock) = filter(3.0);
-        let mut f = f.with_speaking(speaking.clone());
-        speaking.set(true);
-        let (out, mut rx) = Out::capture();
-        // the voice resumed 0.4 s ago; the VAD fired 0.2 s after it; the words arrive now
-        speaking.mark_onset_at(Instant::now() - std::time::Duration::from_millis(400));
-        *clock.lock().unwrap() = 100.2;
-        f.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        *clock.lock().unwrap() = 100.4;
-        f.process(Frame::Interim("I think".into()), Direction::Down, &out)
-            .await;
-        f.process(Frame::Transcript("I think.".into()), Direction::Down, &out)
-            .await;
-        let passed = drain(&mut rx).await;
-        assert!(
-            !passed
-                .iter()
-                .any(|p| matches!(p, Frame::Interim(_) | Frame::Transcript(_))),
-            "{passed:?}"
-        );
-        // inside the same window, a stop or three words is the operator
-        f.process(Frame::Interim("wait".into()), Direction::Down, &out)
-            .await;
-        f.process(Frame::Interim("no not that".into()), Direction::Down, &out)
-            .await;
-        let passed = drain(&mut rx).await;
-        assert_eq!(
-            passed
-                .iter()
-                .filter(|p| matches!(p, Frame::Interim(_)))
-                .count(),
-            2,
-            "{passed:?}"
-        );
-        // a short reply ends right after the VAD fires on its leak; the leak's transcript
-        // lands inside the window, after the voice
-        speaking.mark_onset_at(Instant::now() - std::time::Duration::from_millis(300));
-        *clock.lock().unwrap() = 101.5;
-        f.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        speaking.set(false);
-        *clock.lock().unwrap() = 101.8;
-        f.process(Frame::Transcript("I'm".into()), Direction::Down, &out)
-            .await;
-        assert!(
-            !drain(&mut rx)
-                .await
-                .iter()
-                .any(|p| matches!(p, Frame::Transcript(_)))
-        );
-        // a segment that began well after the onset is the operator's
-        speaking.mark_onset_at(Instant::now() - std::time::Duration::from_secs(3));
-        *clock.lock().unwrap() = 103.5;
-        f.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        *clock.lock().unwrap() = 103.9;
-        f.process(
-            Frame::Transcript("wait stop that".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        let passed = drain(&mut rx).await;
-        assert!(
-            passed.iter().any(|p| matches!(p, Frame::Transcript(_))),
-            "{passed:?}"
-        );
-    }
-
-    /// The operator's one word 0.3 s after Ghost's voice starts, and a leak of Ghost's own
-    /// words at the same moment, with the warm-up guard on (the host canceller's path) or
-    /// off (a chip that cancels on its own, ADR 0064). What reached the next stage.
     async fn at_the_onset(warmup: bool, heard: &str) -> Vec<String> {
         use crate::frames::drain;
         let speaking = Speaking::new();
@@ -706,104 +681,87 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_one_word_turn_at_ghosts_onset_is_kept_where_the_chip_cancels() {
-        // 2026-11-13, the array cancelling on chip: over 122 onsets of Ghost's voice its
-        // channel 0 held -54 dBFS in the first half second against a -55 dBFS room. Nothing
-        // leaks there, so the operator's "okay" right as Ghost starts is the operator.
+    async fn onset_warmup_guard_and_chip_vs_host_canceller() {
+        use crate::frames::drain;
+        // Host canceller warmup (default on): garbled residuals dropped, stop/3-word barge-in kept,
+        // late segments kept.
+        let (f, clock) = filter(3.0);
+        assert!(f.warmup);
+        let speaking = Speaking::new();
+        let mut f = f.with_speaking(speaking.clone());
+        speaking.set(true);
+        let (out, mut rx) = Out::capture();
+        speaking.mark_onset_at(Instant::now() - std::time::Duration::from_millis(400));
+        *clock.lock().unwrap() = 100.2;
+        f.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        *clock.lock().unwrap() = 100.4;
+        f.process(Frame::Interim("I think".into()), Direction::Down, &out)
+            .await;
+        f.process(Frame::Transcript("I think.".into()), Direction::Down, &out)
+            .await;
+        let passed = drain(&mut rx).await;
+        assert!(
+            !passed
+                .iter()
+                .any(|p| matches!(p, Frame::Interim(_) | Frame::Transcript(_))),
+            "{passed:?}"
+        );
+        f.process(Frame::Interim("wait".into()), Direction::Down, &out)
+            .await;
+        f.process(Frame::Interim("no not that".into()), Direction::Down, &out)
+            .await;
+        assert_eq!(
+            drain(&mut rx)
+                .await
+                .iter()
+                .filter(|p| matches!(p, Frame::Interim(_)))
+                .count(),
+            2
+        );
+        speaking.mark_onset_at(Instant::now() - std::time::Duration::from_millis(300));
+        *clock.lock().unwrap() = 101.5;
+        f.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        speaking.set(false);
+        *clock.lock().unwrap() = 101.8;
+        f.process(Frame::Transcript("I'm".into()), Direction::Down, &out)
+            .await;
+        assert!(
+            !drain(&mut rx)
+                .await
+                .iter()
+                .any(|p| matches!(p, Frame::Transcript(_)))
+        );
+        speaking.mark_onset_at(Instant::now() - std::time::Duration::from_secs(3));
+        *clock.lock().unwrap() = 103.5;
+        f.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        *clock.lock().unwrap() = 103.9;
+        f.process(
+            Frame::Transcript("wait stop that".into()),
+            Direction::Down,
+            &out,
+        )
+        .await;
+        assert!(
+            drain(&mut rx)
+                .await
+                .iter()
+                .any(|p| matches!(p, Frame::Transcript(_)))
+        );
+
+        // ADR 0064: on-chip canceller (warmup=false) keeps 1-word turns at onset, while
+        // host canceller (warmup=true) drops them; word-matched echo drops on every path.
         assert_eq!(at_the_onset(false, "Okay.").await, ["Okay.", "Okay."]);
         assert_eq!(at_the_onset(false, "yes").await, ["yes", "yes"]);
-        // the host canceller leaks its first half second (#42): the guard stays there
         assert!(at_the_onset(true, "Okay.").await.is_empty());
         assert!(at_the_onset(true, "yes").await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_an_echo_by_words_is_dropped_on_every_path() {
         for warmup in [true, false] {
             assert!(
                 at_the_onset(warmup, "here is everything").await.is_empty(),
                 "warm-up {warmup}"
             );
         }
-        // the guard is on unless the path says otherwise
-        let (f, _clock) = filter(3.0);
-        assert!(f.warmup);
-    }
-
-    #[test]
-    fn test_late_echo_of_the_greeting_is_dropped() {
-        let (mut f, clock) = filter(3.0);
-        f.spoke("Hey. What can I do?");
-        stopped(&mut f, &clock, 100.0);
-        *clock.lock().unwrap() = 101.5; // back over the network, after Ghost stopped
-        assert!(f.is_echo("Hey, what can I do?", None));
-    }
-
-    #[test]
-    fn test_echo_outside_the_window_is_kept() {
-        let (mut f, clock) = filter(3.0);
-        f.spoke("Hey. What can I do?");
-        stopped(&mut f, &clock, 100.0);
-        *clock.lock().unwrap() = 104.0;
-        assert!(!f.is_echo("Hey, what can I do?", None));
-    }
-
-    #[test]
-    fn test_short_answers_pass_once_ghost_has_stopped() {
-        let (mut f, clock) = filter(3.0);
-        f.spoke("Infra 77 looks fixed. Close it with a note saying so?");
-        f.bot_speaking(true);
-        assert!(!f.is_echo("yes", None));
-        assert!(!f.is_echo("yeah close it", None)); // a word of the operator's own
-        assert!(f.is_echo("close it", None)); // two of Ghost's words mid-question: a leak
-        stopped(&mut f, &clock, 100.0);
-        *clock.lock().unwrap() = 100.5;
-        assert!(!f.is_echo("yes", None));
-        assert!(!f.is_echo("close it", None)); // the answer to the question
-        assert!(f.is_echo("close it with a note", None));
-    }
-
-    #[test]
-    fn test_an_acknowledgments_echo_is_dropped_for_the_window_after_it() {
-        let (mut f, clock) = filter(3.0);
-        assert!(!f.is_echo("sure", None)); // no acknowledgment yet: an answer
-        *clock.lock().unwrap() = 200.0;
-        f.acked("Sure.");
-        *clock.lock().unwrap() = 200.9; // the clip has played; its tail is transcribed
-        assert!(f.is_echo("Sure.", None));
-        assert!(f.is_echo("sure sure", Some(INTERIM_MIN_WORDS)));
-        assert!(f.is_echo("okay", None)); // any acknowledgment's words
-        assert!(!f.is_echo("sure but skip the closed ones", None)); // the operator's own
-        assert!(!f.is_echo("wait", None));
-        *clock.lock().unwrap() = 203.5;
-        assert!(!f.is_echo("okay", None)); // past the window: the operator
-    }
-
-    #[test]
-    fn test_the_reply_in_progress_is_known_a_clause_ahead_of_the_speaker() {
-        let speaking = Speaking::new();
-        let (f, _clock) = filter(3.0);
-        let mut f = f.with_speaking(speaking.clone());
-        f.spoke("Yeah?");
-        speaking.set(true); // the first sample is at the speaker; no BotStarted frame yet
-        f.saying("Here is everything,");
-        assert!(f.is_echo("here is everything", Some(INTERIM_MIN_WORDS)));
-        assert!(f.is_echo("is everything", None)); // a short final, mid-reply
-        assert!(!f.is_echo("wait stop", Some(INTERIM_MIN_WORDS)));
-        f.saying("in great detail,");
-        assert!(f.is_echo("everything in great detail", None));
-        f.spoke("Here is everything, in great detail."); // the tap, at the reply's end
-        assert!(f.is_echo("in great detail", None));
-        f.saying("Next:"); // a new reply: the old one is kept as finished, not as current
-        assert!(f.is_echo("in great detail", None));
-    }
-
-    #[test]
-    fn test_new_words_are_not_echo() {
-        let (mut f, clock) = filter(3.0);
-        f.spoke("Approved 142. Want to move on to the next one?");
-        stopped(&mut f, &clock, 100.0);
-        *clock.lock().unwrap() = 100.5;
-        assert!(!f.is_echo("no let's look at the dark mode one", None));
     }
 }

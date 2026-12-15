@@ -323,6 +323,28 @@ pub struct KeyDesk {
     bound: tokio::sync::Mutex<Option<Bound>>,
     /// The connection Escape is bound on, registered as its own app id; made at first use.
     escape_portal: tokio::sync::Mutex<Option<Arc<Portal>>>,
+    /// A connection for typing alone, when the key isn't bound: typing needs only the
+    /// RemoteDesktop portal and its restore token, not the key.
+    typing_portal: tokio::sync::Mutex<Option<Arc<Portal>>>,
+    /// Serialises typing permission prompts so two RemoteDesktop dialogs never open at once.
+    typing_grant: tokio::sync::Mutex<()>,
+}
+
+/// Resolve actual typing readiness from the last portal outcome and whether the vault holds
+/// a saved restore token: a saved token is ready even when the dictation key is off, while
+/// an explicit refusal or unsupported desktop stays reported until retried and granted.
+fn resolve_typing(status: DictationTyping, has_token: bool) -> DictationTyping {
+    match status {
+        DictationTyping::Refused => DictationTyping::Refused,
+        DictationTyping::Unavailable => DictationTyping::Unavailable,
+        DictationTyping::Allowed | DictationTyping::Unknown => {
+            if has_token {
+                DictationTyping::Allowed
+            } else {
+                DictationTyping::Unknown
+            }
+        }
+    }
 }
 
 impl KeyDesk {
@@ -338,6 +360,8 @@ impl KeyDesk {
             choice: Mutex::new(Choice::default()),
             bound: tokio::sync::Mutex::new(None),
             escape_portal: tokio::sync::Mutex::new(None),
+            typing_portal: tokio::sync::Mutex::new(None),
+            typing_grant: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -353,11 +377,21 @@ impl KeyDesk {
     /// start; a sound left muted by a crash is put back first.
     pub async fn start(self: &Arc<Self>) {
         SinkMute::recover();
-        let choice = self
+        let mut choice = self
             .items()
             .and_then(|i| i.setting(SETTING).ok().flatten())
             .and_then(|s| serde_json::from_str::<Choice>(&s).ok())
             .unwrap_or_default();
+        // GNOME 50 lists no shortcuts on an unbound portal session, even
+        // when it has saved Escape. Recover a prior grant without a dialog.
+        // Never override a refusal or change a desktop binding.
+        if choice.escape.is_none()
+            && tokio::task::spawn_blocking(saved_escape)
+                .await
+                .unwrap_or(false)
+        {
+            choice.escape = Some(true);
+        }
         let on = choice.on;
         *lock(&self.choice) = choice;
         if on {
@@ -416,27 +450,17 @@ impl KeyDesk {
             st.key = shortcuts.trigger.clone();
         }
         // Typing: asked once, at the switch; after that the token restores it quietly.
-        let has_token = self
-            .d
-            .upgrade()
-            .and_then(|d| d.passwords())
-            .is_some_and(|p| p.contains(TYPING_TOKEN));
-        if has_token {
-            lock(&self.status).typing = DictationTyping::Allowed;
-        } else if asking {
+        if self.has_typing_token() {
+            let mut st = lock(&self.status);
+            if st.typing != DictationTyping::Refused && st.typing != DictationTyping::Unavailable {
+                st.typing = DictationTyping::Allowed;
+            }
+        } else if asking && self.choice().dictate_into() == DictationInto::Cursor {
             // Only a no at the dialog is a refusal; a dialog left unanswered, or a failure,
             // leaves it unasked, and GNOME asks again at the first typing.
-            match portal.grant_typing(None).await {
-                Ok(next) => {
-                    self.keep_token(next).await;
-                    lock(&self.status).typing = DictationTyping::Allowed;
-                }
-                Err(PortalError::Refused) => lock(&self.status).typing = DictationTyping::Refused,
-                Err(_) => {
-                    info!("dictation key: typing was not answered; GNOME asks at the first typing");
-                    lock(&self.status).typing = DictationTyping::Unknown;
-                }
-            }
+            let _guard = self.typing_grant.lock().await;
+            let result = portal.grant_typing(None).await;
+            self.finish_typing_grant(result).await;
         }
         // Escape, the first time (GNOME's third dialog): asked while the operator is at the
         // switch, never in the middle of a dictation.
@@ -479,44 +503,172 @@ impl KeyDesk {
         info!("dictation key: off");
     }
 
-    async fn keep_token(&self, next: Option<String>) {
-        let (Some(next), Some(vault)) = (next, self.d.upgrade().and_then(|d| d.passwords())) else {
-            return;
+    async fn keep_token(&self, next: Option<String>) -> bool {
+        let Some(next) = next else {
+            return false;
+        };
+        let Some(vault) = self.d.upgrade().and_then(|d| d.passwords()) else {
+            warn!("dictation key: typing's permission could not be kept; GNOME will ask again");
+            return false;
         };
         let next = Zeroizing::new(next);
         let set = tokio::task::spawn_blocking(move || vault.set(TYPING_TOKEN, &next)).await;
         if !matches!(set, Ok(Ok(_))) {
             warn!("dictation key: typing's permission could not be kept; GNOME will ask again");
+            return false;
         }
+        true
+    }
+
+    fn has_typing_token(&self) -> bool {
+        self.d
+            .upgrade()
+            .and_then(|d| d.passwords())
+            .is_some_and(|p| p.contains(TYPING_TOKEN))
     }
 
     fn token(&self) -> Option<Zeroizing<String>> {
         self.d.upgrade()?.passwords()?.value(TYPING_TOKEN)
     }
 
-    /// Type through the bound portal, the token rotated.
+    /// The bound key's connection, or one of typing's own: typing works with the key off.
+    async fn connect_typing_portal(&self) -> Result<Arc<Portal>, PortalError> {
+        if let Some(b) = self.bound.lock().await.as_ref() {
+            return Ok(b.portal.clone());
+        }
+        let mut held = self.typing_portal.lock().await;
+        if let Some(p) = held.as_ref() {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(Portal::connect().await?);
+        *held = Some(p.clone());
+        Ok(p)
+    }
+
+    /// Actual typing readiness for the view and for spoken field dictation.
+    fn typing_state(&self) -> DictationTyping {
+        resolve_typing(lock(&self.status).typing, self.has_typing_token())
+    }
+
+    /// Whether typing can start with no dialog: its permission was kept and not refused.
+    pub fn typing_ready(&self) -> bool {
+        self.typing_state() == DictationTyping::Allowed
+    }
+
+    fn record_typing_error(&self, e: PortalError) {
+        match e {
+            PortalError::Refused => {
+                info!("dictation typing: permission refused");
+                lock(&self.status).typing = DictationTyping::Refused;
+            }
+            PortalError::Unavailable => {
+                info!("dictation typing: remote keyboard portal unavailable");
+                lock(&self.status).typing = DictationTyping::Unavailable;
+            }
+            PortalError::Failed(kind) => {
+                info!("dictation typing: not answered ({kind})");
+                let mut st = lock(&self.status);
+                if st.typing != DictationTyping::Refused {
+                    st.typing = DictationTyping::Unknown;
+                }
+            }
+        }
+    }
+
+    async fn finish_typing_grant(&self, result: Result<Option<String>, PortalError>) {
+        match result {
+            Ok(next) => {
+                let saved = self.keep_token(next).await;
+                if saved && self.has_typing_token() {
+                    info!("dictation typing: permission saved");
+                    lock(&self.status).typing = DictationTyping::Allowed;
+                } else {
+                    warn!("dictation typing: permission was granted without a saved restore token");
+                    let mut st = lock(&self.status);
+                    if st.typing != DictationTyping::Refused {
+                        st.typing = DictationTyping::Unknown;
+                    }
+                }
+            }
+            Err(e) => self.record_typing_error(e),
+        }
+    }
+
+    async fn ask_typing_with<F, Fut>(&self, grant: F)
+    where
+        F: FnOnce(Option<Zeroizing<String>>) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<String>, PortalError>>,
+    {
+        let _guard = self.typing_grant.lock().await;
+        if self.typing_ready() {
+            return;
+        }
+        let restore = (lock(&self.status).typing != DictationTyping::Refused)
+            .then(|| self.token())
+            .flatten();
+        let result = grant(restore).await;
+        self.finish_typing_grant(result).await;
+    }
+
+    /// Ask GNOME for the keyboard-only RemoteDesktop grant without enabling or binding the
+    /// dictation key. Nothing is typed and no dictation starts.
+    async fn ask_typing(&self) {
+        self.ask_typing_with(|restore| async move {
+            let portal = self.connect_typing_portal().await?;
+            portal
+                .grant_typing(restore.as_deref().map(|t| t.as_str()))
+                .await
+        })
+        .await;
+    }
+
+    /// Type through the portal, the token rotated.
     async fn type_keysyms(&self, keysyms: &[i32]) -> Result<(), DictationReason> {
-        let portal = {
-            let b = self.bound.lock().await;
-            b.as_ref()
-                .map(|b| b.portal.clone())
-                .ok_or(DictationReason::TypingFailed)?
-        };
+        self.type_keysyms_if(keysyms, async { true })
+            .await
+            .map_err(|_| DictationReason::TypingFailed)
+    }
+
+    /// Type through the portal once `before` says yes, the token rotated.
+    async fn type_keysyms_if(
+        &self,
+        keysyms: &[i32],
+        before: impl std::future::Future<Output = bool>,
+    ) -> Result<(), super::portal::KeysFailed> {
+        use super::portal::KeysFailed;
+        let portal = self.connect_typing_portal().await.map_err(|e| {
+            if e == PortalError::Unavailable {
+                lock(&self.status).typing = DictationTyping::Unavailable;
+            }
+            KeysFailed::NotStarted(e)
+        })?;
         let token = self.token();
         match portal
-            .type_keysyms(keysyms, token.as_deref().map(|t| t.as_str()))
+            .type_keysyms_if(keysyms, token.as_deref().map(|t| t.as_str()), before)
             .await
         {
             Ok(next) => {
-                lock(&self.status).typing = DictationTyping::Allowed;
                 self.keep_token(next).await;
+                lock(&self.status).typing = if self.has_typing_token() {
+                    DictationTyping::Allowed
+                } else {
+                    DictationTyping::Unknown
+                };
                 Ok(())
             }
-            Err(PortalError::Refused) => {
-                lock(&self.status).typing = DictationTyping::Refused;
-                Err(DictationReason::TypingFailed)
+            Err(KeysFailed::Declined(next)) => {
+                self.keep_token(next).await;
+                Err(KeysFailed::Declined(None))
             }
-            Err(_) => Err(DictationReason::TypingFailed),
+            Err(e @ KeysFailed::NotStarted(PortalError::Refused)) => {
+                lock(&self.status).typing = DictationTyping::Refused;
+                Err(e)
+            }
+            Err(e @ KeysFailed::NotStarted(PortalError::Unavailable)) => {
+                lock(&self.status).typing = DictationTyping::Unavailable;
+                Err(e)
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -563,8 +715,9 @@ impl KeyDesk {
         lock(&self.status).escape_unavailable = false;
         let answer = match portal.bind_escape(DIALOG_WAIT).await {
             Ok(s) => {
+                let assigned = s.trigger.is_some();
                 portal.unbind(s).await;
-                Some(true)
+                Some(assigned)
             }
             Err(PortalError::Refused) => Some(false),
             Err(e) => {
@@ -634,12 +787,13 @@ impl KeyDesk {
                 .is_some();
         let tidy_with = self.tidy_with(&choice, &env);
         let escape = self.escape_state();
+        let typing = self.typing_state();
         let st = lock(&self.status);
         DictationKeyView {
             on: choice.on,
             state: st.state,
             key: st.key.clone(),
-            typing: st.typing,
+            typing,
             tidy: source != TidySource::Off,
             tidy_with,
             tidy_source: source,
@@ -690,6 +844,13 @@ impl KeyDesk {
         self.ask_escape().await;
         self.view()
     }
+
+    /// Settings › Sound's Allow typing: ask GNOME for keyboard-only typing permission without
+    /// enabling the dictation key or starting dictation.
+    pub async fn allow_typing(&self) -> DictationKeyView {
+        self.ask_typing().await;
+        self.view()
+    }
 }
 
 /// The control API's side of the key.
@@ -708,6 +869,9 @@ impl DictationKeyPort for KeyPort {
     }
     async fn escape(&self) -> DictationKeyView {
         self.0.allow_escape().await
+    }
+    async fn typing(&self) -> DictationKeyView {
+        self.0.allow_typing().await
     }
 }
 
@@ -761,6 +925,13 @@ async fn key_loop(d: Weak<Daemon>, portal: Arc<Portal>, session: zbus::zvariant:
         match action {
             Some(Action::Start) => {
                 let dictation = dictation.clone();
+                // A voice note is already locked on. Consume this press and
+                // its repeats, and only stop the note we actually saw.
+                if let Some(generation) = dictation.recording_note() {
+                    m.ended(origin.elapsed());
+                    tokio::spawn(dictation.finish(Some(generation)));
+                    continue;
+                }
                 let tx = unstarted_tx.clone();
                 tokio::spawn(async move {
                     let v = dictation.start_key().await;
@@ -894,7 +1065,16 @@ async fn hold_escape(desk: Weak<KeyDesk>, generation: u64, stop: CancellationTok
             return;
         }
     };
-    if !stop.is_cancelled()
+    // A successful portal response can still contain an unassigned key.
+    // Offer Allow again instead of reporting that Escape works.
+    if shortcuts.trigger.is_none()
+        && !stop.is_cancelled()
+        && let Some(k) = desk.upgrade()
+    {
+        lock(&k.choice).escape = None;
+    }
+    if shortcuts.trigger.is_some()
+        && !stop.is_cancelled()
         && let Ok(events) = portal
             .escape_events(shortcuts.session.clone(), Instant::now())
             .await
@@ -946,24 +1126,42 @@ pub fn free_key(taken: &HashSet<String>) -> &'static str {
         .unwrap_or(PREFERRED[0])
 }
 
+fn gsettings(args: &[&str]) -> String {
+    std::process::Command::new("gsettings")
+        .args(args)
+        .env_clear()
+        .envs(crate::passwords::child_env())
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+fn saved_escape() -> bool {
+    let schema = format!(
+        "org.gnome.settings-daemon.global-shortcuts.application:/org/gnome/settings-daemon/global-shortcuts/{}/",
+        super::portal::ESCAPE_APP_ID
+    );
+    let saved = gsettings(&["get", &schema, "shortcuts"]);
+    escape_assigned(&saved)
+}
+
+fn escape_assigned(saved: &str) -> bool {
+    saved
+        .split("('cancel',")
+        .nth(1)
+        .and_then(|entry| entry.split("})").next())
+        .is_some_and(|entry| entry.contains("'shortcuts': <['Escape']>"))
+}
+
 /// The bare keys GNOME's own bindings use: the window manager's, the shell's, the media
 /// keys' and the operator's custom shortcuts. Read with `gsettings`, never written; nothing
 /// when it isn't there.
 async fn taken_keys() -> HashSet<String> {
     tokio::task::spawn_blocking(|| {
-        let run = |args: &[&str]| -> String {
-            std::process::Command::new("gsettings")
-                .args(args)
-                .env_clear()
-                .envs(crate::passwords::child_env())
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default()
-        };
         let mut all = String::new();
         for schema in [
             "org.gnome.desktop.wm.keybindings",
@@ -971,9 +1169,9 @@ async fn taken_keys() -> HashSet<String> {
             "org.gnome.mutter.keybindings",
             "org.gnome.settings-daemon.plugins.media-keys",
         ] {
-            all.push_str(&run(&["list-recursively", schema]));
+            all.push_str(&gsettings(&["list-recursively", schema]));
         }
-        let customs = run(&[
+        let customs = gsettings(&[
             "get",
             "org.gnome.settings-daemon.plugins.media-keys",
             "custom-keybindings",
@@ -981,7 +1179,7 @@ async fn taken_keys() -> HashSet<String> {
         for path in customs.split('\'').skip(1).step_by(2) {
             let schema =
                 format!("org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:{path}");
-            all.push_str(&run(&["get", &schema, "binding"]));
+            all.push_str(&gsettings(&["get", &schema, "binding"]));
         }
         bare_keys(&all)
     })
@@ -1000,6 +1198,27 @@ impl Typer for PortalTyper {
         let desk = self.0.upgrade().ok_or(DictationReason::TypingFailed)?;
         let keysyms: Vec<i32> = text.chars().filter_map(typing::keysym).collect();
         desk.type_keysyms(&keysyms).await
+    }
+
+    fn ready(&self) -> bool {
+        self.0.upgrade().is_some_and(|d| d.typing_ready())
+    }
+
+    /// The field is checked once the session has started, after any dialog GNOME showed,
+    /// and before the first key.
+    async fn type_once(&self, text: &str, still_there: super::Check<'_>) -> super::TypeOnce {
+        use super::TypeOnce;
+        use super::portal::KeysFailed;
+        let Some(desk) = self.0.upgrade() else {
+            return TypeOnce::Failed { partial: false };
+        };
+        let keysyms: Vec<i32> = text.chars().filter_map(typing::keysym).collect();
+        match desk.type_keysyms_if(&keysyms, still_there()).await {
+            Ok(()) => TypeOnce::Typed,
+            Err(KeysFailed::Declined(_)) => TypeOnce::Moved,
+            Err(KeysFailed::NotStarted(_)) => TypeOnce::Failed { partial: false },
+            Err(KeysFailed::Stopped(_)) => TypeOnce::Failed { partial: true },
+        }
     }
 }
 
@@ -1067,6 +1286,12 @@ impl Reviewer for ModelReviewer {
 pub struct DeskLive(pub Weak<Daemon>);
 
 impl Live for DeskLive {
+    fn available(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|d| d.state.has_dictation_composer())
+    }
+
     fn show(&self, view: DictationLiveView) {
         if let Some(d) = self.0.upgrade() {
             d.state.publish_dictation(&view);
@@ -1291,7 +1516,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bare_keys_are_read_from_gsettings_output_and_combinations_are_not() {
+    fn only_the_saved_cancel_shortcut_restores_escape() {
+        assert!(escape_assigned(
+            "[('cancel', {'shortcuts': <['Escape']>, 'description': <'Stop dictating'>})]"
+        ));
+        assert!(!escape_assigned("@a(sa{sv}) []"));
+        assert!(!escape_assigned(
+            "[('cancel', {'shortcuts': <['F9']>}), ('other', {'shortcuts': <['Escape']>})]"
+        ));
+    }
+
+    #[test]
+    fn the_first_bare_key_gnome_does_not_bind_is_asked_for() {
         let out = "org.gnome.desktop.wm.keybindings close ['<Alt>F4']\n\
                    org.gnome.settings-daemon.plugins.media-keys screenshot ['Print']\n\
                    org.gnome.desktop.wm.keybindings toggle-fullscreen ['F11', '<Super>Up']\n\
@@ -1302,10 +1538,6 @@ mod tests {
         assert!(keys.contains("F11"));
         assert!(keys.contains("F9"));
         assert!(!keys.iter().any(|k| k.contains('<')), "{keys:?}");
-    }
-
-    #[test]
-    fn the_first_free_key_is_asked_for() {
         let none = HashSet::new();
         assert_eq!(free_key(&none), "F9");
         let f9: HashSet<String> = ["F9".to_string()].into();
@@ -1366,10 +1598,8 @@ mod tests {
             settled(&played, 4).await,
             ["pause", "resume", "pause", "resume"]
         );
-    }
+        // A session open at the end keeps them paused; the switch off touches nothing.
 
-    #[tokio::test]
-    async fn a_session_open_at_the_end_keeps_them_paused_and_the_switch_off_touches_nothing() {
         let (p, played) = players(true, true);
         p.mute();
         p.restore();
@@ -1378,26 +1608,6 @@ mod tests {
         p.mute();
         p.restore();
         assert!(settled(&played, 1).await.is_empty());
-    }
-
-    #[test]
-    fn the_keys_words_go_where_the_cursor_is_until_the_operator_chooses_ghosts_window() {
-        let mut c = Choice::default();
-        assert_eq!(c.dictate_into(), DictationInto::Cursor);
-        c.apply(&DictationKeyBody {
-            into: Some(DictationInto::Ghost),
-            ..DictationKeyBody::default()
-        });
-        assert_eq!(c.dictate_into(), DictationInto::Ghost);
-        // A change that doesn't name it keeps it, and an older choice reads as the cursor.
-        c.apply(&DictationKeyBody {
-            tidy_level: Some(50),
-            ..DictationKeyBody::default()
-        });
-        assert_eq!(c.dictate_into(), DictationInto::Ghost);
-        let old: Choice = serde_json::from_str(r#"{"on":true,"tidy":true}"#).unwrap();
-        assert_eq!(old.dictate_into(), DictationInto::Cursor);
-        assert!(old.dictionary.is_empty());
     }
 
     #[test]
@@ -1428,7 +1638,46 @@ mod tests {
     }
 
     #[test]
-    fn the_tidy_level_is_polished_until_set_and_kept_within_100() {
+    fn the_switch_is_off_the_words_go_to_the_cursor_and_the_tidy_is_polished_until_set() {
+        assert_eq!(
+            Choice::default(),
+            Choice {
+                on: false,
+                tidy: true,
+                tidy_source: None,
+                tidy_model: None,
+                tidy_alias: None,
+                tidy_level: None,
+                into: None,
+                dictionary: Vec::new(),
+                escape: None,
+            }
+        );
+        let old: Choice = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, Choice::default());
+        let before: Choice = serde_json::from_str(r#"{"on":true,"tidy":false}"#).unwrap();
+        assert_eq!(before.tidy_model, None);
+        // The words go where the cursor is until the operator chooses Ghost's window.
+
+        let mut c = Choice::default();
+        assert_eq!(c.dictate_into(), DictationInto::Cursor);
+        c.apply(&DictationKeyBody {
+            into: Some(DictationInto::Ghost),
+            ..DictationKeyBody::default()
+        });
+        assert_eq!(c.dictate_into(), DictationInto::Ghost);
+        // A change that doesn't name it keeps it, and an older choice reads as the cursor.
+        c.apply(&DictationKeyBody {
+            tidy_level: Some(50),
+            ..DictationKeyBody::default()
+        });
+        assert_eq!(c.dictate_into(), DictationInto::Ghost);
+        let old: Choice = serde_json::from_str(r#"{"on":true,"tidy":true}"#).unwrap();
+        assert_eq!(old.dictate_into(), DictationInto::Cursor);
+        assert!(old.dictionary.is_empty());
+
+        // The tidy level is polished until set, and kept within 100.
+
         let mut c = Choice::default();
         assert_eq!(c.level(), review::DEFAULT_LEVEL);
         c.apply(&DictationKeyBody {
@@ -1450,28 +1699,6 @@ mod tests {
         // A choice kept before there was a level reads as the default.
         let old: Choice = serde_json::from_str(r#"{"on":true,"tidy":true}"#).unwrap();
         assert_eq!(old.level(), review::DEFAULT_LEVEL);
-    }
-
-    #[test]
-    fn the_switch_is_off_and_the_tidy_on_until_the_operator_says() {
-        assert_eq!(
-            Choice::default(),
-            Choice {
-                on: false,
-                tidy: true,
-                tidy_source: None,
-                tidy_model: None,
-                tidy_alias: None,
-                tidy_level: None,
-                into: None,
-                dictionary: Vec::new(),
-                escape: None,
-            }
-        );
-        let old: Choice = serde_json::from_str("{}").unwrap();
-        assert_eq!(old, Choice::default());
-        let before: Choice = serde_json::from_str(r#"{"on":true,"tidy":false}"#).unwrap();
-        assert_eq!(before.tidy_model, None);
     }
 
     #[test]
@@ -1660,10 +1887,8 @@ mod tests {
             .provider,
             "anthropic"
         );
-    }
+        // OpenRouter only with its key, and a model id that is one.
 
-    #[test]
-    fn the_tidy_goes_to_openrouter_only_with_its_key() {
         let none: HashMap<String, String> = HashMap::new();
         assert!(openrouter_target(&none, None).is_none());
         let blank: HashMap<String, String> = [(OPENROUTER_KEY.to_string(), " ".to_string())].into();
@@ -1689,5 +1914,178 @@ mod tests {
         assert_eq!(t.model, OPENROUTER_TIDY_MODEL);
         assert!(!tidy_model_ok("has space"));
         assert!(tidy_model_ok("~anthropic/claude-haiku-latest"));
+    }
+
+    #[test]
+    fn resolve_typing_reflects_saved_token_refusal_and_unavailable() {
+        use DictationTyping::*;
+        for (was, saved, now) in [
+            (Unknown, false, Unknown),
+            (Unknown, true, Allowed),
+            (Allowed, true, Allowed),
+            (Allowed, false, Unknown),
+            (Refused, false, Refused),
+            (Refused, true, Refused),
+            (Unavailable, false, Unavailable),
+            (Unavailable, true, Unavailable),
+        ] {
+            assert_eq!(resolve_typing(was, saved), now, "{was:?} {saved}");
+        }
+    }
+
+    fn desk_with_vault(
+        tmp: &std::path::Path,
+        locked: bool,
+    ) -> (
+        Arc<Daemon>,
+        Arc<KeyDesk>,
+        Arc<ghost_core::passwords::Passwords>,
+    ) {
+        let ring = Arc::new(ghost_core::passwords::MemoryKeyring::new());
+        let vault_path = tmp.join("passwords.vault");
+        if locked {
+            let seeded = ghost_core::passwords::Passwords::new(vault_path.clone(), ring.clone());
+            assert!(seeded.open());
+            seeded.set("DUMMY_KEY", "x").unwrap();
+            ring.set_locked(true);
+        }
+        let vault = Arc::new(ghost_core::passwords::Passwords::new(vault_path, ring));
+        assert_eq!(vault.open(), !locked);
+        let d = Arc::try_unwrap(crate::daemon::tests::daemon(tmp))
+            .ok()
+            .expect("one daemon reference")
+            .with_passwords(vault.clone());
+        let d = Arc::new(d);
+        let desk = d.dictation_key();
+        (d, desk, vault)
+    }
+
+    #[tokio::test]
+    async fn allow_typing_saves_token_and_readies_spoken_typing_without_enabling_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_d, desk, vault) = desk_with_vault(tmp.path(), false);
+
+        assert!(!desk.typing_ready());
+        assert_eq!(desk.view().typing, DictationTyping::Unknown);
+        assert!(!desk.view().on);
+        assert_eq!(desk.view().state, DictationKeyState::Off);
+
+        desk.ask_typing_with(|restore| async move {
+            assert!(restore.is_none());
+            Ok(Some("synthetic-restore-token".into()))
+        })
+        .await;
+
+        let view = desk.view();
+        assert_eq!(view.typing, DictationTyping::Allowed);
+        assert!(desk.typing_ready());
+        assert!(vault.holds(TYPING_TOKEN, "synthetic-restore-token"));
+        assert!(!view.on, "allowing typing must not enable F9");
+        assert_eq!(view.state, DictationKeyState::Off);
+        assert_eq!(view.key, None);
+        assert_eq!(view.escape, DictationEscape::Unknown);
+        assert_eq!(view.into, DictationInto::Cursor);
+
+        // Once ready, asking again is a no-op and opens no second dialog.
+        desk.ask_typing_with(|_| async {
+            panic!("portal must not be called when typing is already ready")
+        })
+        .await;
+        // A token saved before is ready on a fresh desk, the key still off.
+        let tmp = tempfile::tempdir().unwrap();
+        let (_d, desk, vault) = desk_with_vault(tmp.path(), false);
+        vault.set(TYPING_TOKEN, "persisted-restore-token").unwrap();
+        let view = desk.view();
+        assert!(!view.on);
+        assert_eq!(view.state, DictationKeyState::Off);
+        assert_eq!(view.typing, DictationTyping::Allowed);
+        assert!(desk.typing_ready());
+
+        // Where the words go stays separate from the permission to type them.
+        let tmp = tempfile::tempdir().unwrap();
+        let (_d, desk, _vault) = desk_with_vault(tmp.path(), false);
+        let v = desk
+            .set(DictationKeyBody {
+                into: Some(DictationInto::Ghost),
+                ..DictationKeyBody::default()
+            })
+            .await;
+        assert_eq!(v.into, DictationInto::Ghost);
+        assert_eq!(v.typing, DictationTyping::Unknown);
+        assert!(!v.on);
+
+        let v = desk
+            .set(DictationKeyBody {
+                into: Some(DictationInto::Cursor),
+                ..DictationKeyBody::default()
+            })
+            .await;
+        assert_eq!(v.into, DictationInto::Cursor);
+        assert_eq!(v.typing, DictationTyping::Unknown);
+        assert!(!v.on);
+    }
+
+    #[tokio::test]
+    async fn typing_refusal_retry_and_unavailable_states_preserve_key_and_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_d, desk, vault) = desk_with_vault(tmp.path(), false);
+        // Simulate a stale token that GNOME later refused.
+        vault.set(TYPING_TOKEN, "stale-token").unwrap();
+        lock(&desk.status).typing = DictationTyping::Refused;
+        assert_eq!(desk.view().typing, DictationTyping::Refused);
+        assert!(!desk.typing_ready());
+
+        // A transient failure during retry must not clear refusal over a stale token.
+        desk.ask_typing_with(|restore| async move {
+            assert!(restore.is_none(), "refused retry asks fresh");
+            Err(PortalError::Failed("no answer"))
+        })
+        .await;
+        assert_eq!(desk.view().typing, DictationTyping::Refused);
+        assert!(!desk.typing_ready());
+
+        // An explicit refusal keeps Refused.
+        desk.ask_typing_with(|_| async { Err(PortalError::Refused) })
+            .await;
+        assert_eq!(desk.view().typing, DictationTyping::Refused);
+        assert!(!desk.typing_ready());
+
+        // Retrying and accepting replaces the token and marks typing ready without enabling F9.
+        desk.ask_typing_with(|restore| async move {
+            assert!(restore.is_none());
+            Ok(Some("fresh-restore-token".into()))
+        })
+        .await;
+        let view = desk.view();
+        assert_eq!(view.typing, DictationTyping::Allowed);
+        assert!(desk.typing_ready());
+        assert!(vault.holds(TYPING_TOKEN, "fresh-restore-token"));
+        assert!(!view.on);
+        assert_eq!(view.escape, DictationEscape::Unknown);
+
+        // Unsupported desktop reports Unavailable without enabling F9.
+        let tmp2 = tempfile::tempdir().unwrap();
+        let (_d2, desk2, _vault2) = desk_with_vault(tmp2.path(), false);
+        desk2
+            .ask_typing_with(|_| async { Err(PortalError::Unavailable) })
+            .await;
+        assert_eq!(desk2.view().typing, DictationTyping::Unavailable);
+        assert!(!desk2.typing_ready());
+        assert!(!desk2.view().on);
+        // A grant with no token to save, or a vault that is locked, is not ready either.
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_d, desk, _vault) = desk_with_vault(tmp.path(), false);
+        desk.ask_typing_with(|_| async { Ok(None) }).await;
+        assert_eq!(desk.view().typing, DictationTyping::Unknown);
+        assert!(!desk.typing_ready());
+
+        let tmp_locked = tempfile::tempdir().unwrap();
+        let (_d2, desk_locked, _vault_locked) = desk_with_vault(tmp_locked.path(), true);
+        desk_locked
+            .ask_typing_with(|_| async { Ok(Some("unsavable-token".into())) })
+            .await;
+        assert_eq!(desk_locked.view().typing, DictationTyping::Unknown);
+        assert!(!desk_locked.typing_ready());
     }
 }

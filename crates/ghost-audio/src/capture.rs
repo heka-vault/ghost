@@ -506,28 +506,22 @@ mod tests {
     /// A machine without Ghost's echo canceller still hears: with no
     /// `GHOST_INPUT_DEVICE`, `ghost.mic` is used when it is there and the default
     /// source otherwise, so a laptop's microphone or a headset works out of the box.
+    /// A device the operator named is that device and no other: a missing one is an
+    /// error that names it, never a silent switch to another microphone. ADR 0064: an
+    /// input with a channel names that device and channel; with nothing named,
+    /// `for_input`'s rule.
     #[test]
-    fn no_device_named_prefers_ghost_mic_then_the_default_source() {
+    fn no_device_named_prefers_ghost_mic_then_the_default_and_a_named_one_never_falls_back() {
         let c = CaptureConfig::for_input(None);
         assert_eq!(c.node.as_deref(), Some(ECHO_CANCELLED_SOURCE));
         assert!(c.fallback_to_default);
-    }
 
-    /// A device the operator named is that device and no other: a missing one is an
-    /// error that names it, never a silent switch to another microphone.
-    #[test]
-    fn a_named_device_does_not_fall_back() {
         let c = CaptureConfig::for_input(Some("alsa_input.usb-headset".into()));
         assert_eq!(c.node.as_deref(), Some("alsa_input.usb-headset"));
         assert!(!c.fallback_to_default);
         let c = CaptureConfig::for_input(Some("ghost.mic".into()));
         assert!(!c.fallback_to_default);
-    }
 
-    /// ADR 0064: an input with a channel names that device and channel; with nothing
-    /// named, `for_input`'s rule.
-    #[test]
-    fn an_input_spec_names_its_device_and_channel() {
         let c = CaptureConfig::for_spec(&crate::InputSpec::parse(Some("alsa_input.array#0")));
         assert_eq!(c.node.as_deref(), Some("alsa_input.array"));
         assert_eq!(c.take_channel, Some(0));

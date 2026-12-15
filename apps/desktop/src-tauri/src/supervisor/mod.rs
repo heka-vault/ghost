@@ -576,46 +576,37 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_on_the_socket_volumes_are_restored_then_the_daemon_is_spawned() {
-        let mut w = world(false, false, true, OnTerm::Exits);
-        assert_eq!(w.tick(), CHILD_POLL);
-        assert_eq!(w.log(), vec!["probe", "restore-volumes", "spawn pid 101"]);
-        assert_eq!(
-            w.events(),
-            vec![DaemonEvent::Started {
-                pid: 101,
-                restarts: 0
-            }]
-        );
-        assert!(w.sup.owns_daemon());
-    }
-
-    #[test]
-    fn adopt_only_waits_and_never_spawns() {
+    fn adopt_only_waits_never_spawns_and_waits_again_when_the_adopted_daemon_goes() {
         let mut w = world(false, true, true, OnTerm::Exits);
         assert_eq!(w.tick(), PROBE_EVERY);
         assert_eq!(w.events(), vec![DaemonEvent::Waiting]);
-        for _ in 0..50 {
-            w.advance(PROBE_EVERY);
-            w.tick();
+        for elapsed in [PROBE_EVERY, ADOPT_GRACE, ADOPT_GRACE * 2] {
+            w.advance(elapsed);
+            assert_eq!(w.tick(), PROBE_EVERY);
         }
         assert!(w.log().iter().all(|l| l == "probe"), "{:?}", w.log());
         // The daemon dev.sh runs comes up: adopted.
         *w.answers.borrow_mut() = true;
         w.tick();
         assert_eq!(w.events().last(), Some(&DaemonEvent::Adopted));
+        // Gone past the grace: waited for again, never replaced.
+        *w.answers.borrow_mut() = false;
+        w.advance(ADOPT_GRACE);
+        w.tick();
+        assert_eq!(w.events().last(), Some(&DaemonEvent::Waiting));
+        assert!(!w.log().iter().any(|l| l.starts_with("spawn")));
     }
 
     #[test]
-    fn an_exit_restarts_with_backoff_doubling_to_sixty_seconds() {
+    fn restart_backoff_doubles_to_sixty_seconds_then_resets_after_a_healthy_run() {
         let mut w = world(false, false, true, OnTerm::Exits);
         w.tick();
-        let mut delays = Vec::new();
-        for i in 0..6 {
+        let delays = [5, 10, 20, 40, 60, 60];
+        for (i, expected) in delays.into_iter().enumerate() {
             w.advance(Duration::from_secs(1));
             w.child_exits(i, Exit::Code(1));
             let d = w.tick(); // sees the exit, schedules the restart
-            delays.push(d.as_secs());
+            assert_eq!(d.as_secs(), expected, "restart {}", i + 1);
             match w.events().last() {
                 Some(DaemonEvent::Restarting {
                     in_secs,
@@ -640,29 +631,13 @@ mod tests {
                 })
             );
         }
-        assert_eq!(delays, vec![5, 10, 20, 40, 60, 60]);
         let spawns = w.log().iter().filter(|l| l.starts_with("spawn")).count();
         assert_eq!(spawns, 7);
         let restores = w.log().iter().filter(|l| *l == "restore-volumes").count();
         assert_eq!(restores, 7, "restore-volumes before every spawn");
-    }
 
-    #[test]
-    fn a_long_healthy_run_resets_the_backoff() {
-        let mut w = world(false, false, true, OnTerm::Exits);
-        w.tick();
-        w.child_exits(0, Exit::Code(1));
-        assert_eq!(w.tick().as_secs(), 5);
-        w.advance(Duration::from_secs(5));
-        w.tick();
-        w.tick(); // spawned the second
-        w.child_exits(1, Exit::Code(1));
-        assert_eq!(w.tick().as_secs(), 10);
-        w.advance(Duration::from_secs(10));
-        w.tick();
-        w.tick(); // the third, which runs for a while
         w.advance(HEALTHY_RUN);
-        w.child_exits(2, Exit::Signal(11));
+        w.child_exits(delays.len(), Exit::Signal(11));
         assert_eq!(w.tick().as_secs(), 5, "over after a healthy run");
     }
 
@@ -718,20 +693,20 @@ mod tests {
     }
 
     #[test]
-    fn an_adopted_daemon_gone_in_adopt_only_mode_is_waited_for() {
-        let mut w = world(true, true, true, OnTerm::Exits);
-        w.tick();
-        *w.answers.borrow_mut() = false;
-        w.advance(ADOPT_GRACE);
-        w.tick();
-        assert_eq!(w.events(), vec![DaemonEvent::Adopted, DaemonEvent::Waiting]);
-        assert!(!w.log().iter().any(|l| l.starts_with("spawn")));
-    }
-
-    #[test]
-    fn quit_sends_term_waits_and_restores_the_volumes() {
+    fn with_nothing_on_the_socket_the_daemon_is_spawned_and_quit_terms_kills_and_restores() {
         let mut w = world(false, false, true, OnTerm::Exits);
-        w.tick();
+        assert_eq!(w.tick(), CHILD_POLL);
+        // Volumes are restored, then the daemon is spawned.
+        assert_eq!(w.log(), vec!["probe", "restore-volumes", "spawn pid 101"]);
+        assert_eq!(
+            w.events(),
+            vec![DaemonEvent::Started {
+                pid: 101,
+                restarts: 0
+            }]
+        );
+        assert!(w.sup.owns_daemon());
+        // Quit sends Term, waits and restores the volumes.
         w.sup.stop();
         assert_eq!(
             w.log(),
@@ -751,10 +726,8 @@ mod tests {
         // After the stop nothing starts again.
         assert_eq!(w.tick(), Duration::from_secs(3600));
         assert!(!w.sup.owns_daemon());
-    }
 
-    #[test]
-    fn a_daemon_that_ignores_term_is_killed_after_the_grace() {
+        // A daemon that ignores Term is killed after the grace.
         let mut w = world(false, false, true, OnTerm::Ignores);
         w.tick();
         w.sup.stop();
@@ -787,14 +760,6 @@ mod tests {
         let err = w.sup.start_now().unwrap_err();
         assert!(err.contains("make reload"), "{err}");
         assert!(!w.log().iter().any(|l| l.starts_with("spawn")));
-    }
-
-    #[test]
-    fn the_backoff_sequence() {
-        let mut b = Backoff::new();
-        let s: Vec<u64> = (0..7).map(|_| b.next(Duration::ZERO).as_secs()).collect();
-        assert_eq!(s, vec![5, 10, 20, 40, 60, 60, 60]);
-        assert_eq!(b.next(HEALTHY_RUN).as_secs(), 5);
     }
 
     #[test]

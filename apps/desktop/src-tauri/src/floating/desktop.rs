@@ -35,6 +35,7 @@ pub struct Seen {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct HelperWhere {
     pub pointer: Option<[i32; 2]>,
+    pub caret: Option<[i32; 3]>,
     pub focus: Option<[i32; 4]>,
     #[serde(default)]
     pub focus_fullscreen: bool,
@@ -62,6 +63,18 @@ pub fn known(monitors: Vec<Monitor>, seen: &Seen) -> Known {
         focus: seen.x_focus.map(|(r, _)| r),
         focus_fullscreen: seen.x_focus.is_some_and(|(_, fs)| fs),
     }
+}
+
+/// Prefer an insertion point in the focused window, then a reliable pointer.
+/// Report the bottom of the caret so the bubble can leave the line unobscured.
+pub fn anchor(k: &Known, seen: &Seen) -> Option<(i32, i32)> {
+    if let Some([x, y, h]) = seen.helper.as_ref().and_then(|s| s.caret)
+        && (1..=160).contains(&h)
+        && k.focus.is_some_and(|r| r.contains(x, y))
+    {
+        return Some((x, y.saturating_add(h)));
+    }
+    k.pointer
 }
 
 /// The workspace the operator is on, from the helper or the root window's property.
@@ -218,7 +231,24 @@ mod tests {
     }
 
     #[test]
-    fn under_xwayland_the_pointer_query_is_not_believed() {
+    fn only_a_current_caret_in_the_focused_window_beats_the_pointer() {
+        let mut seen = Seen {
+            helper: Some(HelperWhere {
+                pointer: Some([66, 88]),
+                focus: Some([10, 20, 200, 300]),
+                caret: Some([90, 100, 18]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let k = known(monitors(), &seen);
+        assert_eq!(anchor(&k, &seen), Some((90, 118)));
+        seen.helper.as_mut().unwrap().caret = Some([900, 100, 18]);
+        assert_eq!(anchor(&k, &seen), Some((66, 88)));
+    }
+
+    #[test]
+    fn under_xwayland_the_pointer_query_is_not_believed_but_a_focused_x_client_is() {
         let seen = Seen {
             xwayland: true,
             x_pointer: Some((942, 1079)),
@@ -230,10 +260,7 @@ mod tests {
             ..seen
         };
         assert_eq!(known(monitors(), &seen).pointer, Some((942, 1079)));
-    }
 
-    #[test]
-    fn a_focused_x_client_is_believed_on_either() {
         let r = Rect {
             x: 10,
             y: 20,

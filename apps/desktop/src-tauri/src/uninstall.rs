@@ -88,7 +88,7 @@ pub fn remove_ghost(
     window: tauri::WebviewWindow,
     kinds: Vec<String>,
 ) -> Result<(), String> {
-    // Settings › General in the main window only: never the floating room or the stage.
+    // Only Settings › General in the main window can request removal.
     if window.label() != "main" {
         return Err("Only Ghost's main window removes Ghost.".into());
     }

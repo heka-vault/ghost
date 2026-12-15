@@ -2710,7 +2710,7 @@ mod tests {
     }
 
     #[test]
-    fn events_are_discriminated_by_type() {
+    fn events_and_view_models_serialize_with_expected_wire_shapes() {
         let e = Event::Waiting { count: 3 };
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
@@ -2753,23 +2753,7 @@ mod tests {
             at: Utc::now(),
         };
         assert_eq!(serde_json::to_value(&e).unwrap()["type"], "log");
-    }
 
-    #[test]
-    fn a_secret_never_shows_and_is_never_serialized() {
-        let s: PasswordSet = serde_json::from_value(json!({"value": "hunter2-hunter2"})).unwrap();
-        assert_eq!(s.value.expose(), "hunter2-hunter2");
-        assert_eq!(format!("{:?}", s.value), "Secret(**********)");
-        let d: ModelDraft = serde_json::from_value(
-            json!({"values": {"GHOST_LLM_MODEL": null}, "password_value": "k"}),
-        )
-        .unwrap();
-        assert!(d.password_value.is_some());
-        assert_eq!(d.values["GHOST_LLM_MODEL"], None);
-    }
-
-    #[test]
-    fn the_status_and_a_detail_keep_the_python_shape() {
         let v = serde_json::to_value(Build::default()).unwrap();
         assert_eq!(
             v,
@@ -2814,5 +2798,18 @@ mod tests {
             serde_json::to_value(ImportSourceKind::HekaVault).unwrap(),
             "heka_vault"
         );
+    }
+
+    #[test]
+    fn a_secret_never_shows_and_is_never_serialized() {
+        let s: PasswordSet = serde_json::from_value(json!({"value": "hunter2-hunter2"})).unwrap();
+        assert_eq!(s.value.expose(), "hunter2-hunter2");
+        assert_eq!(format!("{:?}", s.value), "Secret(**********)");
+        let d: ModelDraft = serde_json::from_value(
+            json!({"values": {"GHOST_LLM_MODEL": null}, "password_value": "k"}),
+        )
+        .unwrap();
+        assert!(d.password_value.is_some());
+        assert_eq!(d.values["GHOST_LLM_MODEL"], None);
     }
 }

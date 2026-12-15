@@ -7,76 +7,75 @@
 
 [![ci](https://github.com/heka-vault/ghost/actions/workflows/ci.yml/badge.svg)](https://github.com/heka-vault/ghost/actions/workflows/ci.yml)
 
-**Ghost floats over your work when you call it.** With floating on, say "Ghost" and it comes forward beside
-whatever you are doing, with no window: you see it listen, a beam to each app and agent it
-reaches for, and its voice moving as it answers. When you are done it falls back to a thin line
-at the bottom of the screen.
+**Dictate from the tray.** Say “Hey Ghost, write this down for me” and look for
+**Taking a note** beside your cursor. Say “Ghost, stop dictating” to finish.
+Choose **Edit draft…** in the tray to review it or **Copy draft** to copy it.
+Closing the editor keeps the note until you quit Ghost. For direct typing, say
+“Hey Ghost, dictate this for me” in a text field. Finish with “Ghost, stop dictating”.
+If Ghost can’t verify the field, it keeps the words in the draft. See [Dictation](docs/dictation.md).
 
 <p align="center">
-  <img src="docs/screenshots/floating-hero.webp" alt="Ghost floating beside an editor, a terminal and a browser, with beams lit to six places it is looking in: Linear, Docs, Agents, Memory, Calendar and GitHub" width="100%">
+  <img src="docs/screenshots/dictation-bubble.webp" alt="Ghost showing the latest words in a speech bubble beside the cursor">
 </p>
 
 Ghost is a voice-first personal assistant that runs on your own Linux machine. Talk to it and
 it answers out loud, uses the apps you connect (GitHub, Linear, your calendar, any app that
-speaks the Model Context Protocol), and tells you what it changed. It keeps a team of agents,
-each with its own job, voice, memory and look; they can work on a schedule with nobody there
-and leave what they found on a list for you. A desktop app shows the day, the live
-conversation, what Ghost is watching and every change it made.
+speaks the Model Context Protocol), and tells you what it changed. Ghost lives in the tray. Dictate near the pointer or open
+the message box to talk to Ghost. Only the current session appears there. Ghost keeps
+its own memory and can recall what you said in earlier conversations.
+
+### Choose a T3 Code thread
+
+Choose **Link T3 Code thread…** in the tray. In **Project folder or ID**, enter
+a workspace’s full path or its T3 project ID. Choose **Load threads**, then
+**Link** beside the thread you want. Ghost remembers your choice until you
+switch or unlink it. **Verify** checks the destination without loading messages.
+Linking alone doesn’t enable voice commands or send anything to the thread.
+
+In this development build, follow **Commands to T3 Code** below the verified
+thread, choose **t3**, then restart Ghost. Say **“Hey Ghost, which thread is
+linked?”** to check the destination before asking it to do work. Say your
+command in the same breath as “Hey Ghost”. Dictation and notes still have
+their own opening phrases. Choose **ghost** and restart to turn routing off.
+
+### One assistant
+
+Ask Ghost directly, schedule work, or connect another tool to Ghost. All three can
+make changes immediately, including through apps you signed in to. Old approval and
+block rules no longer apply. Review changes in the audit log. Only connect clients
+you trust with this access. There is no automatic undo.
 
 ### Over your desktop
 
-Floating, Ghost shows what a voice can't: the state, where Ghost is looking, and a change or
-a question that needs your answer, in a card with buttons. It shows no transcript, never takes
-the keyboard, and lets every click through except its own buttons. It is off until you turn it
-on in Settings › General, and it needs an X11 session or XWayland (GNOME on Wayland has it by
-default). More in [docs/floating-room.md](docs/floating-room.md).
+**Show speech bubble** (in the tray and Settings › General › **Where Ghost
+appears**, on by default) draws a compact, click-through balloon near your
+caret or pointer showing dictation previews and Ghost’s spoken replies in real
+time, staying briefly after a reply so you can finish reading it. Fresh installs start with the bubble alone.
+The larger **Float over the desktop** view is optional. Both overlays obey your screen-sharing visibility choice and require
+X11 or XWayland. On GNOME Wayland, the optional desktop helper supplies the
+caret and pointer position. See [Floating over the desktop](docs/floating-room.md).
 
 <p align="center">
   <img src="docs/screenshots/floating-loop.webp" alt="One whole turn: Ghost comes forward from a line of light, listens, sends beams to six places, speaks, says goodbye and falls back to the line" width="100%">
 </p>
 
-<table>
-  <tr>
-    <td width="33%"><img src="docs/screenshots/floating-speaking.webp" alt="Ghost speaking, the light around it following its voice"></td>
-    <td width="33%"><img src="docs/screenshots/floating-yes.webp" alt="In the corner, a change waiting for a yes: Close app#151 as a duplicate of #148? Yes, No, or say it"></td>
-    <td width="33%"><img src="docs/screenshots/floating-question.webp" alt="An agent's question: Accounting asks whether to send the Q3 summary now or wait, with its two answers as buttons"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Speaking</sub></td>
-    <td align="center"><sub>A change waiting for your yes, in the corner</sub></td>
-    <td align="center"><sub>An agent's question</sub></td>
-  </tr>
-</table>
-
-<sub>Taken from the desktop app's mock (`make screenshots`) over a made-up desktop: the
-floating page is the real one; the windows behind it and every word on screen are invented.</sub>
-
-**You decide how much it does on its own.** By default Ghost does what you ask and says what it
-did; your permissions name what it must ask about first or never do. Every change is in an
-audit log. There is no undo: to reverse something, ask for the opposite change.
-
 **Status.** Ghost is young and built for one person's desk. It works end to end on a stock
 machine (this README was checked on a clean Ubuntu 24.04 install), but expect rough edges:
 see [What's rough](#whats-rough). Linux only today.
-
-<p align="center">
-  <img src="docs/screenshots/home.webp" alt="Ghost's desktop app: the conversation with Ghost, what waits for you as messages, and the agents on the rail" width="100%">
-  <br><sub>The desktop app opens on the conversation: what was said, then what waits for you, and the agents on the rail.</sub>
-</p>
 
 ## Before you install: what to know
 
 - **It listens.** While it runs, Ghost keeps your microphone open to hear its name (unless you
   turn listening off). Before the wake word, audio goes only to models running on your CPU and
   is not sent anywhere. Details and what is kept: [Privacy](#privacy).
-- **After the wake word, your words go to the model provider you choose** (Anthropic,
+- **In a conversation, your words go to the model provider you choose** (Anthropic,
   OpenRouter, OpenAI, …), unless you choose a local model. Your voice itself leaves the
-  machine only if you turn on the optional realtime voice.
+  machine only if you turn on the optional realtime voice. Spoken notes stay local until you send them.
 - **It keeps things on your machine:** conversation transcripts, an audit log of every change,
   and, with the trained wake detector only, recordings around the wake word to learn your voice
   (see Privacy for what is kept and how to delete it).
-- **It acts.** Connected apps are used for real: by default Ghost makes the changes you ask for
-  and tells you; set what it must ask about first in Settings › Permissions.
+- **It acts.** Tools run immediately, including for unattended work and connected clients.
+  Check which apps and clients you trust before using this version.
 - **It works best with, and has only been tested with, one microphone:** a reSpeaker XVF3800
   USB microphone array with the speakers plugged into it. Other microphones work, but a
   laptop's built-in one hears much worse, above all in a noisy room. See [Sound](#sound).
@@ -110,8 +109,8 @@ On Ubuntu 24.04 or 26.04, or Debian 13 (x86-64), from the [latest release](https
 3. **Open Ghost** from the app menu. The first run walks you through the rest: its ears and
    voice (Parakeet and Kokoro, 2.9 GB, downloaded once by the app with progress; nothing is
    left for you to fetch by hand), connecting a model (a key from Anthropic, OpenRouter or
-   OpenAI, or a local Ollama or LM Studio), the microphone, the wake word, a voice, an app, an
-   agent and a first question. Each step can be skipped.
+   OpenAI, or a local Ollama or LM Studio), the microphone, the wake word, a voice, an app
+   and a first question. Each step can be skipped.
 
 **The AppImage** is for other distributions (Arch, Fedora, …): `chmod +x
 heka-ghost-desktop_*.AppImage` and run it. It carries what Ghost needs that a distribution
@@ -143,7 +142,7 @@ headphones there.
 **Updates.** Ghost checks for a new release when it starts and once a day, and says
 "Update available" on the rail; Settings › About shows what's new and has **Update and
 restart** (the .deb asks for your password once; the AppImage replaces itself). The check is
-one request to GitHub carrying nothing about you; turn it off there. Your settings, agents
+one request to GitHub carrying nothing about you; turn it off there. Your settings
 and memory in `~/.config/ghost` and `~/.local/share/ghost` stay as they are.
 
 ## Uninstall
@@ -174,7 +173,7 @@ The kinds:
    `~/.claude.json`; without `claude` installed it shows the command to run.
 3. **The speech models** Ghost downloaded (about 2.9 GB).
 4. **The app's own storage**: the window's storage and cache, its log and choices.
-5. **Your data**: Ghost's folder (settings, apps, rules, agents and their memory, skills,
+5. **Your data**: Ghost's folder (settings, apps, rules, memory, old profiles, skills,
    outputs), the database with every transcript and the audit, kept wake takes (recordings of
    your voice), the Hearing test's recordings, and error reports kept here.
 6. **Your passwords**: the vault and its key in your login keyring. Every password saved in
@@ -253,7 +252,7 @@ first time, to build the desktop window. Expect two to three times that on a lap
 
 Until a model is connected, the window offers **Finish setup**, the first-run steps: connect a model, let
 Ghost hear you, say "Hey Ghost", see what Ghost keeps and sends, pick a voice, connect an app,
-ask something. Agents come later: ask Ghost to hire one, or choose **All agents** on the rail, then **New agent**.
+ask something. You can close the window and keep using Ghost from the tray.
 Each step can be skipped, and the steps below do the same from a terminal.
 
 ## Connect a model
@@ -379,7 +378,7 @@ steps: a model (one click when Ollama, LM Studio or a key is already on the comp
 Ghost still meets you), its ears (no click when the microphone is fine; the speech models download
 from Welcome on), and "Hey Ghost". Ghost comes forward over your desktop,
 says hello in its own words and answers. Floating stays on after that; the switch is
-right there. Its voice, an app, an agent and a first question follow, each optional.
+right there. Its voice, an app and a first question follow, each optional.
 
 1. **Wake it.** Say "Hey Ghost". You hear a chime and a greeting; the window shows Listening.
    Ask "what's the capital of France?" and hear "Paris." Say "that's all" to end, or just stop
@@ -390,30 +389,29 @@ right there. Its voice, an app, an agent and a first question follow, each optio
    then "label 151 as a duplicate". Ghost does it and says so; **Settings › Developer › Audit log** has the
    change.
 3. **Connect a real app.** **Apps › Add an app** searches the public registry of apps; sign in
-   or paste a key and every agent can use it. Make an app ask first: **Settings › Permissions**,
-   or `~/.config/ghost/policy.toml`. Then ask Ghost to do something there and answer the yes out
-   loud or with the Confirm card. [docs/apps.md](docs/apps.md) has the rest. If Claude Code,
-   Cursor or Codex is set up on this computer, the first run and **Apps** list the apps it already
-   uses, each one click to connect, and offer to let it use Ghost (`ghostd setup detect` from a
-   terminal).
-4. **Hire an agent.** "Hey Ghost, hire an agent called Ledger to keep an eye on my invoices", or
-   the **+** by the agents on the rail (**New agent**), where you also pick its shape, colour and voice. It
-   appears on the left rail; "transfer me to Ledger" hands the conversation over.
+   or paste a key. Ghost can immediately use all the app’s tools. [How apps work](docs/apps.md)
+   covers sign-in, credentials and limits.
+4. **Pick up a conversation.** Tell Ghost “Remember that the release is on Friday.”
+   End the session, then ask “When is the release?” The message box starts fresh and
+   Ghost can still use the saved note.
 5. **Make a schedule.** "Every weekday at nine, check what's open in the app repo and tell me",
    said or typed to Ghost. The run happens with nobody there; its answer arrives as a message in
-   Ghost's conversation. A change it would make that needs your yes waits there instead.
-6. **Ghost floats.** The first run turns it on when you first say "Hey Ghost";
-   **Settings › General › Floating › Where Ghost appears** (or the rail, or the tray) turns it off and on.
-   It shows Ghost over your work while you talk to it, without the window. It needs X11 or XWayland (GNOME on Wayland has XWayland
-   by default). See [docs/floating-room.md](docs/floating-room.md).
+   Ghost's conversation. Changes run even when you’re away.
+6. **Try the speech bubble.** Say “Hey Ghost” and watch for the reply.
+   **Settings › General › Where Ghost appears** or the tray turns
+   **Float over the desktop** and **Show speech bubble** off and on. The speech
+   bubble draws dictation previews and Ghost’s spoken replies near your caret or
+   pointer even with the large floating room off, and both obey screen-sharing
+   visibility. Both need X11 or XWayland (GNOME on Wayland has XWayland by
+   default). See [docs/floating-room.md](docs/floating-room.md).
 7. **Stop listening.** Ctrl+Shift+M, the switch by Ghost's name in the window, "Ghost, stop
    listening", or `target/debug/ghostd listening off`. No microphone is open at all until you
    turn it back on (the same ways, except by voice); typing still works.
 
-**Where the settings are.** Settings has five pages: **General** (setup, start at login, where
-Ghost appears, how it reaches you, your phone and apps, error reports, removing Ghost), **Model**,
-**Sound**, **Permissions** and **About** (the version, updates, licences and **Save a diagnostic
-report**). An agent's settings are on its own page, and a password is added where it is used.
+**Where the settings are.** Settings has four pages, **General** (setup, start at login, where
+Ghost appears, how it reaches you, connected apps, error reports, removing Ghost), **Model**,
+**Sound** and **About** (the version, updates, licences and **Save a diagnostic
+report**). Add passwords where you use them.
 Click the version on About seven times for **Developer**: debug mode, checks (a test error
 report and `ghostd check`, run from the page), a live timing overlay for each turn, a live
 microphone meter (levels and what Ghost decided, never words), experimental switches and the
@@ -435,9 +433,6 @@ advanced pages (passwords, skills, outside tools, the audit log, notification ro
 - **Floating** needs X11 or XWayland and hides during screen sharing on GNOME only (it reads
   GNOME's own record of a share; on other desktops it stays visible); there is no native
   Wayland, KDE or wlroots version yet.
-- **The phone app** (`apps/mobile`, Android) needs your own build (`make android`, with the
-  Android SDK and JDK 17) and pairing on your own network:
-  [docs/phone-protocol.md](docs/phone-protocol.md).
 - **Linux only**, x86-64 checked. Each release's .deb is installed in clean Ubuntu 24.04 and
   26.04 and Debian 13 containers, and its AppImage started in clean Arch and Fedora ones (the
   daemon, its checks and its voice), not yet on many people's machines.
@@ -459,7 +454,7 @@ is not logged, stored or shown. With listening off, the microphone isn't opened 
 
 **What is kept on this machine**, all under your home folder and never uploaded by Ghost:
 
-- the transcript of each conversation after the wake word, and what agents did on their own
+- the transcript of each conversation after the wake word, and what Ghost did on its own
   (`~/.local/share/ghost/ghost.db`), and the audit log of changes;
 - recordings you make on purpose in the Hearing test (`~/.local/share/ghost/hear/`);
 - **wake takes**, only when the trained wake detector is in use (`GHOST_WAKE_MODE=onnx`; a
@@ -512,9 +507,9 @@ and deletes the id), and see the last 20 reports exactly as they were sent there
 ## How it is built
 
 - `crates/`: the daemon `ghostd` (Rust) and its crates: the voice pipeline, the local models
-  through ONNX Runtime, the apps client, the write gate, the agents, schedules and the control
+  through ONNX Runtime, the apps client, the write gate, memory, schedules and the control
   API on a Unix socket. One Cargo workspace with the desktop app's shell.
-- `apps/desktop`: the desktop app (Tauri 2 and React). `apps/mobile`: the Android app (Expo).
+- `apps/desktop`: the desktop app (Tauri 2 and React).
 - `packages/`: the API contract (`openapi.json`, generated from the Rust types), the TypeScript
   client and the shared UI.
 - `tools/`: the Python left over: the version script, test oracles, wake tooling.
@@ -557,9 +552,9 @@ Contributing, filing an issue and what to put in it: [CONTRIBUTING.md](CONTRIBUT
 | [docs/architecture.md](docs/architecture.md) | The design: components, how a conversation flows, how changes stay safe |
 | [docs/agent-setup.md](docs/agent-setup.md) | The setup guide a coding agent follows (heyghost.app/agents.md) |
 | [docs/apps.md](docs/apps.md) | Connecting apps: the catalog, sign-in, keys, local packages |
-| [docs/dictation.md](docs/dictation.md) | Dictating to the clipboard, and the keyboard shortcut for it |
-| [docs/folder.md](docs/folder.md), [docs/skills.md](docs/skills.md) | Ghost's folder: rules, agents, watches, skills |
-| [docs/tools.md](docs/tools.md) | Every tool Ghost's agents have, and its default |
+| [docs/dictation.md](docs/dictation.md) | Voice notes, keyboard dictation and the speech bubble |
+| [docs/folder.md](docs/folder.md), [docs/skills.md](docs/skills.md) | Ghost's folder: rules, memory, watches, skills |
+| [docs/tools.md](docs/tools.md) | Ghost’s tools and which ones connected clients can use |
 | [docs/realtime-voice.md](docs/realtime-voice.md) | The optional realtime speech-to-speech voice |
 | [docs/releasing.md](docs/releasing.md) | Versions, the bundle and the models it carries |
 | [docs/site.md](docs/site.md) | heyghost.app: the site, its hero, deploying it to GitHub Pages |

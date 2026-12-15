@@ -31,6 +31,8 @@ export interface GhostState {
   pending: PendingProposal | null;
   /** What the live session did, by name and never in words (ADR 0055); empty outside one. */
   activity: Activity[];
+  /** The last playback interruption, retained across a batched cut and passive status. */
+  speechCut?: Pick<Activity, "session_id" | "at"> | null;
   logs: { level: string; message: string; at: string }[];
   lastEvent: GhostEvent | null;
   /** Bumps whenever a conversation is created, edited, deleted or switched (ADR 0014). */
@@ -58,12 +60,18 @@ export interface GhostState {
 const Ctx = createContext<GhostState | null>(null);
 
 /** Keeps a live mirror of the daemon over the event stream; reconnects on close. */
-export function GhostProvider({ client, children }: { client: GhostClient; children: ReactNode }) {
+export function GhostProvider({ client, children, liveTurnsOnly = false }: {
+  client: GhostClient;
+  children: ReactNode;
+  /** A speech overlay must never use a transcript snapshot as a fresh spoken reply. */
+  liveTurnsOnly?: boolean;
+}) {
   const [status, setStatus] = useState<Status | null>(null);
   const [connected, setConnected] = useState(false);
   const [captions, setCaptions] = useState<Captions<Turn>>(noCaptions);
   const [pending, setPending] = useState<PendingProposal | null>(null);
   const [activity, setActivity] = useState<Activity[]>([]);
+  const [speechCut, setSpeechCut] = useState<GhostState["speechCut"]>(null);
   const [logs, setLogs] = useState<GhostState["logs"]>([]);
   const [lastEvent, setLastEvent] = useState<GhostEvent | null>(null);
   const [conversationsVersion, setConversationsVersion] = useState(0);
@@ -83,12 +91,15 @@ export function GhostProvider({ client, children }: { client: GhostClient; child
     let cancelled = false;
 
     const connect = () => {
+      let statusSuperseded = false;
       stop = client.events.subscribe(
         (m) => {
           setConnected(true);
           if (!isEvent(m)) {
+            statusSuperseded = true;
             setStatus(m);
             setPending(m.pending ?? null);
+            if (liveTurnsOnly) return;
             // A snapshot can't say which pieces are of a turn still open: shown as they are.
             client
               .turns()
@@ -134,6 +145,7 @@ export function GhostProvider({ client, children }: { client: GhostClient; child
           setLastEvent(m);
           switch (m.type) {
             case "status":
+              statusSuperseded = true;
               setStatus(m.status);
               setPending(m.status.pending ?? null);
               setCaptions((c) => captionPhase(c, m.status.phase));
@@ -155,6 +167,9 @@ export function GhostProvider({ client, children }: { client: GhostClient; child
               setPending(m.pending ?? null);
               break;
             case "activity":
+              if (liveTurnsOnly && m.activity.kind === "cut") {
+                setSpeechCut({ session_id: m.activity.session_id, at: m.activity.at });
+              }
               setActivity((list) => addActivity(list, m.activity));
               break;
             case "log":
@@ -179,7 +194,14 @@ export function GhostProvider({ client, children }: { client: GhostClient; child
           }
         },
         () => {
+          statusSuperseded = true;
           setConnected(false);
+          if (liveTurnsOnly) {
+            setCaptions(noCaptions());
+            setSpeechCut(null);
+            setActivity([]);
+            said.set(null);
+          }
           voice.set(0);
           hear.reset();
           dictation.reset();
@@ -196,7 +218,7 @@ export function GhostProvider({ client, children }: { client: GhostClient; child
       client
         .status()
         .then((m) => {
-          if (cancelled) return;
+          if (cancelled || (liveTurnsOnly && statusSuperseded)) return;
           setConnected(true);
           setStatus(m);
           setPending(m.pending ?? null);
@@ -209,11 +231,11 @@ export function GhostProvider({ client, children }: { client: GhostClient; child
       if (timer) clearTimeout(timer);
       stop?.();
     };
-  }, [client, voice, hear, said, reach, dev, dictation]);
+  }, [client, voice, hear, said, reach, dev, dictation, liveTurnsOnly]);
 
   const value = useMemo(
-    () => ({ client, status, connected, turns: captions.shown, heldTurns: captions.held.length, pending, activity, logs, lastEvent, conversationsVersion, waitingVersion, appsVersion, voice, hear, said, runsVersion, reach, dev, dictation }),
-    [client, status, connected, captions, pending, activity, logs, lastEvent, conversationsVersion, waitingVersion, appsVersion, voice, hear, said, runsVersion, reach, dev, dictation],
+    () => ({ client, status, connected, turns: captions.shown, heldTurns: captions.held.length, pending, activity, speechCut, logs, lastEvent, conversationsVersion, waitingVersion, appsVersion, voice, hear, said, runsVersion, reach, dev, dictation }),
+    [client, status, connected, captions, pending, activity, speechCut, logs, lastEvent, conversationsVersion, waitingVersion, appsVersion, voice, hear, said, runsVersion, reach, dev, dictation],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

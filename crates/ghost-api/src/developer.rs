@@ -112,6 +112,13 @@ const fn choice(
 /// takes effect after a restart; the route says which a running Ghost took at once.
 pub const SWITCHES: &[Switch] = &[
     choice(
+        "GHOST_COMMANDS",
+        "Commands to T3 Code",
+        "What you say after “Ghost” goes to the linked T3 Code thread and its replies are spoken, and harnesses can speak and ask through `ghostd voice serve`; ghost keeps Ghost's own session (ADR 0081).",
+        "ghost",
+        &["ghost", "t3"],
+    ),
+    choice(
         "GHOST_TTS_STREAM",
         "Windowed voice",
         "Kokoro renders a piece whole, or a window of frames at a time and plays each as it is made (ADR 0053).",
@@ -668,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn every_switch_names_a_variable_the_daemon_reads() {
+    fn switches_are_closed_unique_and_read_by_daemon() {
         let text = sources();
         for s in SWITCHES {
             assert!(
@@ -676,12 +683,6 @@ mod tests {
                 "{} is not read by the daemon",
                 s.name
             );
-        }
-    }
-
-    #[test]
-    fn the_list_is_closed_to_passwords_debug_mode_the_voice_mode_listeners_and_paths() {
-        for s in SWITCHES {
             assert!(
                 !ghost_core::environment::looks_like_a_password(s.name),
                 "{}",

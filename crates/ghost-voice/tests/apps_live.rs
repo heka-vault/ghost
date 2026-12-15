@@ -297,69 +297,49 @@ async fn slow_call(script_text: &str) -> (Rig, Arc<Notes>) {
 }
 
 #[tokio::test]
-async fn a_call_that_takes_minutes_stops_when_the_operator_speaks() {
-    let (mut r, session) = slow_call("One moment.").await;
-    let turns = r.turns.clone();
-    let watching = session.clone();
-    let barge_in = tokio::spawn(async move {
-        while watching.started.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(2)).await;
+async fn a_call_that_takes_minutes_stops_on_barge_in_and_hang_up() {
+    for hang_up in [false, true] {
+        let (mut r, session) = slow_call("One moment.").await;
+        let turns = r.turns.clone();
+        let watching = session.clone();
+        let trigger = tokio::spawn(async move {
+            while watching.started.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            if hang_up {
+                turns.stop_calls(); // what `SessionControl::hang_up` does, the turn left as it is
+            } else {
+                assert!(
+                    turns.calling(),
+                    "a call in flight is not the operator gone quiet"
+                );
+                turns.interrupt(); // the operator spoke: the aggregator's interruption
+            }
+        });
+        let began = std::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            r.stage.process(
+                Frame::user_text("look that up", true),
+                Direction::Down,
+                &r.out,
+            ),
+        )
+        .await
+        .expect("the stage is free again at once, not when the app answers");
+        trigger.await.unwrap();
+        assert!(began.elapsed() < Duration::from_secs(2));
+        // The app's request was dropped (the session tells the app it was cancelled) ...
+        assert_eq!(*session.dropped.lock().unwrap(), vec!["slow".to_string()]);
+        // ... the call still has a result in the context, saying what happened ...
+        let result = last_result(&r);
+        assert!(result.contains("slow was stopped"), "{result}");
+        // ... and the model was not run again for a turn that is over.
+        assert_eq!(r.model.seen.lock().unwrap().len(), 1);
+        assert!(!r.turns.calling());
+        if hang_up {
+            // A later call is not stopped by the hang-up that is over.
+            assert!(!r.turns.calls_token().is_cancelled());
         }
-        assert!(
-            turns.calling(),
-            "a call in flight is not the operator gone quiet"
-        );
-        turns.interrupt(); // the operator spoke: the aggregator's interruption
-    });
-    let began = std::time::Instant::now();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        r.stage.process(
-            Frame::user_text("look that up", true),
-            Direction::Down,
-            &r.out,
-        ),
-    )
-    .await
-    .expect("the stage is free again at once, not when the app answers");
-    barge_in.await.unwrap();
-    assert!(began.elapsed() < Duration::from_secs(2));
-    // The app's request was dropped (the session tells the app it was cancelled) ...
-    assert_eq!(*session.dropped.lock().unwrap(), vec!["slow".to_string()]);
-    // ... the call still has a result in the context, saying what happened ...
-    let result = last_result(&r);
-    assert!(result.contains("slow was stopped"), "{result}");
-    // ... and the model was not run again for a turn that is over.
-    assert_eq!(r.model.seen.lock().unwrap().len(), 1);
-    assert!(!r.turns.calling());
-}
-
-#[tokio::test]
-async fn a_call_that_takes_minutes_stops_when_the_operator_hangs_up() {
-    let (mut r, session) = slow_call("One moment.").await;
-    let turns = r.turns.clone();
-    let watching = session.clone();
-    let hang_up = tokio::spawn(async move {
-        while watching.started.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-        turns.stop_calls(); // what `SessionControl::hang_up` does, the turn left as it is
-    });
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        r.stage.process(
-            Frame::user_text("look that up", true),
-            Direction::Down,
-            &r.out,
-        ),
-    )
-    .await
-    .expect("the end is not queued behind the app");
-    hang_up.await.unwrap();
-    assert_eq!(*session.dropped.lock().unwrap(), vec!["slow".to_string()]);
-    assert!(last_result(&r).contains("was stopped"));
-    // Nobody is there to hear an answer: the model is not asked for one.
-    assert_eq!(r.model.seen.lock().unwrap().len(), 1);
-    // A later call is not stopped by the hang-up that is over.
-    assert!(!r.turns.calls_token().is_cancelled());
+    }
 }

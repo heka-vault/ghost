@@ -1,33 +1,18 @@
-/**
- * The rail: the desk posture's one way around (docs/design-system.md, The two postures). Ghost
- * at the top, alive (Wisp in the voice phase, the way to the conversation, which is home, with
- * the count of what waits for the operator there), then Apps with its label under it, then the
- * agents that matter now (each its mark and name, with its live state; `railAgents.ts` picks
- * them and holds their order) and All agents for the rest and for hiring, then Settings, the
- * floating room's switch and the microphone. Today and On its own were removed for the
- * conversation (ADR 0079): what Ghost has for the operator arrives there as messages. The
- * Hearing test is reached from Settings › Sound and the microphone's notes, not from here.
- * Choosing an agent opens the conversation with it; its settings are under Settings › Agents
- * (the owner, 2026-11-12).
- *
- * Every row is an icon over a label, so the rail reads at a glance and a screen reader hears
- * the label and the count: “Conversation. Ghost: Ready. 2 need you”.
- */
+/** Ghost, the apps it can use, and settings. Unanswered questions count on Ghost. */
 import { RailDebugMark } from "./DebugMark";
 import { useGhost } from "@ghost/ui";
-import { Blocks, CircleArrowUp, FlaskConical, MessagesSquare, Settings2 } from "lucide-react";
-import { type ReactNode, Suspense, lazy, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Blocks, CircleArrowUp, FlaskConical, Settings2 } from "lucide-react";
+import { type ReactNode, Suspense, lazy, useRef, useState } from "react";
 
 import { useDesign } from "../design/context";
-import { GhostChip, LineGlyph, Tooltip, cx, liveLabel, useLive, versionLine } from "../ui";
-import { RAIL_MAX, type RailAgent, fitOf, holdStill, railAgents, railShown } from "./railAgents";
+import { GhostChip, Tooltip, cx, liveLabel, useLive, versionLine } from "../ui";
 import { ListeningSwitch, useListeningShortcut } from "./ListeningSwitch";
 import { notListening, notListeningSub, sessionWords, typedSession } from "./listening";
 import { markStateOf, moodOf } from "./mood";
 import { FloatingSwitch } from "./FloatingSwitch";
 import { hrefFor, usePath } from "./router";
 import { navMatch } from "./routes";
-import { nameOf, useToday } from "./today";
+import { useToday } from "./today";
 import { liveNeeds } from "./day/live";
 import { availableLine, useUpdate } from "./update";
 import { DESKTOP_VERSION, difference } from "./version";
@@ -48,7 +33,6 @@ const MAIN: Item[] = [
   { id: "apps", to: "/apps", label: "Apps", icon: <Blocks />, match: ["apps"] },
 ];
 
-/** Wisp's pose for a voice phase (the mascot's own vocabulary). */
 
 export function Rail() {
   const path = usePath();
@@ -75,7 +59,7 @@ export function Rail() {
         : inSession
           ? status?.session_origin === "phone"
             ? "On your phone"
-            : (sessionWords(status, status?.conversation && status.conversation !== "ghost" ? nameOf(today.agents, status.conversation) : "Ghost") ?? "With Ghost")
+            : (sessionWords(status, "Ghost") ?? "With Ghost")
           : phase === "starting"
             ? "Loading voice models"
             : "Listening for its name";
@@ -83,20 +67,7 @@ export function Rail() {
   const open = liveNeeds(today.needs, inSession ? (status?.pending ?? null) : null);
   const needs = open.decide.length + open.answer.length;
   const working = today.working.length + (inSession ? 1 : 0);
-  const inRoster = path === "/agents" || /^\/agents\/[^/]+\/settings/.test(path);
   const inSettings = path.startsWith("/settings");
-  const all = railAgents({ agents: today.agents, working: today.working, needs: [...open.decide, ...open.answer], session: inSession ? (status?.conversation ?? "ghost") : null, phase });
-  const openAgent = path.startsWith("/agents/") ? decodeURIComponent(path.slice("/agents/".length).split("/")[0]) : null;
-  // The room the agents have, measured, and their order held while the pointer is on them.
-  const { navRef, mainRef, groupRef, listRef, fit } = useRailFit();
-  const [hold, setHold] = useState(false);
-  const { shown: picked, hidden } = railShown(all, fit);
-  const before = useRef<string[]>([]);
-  const order = useMemo(() => holdStill(before.current, picked.map((a) => a.slug), hold), [picked.map((a) => a.slug).join(","), hold]); // eslint-disable-line react-hooks/exhaustive-deps
-  before.current = order;
-  const bySlug = new Map(all.map((a) => [a.slug, a]));
-  const agents = order.map((s) => bySlug.get(s)).filter((a): a is RailAgent => !!a);
-  const allWords = all.length === 0 ? "none hired yet" : hidden > 0 ? `${hidden} more` : `${all.length} in all`;
   const showSwitch = connection !== "offline" && connection !== "connecting";
   // ADR 0066: a new version, said quietly; Settings › General has the button.
   const [update] = useUpdate(DESKTOP_VERSION);
@@ -139,8 +110,8 @@ export function Rail() {
       </Tooltip>
       <RailDebugMark status={status} />
 
-      <nav className="rail__nav" aria-label="Main" ref={navRef}>
-        <ul role="list" ref={mainRef}>
+      <nav className="rail__nav" aria-label="Main">
+        <ul role="list">
           {MAIN.map((it) => {
             const on = !!current && it.match.includes(current);
             return (
@@ -153,38 +124,6 @@ export function Rail() {
             );
           })}
         </ul>
-        <div
-          className="rail__agents"
-          role="group"
-          aria-label="Agents"
-          ref={groupRef}
-          onPointerEnter={() => setHold(true)}
-          onPointerLeave={() => setHold(false)}
-          onFocus={() => setHold(true)}
-          onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setHold(false)}
-        >
-          <ul role="list" ref={listRef}>
-            {agents.map((a) => (
-              <li key={a.slug}>
-                <AgentRow a={a} on={openAgent === a.slug} />
-              </li>
-            ))}
-          </ul>
-          <Tooltip side="right" content={`Every agent, and hiring one · ${allWords}`} asChild>
-            <a
-              className={cx("rail__agent rail__all", inRoster && "is-current")}
-              href={hrefFor("/agents")}
-              aria-current={inRoster ? "page" : undefined}
-              aria-label={`All agents, ${allWords}`}
-            >
-              <span className="rail__agent-mark rail__all-mark">
-                <MessagesSquare />
-                {hidden > 0 && <span className="rail__more t-num" aria-hidden>+{hidden}</span>}
-              </span>
-              <span className="rail__label rail__agent-name">All agents</span>
-            </a>
-          </Tooltip>
-        </div>
       </nav>
 
       <div className="rail__foot">
@@ -221,57 +160,5 @@ export function Rail() {
         )}
       </div>
     </aside>
-  );
-}
-
-/**
- * How many agent rows fit in the rail's nav without scrolling, measured from the layout and again
- * whenever the nav changes size (the window, the names going under 760px, an update row at the foot).
- */
-function useRailFit() {
-  const navRef = useRef<HTMLElement>(null);
-  const mainRef = useRef<HTMLUListElement>(null);
-  const groupRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
-  const [fit, setFit] = useState(RAIL_MAX);
-  useLayoutEffect(() => {
-    const nav = navRef.current;
-    if (!nav || typeof ResizeObserver === "undefined") return;
-    const measure = () => {
-      // All agents is a row of the same shape: one row's height (the Tooltip holds its ref).
-      const main = mainRef.current, group = groupRef.current, list = listRef.current, one = group?.querySelector<HTMLElement>(".rail__all");
-      if (!main || !group || !list || !one) return;
-      const css = getComputedStyle(nav);
-      const gap = parseFloat(getComputedStyle(list).rowGap) || 0;
-      // Everything the nav holds but the agents' own rows: the places, the group's edge and
-      // margin, All agents, the nav's padding (its fade at the foot included).
-      const rest = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) + main.offsetHeight + parseFloat(getComputedStyle(group).marginTop) + group.offsetHeight - list.offsetHeight;
-      setFit(fitOf({ navHeight: nav.clientHeight + gap, restHeight: rest, rowPitch: one.offsetHeight + gap }));
-    };
-    const ro = new ResizeObserver(measure);
-    ro.observe(nav);
-    measure();
-    return () => ro.disconnect();
-  }, []);
-  return { navRef, mainRef, groupRef, listRef, fit };
-}
-
-/** One agent on the rail: its mark with its live state, its name under it; opens its conversation. */
-function AgentRow({ a, on }: { a: RailAgent; on: boolean }) {
-  return (
-    <Tooltip side="right" content={`${a.name}${a.stateWords ? ` · ${a.stateWords}` : ""}`} asChild>
-      <a
-        className={cx("rail__agent", on && "is-current", a.state && `is-${a.state}`)}
-        href={hrefFor(`/agents/${encodeURIComponent(a.slug)}`)}
-        aria-current={on ? "page" : undefined}
-        aria-label={`${a.name}${a.stateWords ? `, ${a.stateWords}` : ""}`}
-      >
-        <span className="rail__agent-mark">
-          <LineGlyph slug={a.slug} name={a.name} size="lg" />
-          {a.waiting > 0 ? <span className="rail__count t-num">{a.waiting}</span> : a.state === "working" ? <span className="rail__pulse" aria-hidden /> : null}
-        </span>
-        <span className="rail__label rail__agent-name">{a.name}</span>
-      </a>
-    </Tooltip>
   );
 }

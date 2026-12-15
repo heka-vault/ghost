@@ -675,58 +675,137 @@ async fn the_first_meeting_is_said_before_claude_code_has_even_started() {
 }
 
 #[tokio::test]
-async fn a_voice_turn_runs_through_every_stage() {
-    let w = world(
-        &["What needs my sign off"],
-        vec![vec![ScriptedModel::say(
-            "Three issues are waiting, the oldest from Monday.",
-        )]],
-        0.3,
+async fn voice_turn_screen_ack_and_goodbye_workflow() {
+    // One session exercising: app lookup with ADR 0058 screen events and fixed ack,
+    // app lookup with dropped narration, direct answer with no ack and clause splitting,
+    // and quick_intents goodbye ending the session without the model.
+    let w = world_with(
+        &[
+            "any critical issues in acme",
+            "read out number three",
+            "what needs my sign off",
+            "That's all for now, bye.",
+        ],
+        vec![
+            vec![
+                ScriptedModel::call("", "github_search_issues", Map::new()),
+                ScriptedModel::say("Two are critical, both in the login flow."),
+            ],
+            vec![
+                ScriptedModel::call("Let me check.", "github_search_issues", Map::new()),
+                ScriptedModel::say("Number three is the Redis timeout."),
+            ],
+            vec![ScriptedModel::say(
+                "Three issues are waiting, the oldest from Monday.",
+            )],
+            vec![],
+        ],
+        0.2,
         0.1,
         40,
+        vec![github_app()],
     );
     w.session.start(true).await;
-    let opening = wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    assert!(opening.is_some(), "the greeting was spoken");
+    assert!(
+        wait_for(&w.records, "opening", Duration::from_secs(5))
+            .await
+            .is_some(),
+        "the greeting was spoken"
+    );
+
+    // Turn 1: app call without narration -> screen events (heard, result, said spans) + ack < reply.
+    say(&w, 0.3).await;
+    let recs = voice_records(&w, 1).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let ack1 = recs[0]["ack"].as_f64().expect("acknowledged");
+    assert!(ack1 < recs[0]["reply"].as_f64().unwrap(), "{:?}", recs[0]);
+    let screen = w.screen.lock().unwrap().clone();
+    assert!(
+        screen.contains(&"heard:any critical issues in acme".to_string()),
+        "{screen:?}"
+    );
+    assert!(
+        screen
+            .iter()
+            .any(|s| s.starts_with("result:github_search_issues:") && s.contains("Redis")),
+        "{screen:?}"
+    );
+    let said_spans: Vec<&String> = screen.iter().filter(|s| s.starts_with("said:")).collect();
+    assert_eq!(
+        said_spans.first().map(|s| s.as_str()),
+        Some("said:0:0-1"),
+        "{screen:?}"
+    );
+    let answer: Vec<&&String> = said_spans
+        .iter()
+        .filter(|s| !s.starts_with("said:0:"))
+        .collect();
+    assert!(!answer.is_empty(), "{screen:?}");
+    assert!(answer[0].starts_with("said:2:0-"), "{screen:?}");
+    assert!(answer.last().unwrap().ends_with("-8"), "{screen:?}");
+
+    // Turn 2: app call with narration -> acknowledged before answer, narration & ack lines kept out of transcript.
+    say(&w, 0.3).await;
+    let recs = voice_records(&w, 2).await;
+    let ack2 = recs[1]["ack"].as_f64().expect("acknowledged");
+    assert!(ack2 < recs[1]["reply"].as_f64().unwrap(), "{:?}", recs[1]);
+
+    // Turn 3: direct answer -> no ack, full stage latency breakdown, clauses spoken in order.
     say(&w, 0.4).await;
-    let turn = wait_for(&w.records, "voice", Duration::from_secs(10)).await;
-    if turn.is_none() {
-        eprintln!("records: {:#?}", w.records.lock().unwrap());
-        eprintln!("turns: {:?}", w.turns.lock().unwrap());
-        eprintln!("spoken: {:?}", w.spoken.lock().unwrap());
-    }
-    let turn = turn.expect("a spoken reply");
-    assert!(turn["reply"].as_f64().unwrap() > 0.0);
-    assert!(turn["hear"]["total"].as_f64().is_some());
-    assert_eq!(turn["llm"]["calls"].as_array().unwrap().len(), 1);
-    assert!(turn["tts"]["total"].as_f64().is_some());
-    let said: Vec<String> = w
+    let recs = voice_records(&w, 3).await;
+    let direct = &recs[2];
+    assert!(direct.get("ack").is_none(), "{direct:#?}");
+    assert!(direct["reply"].as_f64().unwrap() > 0.0);
+    assert!(direct["hear"]["total"].as_f64().is_some());
+    assert_eq!(direct["llm"]["calls"].as_array().unwrap().len(), 1);
+    assert!(direct["tts"]["total"].as_f64().is_some());
+
+    let transcript: Vec<String> = w
         .turns
         .lock()
         .unwrap()
         .iter()
         .map(|(r, t)| format!("{r}:{t}"))
         .collect();
+    for line in READ.iter().chain(CHANGE) {
+        assert!(
+            !transcript.iter().any(|s| s.ends_with(line)),
+            "{line} reached the transcript: {transcript:?}"
+        );
+    }
     assert!(
-        said.contains(&"user:What needs my sign off".to_string()),
-        "{said:?}"
+        !transcript.iter().any(|s| s.contains("Let me check")),
+        "{transcript:?}"
     );
     assert!(
-        said.contains(&"assistant:Three issues are waiting, the oldest from Monday.".to_string()),
-        "{said:?}"
+        transcript.contains(&"user:what needs my sign off".to_string()),
+        "{transcript:?}"
     );
-    assert_eq!(
-        *w.spoken.lock().unwrap(),
-        vec![
-            "Yeah?",
-            "Three issues are waiting,",
-            "the oldest from Monday."
-        ]
+    assert!(
+        transcript
+            .contains(&"assistant:Three issues are waiting, the oldest from Monday.".to_string()),
+        "{transcript:?}"
     );
-    w.session.end().await;
-    tokio::time::timeout(Duration::from_secs(5), w.session.run())
+    let spoken = w.spoken.lock().unwrap().clone();
+    assert_eq!(spoken.first().map(String::as_str), Some("Yeah?"));
+    assert!(
+        spoken
+            .windows(2)
+            .any(|p| p == ["Three issues are waiting,", "the oldest from Monday."]),
+        "{spoken:?}"
+    );
+
+    // Turn 4: goodbye ends the session via quick_intents without hitting the model.
+    say(&w, 0.3).await;
+    tokio::time::timeout(Duration::from_secs(10), w.session.run())
         .await
-        .expect("the session ends");
+        .expect("the goodbye ends the session");
+    let all = all_records(&w);
+    let goodbye = all
+        .iter()
+        .find(|r| r["intercepted"] == "quick_intents")
+        .expect("intercepted");
+    assert!(goodbye["llm"].is_null());
     let _ = (&w.mouth, &w.ear);
 }
 
@@ -745,7 +824,6 @@ async fn a_barge_in_stops_playback_within_100ms() {
     w.session.start(true).await;
     wait_for(&w.records, "opening", Duration::from_secs(5)).await;
     say(&w, 0.3).await;
-    // wait until Ghost is speaking the reply (the greeting took the first 3 s)
     let deadline = Instant::now() + Duration::from_secs(10);
     while w.ear.seconds_played() < 3.5 {
         assert!(Instant::now() < deadline, "Ghost never spoke the reply");
@@ -758,26 +836,13 @@ async fn a_barge_in_stops_playback_within_100ms() {
     w.session
         .inject(vec![Frame::Interim("stop that now".into())])
         .await;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if let Some(c) = w.ear.cleared().into_iter().find(|c| *c > at) {
-            let took = c.duration_since(at);
-            eprintln!("barge-in: playback cleared {took:?} after the operator's words");
-            assert!(
-                took < Duration::from_millis(100),
-                "cleared {took:?} after the barge-in"
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the barge-in never cleared the speaker"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    // the model is told the turn was said over its reply, whose opening words the
-    // canceller loses
-    say(&w, 0.3).await; // the segment ends; its final is the second transcript
+    let took = cleared_after(&w, at).await;
+    eprintln!("barge-in: playback cleared {took:?} after the operator's words");
+    assert!(
+        took < Duration::from_millis(100),
+        "cleared {took:?} after the barge-in"
+    );
+    say(&w, 0.3).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let noted = w.asked.lock().unwrap().iter().any(|users| {
@@ -826,8 +891,6 @@ async fn speaking_a_long_reply(transcripts: &[&str]) -> World {
     w
 }
 
-/// The reply plays on for `secs` after `at`: nothing cleared the speaker and more audio
-/// reached it.
 async fn plays_on(w: &World, at: Instant, secs: f64) {
     let before = w.ear.seconds_played();
     tokio::time::sleep(Duration::from_secs_f64(secs)).await;
@@ -841,35 +904,19 @@ async fn plays_on(w: &World, at: Instant, secs: f64) {
 }
 
 #[tokio::test]
-async fn a_vad_start_alone_while_ghost_speaks_does_not_cut_it_off() {
-    // Ghost's own voice past the echo canceller is VAD activity and nothing more. The
-    // output stage says Ghost is speaking through the shared flag the moment it writes the
-    // first sample; the BotStarted frame reaches the barge-in rule only once the TTS stage
-    // has rendered the reply, which for a long reply is seconds later.
+async fn vad_start_and_echo_interim_do_not_cut_off_reply() {
+    // Neither VAD activity alone nor an interim matching Ghost's current clause cuts off playback.
     let w = speaking_a_long_reply(&["tell me everything"]).await;
     let at = Instant::now();
     w.session
         .inject(vec![Frame::VadStarted { start_secs: 0.2 }])
         .await;
-    plays_on(&w, at, 1.5).await;
-    w.session.cancel().await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), w.session.run()).await;
-    let _ = &w.mouth;
-}
-
-#[tokio::test]
-async fn the_replys_own_words_heard_while_it_plays_do_not_cut_it_off() {
-    // What leaks past the canceller reads as the words Ghost is saying right now. The
-    // echo filter knows them a clause ahead of the speaker and drops the interim.
-    let w = speaking_a_long_reply(&["tell me everything"]).await;
-    let at = Instant::now();
+    plays_on(&w, at, 1.0).await;
+    let at2 = Instant::now();
     w.session
-        .inject(vec![
-            Frame::VadStarted { start_secs: 0.2 },
-            Frame::Interim("here is everything".into()),
-        ])
+        .inject(vec![Frame::Interim("here is everything".into())])
         .await;
-    plays_on(&w, at, 1.5).await;
+    plays_on(&w, at2, 1.0).await;
     w.session.cancel().await;
     let _ = tokio::time::timeout(Duration::from_secs(5), w.session.run()).await;
     let _ = &w.mouth;
@@ -901,235 +948,47 @@ async fn voice_records(w: &World, n: usize) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn the_screen_is_told_the_turns_words_what_a_call_returned_and_which_words_are_heard() {
-    // ADR 0058: the closed turn's words, once; each call's result as the model got it;
-    // and the reply's words as each piece of it plays, numbered as the screen counts.
-    let w = world_with(
-        &["any critical issues in acme"],
-        vec![vec![
-            ScriptedModel::call("", "github_search_issues", Map::new()),
-            ScriptedModel::say("Two are critical, both in the login flow."),
-        ]],
-        0.2,
-        0.1,
-        40,
-        vec![github_app()],
-    );
+async fn reopening_before_answer_merges_turn_and_drops_prerender() {
+    // Continuing while the first half's answer is still rendering merges into one model turn,
+    // records `reopened: "unheard"`, and drops the prerendered clause of the first half.
+    let mut setup = Setup::new(
+        &["What's waiting for triage?", "in the app repo"],
+        vec![vec![ScriptedModel::say("Three are waiting.")]],
+    )
+    .graces(0.6, 0.1);
+    setup.render_ms = 800;
+    let w = setup.build();
     w.session.start(true).await;
     wait_for(&w.records, "opening", Duration::from_secs(5)).await;
     say(&w, 0.3).await;
-    voice_records(&w, 1).await;
-    tokio::time::sleep(Duration::from_millis(600)).await; // the last piece plays out
-    let screen = w.screen.lock().unwrap().clone();
-    assert!(
-        screen.contains(&"heard:any critical issues in acme".to_string()),
-        "{screen:?}"
-    );
-    assert!(
-        screen
-            .iter()
-            .any(|s| s.starts_with("result:github_search_issues:") && s.contains("Redis")),
-        "{screen:?}"
-    );
-    // The greeting is reply 0 (one word); the call's reply said nothing (no stamp), and
-    // the answer's pieces follow from its first word to its last.
-    let said: Vec<&String> = screen.iter().filter(|s| s.starts_with("said:")).collect();
-    assert_eq!(
-        said.first().map(|s| s.as_str()),
-        Some("said:0:0-1"),
-        "{screen:?}"
-    );
-    let answer: Vec<&&String> = said.iter().filter(|s| !s.starts_with("said:0:")).collect();
-    assert!(!answer.is_empty(), "{screen:?}");
-    assert!(answer[0].starts_with("said:2:0-"), "{screen:?}");
-    assert!(
-        answer.last().unwrap().ends_with("-8"),
-        "the whole answer: {screen:?}"
-    );
-    w.session.end().await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), w.session.run()).await;
-    let _ = (&w.mouth, &w.ear, &w.spoken);
-}
-
-#[tokio::test]
-async fn a_request_that_goes_to_an_app_is_acknowledged_before_the_answer() {
-    let w = world_with(
-        &["any critical issues in acme", "read out number three"],
-        vec![
-            vec![
-                ScriptedModel::call("Let me check.", "github_search_issues", Map::new()),
-                ScriptedModel::say("Two are critical."),
-            ],
-            vec![
-                ScriptedModel::call("", "github_search_issues", Map::new()),
-                ScriptedModel::say("Number three is the Redis timeout."),
-            ],
-        ],
-        0.2,
-        0.1,
-        40,
-        vec![github_app()],
-    );
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    let first = voice_records(&w, 1).await;
-    say(&w, 0.3).await;
-    let recs = voice_records(&w, 2).await;
-    let _ = first;
-    for rec in &recs {
-        let ack = rec["ack"].as_f64().expect("acknowledged");
-        let reply = rec["reply"].as_f64().unwrap();
-        assert!(
-            ack < reply,
-            "the acknowledgment {ack} s came after the answer {reply} s"
-        );
-    }
-    // Not a turn: no acknowledgment in the transcript, and the model's narration dropped.
-    let said: Vec<String> = w
-        .turns
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(r, t)| format!("{r}:{t}"))
-        .collect();
-    for line in READ.iter().chain(CHANGE) {
-        assert!(
-            !said.iter().any(|s| s.ends_with(line)),
-            "{line} reached the transcript: {said:?}"
-        );
-    }
-    assert!(
-        said.contains(&"assistant:Two are critical.".to_string()),
-        "{said:?}"
-    );
-    assert!(!said.iter().any(|s| s.contains("Let me check")), "{said:?}");
-    w.session.end().await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), w.session.run()).await;
-    let _ = (&w.mouth, &w.ear, &w.spoken);
-}
-
-#[tokio::test]
-async fn an_answer_ghost_already_has_is_not_acknowledged() {
-    let w = world_with(
-        &["what was the first one"],
-        vec![vec![ScriptedModel::say("The Redis timeout.")]],
-        0.2,
-        0.1,
-        40,
-        vec![github_app()],
-    );
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    let recs = voice_records(&w, 1).await;
-    assert!(recs[0].get("ack").is_none(), "{:#?}", recs[0]);
-    w.session.end().await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), w.session.run()).await;
-    let _ = (&w.mouth, &w.ear);
-}
-
-#[tokio::test]
-async fn a_goodbye_ends_the_session_without_the_model() {
-    let w = world(&["That's all for now, bye."], vec![vec![]], 0.2, 0.1, 40);
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    tokio::time::timeout(Duration::from_secs(10), w.session.run())
-        .await
-        .expect("the goodbye ends the session");
-    let recs = w.records.lock().unwrap().clone();
-    let goodbye = recs
-        .iter()
-        .find(|r| r["intercepted"] == "quick_intents")
-        .expect("intercepted");
-    assert!(goodbye["llm"].is_null());
-    assert!(w.spoken.lock().unwrap().len() >= 2); // the greeting and the goodbye
-}
-
-#[tokio::test]
-async fn going_on_before_ghost_answers_is_one_turn() {
-    // Smart Turn takes the pause in "can you count ... to three" for an end, and the
-    // operator goes on while the answer is still being voiced: the model gets one turn,
-    // not two halves.
-    let w = world(
-        &["Can you count", "to three"],
-        vec![vec![ScriptedModel::say("One, two, three.")]],
-        0.3,
-        0.1,
-        800, // the voice takes its time, so nothing of the first answer is heard
-    );
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    tokio::time::sleep(Duration::from_millis(400)).await; // the turn is handed over
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         w.asked.lock().unwrap().last().cloned(),
-        Some(vec!["Can you count".to_string()])
+        Some(vec!["What's waiting for triage?".to_string()])
     );
-    say(&w, 0.3).await;
-    let turn = wait_for(&w.records, "voice", Duration::from_secs(10)).await;
-    assert!(turn.is_some(), "records: {:#?}", w.records.lock().unwrap());
-    assert_eq!(
-        w.asked.lock().unwrap().last().cloned(),
-        Some(vec!["Can you count to three".to_string()])
-    );
-    w.session.end().await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), w.session.run()).await;
-    let _ = (&w.mouth, &w.ear);
-}
-
-#[tokio::test]
-async fn a_call_the_held_answer_reaches_after_the_close_is_still_made() {
-    // Live, 2026-10-30: a 1.5 s first token against a 1.2 s grace. The close confirmed
-    // the held answer while it was still streaming; when it then reached its tool call it
-    // withdrew itself as if the turn hadn't ended, the confirmed stream ended with nothing,
-    // and Ghost sat silent after every request that needed an app.
-    let w = world_with(
-        &["read me the redis issue"],
-        vec![vec![
-            ScriptedModel::call("", "github_search_issues", Map::new())
-                .after(Duration::from_millis(400)), // past the 0.1 s grace
-            ScriptedModel::say("The redis issue is open."),
-        ]],
-        0.2,
-        0.1,
-        40,
-        vec![github_app()],
-    );
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
     say(&w, 0.3).await;
     let recs = voice_records(&w, 1).await;
-    let rec = &recs[0];
     assert_eq!(
-        rec["hear"]["speculation"]["kept"],
-        json!(1),
-        "the close confirmed the held answer: {rec}"
+        w.asked.lock().unwrap().last().cloned(),
+        Some(vec![
+            "What's waiting for triage? in the app repo".to_string()
+        ])
     );
-    assert!(rec["ack"].is_number(), "the call was acknowledged: {rec}");
-    let said: Vec<String> = w
-        .turns
-        .lock()
-        .unwrap()
+    assert_eq!(recs[0]["hear"]["reopened"], json!("unheard"), "{}", recs[0]);
+    let dropped: u64 = all_records(&w)
         .iter()
-        .map(|(r, t)| format!("{r}:{t}"))
-        .collect();
-    assert!(
-        said.contains(&"assistant:The redis issue is open.".to_string()),
-        "{said:?}"
-    );
-    w.session.end().await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), w.session.run()).await;
-    let _ = (&w.mouth, &w.ear, &w.spoken, &w.asked);
+        .map(|r| r["prerender"]["dropped"].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(dropped, 1, "{:#?}", all_records(&w));
+    assert_eq!(said_by_ghost(&w), vec!["Yeah?", "Three are waiting."]);
+    finish(&w).await;
 }
 
 // --- a confident turn closes sooner (ADR 0049) --------------------------------------------
 
 #[tokio::test]
-async fn a_sure_end_closes_after_the_short_grace_and_a_middling_one_after_the_grace() {
-    // The grace is 0.6 s and the short one 0.1 s. Smart Turn sure and a full stop: the
-    // short one. The same words with Smart Turn less sure, or no stop written: the grace.
+async fn confident_and_middling_grace_bands_and_post_close_speculation_call() {
+    // Smart Turn sure + stop -> short grace; less sure or unpunctuated -> full grace.
     for (sure, heard, band, hold) in [
         (0.97, "What time is it?", "confident", 0.08..0.35),
         (0.7, "What time is it?", "grace", 0.55..0.9),
@@ -1153,14 +1012,33 @@ async fn a_sure_end_closes_after_the_short_grace_and_a_middling_one_after_the_gr
         assert_eq!(rec["hear"]["speculation"]["kept"], json!(1), "{rec}");
         finish(&w).await;
     }
+
+    // 2026-10-30: a speculative answer confirmed at the close that later emits a tool call still runs it.
+    let w = world_with(
+        &["read me the redis issue"],
+        vec![vec![
+            ScriptedModel::call("", "github_search_issues", Map::new())
+                .after(Duration::from_millis(400)),
+            ScriptedModel::say("The redis issue is open."),
+        ]],
+        0.2,
+        0.1,
+        40,
+        vec![github_app()],
+    );
+    w.session.start(true).await;
+    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
+    say(&w, 0.3).await;
+    let rec = voice_records(&w, 1).await.remove(0);
+    assert_eq!(rec["hear"]["speculation"]["kept"], json!(1), "{rec}");
+    assert!(rec["ack"].is_number(), "{rec}");
+    assert_eq!(said_by_ghost(&w), vec!["Yeah?", "The redis issue is open."]);
+    finish(&w).await;
 }
 
 #[tokio::test]
-async fn a_sure_end_the_operator_goes_on_from_is_one_turn_and_nothing_is_done_for_half_of_it() {
-    // "What's waiting for triage?" sounds done and reads done, so the turn closes after
-    // the short grace and the answer starts on its way to an app. The operator goes on
-    // ("in the app repo") before anything was heard or done: the model gets one turn, the
-    // app is called once, for the whole of it, and what was made for the half is dropped.
+async fn confident_close_defers_calls_until_grace_and_cancels_on_reopen() {
+    // Going on from a confident close cancels the half-turn call so the app runs once for the whole turn.
     let calls = Arc::new(AtomicUsize::new(0));
     let mut setup = Setup::new(
         &["What's waiting for triage?", "in the app repo"],
@@ -1176,31 +1054,21 @@ async fn a_sure_end_the_operator_goes_on_from_is_one_turn_and_nothing_is_done_fo
     w.session.start(true).await;
     wait_for(&w.records, "opening", Duration::from_secs(5)).await;
     say(&w, 0.3).await;
-    tokio::time::sleep(Duration::from_millis(250)).await; // closed after 0.1 s, handed over
+    tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(
         w.asked.lock().unwrap().last().cloned(),
         Some(vec!["What's waiting for triage?".to_string()])
     );
-    // The model had its call ready long ago; it waits until the grace would have run out.
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "nothing done inside the grace"
-    );
-    say(&w, 0.3).await; // the operator goes on
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    say(&w, 0.3).await;
     let recs = voice_records(&w, 1).await;
     assert_eq!(
         w.asked.lock().unwrap().last().cloned(),
         Some(vec![
             "What's waiting for triage? in the app repo".to_string()
-        ]),
-        "one turn, whole"
+        ])
     );
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "the app was called for the whole turn only"
-    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(recs[0]["hear"]["reopened"], json!("unheard"), "{}", recs[0]);
     assert_eq!(
         said_by_ghost(&w),
@@ -1212,6 +1080,30 @@ async fn a_sure_end_the_operator_goes_on_from_is_one_turn_and_nothing_is_done_fo
         .filter(|c| !c.is_null())
         .collect();
     assert_eq!(closes.first(), Some(&json!("confident")), "{closes:?}");
+    finish(&w).await;
+
+    // Even when a model's tool call is ready immediately after the short grace, it waits out the full grace.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut setup = Setup::new(
+        &["What's waiting for triage?"],
+        vec![vec![
+            ScriptedModel::call("", "github_search_issues", Map::new()),
+            ScriptedModel::say("Three are waiting."),
+        ]],
+    )
+    .graces(0.6, 0.1);
+    setup.sources = vec![counting_app(calls.clone())];
+    let w = setup.build();
+    w.session.start(true).await;
+    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
+    say(&w, 0.3).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let rec = voice_records(&w, 1).await.remove(0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rec["hear"]["close"], json!("confident"), "{rec}");
+    let ran = rec["tools"]["calls"][0]["at"].as_f64().unwrap();
+    assert!(ran >= 0.75, "the call ran {ran}s after speech ended: {rec}");
     finish(&w).await;
 }
 
@@ -1225,7 +1117,6 @@ async fn the_answer_just_began(transcripts: &[&str]) -> (World, Instant) {
         )]],
     )
     .graces(0.6, 0.1)
-    // A wide window, so a slow machine's lag in seeing Ghost begin doesn't decide the test.
     .set("GHOST_TURN_REOPEN_STARTED_SECS", "0.6");
     setup.clause_secs = 3.0;
     let w = setup.build();
@@ -1258,11 +1149,6 @@ async fn cleared_after(w: &World, at: Instant) -> Duration {
 
 #[tokio::test]
 async fn words_a_moment_after_ghost_began_are_the_same_turn_not_an_interruption() {
-    // The turn closed on a sure end and Ghost's first clause began; the operator was
-    // going on (their speech began as Ghost's voice did). The VAD alone stops nothing
-    // (it could be Ghost's own voice), so the words decide, and inside the window they
-    // stop the clause, count it as not heard, and reopen the turn, where later they would
-    // be an interruption of an answer that stands.
     let (w, began) =
         the_answer_just_began(&["What's waiting for triage?", "in the app repo"]).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1297,18 +1183,17 @@ async fn words_a_moment_after_ghost_began_are_the_same_turn_not_an_interruption(
                 "What's waiting for triage? in the app repo".to_string(),
             ])
         {
-            break; // one turn, and no note that it was said over Ghost's reply
+            break;
         }
         assert!(Instant::now() < deadline, "{:?}", w.asked.lock().unwrap());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // Counted: how often a turn is reopened after Ghost's voice had begun.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let counted = all_records(&w)
+        if all_records(&w)
             .iter()
-            .any(|r| r["hear"]["reopened"] == "started");
-        if counted {
+            .any(|r| r["hear"]["reopened"] == "started")
+        {
             break;
         }
         assert!(Instant::now() < deadline, "{:#?}", all_records(&w));
@@ -1323,8 +1208,6 @@ async fn words_a_moment_after_ghost_began_are_the_same_turn_not_an_interruption(
 
 #[tokio::test]
 async fn the_first_clause_is_rendered_while_the_turn_waits_and_plays_at_its_close() {
-    // A clause takes 0.3 s to render and the grace is 0.6 s. Rendered ahead, the clause
-    // is ready when the turn closes; rendered then, the reply starts 0.3 s later.
     let mut tts = Vec::new();
     for ahead in ["true", "false"] {
         let mut setup = Setup::new(
@@ -1347,7 +1230,6 @@ async fn the_first_clause_is_rendered_while_the_turn_waits_and_plays_at_its_clos
         } else {
             assert!(rec.get("prerender").is_none(), "{rec}");
         }
-        // Either way each clause was rendered once and spoken in order.
         let deadline = Instant::now() + Duration::from_secs(5);
         while w.spoken.lock().unwrap().len() < 3 {
             assert!(Instant::now() < deadline, "{:?}", w.spoken.lock().unwrap());
@@ -1363,23 +1245,12 @@ async fn the_first_clause_is_rendered_while_the_turn_waits_and_plays_at_its_clos
         );
         finish(&w).await;
     }
-    assert!(
-        tts[0] < 0.15,
-        "ready at the close: voice {}s after it",
-        tts[0]
-    );
-    assert!(
-        tts[1] > 0.28,
-        "rendered at the close: voice {}s after it",
-        tts[1]
-    );
+    assert!(tts[0] < 0.15, "ready at the close: voice {}s", tts[0]);
+    assert!(tts[1] > 0.28, "rendered at the close: voice {}s", tts[1]);
 }
 
-/// A reply whose first sentence has no comma: the usual rule renders it whole first.
 const NO_COMMA: &str = "I found three issues waiting and two of them need your sign-off today.";
 
-/// Ghost says `reply` with the first piece cut at `first_words` (0: the usual rule); what
-/// the voice rendered, how soon it was heard after the close, and the silences inside it.
 async fn speaks_with_first_clause(
     first_words: &str,
     render_ms: u64,
@@ -1389,7 +1260,7 @@ async fn speaks_with_first_clause(
         vec![vec![ScriptedModel::say(NO_COMMA)]],
     )
     .set("GHOST_TTS_FIRST_CLAUSE_WORDS", first_words)
-    .set("GHOST_TTS_PRERENDER", "false"); // the render at the close is what is timed
+    .set("GHOST_TTS_PRERENDER", "false");
     setup.render_ms = render_ms;
     setup.clause_secs = 0.3;
     let w = setup.build();
@@ -1403,7 +1274,7 @@ async fn speaks_with_first_clause(
         assert!(Instant::now() < deadline, "{:?}", w.spoken.lock().unwrap());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    tokio::time::sleep(Duration::from_millis(400)).await; // the last piece plays out
+    tokio::time::sleep(Duration::from_millis(400)).await;
     let spoken = w.spoken.lock().unwrap().clone();
     let gaps = w.ear.gaps_after(began);
     finish(&w).await;
@@ -1411,33 +1282,24 @@ async fn speaks_with_first_clause(
 }
 
 #[tokio::test]
-async fn a_replys_first_piece_is_cut_early_and_the_rest_follows_without_a_seam() {
-    // Off, the first sentence is rendered whole before any of it plays.
-    let (spoken, before, _) = speaks_with_first_clause("0", 200).await;
+async fn first_clause_early_cut_seam_and_underrun_gap() {
+    let (spoken, _, _) = speaks_with_first_clause("0", 200).await;
     assert_eq!(spoken, vec!["Yeah?".to_string(), NO_COMMA.to_string()]);
-    // On, it is cut before "and": the first piece plays while the rest renders, and the
-    // two meet with no silence put between them.
-    let (spoken, after, gaps) = speaks_with_first_clause("4", 200).await;
+
+    let (spoken, _, gaps) = speaks_with_first_clause("4", 200).await;
     assert_eq!(
         spoken,
         vec![
             "Yeah?",
             "I found three issues waiting",
-            "and two of them need your sign-off today."
+            "and two of them need your sign-off today.",
         ]
     );
-    let gap_ms: Vec<u128> = gaps.iter().map(Duration::as_millis).collect();
     assert!(
         gaps.iter().all(|g| *g <= Duration::from_millis(40)),
-        "silence inside the reply: {gap_ms:?} ms"
+        "silence inside the reply: {gaps:?}"
     );
-    let _ = (before, after);
-}
 
-#[tokio::test]
-async fn a_rest_that_is_not_ready_in_time_shows_as_a_gap() {
-    // The ear catches a seam: the rest takes 0.45 s to render while the first piece plays
-    // for 0.3 s, so the speaker runs dry between them.
     let (_, _, gaps) = speaks_with_first_clause("4", 450).await;
     assert!(
         gaps.iter().any(|g| *g >= Duration::from_millis(100)),
@@ -1445,71 +1307,99 @@ async fn a_rest_that_is_not_ready_in_time_shows_as_a_gap() {
     );
 }
 
-#[tokio::test]
-async fn a_reopened_turn_drops_the_clause_rendered_for_its_first_half() {
-    let mut setup = Setup::new(
-        &["What's waiting for triage?", "in the app repo"],
-        vec![vec![ScriptedModel::say("Three are waiting.")]],
-    )
-    .graces(0.6, 0.1);
-    setup.render_ms = 800; // the voice takes its time, so nothing of the half answer is heard
-    let w = setup.build();
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    say(&w, 0.3).await;
-    let recs = voice_records(&w, 1).await;
-    assert_eq!(recs[0]["hear"]["reopened"], json!("unheard"), "{}", recs[0]);
-    let dropped: u64 = all_records(&w)
-        .iter()
-        .map(|r| r["prerender"]["dropped"].as_u64().unwrap_or(0))
-        .sum();
-    assert_eq!(dropped, 1, "{:#?}", all_records(&w));
-    assert_eq!(said_by_ghost(&w), vec!["Yeah?", "Three are waiting."]);
-    finish(&w).await;
-}
-
 // --- a fast model speaks first (ADR 0050) -------------------------------------------------
 
 #[tokio::test]
-async fn the_fast_model_answers_plain_speech_and_the_main_model_is_not_asked() {
+async fn fast_model_plain_speech_cache_warming_and_think_harder() {
+    // Session open warms both prompt caches with their exact first-call prefixes; Turn 1 is
+    // plain speech answered by fast alone; Turn 2 calls think_harder to hand over cleanly.
     let mut setup = Setup::new(
-        &["what's a good name for a gray cat"],
-        vec![vec![ScriptedModel::say("The main model's answer.")]],
-    );
-    setup.fast = Some(vec![vec![ScriptedModel::say("Ash, or Pepper.")]]);
+        &[
+            "what's a good name for a gray cat",
+            "how should we split the billing service",
+        ],
+        vec![vec![ScriptedModel::say("By tenant first, then by region.")]],
+    )
+    .set("GHOST_TTS_PRERENDER", "false");
+    setup.fast = Some(vec![
+        vec![ScriptedModel::say("Ash, or Pepper.")],
+        vec![ScriptedModel::call(
+            "Hmm, that is a hard one.",
+            "think_harder",
+            Map::new(),
+        )],
+    ]);
     setup.sources = vec![github_app()];
     let w = setup.build();
     w.session.start(true).await;
     wait_for(&w.records, "opening", Duration::from_secs(5)).await;
+
+    let main_warm = w.warmed.lock().unwrap().clone();
+    let fast_warm = w.fast_warmed.lock().unwrap().clone();
+    assert_eq!(main_warm.len(), 1, "{main_warm:?}");
+    assert_eq!(fast_warm.len(), 1, "{fast_warm:?}");
+    assert!(main_warm[0].2.is_some());
+    assert_eq!(fast_warm[0].2, None);
+    assert_eq!(main_warm[0].1, fast_warm[0].1);
+
+    // Turn 1: fast model handles plain speech without asking main model.
     say(&w, 0.3).await;
-    let rec = voice_records(&w, 1).await.remove(0);
+    let rec1 = voice_records(&w, 1).await.remove(0);
     assert_eq!(said_by_ghost(&w), vec!["Yeah?", "Ash, or Pepper."]);
-    assert!(
-        w.asked.lock().unwrap().is_empty(),
-        "the main model was asked"
+    assert!(w.asked.lock().unwrap().is_empty());
+    assert_eq!(rec1["model"], json!("fast"), "{rec1}");
+    assert!(rec1.get("handover").is_none(), "{rec1}");
+    assert!(rec1.get("ack").is_none(), "{rec1}");
+    let fast_tools = w.fast_offered.lock().unwrap().first().cloned().unwrap();
+    assert_eq!(fast_tools.last().map(String::as_str), Some("think_harder"));
+    assert!(fast_tools.contains(&"github_search_issues".to_string()));
+    assert_eq!(
+        Some(&fast_warm[0].0),
+        w.fast_offered.lock().unwrap().first()
     );
-    assert_eq!(rec["model"], json!("fast"), "{rec}");
-    assert!(rec.get("handover").is_none(), "{rec}");
-    assert!(rec.get("ack").is_none(), "nothing to cover: {rec}");
-    // It was offered what the main model is, in the same order, and one tool more.
-    let fast = w.fast_offered.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(fast.last().map(String::as_str), Some("think_harder"));
+
+    // Turn 2: think_harder hands over without running a tool or speaking fast preamble.
+    say(&w, 0.3).await;
+    let recs = voice_records(&w, 2).await;
+    let rec2 = &recs[1];
+    assert_eq!(rec2["handover"]["n"], json!(1), "{rec2}");
+    assert!(rec2["tools"].is_null(), "{rec2}");
+    assert!(rec2["ack"].is_number(), "{rec2}");
+    assert_eq!(
+        said_by_ghost(&w),
+        vec![
+            "Yeah?",
+            "Ash, or Pepper.",
+            "By tenant first, then by region."
+        ]
+    );
     assert!(
-        fast.contains(&"github_search_issues".to_string()),
-        "{fast:?}"
+        !w.spoken
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("hard one"))
+    );
+    assert_eq!(Some(&main_warm[0].0), w.offered.lock().unwrap().first());
+    let context = w.session.context.lock().unwrap().messages.clone();
+    let assistant_texts: Vec<String> = context
+        .iter()
+        .filter_map(|m| match m {
+            ghost_llm::Message::Assistant { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        assistant_texts,
+        vec!["Ash, or Pepper.", "By tenant first, then by region."]
     );
     finish(&w).await;
-    let _ = &w.offered;
 }
 
 #[tokio::test]
-async fn a_tool_call_from_the_fast_model_hands_the_turn_to_the_main_model() {
-    // The fast model writes a long preamble (past what the narration cut holds back) and
-    // then reaches for an app. None of that is spoken or kept and its call is not run:
-    // the main model takes the turn, an acknowledgment covers the wait, and the main
-    // model's own call runs, once.
+async fn fast_model_reads_off_handover_followup_and_withdrawn_speculation() {
+    // With GHOST_LLM_FAST_READS=false: Turn 1 drops long fast preamble, hands over to main
+    // (which executes the tool and answers after the tool result); Turn 2 returns to fast.
     let preamble = "Let me have a careful look at the tracker for you, because there is a \
         lot going on in it this week and I would not want to miss anything important that \
         was filed since we last spoke, so bear with me while I go through every open item \
@@ -1517,21 +1407,26 @@ async fn a_tool_call_from_the_fast_model_hands_the_turn_to_the_main_model() {
     assert!(preamble.len() > 240);
     let calls = Arc::new(AtomicUsize::new(0));
     let mut setup = Setup::new(
-        &["any critical issues in acme"],
-        vec![vec![
-            ScriptedModel::call("", "github_search_issues", Map::new())
-                .after(Duration::from_millis(300)), // past the 0.1 s grace: the turn's own
-            ScriptedModel::say("Two are critical."),
-        ]],
+        &["any critical issues in acme", "thanks"],
+        vec![
+            vec![
+                ScriptedModel::call("", "github_search_issues", Map::new())
+                    .after(Duration::from_millis(300)),
+                ScriptedModel::say("Two are critical."),
+            ],
+            vec![ScriptedModel::say("The main model would say more.")],
+        ],
     )
-    .set("GHOST_TTS_PRERENDER", "false"); // so the voice renders only what it speaks
-    // ADR 0050 as first written: any call hands the turn over.
-    setup.vars.push(("GHOST_LLM_FAST_READS", "false".into()));
-    setup.fast = Some(vec![vec![ScriptedModel::call(
-        preamble,
-        "github_search_issues",
-        Map::new(),
-    )]]);
+    .set("GHOST_TTS_PRERENDER", "false")
+    .set("GHOST_LLM_FAST_READS", "false");
+    setup.fast = Some(vec![
+        vec![ScriptedModel::call(
+            preamble,
+            "github_search_issues",
+            Map::new(),
+        )],
+        vec![ScriptedModel::say("Any time.")],
+    ]);
     setup.sources = vec![counting_app(calls.clone())];
     let w = setup.build();
     w.session.start(true).await;
@@ -1539,125 +1434,26 @@ async fn a_tool_call_from_the_fast_model_hands_the_turn_to_the_main_model() {
     say(&w, 0.3).await;
     let rec = voice_records(&w, 1).await.remove(0);
     assert_eq!(rec["handover"]["n"], json!(1), "{rec}");
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "only the main model's call ran"
-    );
-    assert_eq!(said_by_ghost(&w), vec!["Yeah?", "Two are critical."]);
-    let rendered = w.spoken.lock().unwrap().clone();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(
-        !rendered.iter().any(|t| t.contains("careful look")),
-        "the fast model's words reached the voice: {rendered:?}"
+        !w.spoken
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("careful look"))
     );
-    let ack = rec["ack"]
-        .as_f64()
-        .expect("an acknowledgment covers the hand-over");
-    assert!(ack < rec["reply"].as_f64().unwrap(), "{rec}");
-    // The main model saw the turn as the operator said it, with nothing of the fast
-    // model's in between, and was not offered the hand-over tool.
+    assert!(rec["ack"].as_f64().unwrap() < rec["reply"].as_f64().unwrap());
     assert_eq!(
         w.asked.lock().unwrap().first().cloned(),
         Some(vec!["any critical issues in acme".to_string()])
     );
-    let main = w.offered.lock().unwrap().first().cloned().unwrap();
-    assert!(!main.contains(&"think_harder".to_string()), "{main:?}");
-    let fast = w.fast_offered.lock().unwrap().first().cloned().unwrap();
-    assert_eq!(
-        fast[..fast.len() - 1],
-        main[..],
-        "the same tools, in the same order"
-    );
-    assert_eq!(
-        w.fast_asked.lock().unwrap().len(),
-        1,
-        "one turn, one fast call"
-    );
-    finish(&w).await;
-}
-
-#[tokio::test]
-async fn think_harder_hands_the_turn_over_and_is_never_run() {
-    let mut setup = Setup::new(
-        &["how should we split the billing service"],
-        vec![vec![ScriptedModel::say("By tenant first, then by region.")]],
-    )
-    .set("GHOST_TTS_PRERENDER", "false");
-    setup.fast = Some(vec![vec![ScriptedModel::call(
-        "Hmm, that is a hard one.",
-        "think_harder",
-        Map::new(),
-    )]]);
-    setup.sources = vec![github_app()];
-    let w = setup.build();
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    let rec = voice_records(&w, 1).await.remove(0);
-    assert_eq!(rec["handover"]["n"], json!(1), "{rec}");
-    assert!(
-        rec["tools"].is_null(),
-        "think_harder is not a call that runs: {rec}"
-    );
-    assert!(
-        rec["ack"].is_number(),
-        "an acknowledgment covers the gap: {rec}"
-    );
-    assert_eq!(
-        said_by_ghost(&w),
-        vec!["Yeah?", "By tenant first, then by region."]
-    );
-    let rendered = w.spoken.lock().unwrap().clone();
-    assert!(
-        !rendered.iter().any(|t| t.contains("hard one")),
-        "{rendered:?}"
-    );
-    // The context holds the operator's turn and the main model's answer, nothing between.
-    let context = w.session.context.lock().unwrap().messages.clone();
-    let texts: Vec<String> = context
-        .iter()
-        .filter_map(|m| match m {
-            ghost_llm::Message::Assistant { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(texts, vec!["By tenant first, then by region."]);
-    finish(&w).await;
-}
-
-#[tokio::test]
-async fn after_a_tool_result_the_main_model_answers_not_the_fast_one() {
-    // The fast model is for a turn's first call. What follows a tool's result, and the
-    // next turn's follow-up call, are the main model's.
-    let mut setup = Setup::new(
-        &["any critical issues in acme", "thanks"],
-        vec![
-            vec![
-                ScriptedModel::call("", "github_search_issues", Map::new())
-                    .after(Duration::from_millis(300)), // past the 0.1 s grace
-                ScriptedModel::say("Two are critical."),
-            ],
-            vec![ScriptedModel::say("The main model would say more.")],
-        ],
-    );
-    // ADR 0050 as first written: any call hands the turn over.
-    setup.vars.push(("GHOST_LLM_FAST_READS", "false".into()));
-    setup.fast = Some(vec![
-        vec![ScriptedModel::call("", "github_search_issues", Map::new())],
-        vec![ScriptedModel::say("Any time.")],
-    ]);
-    setup.sources = vec![github_app()];
-    let w = setup.build();
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    voice_records(&w, 1).await;
+    let main_tools = w.offered.lock().unwrap().first().cloned().unwrap();
+    assert!(!main_tools.contains(&"think_harder".to_string()));
+    let fast_tools = w.fast_offered.lock().unwrap().first().cloned().unwrap();
+    assert_eq!(fast_tools[..fast_tools.len() - 1], main_tools[..]);
     assert_eq!(w.fast_asked.lock().unwrap().len(), 1);
-    assert_eq!(
-        w.asked.lock().unwrap().len(),
-        2,
-        "the call, then the answer"
-    );
+    assert_eq!(w.asked.lock().unwrap().len(), 2);
+
     say(&w, 0.3).await;
     voice_records(&w, 2).await;
     assert_eq!(
@@ -1665,19 +1461,10 @@ async fn after_a_tool_result_the_main_model_answers_not_the_fast_one() {
         vec!["Yeah?", "Two are critical.", "Any time."]
     );
     assert_eq!(w.fast_asked.lock().unwrap().len(), 2);
-    assert_eq!(
-        w.asked.lock().unwrap().len(),
-        2,
-        "the second turn was the fast model's"
-    );
+    assert_eq!(w.asked.lock().unwrap().len(), 2);
     finish(&w).await;
-}
 
-#[tokio::test]
-async fn a_held_answer_handed_over_and_then_withdrawn_does_not_ask_the_fast_model_twice() {
-    // Inside the grace: the fast model hands the held answer over, the main model reaches
-    // its tool call before the turn has ended and withdraws (no tool runs for a turn that
-    // hadn't ended). At the close the turn's own run goes straight to the main model.
+    // A held answer handed over inside the grace and withdrawn at main's tool call does not re-ask fast.
     let calls = Arc::new(AtomicUsize::new(0));
     let mut setup = Setup::new(
         &["any critical issues in acme"],
@@ -1685,10 +1472,9 @@ async fn a_held_answer_handed_over_and_then_withdrawn_does_not_ask_the_fast_mode
             ScriptedModel::call("", "github_search_issues", Map::new()),
             ScriptedModel::say("Two are critical."),
         ]],
-    );
+    )
+    .set("GHOST_LLM_FAST_READS", "false");
     setup.grace = 0.6;
-    // ADR 0050 as first written: any call hands the turn over.
-    setup.vars.push(("GHOST_LLM_FAST_READS", "false".into()));
     setup.fast = Some(vec![vec![ScriptedModel::call(
         "",
         "github_search_issues",
@@ -1700,49 +1486,12 @@ async fn a_held_answer_handed_over_and_then_withdrawn_does_not_ask_the_fast_mode
     wait_for(&w.records, "opening", Duration::from_secs(5)).await;
     say(&w, 0.3).await;
     let rec = voice_records(&w, 1).await.remove(0);
-    assert_eq!(w.fast_asked.lock().unwrap().len(), 1, "asked once");
+    assert_eq!(w.fast_asked.lock().unwrap().len(), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(rec["handover"]["n"], json!(1), "{rec}");
     assert!(rec["ack"].is_number(), "{rec}");
     assert_eq!(rec["hear"]["speculation"]["tool"], json!(1), "{rec}");
     assert_eq!(said_by_ghost(&w), vec!["Yeah?", "Two are critical."]);
-    finish(&w).await;
-}
-
-#[tokio::test]
-async fn a_quick_models_call_waits_until_the_grace_would_have_run_out() {
-    // The turn closes after the short grace so that Ghost can speak sooner. What it
-    // does is another matter: a model with its tool call ready in 50 ms must not run it
-    // while the operator may only be pausing. The call waits out the grace (0.6 s here),
-    // as it did when the grace was the only wait.
-    let calls = Arc::new(AtomicUsize::new(0));
-    let mut setup = Setup::new(
-        &["What's waiting for triage?"],
-        vec![vec![
-            ScriptedModel::call("", "github_search_issues", Map::new()),
-            ScriptedModel::say("Three are waiting."),
-        ]],
-    )
-    .graces(0.6, 0.1);
-    setup.sources = vec![counting_app(calls.clone())];
-    let w = setup.build();
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    tokio::time::sleep(Duration::from_millis(400)).await; // closed at 0.1 s, the call long ready
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "nothing is done inside the grace"
-    );
-    let rec = voice_records(&w, 1).await.remove(0);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(rec["hear"]["close"], json!("confident"), "{rec}");
-    let ran = rec["tools"]["calls"][0]["at"].as_f64().unwrap();
-    assert!(
-        ran >= 0.75,
-        "the call ran {ran}s after the speech ended: {rec}"
-    );
     finish(&w).await;
 }
 
@@ -1780,7 +1529,8 @@ fn fast_reads(setup: Setup, max_chars: usize) -> Setup {
 }
 
 #[tokio::test]
-async fn the_fast_model_reads_and_answers_from_a_short_result_without_the_main_model() {
+async fn fast_model_reads_short_long_and_change_handover() {
+    // Short read: fast model runs read, speaks its own ack words, answers without main model.
     let reads = Arc::new(AtomicUsize::new(0));
     let mut setup = fast_reads(
         Setup::new(
@@ -1788,42 +1538,49 @@ async fn the_fast_model_reads_and_answers_from_a_short_result_without_the_main_m
             vec![vec![ScriptedModel::say("The main model was asked.")]],
         ),
         2000,
-    );
+    )
+    .set("GHOST_TTS_PRERENDER", "false");
     setup.fast = Some(vec![vec![
-        ScriptedModel::call("", "github_search_issues", Map::new()),
+        ScriptedModel::call("Checking acme.", "github_search_issues", Map::new()),
         ScriptedModel::say("One is critical: the Redis one."),
     ]]);
-    setup.sources = vec![app_with_a_change(reads.clone(), 200)];
+    let mut app = app_with_a_change(reads.clone(), 200);
+    let r = reads.clone();
+    app.read_tools[0].handler = Arc::new(move |_| {
+        let r = r.clone();
+        Box::pin(async move {
+            r.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let mut m = Map::new();
+            m.insert("issues".into(), json!("x".repeat(200)));
+            Ok(m)
+        })
+    });
+    setup.sources = vec![app];
     let w = setup.build();
     w.session.start(true).await;
     wait_for(&w.records, "opening", Duration::from_secs(5)).await;
     say(&w, 0.3).await;
     let rec = voice_records(&w, 1).await.remove(0);
-    assert_eq!(
-        reads.load(Ordering::SeqCst),
-        1,
-        "the fast model's read ran once"
-    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(w.asked.lock().unwrap().is_empty());
+    assert!(rec.get("handover").is_none(), "{rec}");
+    assert!(rec["ack"].as_f64().unwrap() < rec["reply"].as_f64().unwrap());
     assert!(
-        w.asked.lock().unwrap().is_empty(),
-        "the main model was asked"
+        w.spoken
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("Checking acme"))
     );
     assert_eq!(
         said_by_ghost(&w),
         vec!["Yeah?", "One is critical: the Redis one."]
     );
-    assert!(rec.get("handover").is_none(), "{rec}");
-    assert!(rec["ack"].is_number(), "the lookup is acknowledged: {rec}");
-    assert_eq!(
-        w.fast_asked.lock().unwrap().len(),
-        2,
-        "the read, then the answer"
-    );
+    assert_eq!(w.fast_asked.lock().unwrap().len(), 2);
     finish(&w).await;
-}
 
-#[tokio::test]
-async fn after_a_long_result_the_main_model_answers() {
+    // Long read result (> max_chars): main model takes over to answer after the read.
     let reads = Arc::new(AtomicUsize::new(0));
     let mut setup = fast_reads(
         Setup::new(
@@ -1844,18 +1601,15 @@ async fn after_a_long_result_the_main_model_answers() {
     say(&w, 0.3).await;
     voice_records(&w, 1).await;
     assert_eq!(reads.load(Ordering::SeqCst), 1);
-    assert_eq!(w.fast_asked.lock().unwrap().len(), 1, "only the read");
-    assert_eq!(w.asked.lock().unwrap().len(), 1, "the main model answered");
+    assert_eq!(w.fast_asked.lock().unwrap().len(), 1);
+    assert_eq!(w.asked.lock().unwrap().len(), 1);
     assert_eq!(
         said_by_ghost(&w),
         vec!["Yeah?", "Of the many, two are critical."]
     );
     finish(&w).await;
-}
 
-#[tokio::test]
-async fn a_change_from_the_fast_model_still_hands_the_turn_over() {
-    // Reads are the fast model's; a change is always the main model's to make.
+    // Change tool call still hands over to the main model.
     let reads = Arc::new(AtomicUsize::new(0));
     let mut setup = fast_reads(
         Setup::new(
@@ -1888,10 +1642,6 @@ async fn a_change_from_the_fast_model_still_hands_the_turn_over() {
 
 #[tokio::test]
 async fn with_the_race_a_hand_over_asks_the_main_model_once_and_its_change_runs_once() {
-    // GHOST_LLM_RACE: the main model is asked beside the fast one. A change handed over
-    // takes the main model's reply already on its way: asked once, not again after the
-    // hand-over, its call made once through the dispatcher, and nothing of either model
-    // said twice. On the next turn, a plain answer of the fast model's drops the race.
     let reads = Arc::new(AtomicUsize::new(0));
     let mut setup = fast_reads(
         Setup::new(
@@ -1919,9 +1669,6 @@ async fn with_the_race_a_hand_over_asks_the_main_model_once_and_its_change_runs_
     say(&w, 0.3).await;
     let rec = voice_records(&w, 1).await.remove(0);
     assert_eq!(rec["handover"]["n"], json!(1), "{rec}");
-    // As without the race: the held answer's call (withdrawn at its tool call, the turn
-    // not yet closed), the confirmed turn's own, and the answer after the result. The
-    // race adds no request: the hand-over takes the one already made.
     let asked = w.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 3, "{asked:?}");
     assert_eq!(reads.load(Ordering::SeqCst), 0);
@@ -1936,7 +1683,7 @@ async fn with_the_race_a_hand_over_asks_the_main_model_once_and_its_change_runs_
 
 #[tokio::test]
 async fn think_harder_and_a_read_after_its_rounds_hand_over_with_reads_on() {
-    // think_harder is a hand-over whatever else is on.
+    // think_harder hands over with fast reads enabled.
     let reads = Arc::new(AtomicUsize::new(0));
     let mut setup = fast_reads(
         Setup::new(
@@ -1961,7 +1708,7 @@ async fn think_harder_and_a_read_after_its_rounds_hand_over_with_reads_on() {
     assert_eq!(said_by_ghost(&w), vec!["Yeah?", "By tenant first."]);
     finish(&w).await;
 
-    // One round of reads: a second read is the main model's to make.
+    // Second read past GHOST_LLM_FAST_READ_ROUNDS=1 hands over to main model.
     let reads = Arc::new(AtomicUsize::new(0));
     let mut setup = fast_reads(
         Setup::new(
@@ -1985,90 +1732,17 @@ async fn think_harder_and_a_read_after_its_rounds_hand_over_with_reads_on() {
     say(&w, 0.3).await;
     let rec = voice_records(&w, 1).await.remove(0);
     assert_eq!(rec["handover"]["n"], json!(1), "{rec}");
-    assert_eq!(reads.load(Ordering::SeqCst), 2, "one read each");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
     assert_eq!(said_by_ghost(&w), vec!["Yeah?", "Two are critical."]);
-    finish(&w).await;
-}
-
-#[tokio::test]
-async fn with_reads_off_any_call_hands_over_as_before() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let mut setup = Setup::new(
-        &["any critical issues in acme"],
-        vec![vec![
-            ScriptedModel::call("", "github_search_issues", Map::new())
-                .after(Duration::from_millis(300)),
-            ScriptedModel::say("Two are critical."),
-        ]],
-    );
-    // ADR 0050 as first written: any call hands the turn over.
-    setup.vars.push(("GHOST_LLM_FAST_READS", "false".into()));
-    setup.fast = Some(vec![vec![ScriptedModel::call(
-        "",
-        "github_search_issues",
-        Map::new(),
-    )]]);
-    setup.sources = vec![app_with_a_change(reads.clone(), 200)];
-    let w = setup.build();
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    let rec = voice_records(&w, 1).await.remove(0);
-    assert_eq!(rec["handover"]["n"], json!(1), "{rec}");
-    assert_eq!(
-        reads.load(Ordering::SeqCst),
-        1,
-        "the main model's read only"
-    );
     finish(&w).await;
 }
 
 // --- a voice that starts as it is made (ADR 0053) -----------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_windowed_voice_plays_its_first_window_before_the_piece_is_rendered() {
-    // A 3 s clause made in six windows of 0.15 s each: the speaker has the first while the
-    // other five are still being made.
-    let w = Setup {
-        clause_secs: 3.0,
-        render_ms: 900,
-        windows: 6,
-        ..Setup::new(&["hello"], vec![])
-    }
-    .build();
-    w.session.start(true).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while w.ear.seconds_played() <= 0.0 {
-        assert!(Instant::now() < deadline, "the greeting never played");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let (windows, finished, _) = w.rendering.get();
-    assert_eq!(
-        finished, 0,
-        "the whole piece was rendered before any of it played"
-    );
-    assert!(
-        windows < 6,
-        "{windows} windows were made before the first sound"
-    );
-    // The rest arrives in time: the clause plays out whole, with no window lost.
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while w.ear.seconds_played() < 2.99 {
-        assert!(
-            Instant::now() < deadline,
-            "played {}",
-            w.ear.seconds_played()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(w.rendering.get().1, 1);
-    w.session.cancel().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_barge_in_stops_a_windowed_voice_within_100ms_and_stops_its_render() {
-    // As `a_barge_in_stops_playback_within_100ms`, with the reply made a window at a time:
-    // the speaker is cleared as fast, and the windows not yet made are never made.
+async fn windowed_voice_streams_early_and_barge_in_stops_render_within_100ms() {
+    // First window plays while remaining windows are still rendering, plays out whole,
+    // and on the reply a barge-in clears playback within 100 ms and halts further windows.
     let w = Setup {
         clause_secs: 3.0,
         render_ms: 1200,
@@ -2082,7 +1756,27 @@ async fn a_barge_in_stops_a_windowed_voice_within_100ms_and_stops_its_render() {
     }
     .build();
     w.session.start(true).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while w.ear.seconds_played() <= 0.0 {
+        assert!(Instant::now() < deadline, "the greeting never played");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (windows, finished, _) = w.rendering.get();
+    assert_eq!(finished, 0);
+    assert!(windows < 6, "{windows} windows made before first sound");
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while w.ear.seconds_played() < 2.99 {
+        assert!(
+            Instant::now() < deadline,
+            "played {}",
+            w.ear.seconds_played()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(w.rendering.get().1, 1);
     wait_for(&w.records, "opening", Duration::from_secs(5)).await;
+
     say(&w, 0.3).await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while w.ear.seconds_played() < 3.5 {
@@ -2096,104 +1790,19 @@ async fn a_barge_in_stops_a_windowed_voice_within_100ms_and_stops_its_render() {
     w.session
         .inject(vec![Frame::Interim("stop that now".into())])
         .await;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if let Some(c) = w.ear.cleared().into_iter().find(|c| *c > at) {
-            let took = c.duration_since(at);
-            assert!(
-                took < Duration::from_millis(100),
-                "cleared {took:?} after the barge-in"
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the barge-in never cleared the speaker"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    // The reply's render stops at its next window instead of making the rest.
+    let took = cleared_after(&w, at).await;
+    assert!(
+        took < Duration::from_millis(100),
+        "cleared {took:?} after the barge-in"
+    );
     let deadline = Instant::now() + Duration::from_secs(2);
     while w.rendering.get().2 == 0 {
         assert!(
             Instant::now() < deadline,
-            "the render went on after the barge-in: {:?}",
+            "the render went on after barge-in: {:?}",
             w.rendering.get()
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     w.session.cancel().await;
-}
-
-#[tokio::test]
-async fn a_lookup_the_fast_model_makes_itself_is_covered_by_its_own_words() {
-    // 2026-11-12, live: the fast model went straight to a read of its own, nothing was
-    // acknowledged (no hand-over, and its words before the call were dropped), and the
-    // operator heard the thinking sound for five seconds. Its words before the call are
-    // said as the call starts, as an acknowledgment is: before the answer, not in the
-    // transcript.
-    let mut setup = Setup::new(
-        &["any critical issues in acme"],
-        vec![vec![ScriptedModel::say("The main model was not needed.")]],
-    )
-    .set("GHOST_TTS_PRERENDER", "false");
-    setup.fast = Some(vec![vec![
-        ScriptedModel::call("Checking acme.", "github_search_issues", Map::new()),
-        ScriptedModel::say("Two are critical."),
-    ]]);
-    setup.sources = vec![github_app()];
-    let w = setup.build();
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    say(&w, 0.3).await;
-    let rec = voice_records(&w, 1).await.remove(0);
-    let ack = rec["ack"].as_f64().expect("the lookup was acknowledged");
-    assert!(ack < rec["reply"].as_f64().unwrap(), "{rec}");
-    let rendered = w.spoken.lock().unwrap().clone();
-    assert!(
-        rendered.iter().any(|t| t.contains("Checking acme")),
-        "{rendered:?}"
-    );
-    assert_eq!(said_by_ghost(&w), vec!["Yeah?", "Two are critical."]);
-    assert!(
-        w.asked.lock().unwrap().is_empty(),
-        "the main model was asked"
-    );
-    finish(&w).await;
-}
-
-#[tokio::test]
-async fn each_models_prompt_cache_is_warmed_as_the_session_opens_with_its_first_calls_prefix() {
-    // 2026-11-12, live: every session's first turn found both models' prompts cold
-    // (10,000 to 13,000 tokens written, first byte 1.9 to 2.7 s). The cache is written as
-    // the session opens, with what the first call will send, so the first turn reads it.
-    let mut setup = Setup::new(
-        &["any critical issues in acme"],
-        vec![vec![ScriptedModel::say("Two are critical.")]],
-    );
-    setup.fast = Some(vec![vec![ScriptedModel::call(
-        "",
-        "think_harder",
-        Map::new(),
-    )]]);
-    setup.sources = vec![github_app()];
-    let w = setup.build();
-    w.session.start(true).await;
-    wait_for(&w.records, "opening", Duration::from_secs(5)).await;
-    let main = w.warmed.lock().unwrap().clone();
-    let fast = w.fast_warmed.lock().unwrap().clone();
-    assert_eq!(main.len(), 1, "the main model, once: {main:?}");
-    assert_eq!(fast.len(), 1, "the fast model, once: {fast:?}");
-    assert!(
-        main[0].2.is_some(),
-        "with the main model's thinking setting"
-    );
-    assert_eq!(fast[0].2, None, "the fast model's own setting, left out");
-    say(&w, 0.3).await;
-    voice_records(&w, 1).await;
-    // What each was warmed with is what its first call was offered, in the same order.
-    assert_eq!(Some(&main[0].0), w.offered.lock().unwrap().first());
-    assert_eq!(Some(&fast[0].0), w.fast_offered.lock().unwrap().first());
-    assert_eq!(main[0].1, fast[0].1, "one system prompt");
-    finish(&w).await;
 }

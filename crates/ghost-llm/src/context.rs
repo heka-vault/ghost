@@ -432,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn the_universal_shape_round_trips() {
+    fn universal_shape_and_arguments_round_trip() {
         let mut ctx = Context::new("You are Ghost.").user("What's open in ghost?");
         ctx.push_reply(
             "",
@@ -465,10 +465,16 @@ mod tests {
             Message::from_json(&json!({"role": "weird"})),
             Err(ContextError::Role("weird".into()))
         );
+
+        assert_eq!(parse_arguments(""), Some(Map::new()));
+        assert_eq!(parse_arguments("  "), Some(Map::new()));
+        assert_eq!(parse_arguments(r#"{"n": 8}"#).unwrap()["n"], 8);
+        assert_eq!(parse_arguments(r#"{"n": "#), None);
+        assert_eq!(parse_arguments("[1]"), None);
     }
 
     #[test]
-    fn the_messages_api_shape_merges_roles_and_fills_empties() {
+    fn messages_api_shape_merges_roles_fills_empties_and_marks_cache() {
         let mut ctx = Context::new("S").user("Q");
         ctx.push_reply(
             "Checking.",
@@ -507,25 +513,23 @@ mod tests {
         // A trailing assistant turn gets a "." user turn when asked for.
         assert_eq!(a.messages[4]["role"], "user");
         assert_eq!(ctx.anthropic(false, false).messages.len(), 4);
-    }
 
-    #[test]
-    fn cache_markers_sit_on_the_last_two_user_turns() {
-        let ctx = Context::new("S").user("one").user("two").user("three");
-        // Three consecutive user turns merge into one, so one marker.
-        let a = ctx.anthropic(true, true);
+        // Consecutive user turns merge with one marker on the last block; separated turns mark the last two.
+        let merged = Context::new("S").user("one").user("two").user("three");
+        let a = merged.anthropic(true, true);
         assert_eq!(a.messages.len(), 1);
         assert_eq!(
             a.messages[0]["content"][2]["cache_control"],
             cache_control()
         );
         assert!(a.messages[0]["content"][0].get("cache_control").is_none());
-        let mut ctx = Context::new("S").user("one");
-        ctx.push_reply("r", vec![]);
-        ctx.push(Message::user("two"));
-        ctx.push_reply("r", vec![]);
-        ctx.push(Message::user("three"));
-        let a = ctx.anthropic(true, true);
+
+        let mut multi = Context::new("S").user("one");
+        multi.push_reply("r", vec![]);
+        multi.push(Message::user("two"));
+        multi.push_reply("r", vec![]);
+        multi.push(Message::user("three"));
+        let a = multi.anthropic(true, true);
         let marked: Vec<usize> = a
             .messages
             .iter()
@@ -539,14 +543,5 @@ mod tests {
             .collect();
         assert_eq!(marked, vec![2, 4]);
         assert_eq!(a.messages[0], json!({"role": "user", "content": "one"}));
-    }
-
-    #[test]
-    fn arguments_parse_to_an_object_or_nothing() {
-        assert_eq!(parse_arguments(""), Some(Map::new()));
-        assert_eq!(parse_arguments("  "), Some(Map::new()));
-        assert_eq!(parse_arguments(r#"{"n": 8}"#).unwrap()["n"], 8);
-        assert_eq!(parse_arguments(r#"{"n": "#), None);
-        assert_eq!(parse_arguments("[1]"), None);
     }
 }

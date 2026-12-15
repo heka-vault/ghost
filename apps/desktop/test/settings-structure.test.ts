@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import { HINT_FROM, NO_TAPS, TAP_GAP_MS, UNLOCK_TAPS, tap } from "../src/app/developer";
 import { placeOf } from "../src/app/places";
-import { DEVELOPER_PAGE, REDIRECTS, SETTINGS_PAGES, SETTINGS_SUBPAGES, redirectFor, resolve, settingsNavId, settingsPageOf } from "../src/app/routes";
-import { clockWords, debugWords, reachSentence, timeLeft } from "../src/screens/settings/plain";
+import { DEVELOPER_PAGE, REDIRECTS, ROUTES, SETTINGS_PAGES, SETTINGS_SUBPAGES, redirectFor, resolve, settingsNavId, settingsPageOf } from "../src/app/routes";
+import { MockDaemon } from "../src/design/mock/daemon";
+import { composeFixtures } from "../src/design/mock/fixtures";
+import { scenarioByName } from "../src/design/mock/scenarios";
+import { ROUTE_CHOICES, toggleRoute } from "../src/screens/routes/model";
+import { EVERYDAY, clockWords, debugWords, reachSentence, timeLeft } from "../src/screens/settings/plain";
 import { MOVED, PAGES_AFTER, PAGES_BEFORE } from "../src/screens/settings/moved";
 
-describe("Settings has five pages for everyone (ADR 0073)", () => {
-  it("lists General, Model, Sound, Permissions and About, and Developer only once unlocked", () => {
+describe("Settings has four pages for everyone (ADR 0073)", () => {
+  it("lists General, Model, Sound and About, and Developer only once unlocked", () => {
     expect(SETTINGS_PAGES.map((p) => p.label)).toEqual(PAGES_AFTER);
     expect(PAGES_BEFORE).toHaveLength(11);
     expect(SETTINGS_PAGES.some((p) => p.id === "developer")).toBe(false);
@@ -21,7 +25,9 @@ describe("Settings has five pages for everyone (ADR 0073)", () => {
       expect(r!.route.area, p.path).toBe("settings");
       expect(settingsPageOf(p.path)?.id, p.path).toBe(p.id);
     }
-    expect(settingsNavId(settingsPageOf("/settings/phone")!)).toBe("general");
+    expect(SETTINGS_SUBPAGES.some((p) => p.id === "phone")).toBe(false);
+    expect(ROUTES.some((r) => r.id === "mobile")).toBe(false);
+    expect(settingsPageOf("/settings/phone")).toBeNull();
     expect(settingsNavId(settingsPageOf("/settings/developer/passwords")!)).toBe("developer");
     expect(settingsNavId(settingsPageOf("/settings/developer/audit")!)).toBe("developer");
     // Remove Ghost is its own page under General (the flow review, 2026-11-14).
@@ -34,8 +40,8 @@ describe("Settings has five pages for everyone (ADR 0073)", () => {
 describe("every old address redirects to its new home", () => {
   const cases: [string, string][] = [
     ["/settings", "/settings/general"],
-    ["/settings/agents", "/agents"],
-    ["/settings/agents/legal", "/agents/legal/settings"],
+    ["/settings/agents", "/"],
+    ["/settings/agents/legal", "/"],
     ["/settings/passwords", "/settings/developer/passwords"],
     ["/settings/passwords/secrets", "/settings/developer/passwords"],
     ["/settings/skills", "/settings/developer/skills"],
@@ -47,7 +53,13 @@ describe("every old address redirects to its new home", () => {
     ["/skills", "/settings/developer/skills"],
     ["/routes", "/settings/developer/notifications"],
     ["/audit", "/settings/developer/audit"],
-    ["/policy", "/settings/permissions"],
+    ["/policy", "/settings/general"],
+    ["/permissions", "/settings/general"],
+    ["/settings/permissions", "/settings/general"],
+    ["/settings/permissions/advanced", "/settings/general"],
+    ["/settings/phone", "/settings/general"],
+    ["/settings/phone/pair", "/settings/general"],
+    ["/phone", "/settings/general"],
     ["/settings/apps/github", "/apps/github"],
   ];
   it.each(cases)("%s → %s", (from, to) => {
@@ -63,19 +75,27 @@ describe("every old address redirects to its new home", () => {
       expect(redirectFor(to!), `${r.from} → ${to}`).toBeNull();
     }
   });
-  it("keeps an agent's conversation and its own page apart", () => {
-    expect(resolve("/agents/legal")?.route.id).toBe("conversations");
-    expect(resolve("/agents/legal/settings")?.route.id).toBe("agents");
-    expect(resolve("/agents")?.route.id).toBe("agents");
-    expect(resolve("/agents")?.route.area).toBeUndefined();
+  it("sends old agent bookmarks to Ghost", () => {
+    for (const path of ["/agents/legal", "/agents/legal/settings", "/agents", "/agents/ghost"]) {
+      expect(redirectFor(path)).toBe("/");
+      expect(resolve(path)?.route.id).toBe("session");
+    }
   });
 });
 
 describe("every control that existed has a home (the PR's checklist)", () => {
-  it.each(MOVED.map((x) => [x.was, x.control, x.now] as const))("%s: %s → %s", (_was, _control, now) => {
-    if (now === "tray") return;
-    expect(resolve(redirectFor(now) ?? now), now).not.toBeNull();
-    expect(redirectFor(now), `${now} is current, not an old address`).toBeNull();
+  it("resolves every unique destination as a current route", () => {
+    const destinations = new Map<string, string[]>();
+    for (const x of MOVED) {
+      const controls = destinations.get(x.now) ?? [];
+      controls.push(`${x.was}: ${x.control}`);
+      destinations.set(x.now, controls);
+    }
+    for (const [now, controls] of destinations) {
+      const ctx = `${now} (${controls.join("; ")})`;
+      expect(resolve(now), ctx).not.toBeNull();
+      expect(redirectFor(now), `${ctx} is current, not an old address`).toBeNull();
+    }
   });
   it("names every old page", () => {
     for (const page of PAGES_BEFORE) expect(MOVED.some((x) => x.was === page), page).toBe(true);
@@ -143,5 +163,29 @@ describe("how Ghost reaches you, in a sentence", () => {
     // The locale's clock, not a 24-hour string.
     expect(reachSentence({ ...base, enabled: ["digest"], quiet_hours: "22:30-07:00" } as never, "en-GB")).toContain("Quiet from 22:30 to 07:00,");
     expect(clockWords("09:15", "en-US")).toBe("9:15 AM");
+  });
+
+  it("omits phone and call-by-phone choices while preserving unknown route values", async () => {
+    expect(EVERYDAY.map((r) => r.name)).toEqual(["desk", "desktop"]);
+    expect(ROUTE_CHOICES.map((r) => r.name)).toEqual(["digest", "desk", "desktop", "sms", "whatsapp"]);
+    // Retired phone/call entries in a user's policy file are not advertised as extra ways.
+    expect(reachSentence({ ...base, enabled: ["digest", "desk", "phone", "call"], quiet_hours: null } as never)).toBe(
+      "When something needs you, Ghost tells you the next time you wake it. If you don’t hear about it, it uses asks at the desk.",
+    );
+    expect(reachSentence({ ...base, enabled: ["digest", "desk", "sms"], quiet_hours: null } as never)).toContain("and 1 more way you set up");
+    // Toggling a visible route preserves retired and unknown route values untouched.
+    const existing = ["digest", "desk", "phone", "call", "custom_route"] as never[];
+    expect(toggleRoute(existing, "desktop", true)).toEqual(["digest", "desk", "desktop", "phone", "call", "custom_route"]);
+    expect(toggleRoute(existing, "desk", false)).toEqual(["digest", "phone", "call", "custom_route"]);
+    // Mock daemon PUT /policy also preserves unknown route values and unrelated fields.
+    const s = scenarioByName("passive");
+    const d = new MockDaemon(s, composeFixtures(s), {});
+    const res = (await d.handle("PUT", "/policy", new URLSearchParams(), {
+      routes: { ...base, enabled: ["digest", "desktop", "phone", "custom_route"], quiet_hours: "23:00-06:00" },
+    })) as { policy: { routes: { enabled: string[]; quiet_hours: string | null; greeting: string } } };
+    expect(res.policy.routes.enabled).toEqual(["digest", "desktop", "phone", "custom_route"]);
+    expect(res.policy.routes.quiet_hours).toBe("23:00-06:00");
+    expect(res.policy.routes.greeting).toBe("Hi");
+    d.dispose();
   });
 });

@@ -128,7 +128,7 @@ fn open_keys(w: &World) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn the_app_attaches_and_its_tools_are_offered_under_ghosts_name() {
+async fn the_app_attaches_its_tools_are_offered_under_ghosts_name_and_no_app_takes_it() {
     let w = world().await;
     assert!(w.apps.is_up(NAME));
     let src = ghost_source(&w);
@@ -196,6 +196,42 @@ async fn the_app_attaches_and_its_tools_are_offered_under_ghosts_name() {
     }
     // It is not in apps.json, so it is never an app the operator is told isn't connected.
     assert!(w.apps.specs().is_empty() && w.apps.failed().is_empty());
+
+    // No app takes Ghost's name or its tools' names.
+    // In the file: refused, and named, which `ghostd check` prints.
+    let f = parse_apps_json(
+        r#"{"apps": {"ghost": {"command": "x"}, "ok": {"command": "y"}}}"#,
+        "apps.json",
+    )
+    .unwrap();
+    assert_eq!(f.names(), vec!["ok"]);
+    assert_eq!(f.left_out, vec!["ghost"]);
+    assert!(
+        f.problems
+            .iter()
+            .any(|p| p.contains("ghost is the name of Ghost's own tools")),
+        "{:?}",
+        f.problems
+    );
+    // By a name that makes the same tool name: Ghost's own keeps it.
+    let w = world_with("", vec![AppSpec::runs("ghost_docs", "unused")], Vec::new()).await;
+    w.apps.attach(wordy("ghost_docs").await);
+    let sources = w.apps.sources();
+    assert_eq!(sources[0].name, NAME);
+    let all: Vec<&str> = sources
+        .iter()
+        .flat_map(|s| s.read_tools.iter().map(|t| t.name.as_str()))
+        .collect();
+    assert_eq!(all.iter().filter(|n| **n == "ghost_docs_search").count(), 1);
+    // The app's own `search` is still offered, under a name told apart from Ghost's
+    // (ADR 0046; it used to be left out).
+    assert_eq!(
+        all.iter()
+            .filter(|n| n.starts_with("ghost_docs_search_"))
+            .count(),
+        1
+    );
+    assert!(w.apps.problem("ghost_docs").is_none());
 }
 
 #[tokio::test]
@@ -245,11 +281,8 @@ async fn what_an_agent_says_is_one_item_under_its_agent_and_only_that_agent_reso
     let sub = change(&w, "ledger", "resolve", json!({"key": key})).await;
     assert_eq!(sub.outcome.unwrap().status, OutcomeStatus::Success);
     assert!(open_keys(&w).is_empty());
-}
 
-#[tokio::test]
-async fn the_models_own_word_about_who_it_is_counts_for_nothing() {
-    let w = world().await;
+    // The model's own word about who it is counts for nothing.
     // No dispatcher named the agent: the call is refused, not attributed to a guess.
     let op = w.gate.operation(NAME, "notify").unwrap();
     let prepared = (op.prepare)(json!({"title": "x"}).as_object().cloned().unwrap())
@@ -286,11 +319,8 @@ async fn the_models_own_word_about_who_it_is_counts_for_nothing() {
             out["key"].as_str().unwrap().to_string()
         )]
     );
-}
 
-#[tokio::test]
-async fn an_agents_item_says_how_loud_it_may_get() {
-    let w = world().await;
+    // An agent's item says how loud it may get.
     change(
         &w,
         "ledger",
@@ -456,7 +486,13 @@ async fn docs_are_searched_and_read_whole_while_another_apps_results_are_trimmed
     assert!(!results.is_empty() && results.len() <= SEARCH_RESULTS);
     for r in results {
         assert!(r["document"].is_string() && r["heading"].is_string());
-        assert!(r["excerpt"].as_str().unwrap().chars().count() <= docs::EXCERPT_MAX + 2);
+        let (text, limit) = match (r.get("section"), r.get("excerpt")) {
+            (Some(section), None) => (section, docs::WHOLE_MAX),
+            (None, Some(excerpt)) => (excerpt, docs::EXCERPT_MAX + 2),
+            _ => panic!("expected either a section or an excerpt: {r}"),
+        };
+        let text = text.as_str().unwrap();
+        assert!(!text.is_empty() && text.chars().count() <= limit);
     }
     let outline = read(&w, "ghost_docs_read", json!({"name": "architecture"})).await;
     assert!(
@@ -501,7 +537,7 @@ async fn docs_are_searched_and_read_whole_while_another_apps_results_are_trimmed
 }
 
 #[tokio::test]
-async fn status_says_what_the_operator_would_want_to_hear() {
+async fn status_and_the_audit_say_what_the_operator_would_want_to_hear() {
     let w = world_with(
         "",
         vec![AppSpec::runs("github", "/nonexistent/github-mcp-server")],
@@ -540,11 +576,8 @@ async fn status_says_what_the_operator_would_want_to_hear() {
     assert!(row["problem"].is_string());
     // Ghost's own app is not one the operator connected.
     assert_eq!(apps["apps"].as_array().unwrap().len(), 1);
-}
 
-#[tokio::test]
-async fn the_audit_answers_what_was_done_and_by_whom() {
-    let w = world().await;
+    // The audit answers what was done and by whom.
     change(&w, "ledger", "notify", json!({"title": "Books are closed"})).await;
     change(&w, "brand", "notify", json!({"title": "Logo is ready"})).await;
     let out = read(&w, "ghost_audit_recent", json!({})).await;
@@ -598,44 +631,6 @@ async fn a_server_that_stops_is_started_again_on_the_same_app() {
     app.close().await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!app.connected());
-}
-
-#[tokio::test]
-async fn an_app_cannot_take_ghosts_name_or_its_tools_names() {
-    // In the file: refused, and named, which `ghostd check` prints.
-    let f = parse_apps_json(
-        r#"{"apps": {"ghost": {"command": "x"}, "ok": {"command": "y"}}}"#,
-        "apps.json",
-    )
-    .unwrap();
-    assert_eq!(f.names(), vec!["ok"]);
-    assert_eq!(f.left_out, vec!["ghost"]);
-    assert!(
-        f.problems
-            .iter()
-            .any(|p| p.contains("ghost is the name of Ghost's own tools")),
-        "{:?}",
-        f.problems
-    );
-    // By a name that makes the same tool name: Ghost's own keeps it.
-    let w = world_with("", vec![AppSpec::runs("ghost_docs", "unused")], Vec::new()).await;
-    w.apps.attach(wordy("ghost_docs").await);
-    let sources = w.apps.sources();
-    assert_eq!(sources[0].name, NAME);
-    let all: Vec<&str> = sources
-        .iter()
-        .flat_map(|s| s.read_tools.iter().map(|t| t.name.as_str()))
-        .collect();
-    assert_eq!(all.iter().filter(|n| **n == "ghost_docs_search").count(), 1);
-    // The app's own `search` is still offered, under a name told apart from Ghost's
-    // (ADR 0046; it used to be left out).
-    assert_eq!(
-        all.iter()
-            .filter(|n| n.starts_with("ghost_docs_search_"))
-            .count(),
-        1
-    );
-    assert!(w.apps.problem("ghost_docs").is_none());
 }
 
 // --- another app, for the contrast ----------------------------------------------------

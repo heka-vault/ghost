@@ -153,17 +153,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hann_windows_match_numpy() {
+    fn hann_windows_and_linspace_match_numpy() {
         let w = hann_symmetric(5);
         assert!((w[0]).abs() < 1e-12 && (w[2] - 1.0).abs() < 1e-12 && (w[4]).abs() < 1e-12);
         assert!((w[1] - 0.5).abs() < 1e-12);
         let p = hann_periodic(4);
         assert_eq!(p.len(), 4);
         assert!((p[0]).abs() < 1e-12 && (p[2] - 1.0).abs() < 1e-12 && (p[1] - 0.5).abs() < 1e-12);
-    }
-
-    #[test]
-    fn linspace_hits_both_ends() {
+        // linspace hits both ends.
         let v = linspace(0.0, 8000.0, 201);
         assert_eq!(v.len(), 201);
         assert_eq!(v[0], 0.0);
@@ -172,14 +169,10 @@ mod tests {
     }
 
     #[test]
-    fn mel_scale_round_trips() {
+    fn the_slaney_mel_scale_round_trips_and_its_filterbank_rows_have_the_slaney_area() {
         for f in [0.0, 300.0, 999.0, 1000.0, 4000.0, 8000.0] {
             assert!((mel_to_hertz_slaney(hertz_to_mel_slaney(f)) - f).abs() < 1e-9);
         }
-    }
-
-    #[test]
-    fn filterbank_rows_sum_to_the_slaney_area() {
         // Each filter is a triangle normalized to area 2 / bandwidth; its weights over the
         // bins are positive and bounded.
         let fb = slaney_filterbank(201, 80, 0.0, 8000.0, 16000);

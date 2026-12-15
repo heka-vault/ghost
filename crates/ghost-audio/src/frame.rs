@@ -55,15 +55,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn twenty_ms_at_each_rate() {
+    fn frames_are_twenty_ms_at_each_rate_with_their_duration_and_levels() {
         assert_eq!(frame_samples(16_000), 320);
         assert_eq!(frame_samples(24_000), 480);
         assert_eq!(frame_samples(48_000), 960);
         assert_eq!(frame_samples(44_100), 882); // the Python's int(44100 / 100) * 2
-    }
-
-    #[test]
-    fn frame_duration_and_levels() {
         let f = Frame {
             samples: vec![0, 1000, -1000, 0],
             rate: 16_000,

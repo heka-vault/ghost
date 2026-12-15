@@ -1085,14 +1085,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_phone_cannot_list_or_remove_what_ghost_left() {
-        // #147: removing Ghost from this computer is the desk's only.
+    async fn the_phone_cannot_remove_ghost_or_dictate() {
+        // #147: removing Ghost from this computer is the desk's only. ADR 0077: dictation is
+        // the operator's at the desk; the phone listener has no route to it, signed or not,
+        // and never proxies the control API's.
         let p = phone();
         let creds = pair(&p).await;
         for (method, path) in [
             ("GET", "/uninstall"),
             ("POST", "/uninstall"),
             ("DELETE", "/uninstall"),
+            ("GET", "/dictation"),
+            ("POST", "/dictation/start"),
+            ("POST", "/dictation/stop"),
+            ("POST", "/dictation/toggle"),
+            ("POST", "/dictation/cancel"),
         ] {
             let (r, _) = signed(&p.app, &creds, method, path, None).await;
             assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {path}");
@@ -1100,31 +1107,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offer_refused_while_busy_or_not_ready() {
-        let p = phone();
-        let creds = pair(&p).await;
-        for (refusal, status) in [
-            (Refusal::Busy, StatusCode::CONFLICT),
-            (Refusal::NotReady, StatusCode::SERVICE_UNAVAILABLE),
-        ] {
-            p.host.refuse(Some(refusal));
-            let (r, nonce) = signed(
-                &p.app,
-                &creds,
-                "POST",
-                "/offer",
-                Some(json!({"sdp": "v=0", "type": "offer"})),
-            )
-            .await;
-            assert_eq!(r.status, status);
-            assert_eq!(r.json(), json!({"error": refusal.code()}));
-            assert!(response_ok(&r, &creds, &nonce));
-        }
-        assert!(lock(&p.host.started).is_empty());
-    }
-
-    #[tokio::test]
-    async fn agents_are_served_and_a_call_can_start_with_one() {
+    async fn agents_are_served_and_an_offer_names_one_or_is_refused_with_its_reason() {
         // ADR 0014 on the phone: the listener lists the agents and an offer may name one.
         let p = phone();
         let creds = pair(&p).await;
@@ -1143,16 +1126,26 @@ mod tests {
         let (r, _) = signed(&p.app, &creds, "POST", "/offer", Some(body)).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND);
         assert_eq!(r.json(), json!({"error": "no_such_line"}));
-    }
+        // Busy, or not ready: refused, signed, and nothing started.
 
-    #[tokio::test]
-    async fn end_asks_the_host() {
-        let p = phone();
-        let creds = pair(&p).await;
-        let (r, nonce) = signed(&p.app, &creds, "POST", "/end", None).await;
-        assert_eq!(r.json(), json!({"ok": true}));
-        assert_eq!(p.host.ended.load(Ordering::SeqCst), 1);
-        assert!(response_ok(&r, &creds, &nonce));
+        for (refusal, status) in [
+            (Refusal::Busy, StatusCode::CONFLICT),
+            (Refusal::NotReady, StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            p.host.refuse(Some(refusal));
+            let (r, nonce) = signed(
+                &p.app,
+                &creds,
+                "POST",
+                "/offer",
+                Some(json!({"sdp": "v=0", "type": "offer"})),
+            )
+            .await;
+            assert_eq!(r.status, status);
+            assert_eq!(r.json(), json!({"error": refusal.code()}));
+            assert!(response_ok(&r, &creds, &nonce));
+        }
+        assert_eq!(lock(&p.host.started).len(), 1, "only the first offer");
     }
 
     fn cand(text: &str) -> Value {
@@ -1224,6 +1217,12 @@ mod tests {
         let (r, _) = signed(&p.app, &creds, "GET", "/end", None).await;
         assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(r.json(), json!({"error": "method_not_allowed"}));
+
+        // The end asks the host.
+        let (r, nonce) = signed(&p.app, &creds, "POST", "/end", None).await;
+        assert_eq!(r.json(), json!({"ok": true}));
+        assert_eq!(p.host.ended.load(Ordering::SeqCst), 1);
+        assert!(response_ok(&r, &creds, &nonce));
     }
 
     #[tokio::test]
@@ -1276,24 +1275,6 @@ mod tests {
         )
         .await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn the_phone_has_no_way_to_dictate() {
-        // ADR 0077: dictation is the operator's at the desk; the phone listener has no route
-        // to it, signed or not, and never proxies the control API's.
-        let p = phone();
-        let creds = pair(&p).await;
-        for (method, path) in [
-            ("GET", "/dictation"),
-            ("POST", "/dictation/start"),
-            ("POST", "/dictation/stop"),
-            ("POST", "/dictation/toggle"),
-            ("POST", "/dictation/cancel"),
-        ] {
-            let (r, _) = signed(&p.app, &creds, method, path, None).await;
-            assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {path}");
-        }
     }
 
     #[tokio::test]
@@ -1359,6 +1340,10 @@ mod tests {
         assert_eq!(r.status, StatusCode::OK);
         assert_eq!(r.json()["limit"], 2);
         assert!(response_ok(&r, &creds, &nonce));
+        // The signature is for the path and query it took, over this request's nonce only.
+        assert!(!response_ok(&r, &creds, &new_nonce()));
+        let d = p.listener.view().device.unwrap();
+        assert_eq!(d.last_address.as_deref(), Some("127.0.0.1:0"));
         // no control API here
         let r = reqwest::Client::new()
             .get(format!("{base}/status"))
@@ -1430,21 +1415,6 @@ mod tests {
         // The first address has to bind.
         let p = phone_at("192.0.2.1:0");
         assert!(PhoneServers::start(Arc::clone(&p.listener)).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_request_is_signed_for_the_path_and_query_it_took() {
-        // Over a real socket the signed path is exactly what the server sees.
-        let p = phone();
-        let servers = PhoneServers::start(Arc::clone(&p.listener)).await.unwrap();
-        let base = format!("http://127.0.0.1:{}", servers.port());
-        let creds = http_pair(&base, &p.listener).await;
-        let (r, _) = http_signed(&base, &creds, "GET", "/hello", None).await;
-        assert_eq!(r.status, StatusCode::OK);
-        assert!(!response_ok(&r, &creds, &new_nonce()));
-        let d = p.listener.view().device.unwrap();
-        assert_eq!(d.last_address.as_deref(), Some("127.0.0.1:0"));
-        servers.stop().await;
     }
 
     // --- beside the media ------------------------------------------------------------

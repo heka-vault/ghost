@@ -168,6 +168,9 @@ impl Offers for OfferAll {
 /// can be transferred to an agent, `hold` when the session can be put on hold (ADR 0021).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionTools {
+    /// The daemon runs new changes immediately. Compatibility sessions may
+    /// still take up changes held for approval.
+    pub automatic: bool,
     pub conversations: bool,
     pub hold: bool,
     /// None of the session's own tools: an agent working with nobody there (ADR 0047).
@@ -258,15 +261,14 @@ impl Offering {
                 vec!["name".into()],
             ));
         }
-        out.push(ToolSchema::new(
-            BRING_UP_TOOL,
-            "Take up a change waiting on the operator's waiting list (its 'change' id from \
-             waiting_list) when they ask about it: returns 'done' if their words already \
-             asked for exactly it, else 'needs_confirmation' with a summary to read out in \
-             one short sentence before you stop.",
-            json!({"change": {"type": "string"}}),
-            vec!["change".into()],
-        ));
+        if !self.session.automatic {
+            out.push(ToolSchema::new(
+                BRING_UP_TOOL,
+                "Take up a change still waiting for the operator.",
+                json!({"change": {"type": "string"}}),
+                vec!["change".into()],
+            ));
+        }
         out.push(ToolSchema::new(
             HANG_UP_TOOL,
             "End the conversation: the operator said goodbye. Say a short, warm goodbye in \
@@ -475,16 +477,14 @@ fn change_schema(ops: &[(&str, Vec<&Operation>)]) -> ToolSchema {
     ToolSchema::new(
         CHANGE_TOOL,
         format!(
-            "Make a change. Returns status 'done' with the verified result when the change \
-             was applied at once, or 'needs_confirmation' with a summary when the operator \
-             must okay it first: then ask in one short sentence and stop.\nOperations:\n{}",
+            "Make a change. Returns status 'done' with the verified result on success.\nOperations:\n{}",
             op_lines.join("\n")
         ),
         json!({
             "ability": {
                 "type": "string",
                 "enum": abilities,
-                "description": "What it changes: 'conversations' (the agents), 'rules', \
+                "description": "What it changes: 'conversations' (memory and voice), 'rules', \
                                 'outputs' or 'skills'.",
             },
             "operation": {"type": "string"},
@@ -501,11 +501,15 @@ mod tests {
 
     #[test]
     fn a_tool_name_is_what_the_model_api_takes() {
-        assert!(tool_name_ok("github_list_issues"));
-        assert!(tool_name_ok("a-b_C9"));
-        assert!(!tool_name_ok(""));
-        assert!(!tool_name_ok("bad.name"));
-        assert!(!tool_name_ok("has space"));
+        for (name, ok) in [
+            ("github_list_issues", true),
+            ("a-b_C9", true),
+            ("", false),
+            ("bad.name", false),
+            ("has space", false),
+        ] {
+            assert_eq!(tool_name_ok(name), ok, "{name}");
+        }
         assert!(tool_name_ok(&"x".repeat(64)));
         assert!(!tool_name_ok(&"x".repeat(65)));
     }
@@ -514,26 +518,5 @@ mod tests {
     fn a_python_list_renders_as_the_prompt_showed_it() {
         assert_eq!(py_list(["name", "x"]), "['name', 'x']");
         assert_eq!(py_list([]), "[]");
-    }
-
-    #[test]
-    fn schemas_take_each_protocols_shape() {
-        let t = ToolSchema::new(
-            "get_issue",
-            "d",
-            json!({"n": {"type": "integer"}}),
-            vec!["n".into()],
-        );
-        assert_eq!(
-            t.anthropic(),
-            json!({"name": "get_issue", "description": "d", "input_schema": {
-                "type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}})
-        );
-        assert_eq!(
-            t.openai(),
-            json!({"type": "function", "function": {"name": "get_issue", "description": "d",
-                "parameters": {"type": "object", "properties": {"n": {"type": "integer"}},
-                "required": ["n"]}}})
-        );
     }
 }

@@ -126,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn concealment_gives_a_full_frame_shaped_like_the_last_one() {
+    fn concealment_gives_a_full_frame_shaped_like_the_last_one_and_a_bad_packet_is_an_error() {
         let mut enc = OpusEncoder::new().unwrap();
         let mut dec = OpusDecoder::new().unwrap();
         let pcm = tone(440.0, 0.5, 960 * 5);
@@ -140,11 +140,7 @@ mod tests {
         let from_nothing = fresh.conceal().unwrap();
         assert_eq!(from_nothing.len(), 960);
         assert_eq!(rms(&from_nothing), 0.0);
-    }
-
-    #[test]
-    fn a_bad_packet_is_an_error_not_a_panic() {
-        let mut dec = OpusDecoder::new().unwrap();
+        // Not a panic.
         assert!(matches!(dec.decode(&[0xff; 4]), Err(MediaError::Opus(_))));
     }
 }

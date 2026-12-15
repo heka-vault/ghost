@@ -8,8 +8,14 @@ use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use ghost_api::models::{OutcomeVia, SessionOrigin, TurnRole, TurnVia};
+use ghost_api::thread_link::{
+    LOCAL_ENVIRONMENT_ID, ThreadChoiceView, ThreadLinkChoicesView, ThreadLinkProjectSelector,
+    ThreadLinkSelectRequest, ThreadLinkState, ThreadLinkTarget, ThreadLinkUnlinkView,
+    ThreadLinkView, sanitize_timestamp, sanitize_title,
+};
 use ghost_api::{
-    Controller, Phase, PhoneConnection, PhonePairing, PhoneView, Refusal, outcome_view,
+    ApiError, ApiResult, Controller, Phase, PhoneConnection, PhonePairing, PhoneView, Refusal,
+    outcome_view,
 };
 use ghost_core::conversations::GHOST;
 use ghost_core::models::Outcome;
@@ -21,6 +27,9 @@ use tracing::{info, warn};
 use crate::config::GhostdSettings;
 use crate::daemon::{Daemon, lock};
 use crate::phone;
+use crate::t3::{
+    CliConfig, LinkHealth, LinkStore, ProjectSelector, T3Error, T3Transport, ThreadLink,
+};
 
 /// The phone listener's refusal, as the control API says it.
 pub fn api_refusal(r: phone::Refusal) -> Refusal {
@@ -224,7 +233,7 @@ impl Controller for Daemon {
     /// edited by hand apply too.
     fn reload_policy(&self) -> Result<AutonomyPolicy, PolicyError> {
         let cfg = self.cfg();
-        let policy = AutonomyPolicy::load(&cfg.policy_path)?;
+        let policy = AutonomyPolicy::load_runtime(&cfg.policy_path)?;
         if let Some(gate) = self.gate() {
             gate.set_autonomy(policy.clone());
         }
@@ -502,6 +511,291 @@ impl Controller for Daemon {
     fn outside_problem(&self) -> Option<String> {
         self.late.outside.get().and_then(|o| o.problem())
     }
+
+    async fn thread_link(&self) -> ApiResult<ThreadLinkView> {
+        let transport = self.t3_transport();
+        thread_link_with(&transport).await
+    }
+
+    async fn thread_link_choices(
+        &self,
+        selector: ThreadLinkProjectSelector,
+    ) -> ApiResult<ThreadLinkChoicesView> {
+        let transport = self.t3_transport();
+        thread_link_choices_with(&transport, selector).await
+    }
+
+    async fn set_thread_link(&self, req: ThreadLinkSelectRequest) -> ApiResult<ThreadLinkView> {
+        let transport = self.t3_transport();
+        set_thread_link_with(&transport, req).await
+    }
+
+    async fn clear_thread_link(&self) -> ApiResult<ThreadLinkUnlinkView> {
+        let transport = self.t3_transport();
+        clear_thread_link_with(&transport)
+    }
+}
+
+fn target_view(link: &ThreadLink) -> ThreadLinkTarget {
+    ThreadLinkTarget {
+        environment_id: link.environment_id.clone(),
+        project_id: link.project_id.clone(),
+        thread_id: link.thread_id.clone(),
+        linked_at: link.linked_at,
+    }
+}
+
+async fn thread_link_with(transport: &T3Transport) -> ApiResult<ThreadLinkView> {
+    let stored = match transport.current_link() {
+        Ok(Some(link)) => link,
+        Ok(None) => return Ok(ThreadLinkView::unlinked()),
+        Err(T3Error::InvalidLinkState { .. }) => {
+            // Never clear a broken link automatically.
+            return Ok(ThreadLinkView {
+                state: ThreadLinkState::Broken,
+                verified: false,
+                link: None,
+                title: None,
+                problem: Some("The saved thread link file is invalid.".to_string()),
+            });
+        }
+        Err(T3Error::LinkStoreIo(_)) => {
+            return Err(ApiError::internal("failed to read thread link store"));
+        }
+        Err(_) => {
+            return Err(ApiError::internal("failed to read thread link"));
+        }
+    };
+
+    // Request zero messages: UI only verifies the destination and reads its safe title.
+    match transport.inspect_linked(0).await {
+        Ok(inspection) => {
+            let title = sanitize_title(&inspection.snapshot.thread.title);
+            let link = Some(target_view(&inspection.link));
+            let (state, problem) = match inspection.health {
+                LinkHealth::Ready => (ThreadLinkState::Ready, None),
+                LinkHealth::ReadOnly => (
+                    ThreadLinkState::ReadOnly,
+                    Some("The linked thread is read-only and cannot accept commands.".to_string()),
+                ),
+                LinkHealth::Archived => (
+                    ThreadLinkState::Archived,
+                    Some("The linked thread is archived and cannot accept commands.".to_string()),
+                ),
+            };
+            Ok(ThreadLinkView {
+                state,
+                verified: true,
+                link,
+                title,
+                problem,
+            })
+        }
+        Err(T3Error::NoLinkedThread) => Ok(ThreadLinkView::unlinked()),
+        Err(err) => {
+            // Never clear a broken or unreachable link on GET.
+            let (state, problem) = match err {
+                T3Error::ThreadNotFound { .. } => (
+                    ThreadLinkState::Broken,
+                    "The linked thread was not found in T3 Code.",
+                ),
+                T3Error::LinkProjectMismatch { .. } => (
+                    ThreadLinkState::Broken,
+                    "The linked thread no longer belongs to the linked project.",
+                ),
+                T3Error::EnvironmentMismatch { .. } => (
+                    ThreadLinkState::Broken,
+                    "The linked thread targets a different T3 environment.",
+                ),
+                T3Error::InvalidLinkState { .. } => {
+                    (ThreadLinkState::Broken, "The saved thread link is invalid.")
+                }
+                T3Error::CliNotFound => (ThreadLinkState::Unreachable, "The t3 CLI was not found."),
+                T3Error::ServerNotRunning => {
+                    (ThreadLinkState::Unreachable, "T3 Code is not running.")
+                }
+                T3Error::ServerUnreachable => (
+                    ThreadLinkState::Unreachable,
+                    "T3 Code could not be reached.",
+                ),
+                T3Error::CliTimeout { .. } => (
+                    ThreadLinkState::Unreachable,
+                    "Timed out verifying the linked thread in T3 Code.",
+                ),
+                _ => (
+                    ThreadLinkState::Unreachable,
+                    "Could not verify the linked thread with T3 Code.",
+                ),
+            };
+            Ok(ThreadLinkView {
+                state,
+                verified: false,
+                link: Some(target_view(&stored)),
+                title: None,
+                problem: Some(problem.to_string()),
+            })
+        }
+    }
+}
+
+async fn thread_link_choices_with(
+    transport: &T3Transport,
+    selector: ThreadLinkProjectSelector,
+) -> ApiResult<ThreadLinkChoicesView> {
+    let t3_selector = match &selector {
+        ThreadLinkProjectSelector::Id(id) => ProjectSelector::Id(id.clone()),
+        ThreadLinkProjectSelector::Path(path) => ProjectSelector::Path(path.clone()),
+    };
+
+    let threads = transport
+        .list_threads(&t3_selector)
+        .await
+        .map_err(map_choices_error)?;
+
+    let current = transport.current_link().ok().flatten();
+    let env_id = transport.config().environment_id.clone();
+    let project_id = threads
+        .first()
+        .map(|t| t.project_id.clone())
+        .or(match selector {
+            ThreadLinkProjectSelector::Id(id) => Some(id),
+            ThreadLinkProjectSelector::Path(_) => None,
+        });
+
+    let choices = threads
+        .into_iter()
+        .map(|t| {
+            let linked = current.as_ref().is_some_and(|c| {
+                c.environment_id == env_id
+                    && c.project_id == t.project_id
+                    && c.thread_id == t.thread_id
+            });
+            ThreadChoiceView {
+                environment_id: env_id.clone(),
+                project_id: t.project_id,
+                thread_id: t.thread_id,
+                title: sanitize_title(&t.title),
+                status: t.status.to_string(),
+                read_only: t.read_only,
+                linked,
+                updated_at: sanitize_timestamp(&t.updated_at),
+            }
+        })
+        .collect();
+
+    Ok(ThreadLinkChoicesView {
+        environment_id: env_id,
+        project_id,
+        choices,
+    })
+}
+
+async fn set_thread_link_with(
+    transport: &T3Transport,
+    req: ThreadLinkSelectRequest,
+) -> ApiResult<ThreadLinkView> {
+    let environment_id = req
+        .environment_id
+        .unwrap_or_else(|| LOCAL_ENVIRONMENT_ID.to_string());
+    let target = ThreadLink::new(environment_id, req.project_id, req.thread_id)
+        .map_err(map_set_link_error)?;
+
+    let inspection = transport
+        .link_thread(target)
+        .await
+        .map_err(map_set_link_error)?;
+
+    Ok(ThreadLinkView {
+        state: ThreadLinkState::Ready,
+        verified: true,
+        link: Some(target_view(&inspection.link)),
+        title: sanitize_title(&inspection.snapshot.thread.title),
+        problem: None,
+    })
+}
+
+fn clear_thread_link_with(transport: &T3Transport) -> ApiResult<ThreadLinkUnlinkView> {
+    let removed = transport.unlink().map_err(|err| match err {
+        T3Error::InvalidLinkState { .. } => {
+            ApiError::conflict("Refused to remove an invalid thread link path.")
+        }
+        _ => ApiError::internal("Failed to remove thread link."),
+    })?;
+    Ok(ThreadLinkUnlinkView { removed })
+}
+
+fn map_choices_error(err: T3Error) -> ApiError {
+    match err {
+        T3Error::InvalidIdentifier { reason, .. } => {
+            ApiError::invalid(&["body", "project_id"], reason, "value_error")
+        }
+        T3Error::InvalidProjectSelector { reason } => {
+            ApiError::invalid(&["body", "project_path"], reason, "value_error")
+        }
+        T3Error::ProjectNotFound => ApiError::not_found("T3 project not found."),
+        T3Error::CliNotFound => ApiError::unavailable("The t3 CLI was not found."),
+        T3Error::ServerNotRunning => ApiError::unavailable("T3 Code is not running."),
+        T3Error::ServerUnreachable => ApiError::unavailable("T3 Code could not be reached."),
+        T3Error::CliTimeout { .. } => {
+            ApiError::unavailable("Timed out listing threads from T3 Code.")
+        }
+        T3Error::ServerToolMissing { .. }
+        | T3Error::UnsupportedCliSubcommand { .. }
+        | T3Error::CliOutputLimitExceeded { .. }
+        | T3Error::CliFailed { .. }
+        | T3Error::ProtocolError { .. }
+        | T3Error::ProcessIo(_) => ApiError::unavailable("Could not list threads from T3 Code."),
+        _ => ApiError::internal("Failed to list threads from T3 Code."),
+    }
+}
+
+fn map_set_link_error(err: T3Error) -> ApiError {
+    match err {
+        T3Error::InvalidIdentifier { kind, reason } => {
+            ApiError::invalid(&["body", kind], reason, "value_error")
+        }
+        T3Error::EnvironmentMismatch { .. } => {
+            ApiError::unprocessable("That T3 environment is not supported by this daemon.")
+        }
+        T3Error::ThreadNotFound { .. } => ApiError::not_found("That T3 thread was not found."),
+        T3Error::LinkProjectMismatch { .. } => {
+            ApiError::conflict("That thread belongs to a different T3 project.")
+        }
+        T3Error::ThreadReadOnly { .. } => {
+            ApiError::conflict("That thread is read-only and cannot be linked.")
+        }
+        T3Error::ThreadArchived { .. } => {
+            ApiError::conflict("That thread is archived and cannot be linked.")
+        }
+        T3Error::InvalidLinkState { .. } => {
+            ApiError::conflict("Refused to overwrite an invalid thread link path.")
+        }
+        T3Error::LinkStoreIo(_) => ApiError::internal("Failed to save thread link."),
+        T3Error::CliNotFound => ApiError::unavailable("The t3 CLI was not found."),
+        T3Error::ServerNotRunning => ApiError::unavailable("T3 Code is not running."),
+        T3Error::ServerUnreachable => ApiError::unavailable("T3 Code could not be reached."),
+        T3Error::CliTimeout { .. } => {
+            ApiError::unavailable("Timed out verifying that thread in T3 Code.")
+        }
+        T3Error::ServerToolMissing { .. }
+        | T3Error::UnsupportedCliSubcommand { .. }
+        | T3Error::CliOutputLimitExceeded { .. }
+        | T3Error::CliFailed { .. }
+        | T3Error::ProtocolError { .. }
+        | T3Error::ProcessIo(_) => {
+            ApiError::unavailable("Could not verify that thread with T3 Code.")
+        }
+        _ => ApiError::internal("Failed to link thread."),
+    }
+}
+
+impl Daemon {
+    fn t3_transport(&self) -> T3Transport {
+        T3Transport::new(
+            CliConfig::default(),
+            LinkStore::in_dir(&self.cfg().data_dir),
+        )
+    }
 }
 
 impl Daemon {
@@ -641,10 +935,7 @@ mod tests {
             d.queue_phone(another, Some("no-such-thread")),
             Some(phone::Refusal::NoSuchLine)
         );
-    }
-
-    #[tokio::test]
-    async fn test_daemon_refuses_a_phone_during_a_desk_session() {
+        // Never during a desk session, and /end never ends one.
         let tmp = tempfile::tempdir().unwrap();
         let d = daemon(tmp.path());
         d.state.set_models_ready(true);
@@ -654,15 +945,6 @@ mod tests {
         assert_eq!(d.admit_phone(), Some(phone::Refusal::Busy));
         assert_eq!(d.state.session_origin(), Some(SessionOrigin::Desk));
         assert!(!Daemon::end_phone(&d).await); // /end never ends a desk session
-    }
-
-    #[tokio::test]
-    async fn test_daemon_phone_controller_when_listener_is_off() {
-        let tmp = tempfile::tempdir().unwrap();
-        let d = daemon(tmp.path());
-        assert!(d.phone_pairing().is_none());
-        assert!(d.phone_view().address.is_none());
-        assert!(!d.forget_phone().await);
     }
 
     #[tokio::test]
@@ -680,5 +962,390 @@ mod tests {
         assert!(!d.sample_voice("af_heart", 1.0, None).await);
         assert_eq!(d.routes_available(), vec![RouteName::Digest]);
         assert!(d.apply_settings(&BTreeMap::new()).is_empty());
+        // With the phone listener off, nothing to pair, show or forget.
+        let tmp = tempfile::tempdir().unwrap();
+        let d = daemon(tmp.path());
+        assert!(d.phone_pairing().is_none());
+        assert!(d.phone_view().address.is_none());
+        assert!(!d.forget_phone().await);
+    }
+
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
+
+    use crate::t3::{CliOutput, CliRequest, T3Cli};
+
+    struct ScriptedCli {
+        recorded: Mutex<Vec<Vec<String>>>,
+        responses: Mutex<VecDeque<Result<CliOutput, T3Error>>>,
+    }
+
+    impl ScriptedCli {
+        fn new(responses: Vec<Result<CliOutput, T3Error>>) -> Self {
+            Self {
+                recorded: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.into()),
+            }
+        }
+
+        fn calls(&self) -> Vec<Vec<String>> {
+            self.recorded.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl T3Cli for ScriptedCli {
+        async fn run(
+            &self,
+            _config: &CliConfig,
+            request: CliRequest,
+        ) -> Result<CliOutput, T3Error> {
+            assert!(
+                !request.args.iter().any(|a| a == "send"),
+                "thread-link UI control API must never invoke `t3 thread send`"
+            );
+            assert!(
+                request.stdin.is_none(),
+                "thread-link UI control API must never pipe stdin messages"
+            );
+            self.recorded.lock().unwrap().push(request.args);
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra CLI invocation in test")
+        }
+    }
+
+    fn ok_json(value: serde_json::Value) -> Result<CliOutput, T3Error> {
+        Ok(CliOutput {
+            exit_code: Some(0),
+            stdout: serde_json::to_vec(&value).unwrap(),
+            stderr: Vec::new(),
+        })
+    }
+
+    fn thread_show_json(
+        project_id: &str,
+        thread_id: &str,
+        title: &str,
+        read_only: bool,
+        archived: bool,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "thread": {
+                "threadId": thread_id,
+                "projectId": project_id,
+                "title": title,
+                "status": "idle",
+                "readOnly": read_only,
+                "archived": archived,
+                "createdAt": "2026-12-14T19:00:00Z",
+                "updatedAt": "2026-12-14T20:00:00Z"
+            },
+            "messages": [
+                {
+                    "role": "assistant",
+                    "runId": "run-1",
+                    "text": "PRIVATE-MESSAGE-MUST-NEVER-LEAK"
+                }
+            ],
+            "error": null
+        })
+    }
+
+    #[tokio::test]
+    async fn thread_link_unlinked_and_delete_never_invoke_t3() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = Arc::new(ScriptedCli::new(vec![]));
+        let transport = T3Transport::with_cli(
+            CliConfig::default(),
+            LinkStore::in_dir(tmp.path()),
+            cli.clone(),
+        );
+
+        let view = thread_link_with(&transport).await.unwrap();
+        assert_eq!(view, ThreadLinkView::unlinked());
+
+        let cleared = clear_thread_link_with(&transport).unwrap();
+        assert!(!cleared.removed);
+        assert!(cli.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn thread_link_put_get_choices_and_delete_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret_title = "Voice\n\x1b[31mRefactor\x1b[0m Thread";
+        let cli = Arc::new(ScriptedCli::new(vec![
+            // 1. PUT /thread-link -> link_thread -> thread show
+            ok_json(thread_show_json(
+                "proj-ghost",
+                "thr-1",
+                secret_title,
+                false,
+                false,
+            )),
+            // 2. GET /thread-link -> inspect_linked(0) -> thread show --messages 0
+            ok_json(thread_show_json(
+                "proj-ghost",
+                "thr-1",
+                secret_title,
+                false,
+                false,
+            )),
+            // 3. POST /thread-link/choices (by explicit path) -> thread list
+            ok_json(serde_json::json!([
+                {
+                    "threadId": "thr-1",
+                    "projectId": "proj-ghost",
+                    "title": secret_title,
+                    "status": "idle",
+                    "readOnly": false,
+                    "updatedAt": "2026-12-14T20:00:00Z"
+                },
+                {
+                    "threadId": "thr-sub",
+                    "projectId": "proj-ghost",
+                    "title": "Subagent helper",
+                    "status": "running",
+                    "relationshipToParent": "subagent",
+                    "readOnly": true,
+                    "updatedAt": "2026-12-14T20:01:00Z"
+                },
+                {
+                    "threadId": "thr-2",
+                    "projectId": "proj-ghost",
+                    "title": "Docs\tcleanup",
+                    "status": "completed",
+                    "readOnly": false,
+                    "updatedAt": "2026-12-14T19:50:00Z"
+                }
+            ])),
+        ]));
+        let store = LinkStore::in_dir(tmp.path());
+        let transport = T3Transport::with_cli(CliConfig::default(), store.clone(), cli.clone());
+
+        // PUT verifies via link_thread and persists opaque IDs only (no title, no messages).
+        let linked = set_thread_link_with(
+            &transport,
+            ThreadLinkSelectRequest {
+                environment_id: None,
+                project_id: "proj-ghost".into(),
+                thread_id: "thr-1".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(linked.state, ThreadLinkState::Ready);
+        assert!(linked.verified);
+        assert_eq!(linked.title.as_deref(), Some("Voice Refactor Thread"));
+        assert!(linked.problem.is_none());
+
+        let on_disk = std::fs::read_to_string(store.path()).unwrap();
+        assert!(!on_disk.contains("Voice"));
+        assert!(!on_disk.contains("Refactor"));
+        assert!(!on_disk.contains("PRIVATE-MESSAGE"));
+        assert!(on_disk.contains("proj-ghost"));
+        assert!(on_disk.contains("thr-1"));
+
+        // GET verifies with --messages 0 and returns stored destination + safe title.
+        let got = thread_link_with(&transport).await.unwrap();
+        assert_eq!(got.state, ThreadLinkState::Ready);
+        assert!(got.verified);
+        assert_eq!(got.title.as_deref(), Some("Voice Refactor Thread"));
+        assert_eq!(got.link.as_ref().unwrap().thread_id, "thr-1");
+
+        // POST /thread-link/choices uses explicit project path, drops subagents, marks linked.
+        let choices = thread_link_choices_with(
+            &transport,
+            ThreadLinkProjectSelector::Path(PathBuf::from("/workspace/ghost")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(choices.environment_id, "local");
+        assert_eq!(choices.project_id.as_deref(), Some("proj-ghost"));
+        assert_eq!(choices.choices.len(), 2);
+        assert_eq!(choices.choices[0].thread_id, "thr-1");
+        assert!(choices.choices[0].linked);
+        assert_eq!(
+            choices.choices[0].title.as_deref(),
+            Some("Voice Refactor Thread")
+        );
+        assert_eq!(choices.choices[1].thread_id, "thr-2");
+        assert!(!choices.choices[1].linked);
+        assert_eq!(choices.choices[1].title.as_deref(), Some("Docs cleanup"));
+
+        let calls = cli.calls();
+        assert_eq!(calls.len(), 3);
+        // Neither linking nor checking the destination requests message bodies.
+        assert_eq!(calls[0], calls[1]);
+        assert_eq!(
+            calls[1],
+            vec!["thread", "show", "--messages", "0", "--json", "thr-1"]
+        );
+        // Choices call passed explicit --project path.
+        assert_eq!(
+            calls[2],
+            vec!["thread", "list", "--project", "/workspace/ghost", "--json"]
+        );
+
+        // DELETE unlinks explicitly without calling t3.
+        let cleared = clear_thread_link_with(&transport).unwrap();
+        assert!(cleared.removed);
+        assert!(!store.path().exists());
+        assert!(!clear_thread_link_with(&transport).unwrap().removed);
+        assert_eq!(cli.calls().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn broken_or_unreachable_link_is_never_cleared_on_get_or_failed_put() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LinkStore::in_dir(tmp.path());
+        let saved = ThreadLink::local("proj-ghost", "thr-saved").unwrap();
+        store.save(&saved).unwrap();
+
+        let cli = Arc::new(ScriptedCli::new(vec![
+            // 1. GET when thread is missing -> Broken, file kept
+            Err(T3Error::ThreadNotFound {
+                thread_id: "thr-saved".into(),
+            }),
+            // 2. GET when T3 server is not running -> Unreachable, file kept
+            Err(T3Error::ServerNotRunning),
+            // 3. GET when thread moved to another project -> Broken, file kept
+            ok_json(thread_show_json(
+                "proj-other",
+                "thr-saved",
+                "Moved thread",
+                false,
+                false,
+            )),
+            // 4. GET when thread is archived -> Archived (verified), file kept
+            ok_json(thread_show_json(
+                "proj-ghost",
+                "thr-saved",
+                "Old thread",
+                false,
+                true,
+            )),
+            // 5. PUT targeting a thread in a different project -> 409, old link kept
+            ok_json(thread_show_json(
+                "proj-other",
+                "thr-new",
+                "Other project",
+                false,
+                false,
+            )),
+            // 6. PUT targeting a read-only thread -> 409, old link kept
+            ok_json(thread_show_json(
+                "proj-ghost",
+                "thr-ro",
+                "Read-only",
+                true,
+                false,
+            )),
+        ]));
+        let transport = T3Transport::with_cli(CliConfig::default(), store.clone(), cli);
+
+        let missing = thread_link_with(&transport).await.unwrap();
+        assert_eq!(missing.state, ThreadLinkState::Broken);
+        assert!(!missing.verified);
+        assert_eq!(missing.link.as_ref().unwrap().thread_id, "thr-saved");
+        assert!(missing.title.is_none());
+        assert!(missing.problem.is_some());
+        assert_eq!(store.load().unwrap().unwrap().thread_id, "thr-saved");
+
+        let unreachable = thread_link_with(&transport).await.unwrap();
+        assert_eq!(unreachable.state, ThreadLinkState::Unreachable);
+        assert!(!unreachable.verified);
+        assert_eq!(unreachable.link.as_ref().unwrap().thread_id, "thr-saved");
+        assert!(unreachable.title.is_none());
+        assert_eq!(store.load().unwrap().unwrap().thread_id, "thr-saved");
+
+        let mismatch = thread_link_with(&transport).await.unwrap();
+        assert_eq!(mismatch.state, ThreadLinkState::Broken);
+        assert!(!mismatch.verified);
+        assert_eq!(store.load().unwrap().unwrap().thread_id, "thr-saved");
+
+        let archived = thread_link_with(&transport).await.unwrap();
+        assert_eq!(archived.state, ThreadLinkState::Archived);
+        assert!(archived.verified);
+        assert_eq!(archived.title.as_deref(), Some("Old thread"));
+        assert_eq!(store.load().unwrap().unwrap().thread_id, "thr-saved");
+
+        let err_mismatch = set_thread_link_with(
+            &transport,
+            ThreadLinkSelectRequest {
+                environment_id: None,
+                project_id: "proj-ghost".into(),
+                thread_id: "thr-new".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_mismatch.status.as_u16(), 409);
+        assert_eq!(store.load().unwrap().unwrap().thread_id, "thr-saved");
+
+        let err_ro = set_thread_link_with(
+            &transport,
+            ThreadLinkSelectRequest {
+                environment_id: None,
+                project_id: "proj-ghost".into(),
+                thread_id: "thr-ro".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_ro.status.as_u16(), 409);
+        assert_eq!(store.load().unwrap().unwrap().thread_id, "thr-saved");
+
+        // Wrong environment -> 422 before calling t3, old link kept.
+        let err_env = set_thread_link_with(
+            &transport,
+            ThreadLinkSelectRequest {
+                environment_id: Some("remote-env".into()),
+                project_id: "proj-ghost".into(),
+                thread_id: "thr-1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_env.status.as_u16(), 422);
+        assert_eq!(store.load().unwrap().unwrap().thread_id, "thr-saved");
+    }
+
+    #[tokio::test]
+    async fn corrupt_link_file_reports_broken_without_clearing_and_choices_never_auto_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LinkStore::in_dir(tmp.path());
+        std::fs::write(store.path(), "{not valid json").unwrap();
+
+        let cli = Arc::new(ScriptedCli::new(vec![
+            Err(T3Error::ProjectNotFound),
+            Err(T3Error::ServerNotRunning),
+        ]));
+        let transport = T3Transport::with_cli(CliConfig::default(), store.clone(), cli);
+
+        let broken = thread_link_with(&transport).await.unwrap();
+        assert_eq!(broken.state, ThreadLinkState::Broken);
+        assert!(!broken.verified);
+        assert!(broken.link.is_none());
+        assert!(broken.problem.is_some());
+        // Corrupt file still untouched on disk.
+        assert_eq!(
+            std::fs::read_to_string(store.path()).unwrap(),
+            "{not valid json"
+        );
+
+        let not_found =
+            thread_link_choices_with(&transport, ThreadLinkProjectSelector::Id("proj-404".into()))
+                .await
+                .unwrap_err();
+        assert_eq!(not_found.status.as_u16(), 404);
+
+        let unavail =
+            thread_link_choices_with(&transport, ThreadLinkProjectSelector::Id("proj-1".into()))
+                .await
+                .unwrap_err();
+        assert_eq!(unavail.status.as_u16(), 503);
     }
 }

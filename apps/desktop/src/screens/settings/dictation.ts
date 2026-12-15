@@ -9,6 +9,7 @@ import type { DictationKeyView } from "@ghost/client-ts";
 export const HOLD_OR_TAP = "Hold the key while you speak, or tap it to start and tap again to stop.";
 export const BINDING = "GNOME will ask to let Ghost use the key, then to type for you.";
 export const TYPES_WHERE = "Ghost types what you say where your cursor is.";
+export const TYPING_ASKING = "Allow Ghost to type in GNOME’s dialog. Ghost asks for keyboard access only, never screen images.";
 
 /**
  * GNOME's words for the key, short: “Press F9” is “F9”. Anything that isn't that one plain
@@ -100,8 +101,8 @@ export function tidyWhere(v: Pick<DictationKeyView, "tidy_source" | "tidy_with" 
 
 /** Where the key's words go (ADR 0077 as amended 2026-12-01), in the operator's words. */
 export const DICTATE_INTO = [
-  { value: "cursor", label: "The app I’m in", text: "Ghost types your words where your cursor is, in whatever app you’re in." },
-  { value: "ghost", label: "Ghost’s message box", text: "Your words show beside your work as you speak and fill Ghost’s message box. When you stop, the text is copied, ready to paste anywhere. Nothing is typed for you, and Ghost’s window stays where it is." },
+  { value: "cursor", label: "The app I’m in", text: "Ghost types in the focused app and leaves your clipboard alone. Your desktop may show a sharing indicator for keyboard access. Ghost receives no screen images." },
+  { value: "ghost", label: "Ghost’s message box", text: "Edit your draft in Ghost and choose Copy when you want it. This avoids remote keyboard access and leaves your clipboard alone." },
 ] as const;
 
 export type DictateInto = (typeof DICTATE_INTO)[number]["value"];
@@ -180,18 +181,66 @@ export type KeyNote = { tone: "info" | "warn" | "danger"; text: string; command?
  * The lines a state needs, in order: why the key can't work here (and what to do instead), and
  * whether Ghost may type. Empty when all is well.
  */
-export function keyNotes(v: Pick<DictationKeyView, "on" | "state" | "typing">): KeyNote[] {
+export function keyNotes(v: Pick<DictationKeyView, "on" | "state" | "typing" | "into">): KeyNote[] {
   const out: KeyNote[] = [];
   if (v.state === "unavailable")
     out.push({
       tone: "info",
-      text: "This desktop doesn’t let apps use a key this way. Make a keyboard shortcut of your own that runs ghostd dictate toggle; the text then goes to your clipboard.",
+      text: "This desktop doesn’t let apps use a key this way. Set up a shortcut for ghostd dictate toggle. Keep Ghost running in the tray to receive the draft.",
       command: "ghostd dictate toggle",
     });
   else if (v.state === "refused") out.push({ tone: "warn", text: "GNOME said no to the key. Turn the switch off and on to be asked again." });
   else if (v.state === "failed") out.push({ tone: "danger", text: "Ghost couldn’t ask GNOME for the key." });
-  if (v.on && v.typing === "refused") out.push({ tone: "info", text: "Ghost isn’t allowed to type, so the text goes to your clipboard. Press Ctrl+V to paste it." });
+  if (v.on && v.into !== "ghost" && (v.typing === "refused" || v.typing === "unavailable"))
+    out.push({ tone: "info", text: "Ghost can’t type here. Open Ghost to edit or copy the draft." });
   return out;
+}
+
+export type TypingRow = {
+  label: string;
+  tone: "ok" | "warn" | "neutral";
+  dot?: boolean;
+  text: string;
+  action: string | null;
+};
+
+/**
+ * Typing access in other apps (ADR 0077, ADR 0081): independent of the dictation key, so
+ * spoken field dictation ("Hey Ghost, dictate this for me") can type without enabling F9.
+ * Shows actual readiness, GNOME's brief remote-input indicator, and the fallback to a draft.
+ */
+export function typingRow(v: Pick<DictationKeyView, "typing">): TypingRow {
+  switch (v.typing) {
+    case "allowed":
+      return {
+        label: "Ready",
+        tone: "ok",
+        dot: true,
+        text: "Ghost can type into the focused app when you finish dictating. GNOME briefly shows its remote-input indicator while Ghost types, with no screen images. If the field can’t be verified, Ghost keeps a draft.",
+        action: null,
+      };
+    case "refused":
+      return {
+        label: "Refused",
+        tone: "warn",
+        text: "GNOME refused typing access, so spoken dictation falls back to a draft. Try again to allow keyboard-only access; GNOME briefly shows its remote-input indicator while Ghost types, with no screen images.",
+        action: "Try again",
+      };
+    case "unavailable":
+      return {
+        label: "Unavailable",
+        tone: "neutral",
+        text: "This desktop doesn’t support remote keyboard typing, so spoken dictation falls back to a draft. Edit or copy it from Ghost’s tray.",
+        action: null,
+      };
+    default:
+      return {
+        label: "Not allowed yet",
+        tone: "neutral",
+        text: "Spoken dictation falls back to a draft until you allow typing. GNOME asks once for keyboard-only access and briefly shows its remote-input indicator while Ghost types, with no screen images.",
+        action: "Allow typing",
+      };
+  }
 }
 
 /** The switch is busy: a request in flight, or GNOME still asking. */

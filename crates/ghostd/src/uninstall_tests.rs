@@ -130,7 +130,7 @@ fn each_kind_is_asked_and_no_is_the_default() {
 }
 
 #[test]
-fn all_asks_once_and_no_keeps_everything() {
+fn all_asks_once_no_keeps_everything_and_keep_data_keeps_the_data() {
     let tmp = home();
     let (code, said) = go(tmp.path(), &["--all"], "n\n", true);
     assert_eq!(code, 0);
@@ -149,10 +149,7 @@ fn all_asks_once_and_no_keeps_everything() {
         assert!(!exists(tmp.path(), rel), "{rel}");
     }
     assert!(said.contains("To finish removing Ghost: sudo apt remove heka-ghost-desktop"));
-}
-
-#[test]
-fn keep_data_leaves_the_data_and_the_vault() {
+    // --keep-data leaves the data and the vault.
     let tmp = home();
     let (code, said) = go(tmp.path(), &["--keep-data", "--yes"], "", true);
     assert_eq!(code, 0, "{said}");
@@ -164,12 +161,16 @@ fn keep_data_leaves_the_data_and_the_vault() {
 }
 
 #[test]
-fn ghost_that_will_not_stop_removes_nothing() {
+fn a_ghost_that_will_not_stop_or_an_empty_home_removes_nothing() {
     let tmp = home();
     let (code, said) = go(tmp.path(), &["--all", "--yes"], "", false);
     assert_eq!(code, 1);
     assert!(said.contains("Ghost is still running"), "{said}");
     assert!(exists(tmp.path(), ".cache/ghost/models/m.onnx"));
+    // Nor does an empty home.
+    let (code, said) = go(Path::new(""), &["--all", "--yes"], "", true);
+    assert_eq!(code, 1);
+    assert!(said.contains("home folder is not set"), "{said}");
 }
 
 #[test]
@@ -214,13 +215,6 @@ fn the_apps_choice_is_taken_as_given() {
 }
 
 #[test]
-fn an_empty_home_refuses() {
-    let (code, said) = go(Path::new(""), &["--all", "--yes"], "", true);
-    assert_eq!(code, 1);
-    assert!(said.contains("home folder is not set"), "{said}");
-}
-
-#[test]
 fn the_finishing_line_names_the_package_or_the_appimage() {
     assert_eq!(
         finish(None, Some(Path::new("/usr/bin/ghostd")), true).line,
@@ -244,10 +238,7 @@ fn the_finishing_line_names_the_package_or_the_appimage() {
         .kind,
         "checkout"
     );
-}
-
-#[test]
-fn sizes_read_as_a_person_reads_them() {
+    // Sizes read as a person reads them.
     assert_eq!(human(512), "512 bytes");
     assert_eq!(human(2_800_000_000), "2.8 GB");
     assert_eq!(human(340_000_000), "340 MB");

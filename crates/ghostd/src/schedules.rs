@@ -6,11 +6,12 @@
 //! happens beside one.
 
 use std::io::Write;
+#[cfg(test)]
 use std::path::Path;
 use std::sync::Arc;
 
 use ghost_core::conversations::{Conversations, GHOST};
-use ghost_core::folder::{AGENTS_DIR, Folder};
+use ghost_core::folder::Folder;
 use ghost_core::gate::WriteGate;
 use ghost_core::schedules::jobs::{AgentState, Agents};
 use ghost_core::schedules::{Jobs, Scheduler, SchedulerParts};
@@ -173,17 +174,19 @@ pub fn start(
 /// opened as it is and never written.
 pub fn check_schedules(cfg: &GhostdSettings, out: &mut dyn Write) -> Vec<String> {
     let folder = Folder::new(&cfg.config_dir);
-    let agents_dir = cfg.config_dir.join(AGENTS_DIR);
     let store = cfg
         .db_path
         .exists()
         .then(|| Store::open_read_only(&cfg.db_path).ok())
         .flatten()
         .map(Arc::new);
-    let agents: Agents = {
-        let store = store.clone();
-        Arc::new(move |slug: &str| known_agent(slug, &agents_dir, store.as_deref()))
-    };
+    let agents: Agents = Arc::new(|slug| {
+        if slug == GHOST {
+            AgentState::Known
+        } else {
+            AgentState::Unknown
+        }
+    });
     let Some(store) = store.filter(|s| s.has_table("schedules")) else {
         let _ = writeln!(out, "schedules: none");
         let none = Jobs::new(Arc::new(match Store::in_memory() {
@@ -228,18 +231,6 @@ pub fn check_schedules(cfg: &GhostdSettings, out: &mut dyn Write) -> Vec<String>
         .into_iter()
         .map(|(_, p)| p)
         .collect()
-}
-
-/// An agent as `ghostd check` can tell without the daemon: Ghost always, one with a folder
-/// under `agents/`, or one the database has; retired when the database says so.
-fn known_agent(slug: &str, agents_dir: &Path, store: Option<&Store>) -> AgentState {
-    let row = store.and_then(|s| s.get_conversation(slug, false).ok().flatten());
-    match row {
-        Some(p) if p.retired() => AgentState::Retired,
-        Some(_) => AgentState::Known,
-        None if slug == GHOST || agents_dir.join(slug).is_dir() => AgentState::Known,
-        None => AgentState::Unknown,
-    }
 }
 
 #[cfg(test)]
@@ -336,7 +327,17 @@ mod tests {
         assert!(out.contains("schedule filing: intern, every 1h, next "));
         assert!(!out.contains("schedule broken"));
         assert!(out.contains("watch ci: acts through ledger, 12 a hour at the most"));
-        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert_eq!(problems.len(), 5, "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("books") && p.contains("will not run"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("ci acts through ledger") && p.contains("will not act"))
+        );
         assert!(
             problems
                 .iter()

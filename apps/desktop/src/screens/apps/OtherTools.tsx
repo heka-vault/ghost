@@ -203,7 +203,7 @@ function ToolApps({ tool, onView, links }: { tool: OtherToolView; onView: (v: Ot
                   {tool.link.by_address && <span className="other-facts">“&lt;token&gt;” is a token of its own, made when you press the button and never shown.</span>}
                 </>
               ) : (
-                `So ${tool.title} can tell you things through Ghost and ask your agents.`
+                `So ${tool.title} can tell you things through Ghost and ask Ghost to work.`
               )
             }
             trailing={

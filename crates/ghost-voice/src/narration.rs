@@ -250,8 +250,19 @@ mod tests {
             .collect()
     }
 
+    fn starting(frames: &[Frame]) -> Vec<Option<String>> {
+        frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::ToolStarting { said, .. } => Some(said.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn test_narration_before_a_tool_call_is_dropped() {
+    async fn narration_buffers_until_end_streams_when_long_and_drops_before_tools() {
+        // Narration before a tool call (and late text after it) is dropped.
         let mut c = cut(240);
         let (out, mut rx) = Out::capture();
         feed(
@@ -275,12 +286,8 @@ mod tests {
                 .any(|f| matches!(f, Frame::FunctionCallsStarted(_)))
         );
         assert!(matches!(pushed.last(), Some(Frame::LlmEnd)));
-    }
 
-    #[tokio::test]
-    async fn test_an_answer_is_spoken_whole_at_the_end() {
-        let mut c = cut(240);
-        let (out, mut rx) = Out::capture();
+        // Short answer is held until LlmEnd, then spoken whole.
         feed(
             &mut c,
             &out,
@@ -291,15 +298,13 @@ mod tests {
             ],
         )
         .await;
-        assert_eq!(texts(&drain(&mut rx).await), ""); // held until the response ends
+        assert_eq!(texts(&drain(&mut rx).await), "");
         feed(&mut c, &out, vec![Frame::LlmEnd]).await;
         let pushed = drain(&mut rx).await;
         assert_eq!(texts(&pushed), "Two are waiting.");
         assert!(matches!(pushed.last(), Some(Frame::LlmEnd)));
-    }
 
-    #[tokio::test]
-    async fn test_a_long_reply_is_released_as_it_comes() {
+        // Long reply above max_chars is released as it arrives.
         let mut c = cut(10);
         let (out, mut rx) = Out::capture();
         feed(
@@ -316,7 +321,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_nothing_more_is_said_once_going_to_sleep() {
+    async fn narration_close_hang_up_goodbyes_and_hold() {
+        // Closing with flush=false silences everything.
         let mut c = cut(240);
         let (out, mut rx) = Out::capture();
         c.close(false);
@@ -331,22 +337,50 @@ mod tests {
         )
         .await;
         assert_eq!(texts(&drain(&mut rx).await), "");
-    }
 
-    #[tokio::test]
-    async fn test_the_goodbye_with_hang_up_is_spoken_and_nothing_after_and_a_hold_keeps_its_line() {
+        // Hang-up with words (with or without ToolStarting) speaks them once, no extra goodbye, nothing after.
+        for with_tool_starting in [false, true] {
+            let mut c = cut(240);
+            let (out, mut rx) = Out::capture();
+            let mut pre = vec![Frame::LlmStart, Frame::LlmText("Talk soon!".into())];
+            if with_tool_starting {
+                pre.push(Frame::ToolStarting {
+                    name: "hang_up".into(),
+                    said: None,
+                });
+            }
+            feed(&mut c, &out, pre).await;
+            c.close(true);
+            feed(
+                &mut c,
+                &out,
+                vec![
+                    Frame::FunctionCallsStarted(vec!["hang_up".into()]),
+                    Frame::LlmEnd,
+                ],
+            )
+            .await;
+            let pushed = drain(&mut rx).await;
+            assert!(spoken(&pushed).is_empty());
+            assert_eq!(texts(&pushed), "Talk soon!");
+            feed(
+                &mut c,
+                &out,
+                vec![
+                    Frame::LlmStart,
+                    Frame::LlmText("You're welcome.".into()),
+                    Frame::LlmEnd,
+                ],
+            )
+            .await;
+            assert_eq!(texts(&drain(&mut rx).await), "");
+        }
+
+        // Hang-up without words emits a fallback goodbye from GOODBYES.
         let mut c = cut(240);
         let (out, mut rx) = Out::capture();
-        feed(
-            &mut c,
-            &out,
-            vec![
-                Frame::LlmStart,
-                Frame::LlmText("Sounds good, talk later!".into()),
-            ],
-        )
-        .await;
-        c.close(true); // the tool ran
+        feed(&mut c, &out, vec![Frame::LlmStart]).await;
+        c.close(true);
         feed(
             &mut c,
             &out,
@@ -356,19 +390,11 @@ mod tests {
             ],
         )
         .await;
-        assert_eq!(texts(&drain(&mut rx).await), "Sounds good, talk later!");
-        feed(
-            &mut c,
-            &out,
-            vec![
-                Frame::LlmStart,
-                Frame::LlmText("You're welcome.".into()),
-                Frame::LlmEnd,
-            ],
-        )
-        .await;
-        assert_eq!(texts(&drain(&mut rx).await), "");
+        let said = spoken(&drain(&mut rx).await);
+        assert_eq!(said.len(), 1);
+        assert!(GOODBYES.contains(&said[0].as_str()));
 
+        // Hold keeps its line.
         let mut c = cut(240);
         let (out, mut rx) = Out::capture();
         feed(
@@ -385,20 +411,9 @@ mod tests {
         assert_eq!(texts(&drain(&mut rx).await), "Take your time.");
     }
 
-    fn starting(frames: &[Frame]) -> Vec<Option<String>> {
-        frames
-            .iter()
-            .filter_map(|f| match f {
-                Frame::ToolStarting { said, .. } => Some(said.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
     #[tokio::test]
-    async fn the_words_before_a_turns_first_call_go_with_it_once() {
-        // The main model's words stream before its call: held, then handed on with the
-        // call's start for the voice to say, not spoken as the reply.
+    async fn narration_first_call_words_filtering_and_handover() {
+        // Words before a turn's first call go with ToolStarting once; next round's are dropped.
         let mut c = cut(240);
         let (out, mut rx) = Out::capture();
         feed(
@@ -415,7 +430,6 @@ mod tests {
                 },
                 Frame::FunctionCallsStarted(vec!["github_issue_read".into()]),
                 Frame::LlmEnd,
-                // The next round's narration is dropped as before.
                 Frame::LlmStart,
                 Frame::LlmText("It was in the other repository.".into()),
                 Frame::ToolStarting {
@@ -433,12 +447,9 @@ mod tests {
             starting(&pushed),
             vec![Some("Checking four thirteen.".to_string()), None]
         );
-    }
 
-    #[tokio::test]
-    async fn the_fast_models_held_words_come_in_the_frame_and_long_ones_are_dropped() {
-        let mut c = cut(240);
-        let (out, mut rx) = Out::capture();
+        // Fast model's held words pass through, long ones and think_harder are dropped,
+        // and after a HandOver the main model's answer is spoken.
         let long = "Let me have a careful look at the tracker for you because a lot is going on";
         feed(
             &mut c,
@@ -463,33 +474,6 @@ mod tests {
                     name: "think_harder".into(),
                     said: Some("Hmm, hard one.".into()),
                 },
-            ],
-        )
-        .await;
-        let pushed = drain(&mut rx).await;
-        assert_eq!(
-            starting(&pushed),
-            vec![Some("Let me think back.".to_string()), None, None]
-        );
-        assert_eq!(texts(&pushed), "");
-    }
-
-    #[tokio::test]
-    async fn after_a_hand_over_the_main_models_answer_is_spoken() {
-        // The fast model started a call (its words went with it) and handed over; the
-        // main model answers in the same run. Its words are the reply.
-        let mut c = cut(240);
-        let (out, mut rx) = Out::capture();
-        feed(
-            &mut c,
-            &out,
-            vec![
-                Frame::UserStopped,
-                Frame::LlmStart,
-                Frame::ToolStarting {
-                    name: "think_harder".into(),
-                    said: None,
-                },
                 Frame::HandOver {
                     names: vec!["think_harder".into()],
                     secs: 1.0,
@@ -499,79 +483,11 @@ mod tests {
             ],
         )
         .await;
-        assert_eq!(texts(&drain(&mut rx).await), "By tenant first.");
-    }
-
-    #[tokio::test]
-    async fn a_goodbyes_call_start_changes_nothing() {
-        let mut c = cut(240);
-        let (out, mut rx) = Out::capture();
-        feed(
-            &mut c,
-            &out,
-            vec![
-                Frame::LlmStart,
-                Frame::LlmText("Talk soon!".into()),
-                Frame::ToolStarting {
-                    name: "hang_up".into(),
-                    said: None,
-                },
-            ],
-        )
-        .await;
-        c.close(true);
-        feed(
-            &mut c,
-            &out,
-            vec![
-                Frame::FunctionCallsStarted(vec!["hang_up".into()]),
-                Frame::LlmEnd,
-            ],
-        )
-        .await;
-        assert_eq!(texts(&drain(&mut rx).await), "Talk soon!");
-    }
-
-    #[tokio::test]
-    async fn test_a_hang_up_without_words_gets_a_goodbye_of_ghosts_own() {
-        let mut c = cut(240);
-        let (out, mut rx) = Out::capture();
-        feed(&mut c, &out, vec![Frame::LlmStart]).await;
-        c.close(true);
-        feed(
-            &mut c,
-            &out,
-            vec![
-                Frame::FunctionCallsStarted(vec!["hang_up".into()]),
-                Frame::LlmEnd,
-            ],
-        )
-        .await;
-        let said = spoken(&drain(&mut rx).await);
-        assert_eq!(said.len(), 1);
-        assert!(GOODBYES.contains(&said[0].as_str()));
-
-        // with words of its own, no extra goodbye
-        let mut c = cut(240);
-        let (out, mut rx) = Out::capture();
-        feed(
-            &mut c,
-            &out,
-            vec![Frame::LlmStart, Frame::LlmText("Talk soon!".into())],
-        )
-        .await;
-        c.close(true);
-        feed(
-            &mut c,
-            &out,
-            vec![
-                Frame::FunctionCallsStarted(vec!["hang_up".into()]),
-                Frame::LlmEnd,
-            ],
-        )
-        .await;
         let pushed = drain(&mut rx).await;
-        assert!(spoken(&pushed).is_empty());
-        assert_eq!(texts(&pushed), "Talk soon!");
+        assert_eq!(
+            starting(&pushed),
+            vec![Some("Let me think back.".to_string()), None, None]
+        );
+        assert_eq!(texts(&pushed), "By tenant first.");
     }
 }

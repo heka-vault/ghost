@@ -23,8 +23,6 @@ import {
   ScrollText,
   Settings,
   Settings2,
-  ShieldCheck,
-  Smartphone,
   Sun,
   Trash2,
   Volume2,
@@ -35,7 +33,7 @@ import { type ComponentType, lazy, type LazyExoticComponent } from "react";
 import { matchPath } from "./router";
 
 export interface RouteProps {
-  /** Path parameters, e.g. { slug: "legal" } for #/agents/legal. */
+  /** Path parameters, e.g. { name: "mail" } for #/apps/mail. */
   params: Record<string, string>;
 }
 
@@ -51,7 +49,7 @@ export interface RouteDef {
   /** Document title and default nav label. */
   title: string;
   kind: RouteKind;
-  /** `app`: inside the sidebar shell. `bare`: rendered alone (tray popover, phone frames). */
+  /** `app`: inside the sidebar shell. `bare`: rendered alone (tray popover). */
   chrome: "app" | "bare";
   /** Show the "Ghost isn't running" state instead of the screen when the daemon is down. */
   needsDaemon: boolean;
@@ -82,32 +80,6 @@ export const ROUTES: RouteDef[] = [
     component: lazy(() => import("../screens/session")),
   },
   {
-    id: "conversations",
-    // The conversation with one agent; the rail lists them (the owner, 2026-11-12).
-    patterns: ["/agents/:slug"],
-    path: "/agents/ghost",
-    owner: "conversations",
-    title: "Agent",
-    kind: "screen",
-    chrome: "app",
-    needsDaemon: true,
-    component: lazy(() => import("../screens/conversations")),
-  },
-  {
-    id: "agents",
-    // Every agent, and each one's own page (its profile: name, look, voice, job, memory, what
-    // it does on its own, its activity). Out of Settings since 2026-11-14 (ADR 0073): an
-    // agent's settings live on the agent. The rail's agents and its + lead here.
-    patterns: ["/agents", "/agents/:slug/settings"],
-    path: "/agents",
-    owner: "conversations",
-    title: "Agents",
-    kind: "screen",
-    chrome: "app",
-    needsDaemon: true,
-    component: lazy(() => import("../screens/conversations")),
-  },
-  {
     id: "apps",
     // Its own place, not a page of Settings: too important to hide there (the owner, 2026-11-12).
     patterns: ["/apps/:name?"],
@@ -131,20 +103,6 @@ export const ROUTES: RouteDef[] = [
     needsDaemon: true,
     area: "settings",
     component: lazy(() => import("../screens/skills")),
-  },
-  {
-    id: "policy",
-    // `/settings/permissions/advanced` opens with Advanced open (Developer links there).
-    patterns: ["/settings/permissions/:section?"],
-    accept: (p) => !p.section || p.section === "advanced",
-    path: "/settings/permissions",
-    owner: "policy",
-    title: "Permissions",
-    kind: "screen",
-    chrome: "app",
-    needsDaemon: true,
-    area: "settings",
-    component: lazy(() => import("../screens/policy")),
   },
   {
     id: "routes",
@@ -186,7 +144,7 @@ export const ROUTES: RouteDef[] = [
     component: lazy(() => import("../screens/hear")),
   },
   {
-    // General, Model, Sound, About, Developer, and under them Phone, Passwords and Outside tools: one
+    // General, Model, Sound, About, Developer, and under them Passwords and Outside tools: one
     // screen, so moving between them keeps one draft (a typed password included) and one save bar.
     id: "settings",
     // `/settings/sound/audio` lands on a section, as `?section=audio` does: a waiting note's place.
@@ -241,18 +199,6 @@ export const ROUTES: RouteDef[] = [
     component: DEV ? lazy(() => import("../prototypes/tray")) : null,
   },
   {
-    id: "mobile",
-    patterns: ["/mobile/:screen?"],
-    path: "/mobile",
-    owner: "mobile",
-    title: "Mobile",
-    kind: "prototype",
-    chrome: "bare",
-    needsDaemon: false,
-    nav: { label: "Mobile", icon: Smartphone, group: "prototype" },
-    component: DEV ? lazy(() => import("../prototypes/mobile")) : null,
-  },
-  {
     id: "mascot",
     patterns: ["/mascot/:view?"],
     path: "/mascot",
@@ -285,7 +231,7 @@ export const ROUTES: RouteDef[] = [
  * sixth, Developer, once the version on About has been clicked seven times. Each page is
  * `#/settings/<id>`; `#/settings` is the first.
  *
- * Under a page, a sub-page keeps its parent's place in the nav: Phone under General, and the
+ * Under a page, a sub-page keeps its parent's place in the nav: Remove Ghost under General, and the
  * advanced pages (Passwords, Skills, Outside tools, the Audit log, notification routes) under
  * Developer, each at `#/settings/developer/<id>`. A sub-page is reachable by its address and
  * from where it is used whether or not Developer is in the nav: Developer is not a lock.
@@ -311,14 +257,12 @@ export const SETTINGS_PAGES: SettingsPage[] = [
   page("general", "General", Settings),
   page("model", "Model", Cpu),
   page("sound", "Sound", Volume2),
-  page("permissions", "Permissions", ShieldCheck),
   page("about", "About", Info),
 ];
 /** The page the version's seven clicks add to the nav (app/developer.ts). */
 export const DEVELOPER_PAGE: SettingsPage = page("developer", "Developer", Wrench);
 /** The sub-pages: in no nav, each under its parent. */
 export const SETTINGS_SUBPAGES: SettingsPage[] = [
-  sub("general", "phone", "Phone", Smartphone),
   // One row on General opens it (the flow review, 2026-11-14): six kinds, unchanged.
   sub("general", "remove", "Remove Ghost from this computer", Trash2, "/settings/general/remove"),
   sub("developer", "passwords", "Passwords", KeyRound),
@@ -329,7 +273,7 @@ export const SETTINGS_SUBPAGES: SettingsPage[] = [
   sub("developer", "live", "Live views", Activity),
 ];
 /** The pages the settings screen itself draws; the rest are their owners' screens. */
-export const SETTINGS_SCREEN_PAGES = ["general", "model", "sound", "about", "developer", "phone", "remove"];
+export const SETTINGS_SCREEN_PAGES = ["general", "model", "sound", "about", "developer", "remove"];
 /** The developer sub-pages the settings screen draws (`/settings/developer/<id>`). */
 export const DEVELOPER_SCREEN_PAGES = ["passwords", "tools", "live"];
 
@@ -364,8 +308,10 @@ export function settingsNavId(p: SettingsPage): string {
 export const REDIRECTS: { from: string; to: (p: Record<string, string>) => string }[] = [
   { from: "/settings", to: () => SETTINGS_PAGES[0].path },
   // The simpler Settings (ADR 0073, 2026-11-14): eleven pages became five, and Developer.
-  { from: "/settings/agents", to: () => "/agents" },
-  { from: "/settings/agents/:slug", to: (p) => `/agents/${encodeURIComponent(p.slug)}/settings` },
+  // Old bookmarks land on Ghost without opening a stored transcript.
+  { from: "/settings/agents/:slug?", to: () => "/" },
+  { from: "/agents/:slug?", to: () => "/" },
+  { from: "/agents/:slug/settings", to: () => "/" },
   { from: "/settings/passwords/:section?", to: () => "/settings/developer/passwords" },
   { from: "/settings/skills", to: () => "/settings/developer/skills" },
   { from: "/settings/tools/:section?", to: () => "/settings/developer/tools" },
@@ -388,8 +334,11 @@ export const REDIRECTS: { from: string; to: (p: Record<string, string>) => strin
   // #/servers and #/policy were these screens' addresses before ADR 0034.
   { from: "/servers", to: () => "/apps" },
   { from: "/skills", to: () => "/settings/developer/skills" },
-  { from: "/permissions", to: () => "/settings/permissions" },
-  { from: "/policy", to: () => "/settings/permissions" },
+  { from: "/settings/permissions/:section?", to: () => "/settings/general" },
+  { from: "/permissions", to: () => "/settings/general" },
+  { from: "/policy", to: () => "/settings/general" },
+  { from: "/settings/phone/:section?", to: () => "/settings/general" },
+  { from: "/phone/:rest?", to: () => "/settings/general" },
   { from: "/routes", to: () => "/settings/developer/notifications" },
   { from: "/audit", to: () => "/settings/developer/audit" },
 ];

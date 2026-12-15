@@ -364,45 +364,66 @@ async fn the_tools_are_listed_again_when_the_app_says_they_changed() {
         tool_names(&r.app) == vec!["create_note"]
     })
     .await;
-    apps.close().await;
-}
 
-#[tokio::test]
-async fn a_listing_that_was_overtaken_is_not_kept() {
     // The version guard: what was fetched before the app said "changed" is stale.
-    let r = rig(vec![tool("a", "A.", true)]).await;
     let listed = &r.app.listed;
     let before = listed.version();
     let newer = listed.bump();
     let stale = vec![ToolInfo::new("stale", "Old.", Map::new(), true)];
     assert!(!listed.store(before, stale.clone()));
-    assert_eq!(tool_names(&r.app), vec!["a"]);
+    assert_eq!(tool_names(&r.app), vec!["create_note"]);
     assert!(listed.store(newer, stale));
     assert_eq!(tool_names(&r.app), vec!["stale"]);
+    apps.close().await;
 }
 
 // --- 2. timeouts and cancellation -----------------------------------------------------
 
 #[tokio::test]
-async fn a_slow_call_is_cancelled_with_a_notice_when_the_turn_is() {
-    let r = rig(vec![tool("slow", "Take a while.", true)]).await;
+async fn a_call_past_its_timeout_or_its_turn_is_stopped_and_the_app_told() {
+    let r = rig_with(
+        State {
+            tools: vec![tool("slow", "Take a while.", true)],
+            ..State::default()
+        },
+        AppSpec {
+            timeout: Some(1),
+            ..spec("shifty")
+        },
+        None,
+    )
+    .await;
+    assert_eq!(r.app.call_timeout(), Duration::from_secs(1));
+    let err = r
+        .app
+        .call("slow", Map::new(), true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("took too long") && err.contains("1s"), "{err}");
+    until("the app heard notifications/cancelled", || {
+        r.state.lock().unwrap().cancelled.len() == 1
+    })
+    .await;
+
+    // The turn is cancelled (the operator spoke): the call stops at once, with a notice.
     let turn = CancellationToken::new();
     let app = r.app.clone();
     let calling = tokio::spawn(with_cancel(turn.clone(), async move {
         app.call("slow", Map::new(), true).await
     }));
     until("the call reached the app", || {
-        r.state.lock().unwrap().calls.contains(&"slow".to_string())
+        r.state.lock().unwrap().calls.len() == 2
     })
     .await;
     let began = std::time::Instant::now();
-    turn.cancel(); // the operator spoke
+    turn.cancel();
     let err = calling.await.unwrap().unwrap_err().to_string();
-    assert!(began.elapsed() < Duration::from_secs(2), "it waited");
+    assert!(began.elapsed() < Duration::from_millis(900), "it waited");
     assert!(err.contains("slow was stopped"), "{err}");
     // And the app was told, so it stops working on an answer nobody reads.
     until("the app heard notifications/cancelled", || {
-        r.state.lock().unwrap().cancelled == vec!["slow".to_string()]
+        r.state.lock().unwrap().cancelled == vec!["slow".to_string(), "slow".to_string()]
     })
     .await;
     // The connection is still good.
@@ -411,10 +432,8 @@ async fn a_slow_call_is_cancelled_with_a_notice_when_the_turn_is() {
         r.app.call("echo", Map::new(), true).await.unwrap()["echo"],
         json!({})
     );
-}
 
-#[tokio::test]
-async fn a_cancelled_change_still_has_its_outcome_in_the_audit() {
+    // A change stopped with its turn still has its outcome in the audit.
     let r = rig(vec![tool("slow_write", "Write, slowly.", false)]).await;
     let gate = WriteGate::new(Arc::new(Store::in_memory().unwrap()))
         .with_autonomy(AutonomyPolicy::parse("", "<test>").unwrap());
@@ -454,36 +473,8 @@ async fn a_cancelled_change_still_has_its_outcome_in_the_audit() {
 }
 
 #[tokio::test]
-async fn a_call_past_its_timeout_is_stopped_and_the_app_told() {
-    let slow = AppSpec {
-        timeout: Some(1),
-        ..spec("shifty")
-    };
-    let r = rig_with(
-        State {
-            tools: vec![tool("slow", "Take a while.", true)],
-            ..State::default()
-        },
-        slow,
-        None,
-    )
-    .await;
-    assert_eq!(r.app.call_timeout(), Duration::from_secs(1));
-    let err = r
-        .app
-        .call("slow", Map::new(), true)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("took too long") && err.contains("1s"), "{err}");
-    until("the app heard notifications/cancelled", || {
-        !r.state.lock().unwrap().cancelled.is_empty()
-    })
-    .await;
-}
-
-#[test]
-fn the_timeouts_are_the_leaders_and_an_app_may_set_its_own() {
+async fn the_timeouts_are_the_leaders_an_app_may_set_its_own_and_arguments_may_be_a_document_long()
+{
     let environ: Arc<dyn Environ> = Arc::new(BTreeMap::new());
     let plain = App::new(spec("a"), environ.clone(), None);
     assert_eq!(plain.call_timeout(), Duration::from_secs(300));
@@ -523,6 +514,15 @@ fn the_timeouts_are_the_leaders_and_an_app_may_set_its_own() {
     let limits = Limits::from_vars(|n| (n == "GHOST_APP_TIMEOUT").then(|| "45".to_string()));
     let set = App::new(spec("b"), environ, None).with_limits(limits);
     assert_eq!(set.call_timeout(), Duration::from_secs(45));
+
+    // Arguments may be a document long.
+    let r = rig(vec![tool("create_note", "Create a note.", false)]).await;
+    let op = r.app.operations().remove(0);
+    let args = |n: usize| json!({"q": "x".repeat(n)}).as_object().unwrap().clone();
+    assert!((op.prepare)(args(150_000)).await.is_ok()); // it was 16,000
+    let err = (op.prepare)(args(200_001)).await.unwrap_err().to_string();
+    assert!(err.contains("too long") && err.contains("200000"), "{err}");
+    assert_eq!((MAX_TEXT_CHARS, MAX_LIST_ITEMS), (200_000, 1_000));
 }
 
 // --- 3. reconnection ------------------------------------------------------------------
@@ -530,28 +530,22 @@ fn the_timeouts_are_the_leaders_and_an_app_may_set_its_own() {
 #[tokio::test]
 async fn a_call_to_an_app_whose_connection_died_brings_it_back() {
     let r = rig(vec![tool("echo", "Say it back.", true)]).await;
+    let apps = Apps::new([r.app.spec.clone()], Arc::new(BTreeMap::new()), None);
+    apps.attach(r.app.clone());
+    let gone = || r.app.session().is_none_or(|s| !s.alive());
     r.pipe.kill().await;
-    until("the connection is seen to be gone", || {
-        r.app.session().is_none_or(|s| !s.alive())
-    })
-    .await;
+    until("the connection is seen to be gone", gone).await;
     // Its tools are still offered, so the model can still call it.
     assert!(r.app.known() && !r.app.tools().is_empty());
     let out = r.app.call("echo", Map::new(), true).await.unwrap();
     assert_eq!(out["echo"], json!({}));
     assert_eq!(r.pipe.opens.load(Ordering::SeqCst), 2);
     assert!(r.app.connected() && r.app.failed().is_none());
-}
 
-#[tokio::test]
-async fn an_app_that_stays_down_fails_the_call_after_one_try() {
-    let r = rig(vec![tool("echo", "Say it back.", true)]).await;
+    // An app that stays down fails the call after one try, not a loop.
     *r.pipe.down.lock().unwrap() = true;
     r.pipe.kill().await;
-    until("the connection is seen to be gone", || {
-        r.app.session().is_none_or(|s| !s.alive())
-    })
-    .await;
+    until("the connection is seen to be gone", gone).await;
     let err = r
         .app
         .call("echo", Map::new(), true)
@@ -559,8 +553,31 @@ async fn an_app_that_stays_down_fails_the_call_after_one_try() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("Shifty is not connected"), "{err}");
-    assert_eq!(r.pipe.opens.load(Ordering::SeqCst), 2); // one try, not a loop
+    assert_eq!(r.pipe.opens.load(Ordering::SeqCst), 3);
     assert_eq!(r.app.failed().as_deref(), Some("ConnectionClosed"));
+
+    // An app that needs a new sign-in waits for the operator: it is not retried.
+    struct Refused;
+    #[async_trait]
+    impl Connector for Refused {
+        async fn open(&self, app: &App) -> Result<Arc<dyn Session>, AppError> {
+            Err(AppError::NeedsSignIn(format!(
+                "{} needs you to sign in again",
+                app.spec.shown()
+            )))
+        }
+    }
+    *r.app.connector.write().unwrap() = Some(Arc::new(Refused));
+    let err = r
+        .app
+        .call("echo", Map::new(), true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("needs sign-in"), "{err}");
+    assert_eq!(apps.state("shifty"), "needs_sign_in");
+    apps.look().await;
+    assert!(apps.tries("shifty").is_none()); // it is on the waiting list
 }
 
 #[tokio::test]
@@ -613,39 +630,6 @@ async fn the_background_look_reconnects_with_backoff_and_then_parks() {
     apps.close().await;
 }
 
-#[tokio::test]
-async fn an_app_that_needs_a_new_sign_in_waits_for_the_operator() {
-    struct Refused;
-    #[async_trait]
-    impl Connector for Refused {
-        async fn open(&self, app: &App) -> Result<Arc<dyn Session>, AppError> {
-            Err(AppError::NeedsSignIn(format!(
-                "{} needs you to sign in again",
-                app.spec.shown()
-            )))
-        }
-    }
-    let r = rig(vec![tool("echo", "Say it back.", true)]).await;
-    let apps = Apps::new([r.app.spec.clone()], Arc::new(BTreeMap::new()), None);
-    apps.attach(r.app.clone());
-    r.pipe.kill().await;
-    until("the connection is seen to be gone", || {
-        r.app.session().is_none_or(|s| !s.alive())
-    })
-    .await;
-    *r.app.connector.write().unwrap() = Some(Arc::new(Refused));
-    let err = r
-        .app
-        .call("echo", Map::new(), true)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("needs sign-in"), "{err}");
-    assert_eq!(apps.state("shifty"), "needs_sign_in");
-    apps.look().await;
-    assert!(apps.tries("shifty").is_none()); // not retried: it is on the waiting list
-}
-
 // --- 4. results and arguments -----------------------------------------------------------
 
 #[tokio::test]
@@ -658,6 +642,7 @@ async fn a_whole_issue_is_read_and_a_longer_result_is_cut_with_a_note() {
         tool("issue", "Read an issue.", true),
         tool("big", "Read a document.", true),
         tool("chart", "Draw a chart.", true),
+        tool("refuse", "Refuse.", true),
     ])
     .await;
     // 8,000 characters of body and 40 comments: 1,200 and 30 cut both.
@@ -684,46 +669,8 @@ async fn a_whole_issue_is_read_and_a_longer_result_is_cut_with_a_note() {
         chart[ALSO_RETURNED],
         json!([{"kind": "image", "type": "image/png", "bytes": 9}])
     );
-}
 
-#[tokio::test]
-async fn an_app_may_have_its_own_result_budget() {
-    let small = AppSpec {
-        result_chars: Some(2_000),
-        ..spec("shifty")
-    };
-    let r = rig_with(
-        State {
-            tools: vec![tool("issue", "Read an issue.", true)],
-            ..State::default()
-        },
-        small,
-        None,
-    )
-    .await;
-    let issue = r.app.call("issue", Map::new(), true).await.unwrap();
-    assert!(Value::Object(issue.clone()).to_string().chars().count() <= 2_300);
-    assert!(issue[CUT_NOTE].as_str().unwrap().contains("dropped"));
-}
-
-#[tokio::test]
-async fn arguments_may_be_a_document_long() {
-    let r = rig(vec![tool("create_note", "Create a note.", false)]).await;
-    let op = r.app.operations().remove(0);
-    let args = |n: usize| json!({"q": "x".repeat(n)}).as_object().unwrap().clone();
-    assert!((op.prepare)(args(150_000)).await.is_ok()); // it was 16,000
-    let err = (op.prepare)(args(200_001)).await.unwrap_err().to_string();
-    assert!(err.contains("too long") && err.contains("200000"), "{err}");
-    assert_eq!((MAX_TEXT_CHARS, MAX_LIST_ITEMS), (200_000, 1_000));
-}
-
-#[tokio::test]
-async fn what_an_app_says_went_wrong_is_said_redacted() {
-    also_redact(
-        "test-keeping-up",
-        [("SHIFTY_KEY".to_string(), KEY.to_string())],
-    );
-    let r = rig(vec![tool("refuse", "Refuse.", true)]).await;
+    // What an app says went wrong is said, redacted.
     let err = r
         .app
         .call("refuse", Map::new(), true)
@@ -735,6 +682,23 @@ async fn what_an_app_says_went_wrong_is_said_redacted() {
         !err.contains(KEY) && err.contains("[password: SHIFTY_KEY]"),
         "{err}"
     );
+
+    // An app may have its own result budget.
+    let small = rig_with(
+        State {
+            tools: vec![tool("issue", "Read an issue.", true)],
+            ..State::default()
+        },
+        AppSpec {
+            result_chars: Some(2_000),
+            ..spec("shifty")
+        },
+        None,
+    )
+    .await;
+    let issue = small.app.call("issue", Map::new(), true).await.unwrap();
+    assert!(Value::Object(issue.clone()).to_string().chars().count() <= 2_300);
+    assert!(issue[CUT_NOTE].as_str().unwrap().contains("dropped"));
 }
 
 // --- 5. descriptions and instructions ---------------------------------------------------
@@ -926,18 +890,18 @@ async fn an_apps_question_goes_to_the_asker_and_the_answer_goes_back() {
     assert_eq!(out["action"], "accept");
     assert_eq!(out["answer"], json!({"env": "staging"}));
     assert_eq!(r.state.lock().unwrap().client_asks, Some(true));
-    let asked = fixed.asked.lock().unwrap();
-    assert_eq!(asked.len(), 1);
-    let q = &asked[0];
+    let q = fixed.asked.lock().unwrap()[0].clone();
     assert_eq!((q.app.as_str(), q.title.as_str()), ("shifty", "Shifty"));
     assert_eq!(q.message, "Which environment? (key [password: SHIFTY_KEY])");
     assert_eq!(q.choices, vec!["staging", "production"]);
     assert_eq!(q.schema["required"], json!(["env"]));
     assert_eq!(q.timeout, ASK_TIMEOUT);
-}
+    // A question that sends the operator to a web address never reaches the asker.
+    let out = r.app.call("ask_url", Map::new(), true).await.unwrap();
+    assert_eq!(out["action"], "decline");
+    assert_eq!(fixed.asked.lock().unwrap().len(), 1);
 
-#[tokio::test]
-async fn a_decline_reaches_the_app() {
+    // A decline reaches the app.
     let no = Arc::new(Fixed {
         answer: Answer::Declined,
         asked: Mutex::new(Vec::new()),
@@ -947,10 +911,6 @@ async fn a_decline_reaches_the_app() {
     assert_eq!(out["action"], "decline");
     assert_eq!(out["answer"], Value::Null);
     assert_eq!(no.asked.lock().unwrap().len(), 1);
-    // A question that sends the operator to a web address never reaches the asker.
-    let out = r.app.call("ask_url", Map::new(), true).await.unwrap();
-    assert_eq!(out["action"], "decline");
-    assert_eq!(no.asked.lock().unwrap().len(), 1);
 
     // With nobody to ask, the app is not told Ghost takes questions, and one it asks
     // anyway is declined politely rather than left hanging.
@@ -958,8 +918,36 @@ async fn a_decline_reaches_the_app() {
     let out = r.app.call("ask", Map::new(), true).await.unwrap();
     assert_eq!(out["action"], "decline");
     assert_eq!(r.state.lock().unwrap().client_asks, Some(false));
-    let question = no.asked.lock().unwrap()[0].clone();
-    assert_eq!(DeclineAll.ask(question).await, Answer::Declined);
+    assert_eq!(DeclineAll.ask(q).await, Answer::Declined);
+
+    // An asker that never answers counts as a decline once the app's time is up.
+    struct Silent;
+    #[async_trait]
+    impl Asker for Silent {
+        async fn ask(&self, _question: Question) -> Answer {
+            std::future::pending().await
+        }
+    }
+    let state = Arc::new(Mutex::new(State {
+        tools: vec![tool("ask", "Ask.", true)],
+        ..State::default()
+    }));
+    let pipe = Arc::new(Pipe {
+        state,
+        servers: Mutex::new(Vec::new()),
+        opens: AtomicUsize::new(0),
+        down: Mutex::new(false),
+    });
+    let app = App::new(spec("shifty"), Arc::new(BTreeMap::new()), None)
+        .with_limits(Limits {
+            ask_timeout: Duration::from_millis(50),
+            ..Limits::default()
+        })
+        .with_connector(pipe)
+        .with_asker(Arc::new(AskerSlot::with(Arc::new(Silent))));
+    app.connect(false).await.unwrap();
+    let out = app.call("ask", Map::new(), true).await.unwrap();
+    assert_eq!(out["action"], "decline");
 }
 
 /// ADR 0051: the real asker. The app's form becomes a question from the app on the
@@ -996,7 +984,7 @@ async fn asking_the_operator(timeout: Duration) -> (Arc<App>, Arc<crate::questio
 
 #[tokio::test]
 async fn an_apps_question_is_put_to_the_operator_and_their_answer_goes_back() {
-    let (app, questions) = asking_the_operator(Duration::from_secs(10)).await;
+    let (app, questions) = asking_the_operator(Duration::from_millis(1_300)).await;
     let call = tokio::spawn({
         let app = app.clone();
         async move { app.call("ask", Map::new(), true).await.unwrap() }
@@ -1023,11 +1011,8 @@ async fn an_apps_question_is_put_to_the_operator_and_their_answer_goes_back() {
     let out = call.await.unwrap();
     assert_eq!(out["action"], "accept");
     assert_eq!(out["answer"], json!({"env": "production"}));
-}
 
-#[tokio::test]
-async fn an_apps_question_not_answered_in_its_time_is_declined() {
-    let (app, questions) = asking_the_operator(Duration::from_millis(1_300)).await;
+    // One not answered in the app's time is declined, by Ghost.
     let out = app.call("ask", Map::new(), true).await.unwrap();
     assert_eq!(out["action"], "decline");
     let settled = questions.recent(Some("app:shifty"), None, 5).unwrap();
@@ -1037,7 +1022,7 @@ async fn an_apps_question_not_answered_in_its_time_is_declined() {
 }
 
 #[test]
-fn a_form_of_more_than_one_answer_is_declined_with_why() {
+fn a_form_ghost_cannot_put_to_the_operator_is_declined_or_named_with_what_it_asked() {
     use crate::questions::{AppForm, app_form};
     let q = |schema: Value| Question {
         app: "a".into(),
@@ -1060,42 +1045,8 @@ fn a_form_of_more_than_one_answer_is_declined_with_why() {
     ));
     assert!(two.unwrap_err().contains("2 fields"));
     assert!(app_form(&q(json!({"properties": {"n": {"type": "number"}}}))).is_err());
-}
 
-#[tokio::test]
-async fn an_asker_that_never_answers_counts_as_a_decline() {
-    struct Silent;
-    #[async_trait]
-    impl Asker for Silent {
-        async fn ask(&self, _question: Question) -> Answer {
-            std::future::pending().await
-        }
-    }
-    let state = Arc::new(Mutex::new(State {
-        tools: vec![tool("ask", "Ask.", true)],
-        ..State::default()
-    }));
-    let pipe = Arc::new(Pipe {
-        state: state.clone(),
-        servers: Mutex::new(Vec::new()),
-        opens: AtomicUsize::new(0),
-        down: Mutex::new(false),
-    });
-    let quick = Limits {
-        ask_timeout: Duration::from_millis(50),
-        ..Limits::default()
-    };
-    let app = App::new(spec("shifty"), Arc::new(BTreeMap::new()), None)
-        .with_limits(quick)
-        .with_connector(pipe)
-        .with_asker(Arc::new(AskerSlot::with(Arc::new(Silent))));
-    app.connect(false).await.unwrap();
-    let out = app.call("ask", Map::new(), true).await.unwrap();
-    assert_eq!(out["action"], "decline");
-}
-
-#[test]
-fn an_app_that_wants_input_first_is_named_with_what_it_asked() {
+    // An app that wants input first is named with what it asked.
     // The newer protocol's way of asking (a result that says "input required" instead of
     // a request). Ghost connects with the handshake every app speaks, under which an app
     // may not send one, so this is the error's wording, tested where it is made.
@@ -1254,6 +1205,13 @@ async fn below_the_threshold_every_apps_tool_is_offered() {
     let shifty = &m.apps.sources()[1];
     assert!(shifty.deferred.is_empty());
     assert!(!shifty.prompt.contains("ghost_tools_search"));
+
+    // The size of the schemas counts too: six small tools, but past 400 bytes.
+    let limits = Limits {
+        tools_bytes: 400,
+        ..Limits::default()
+    };
+    assert!(many(6, limits, &[]).await.apps.deferring());
 }
 
 #[tokio::test]
@@ -1312,82 +1270,8 @@ async fn above_the_threshold_tools_are_found_by_search_then_offered() {
     assert!(none["tools"].as_array().unwrap().is_empty());
     assert!(none["note"].as_str().unwrap().contains("no connected app"));
     assert_eq!(advertised(&m.apps), names);
-}
 
-#[tokio::test]
-async fn a_tool_the_model_used_stays_offered_and_the_oldest_gives_way() {
-    let limits = Limits {
-        tools_max: 3,
-        tools_kept: 2,
-        ..Limits::default()
-    };
-    let m = many(5, limits, &[]).await;
-    assert!(m.apps.deferring());
-    let shown = |apps: &Apps| -> Vec<String> {
-        let mut v: Vec<String> = advertised(apps)
-            .into_iter()
-            .filter(|n| n.starts_with("shifty_"))
-            .collect();
-        v.sort();
-        v
-    };
-    assert!(shown(&m.apps).is_empty());
-    // Called by name (the dispatcher resolves a hidden tool): it is offered from then on.
-    let app = m.apps.app("shifty").unwrap();
-    app.call("thing_2", Map::new(), true).await.unwrap();
-    assert_eq!(shown(&m.apps), vec!["shifty_thing_2"]);
-    app.call("thing_3", Map::new(), true).await.unwrap();
-    app.call("thing_2", Map::new(), true).await.unwrap(); // used again: nothing moves
-    assert_eq!(shown(&m.apps), vec!["shifty_thing_2", "shifty_thing_3"]);
-    app.call("thing_4", Map::new(), true).await.unwrap();
-    assert_eq!(shown(&m.apps), vec!["shifty_thing_2", "shifty_thing_4"]);
-}
-
-#[tokio::test]
-async fn what_the_model_used_is_remembered_and_offered_again_after_a_restart() {
-    // 2026-11-12: past the threshold, every new daemon (and every session after a
-    // restart) began with the model searching for the issue read it had used the day
-    // before, a model call of about two seconds. What it used or found is kept (SQLite,
-    // `Store::recent_tools`) and offered by name from the start.
-    let limits = Limits {
-        tools_max: 3,
-        tools_kept: 2,
-        ..Limits::default()
-    };
-    let kept: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
-    let m = many(5, limits, &[]).await;
-    let save = {
-        let kept = kept.clone();
-        Arc::new(move |names: &[String]| kept.lock().unwrap().push(names.to_vec()))
-    };
-    m.apps.remember(Vec::new(), save);
-    let app = m.apps.app("shifty").unwrap();
-    app.call("thing_2", Map::new(), true).await.unwrap();
-    app.call("thing_2", Map::new(), true).await.unwrap(); // nothing moved: not saved again
-    app.call("thing_3", Map::new(), true).await.unwrap();
-    assert_eq!(
-        *kept.lock().unwrap(),
-        vec![
-            vec!["shifty_thing_2".to_string()],
-            vec!["shifty_thing_2".to_string(), "shifty_thing_3".to_string()],
-        ]
-    );
-    // Started again with what was kept: offered by name before any search or call.
-    let again = many(5, limits, &[]).await;
-    again.apps.remember(
-        vec!["shifty_thing_3".into(), "shifty_thing_4".into()],
-        Arc::new(|_: &[String]| {}),
-    );
-    let mut shown: Vec<String> = advertised(&again.apps)
-        .into_iter()
-        .filter(|n| n.starts_with("shifty_"))
-        .collect();
-    shown.sort();
-    assert_eq!(shown, vec!["shifty_thing_3", "shifty_thing_4"]);
-}
-
-#[tokio::test]
-async fn a_search_keeps_only_its_best_few_and_the_rest_stay_callable() {
+    // 2026-11-12: a search for a calendar that wasn't there put eight tools into the twelve kept, which pushed out what the operator uses and rewrote the cached prompt. Its best three are offered by name; the rest it named can still be called.
     // 2026-11-12: a search for a calendar that wasn't there put eight tools into the
     // twelve kept (19 to 27 tools), which pushed out what the operator uses and rewrote
     // the cached prompt. Its best three are offered by name; the rest it named can still
@@ -1419,11 +1303,59 @@ async fn a_search_keeps_only_its_best_few_and_the_rest_stay_callable() {
 }
 
 #[tokio::test]
-async fn the_size_of_the_schemas_counts_too() {
+async fn a_tool_the_model_used_stays_offered_is_remembered_and_the_oldest_gives_way() {
     let limits = Limits {
-        tools_bytes: 400,
+        tools_max: 3,
+        tools_kept: 2,
         ..Limits::default()
     };
-    let m = many(6, limits, &[]).await;
-    assert!(m.apps.deferring(), "six small tools, but past 400 bytes");
+    let shown = |apps: &Apps| -> Vec<String> {
+        let mut v: Vec<String> = advertised(apps)
+            .into_iter()
+            .filter(|n| n.starts_with("shifty_"))
+            .collect();
+        v.sort();
+        v
+    };
+    let kept: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
+    let m = many(5, limits, &[]).await;
+    let save = {
+        let kept = kept.clone();
+        Arc::new(move |names: &[String]| kept.lock().unwrap().push(names.to_vec()))
+    };
+    m.apps.remember(Vec::new(), save);
+    assert!(m.apps.deferring());
+    assert!(shown(&m.apps).is_empty());
+    // Called by name (the dispatcher resolves a hidden tool): it is offered from then on.
+    let app = m.apps.app("shifty").unwrap();
+    app.call("thing_2", Map::new(), true).await.unwrap();
+    assert_eq!(shown(&m.apps), vec!["shifty_thing_2"]);
+    app.call("thing_3", Map::new(), true).await.unwrap();
+    app.call("thing_2", Map::new(), true).await.unwrap(); // used again: nothing moves
+    assert_eq!(shown(&m.apps), vec!["shifty_thing_2", "shifty_thing_3"]);
+    app.call("thing_4", Map::new(), true).await.unwrap();
+    assert_eq!(shown(&m.apps), vec!["shifty_thing_2", "shifty_thing_4"]);
+    // Each move was saved once (`Store::recent_tools`); nothing moved, not saved again.
+    app.call("thing_4", Map::new(), true).await.unwrap(); // already the newest: not saved
+    // Each change was saved, oldest first (`Store::recent_tools`).
+    let to = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        *kept.lock().unwrap(),
+        vec![
+            to(&["shifty_thing_2"]),
+            to(&["shifty_thing_2", "shifty_thing_3"]),
+            to(&["shifty_thing_3", "shifty_thing_2"]),
+            to(&["shifty_thing_2", "shifty_thing_4"]),
+        ]
+    );
+
+    // 2026-11-12: past the threshold, every new daemon began with the model searching for
+    // the read it had used the day before, about two seconds. Started again with what was
+    // kept, it is offered by name before any search or call.
+    let again = many(5, limits, &[]).await;
+    again.apps.remember(
+        vec!["shifty_thing_3".into(), "shifty_thing_4".into()],
+        Arc::new(|_: &[String]| {}),
+    );
+    assert_eq!(shown(&again.apps), vec!["shifty_thing_3", "shifty_thing_4"]);
 }

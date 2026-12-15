@@ -185,7 +185,21 @@ pub fn espeak_ready(
         .map_err(|e| LoadError::new(ghost_reports::SpeechPart::Espeak, e))
 }
 
-impl Models {
+/// What hearing needs (docs/design/ghost-voice-refactor.md, M1): Parakeet, shared, and
+/// Silero, checked to load. The wake, dictation and a session's transcript run on these
+/// alone; nothing here asks for espeak-ng, Kokoro or Smart Turn.
+#[derive(Clone)]
+pub struct Recognition {
+    pub stt: SharedRecognizer,
+    /// Loaded per session and per dictation from here; checked once at the load.
+    pub silero: PathBuf,
+    /// What each model cost to load, in the order loaded (#196, #197).
+    pub loads: Vec<Load>,
+}
+
+impl Recognition {
+    /// ONNX Runtime's library, Parakeet and Silero. A part that does not load is a
+    /// [`LoadError`] naming it.
     pub fn load(s: &VoiceSettings) -> anyhow::Result<Self> {
         use ghost_reports::SpeechPart;
         let paths = s.parakeet_paths();
@@ -208,6 +222,38 @@ impl Models {
         )
         .map_err(|e| LoadError::new(SpeechPart::Parakeet, e))?
         .english_only(s.stt_english_only);
+        // Silero is loaded per session and per dictation; a file that does not load is said
+        // now, as a part that does not work, not found later as a session with no VAD.
+        kept(
+            &mut loads,
+            memory::measure_load("silero", || Silero::load(&s.silero_model).map(drop)),
+        )
+        .map_err(|e| LoadError::new(SpeechPart::Silero, e))?;
+        Ok(Self {
+            stt: Arc::new(Mutex::new(parakeet)),
+            silero: s.silero_model.clone(),
+            loads,
+        })
+    }
+}
+
+/// What a spoken session needs beyond hearing: Kokoro (with espeak-ng and, when asked, its
+/// windowed halves) and Smart Turn.
+pub struct Speech {
+    pub tts: SharedSynth,
+    pub turn: Arc<Mutex<dyn TurnModel>>,
+    pub voices: Vec<String>,
+    /// The windowed voice's files missing or broken, so Kokoro renders whole (ADR 0053).
+    pub problem: Option<String>,
+    pub loads: Vec<Load>,
+}
+
+impl Speech {
+    /// Kokoro, its halves when asked for, and Smart Turn. A part that does not load is a
+    /// [`LoadError`] naming it (espeak-ng's own when it was its data).
+    pub fn load(s: &VoiceSettings) -> anyhow::Result<Self> {
+        use ghost_reports::SpeechPart;
+        let mut loads = Vec::new();
         let mut kokoro = kept(
             &mut loads,
             memory::measure_load("kokoro", || Kokoro::load(&s.kokoro_paths())),
@@ -234,15 +280,54 @@ impl Models {
         )
         .map_err(|e| LoadError::new(SpeechPart::SmartTurn, e))?;
         Ok(Self {
-            stt: Arc::new(Mutex::new(parakeet)),
             tts: Arc::new(Mutex::new(kokoro)),
             turn: Arc::new(Mutex::new(turn)),
-            silero: s.silero_model.clone(),
             voices,
-            acks: Acks::new(Some(&s.cache_dir)),
             problem,
             loads,
         })
+    }
+}
+
+impl Models {
+    /// Hearing, then the voice: every model, or the first part that did not load.
+    pub fn load(s: &VoiceSettings) -> anyhow::Result<Self> {
+        let hearing = Recognition::load(s)?;
+        Ok(Self::from_parts(hearing, Speech::load(s)?, s))
+    }
+
+    /// Both halves, loaded.
+    pub fn from_parts(hearing: Recognition, speech: Speech, s: &VoiceSettings) -> Self {
+        let mut loads = hearing.loads;
+        loads.extend(speech.loads);
+        Self {
+            stt: hearing.stt,
+            tts: speech.tts,
+            turn: speech.turn,
+            silero: hearing.silero,
+            voices: speech.voices,
+            acks: Acks::new(Some(&s.cache_dir)),
+            problem: speech.problem,
+            loads,
+        }
+    }
+
+    /// Hearing with no voice: the wake and dictation run on `hearing`, and the voice and
+    /// the turn model are [`Unvoiced`], which fail every call with `why` rather than render
+    /// silence or guess a turn's end. No session may be built over these (the daemon holds
+    /// that); `voices` is empty, and `problem` is `why`.
+    pub fn hearing_only(hearing: Recognition, s: &VoiceSettings, why: &str) -> Self {
+        let unvoiced = Unvoiced::new(why);
+        Self {
+            stt: hearing.stt,
+            tts: Arc::new(Mutex::new(unvoiced.clone())),
+            turn: Arc::new(Mutex::new(unvoiced)),
+            silero: hearing.silero,
+            voices: Vec::new(),
+            acks: Acks::new(Some(&s.cache_dir)),
+            problem: Some(why.to_string()),
+            loads: hearing.loads,
+        }
     }
 
     /// A session's VAD over Silero, or None when the file isn't there (the harness's
@@ -255,6 +340,39 @@ impl Models {
                 None
             }
         }
+    }
+}
+
+/// The voice and the turn model of [`Models::hearing_only`]: every call fails, saying why.
+/// Never silence for a voice, never a verdict for a turn.
+#[derive(Debug, Clone)]
+pub struct Unvoiced {
+    why: Arc<str>,
+}
+
+impl Unvoiced {
+    pub fn new(why: &str) -> Self {
+        Self { why: why.into() }
+    }
+
+    fn error(&self) -> ghost_infer::InferError {
+        ghost_infer::InferError::Model(format!("Ghost's voice is not loaded: {}", self.why))
+    }
+}
+
+impl crate::tts::Synth for Unvoiced {
+    fn voices(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn synthesize(&mut self, _: &str, _: &str, _: f32) -> ghost_infer::Result<Vec<i16>> {
+        Err(self.error())
+    }
+}
+
+impl TurnModel for Unvoiced {
+    fn predict(&mut self, _: &[f32]) -> ghost_infer::Result<ghost_infer::TurnVerdict> {
+        Err(self.error())
     }
 }
 
@@ -1480,7 +1598,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_first_meeting_speaks_before_everything_and_its_words_are_the_greetings_own() {
+    fn intro_greeting_and_windowed_voice_fallback() {
         let line = "Hi, I'm Ghost.";
         match intro_frame(&Greeting::Intro(line.into())) {
             Some(Frame::Speak(t)) => assert_eq!(t, line),
@@ -1489,10 +1607,7 @@ mod tests {
         assert!(intro_frame(&Greeting::Varied).is_none());
         assert!(intro_frame(&Greeting::Text(line.into())).is_none());
         assert!(intro_frame(&Greeting::None).is_none());
-    }
 
-    #[test]
-    fn test_a_windowed_voice_with_its_files_missing_falls_back_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let settings = |stream: &str| {
             let d = dir.path().to_string_lossy().to_string();
@@ -1504,10 +1619,8 @@ mod tests {
             })
             .unwrap()
         };
-        // The default: no halves, nothing to say.
         let (halves, problem) = windowed_halves(&settings("whole"));
         assert!(halves.is_none() && problem.is_none());
-        // Asked for and missing: Kokoro whole, and a problem naming the files and the fix.
         let (halves, problem) = windowed_halves(&settings("windowed"));
         assert!(halves.is_none());
         let problem = problem.expect("a problem for the waiting list");
@@ -1517,24 +1630,21 @@ mod tests {
             "{problem}"
         );
         assert!(problem.contains("whole render"), "{problem}");
-        // Present but not a model: the same fallback, never a panic.
         std::fs::write(dir.path().join("kokoro-encoder.onnx"), b"not a model").unwrap();
         std::fs::write(dir.path().join("kokoro-decoder.onnx"), b"not a model").unwrap();
         let (halves, problem) = windowed_halves(&settings("windowed"));
         assert!(halves.is_none());
         assert!(problem.unwrap().contains("did not load"));
-        // An unknown value is a settings error, as an unknown engine is.
         assert!(
             VoiceSettings::from_vars(|n| (n == "GHOST_TTS_STREAM").then(|| "fast".into())).is_err()
         );
     }
 
     #[tokio::test]
-    async fn test_session_end_runs_after_run_however_it_ended() {
-        // The hold timer's cancel hangs on run(): it must run when the pipeline returns on
-        // its own (the desktop's End) and when it is cancelled, not only on hang_up.
+    async fn session_teardown_cleans_up_on_end_cancel_and_aborted_waiter() {
+        // Both normal end and cancel clear the hold timer and cancel the session token (#195).
         for cancel in [false, true] {
-            let (tx, rx) = mpsc::channel::<Pushed>(8);
+            let (tx, mut rx) = mpsc::channel::<Pushed>(8);
             let token = CancellationToken::new();
             let control = Arc::new(SessionControl {
                 session_id: "s".into(),
@@ -1551,7 +1661,6 @@ mod tests {
                 on_hang_up: None,
                 ended: AtomicBool::new(false),
             });
-            let mut rx = rx;
             let session = GhostSession {
                 session_id: "s".into(),
                 control: control.clone(),
@@ -1571,28 +1680,20 @@ mod tests {
             };
             if cancel {
                 session.cancel().await;
-                // the pipeline task ends when its sender is dropped
                 drop(session.control.source.clone());
-            }
-            if !cancel {
-                session.end().await;
-            } else {
                 control.inject(vec![Frame::End]).await;
+            } else {
+                session.end().await;
             }
             session.run().await;
             assert!(
                 control.hold_timer.lock().unwrap().is_none(),
                 "cancel={cancel}"
             );
-            // #195: whatever still holds the session's token stops with it.
             assert!(token.is_cancelled(), "cancel={cancel}");
         }
-    }
 
-    #[tokio::test]
-    async fn test_a_session_whose_waiter_is_stopped_stops_its_pipeline() {
-        // The daemon aborts the task awaiting run() when a phone call won't wind down: the
-        // pipeline must not run on with nobody waiting for it (#195).
+        // Aborting the task awaiting run() stops the pipeline and cancels the session token (#195).
         let (tx, _rx) = mpsc::channel::<Pushed>(8);
         let token = CancellationToken::new();
         let control = Arc::new(SessionControl {
@@ -1704,12 +1805,10 @@ mod load_error_tests {
     }
 
     #[test]
-    fn the_part_is_the_one_that_failed_whichever_model_asked() {
-        // Kokoro's load starts espeak-ng; its failure is espeak's.
+    fn load_error_identifies_failing_part_and_operator_guidance() {
         let e = LoadError::new(SpeechPart::Kokoro, espeak("x"));
         assert_eq!(e.part, SpeechPart::Espeak);
         assert_eq!(e.espeak(), Some(EspeakKind::DataVersionMismatch));
-        // Any model's session needs ONNX Runtime's library first.
         let e = LoadError::new(SpeechPart::Parakeet, InferError::Runtime("gone".into()));
         assert_eq!(e.part, SpeechPart::Onnxruntime);
         assert_eq!(e.espeak(), None);
@@ -1719,22 +1818,19 @@ mod load_error_tests {
         assert_eq!(f.facts.get("part").map(String::as_str), Some("kokoro"));
         assert_eq!(f.error, Some("Model"));
         assert!(!f.facts.contains_key("espeak"));
-    }
 
-    #[test]
-    fn the_person_is_told_what_to_do_first() {
-        let e = LoadError::new(
+        let plain = LoadError::new(
             SpeechPart::Kokoro,
             espeak("the data at /usr/share/espeak-ng-data is for espeak-ng 1.52"),
-        );
-        let plain = e.plain();
+        )
+        .plain();
         assert!(plain.starts_with("Ghost can't speak:"), "{plain}");
         assert!(plain.contains("Install Ghost again"), "{plain}");
         assert!(plain.contains("GHOST_ESPEAK_DATA"), "{plain}");
-        assert!(plain.contains("1.52"), "the detail after: {plain}");
-        // Their own setting at fault: fix it, not reinstall.
-        let e = LoadError::new(SpeechPart::Kokoro, espeak("GHOST_ESPEAK_DATA names /x"));
-        let plain = e.plain();
+        assert!(plain.contains("1.52"), "{plain}");
+
+        let plain =
+            LoadError::new(SpeechPart::Kokoro, espeak("GHOST_ESPEAK_DATA names /x")).plain();
         assert!(plain.contains("Fix it or remove it"), "{plain}");
         assert!(!plain.contains("Install Ghost again"), "{plain}");
     }

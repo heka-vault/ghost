@@ -114,21 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_the_pythons() {
-        let s = AudioSettings::from_vars(|_| None);
-        assert_eq!(s.input_device, None);
-        assert_eq!(s.output_device, None);
-        assert_eq!(s.duck_apps, vec!["spotify".to_string()]);
-        assert_eq!(s.duck_level, 0.25);
-        assert!(s.chime);
-        assert!(s.thinking_sound);
-        assert_eq!(s.thinking_volume, 0.12);
-        assert_eq!(s.thinking_delay_secs, 0.5);
-        assert!(s.cache_dir.ends_with(".cache/ghost"));
-    }
-
-    #[test]
-    fn reads_every_name() {
+    fn every_name_is_read_and_the_pythons_defaults_hold_for_empty_or_bad_values() {
         let s = AudioSettings::from_vars(vars(&[
             ("GHOST_INPUT_DEVICE", "ghost.mic"),
             ("GHOST_OUTPUT_DEVICE", "ghost_test_out"),
@@ -152,10 +138,18 @@ mod tests {
         assert_eq!(s.thinking_volume, 0.2);
         assert_eq!(s.thinking_delay_secs, 1.0);
         assert_eq!(s.cache_dir, PathBuf::from("/tmp/ghost-cache"));
-    }
 
-    #[test]
-    fn empty_and_bad_values_keep_the_default() {
+        let s = AudioSettings::from_vars(|_| None);
+        assert_eq!(s.input_device, None);
+        assert_eq!(s.output_device, None);
+        assert_eq!(s.duck_apps, vec!["spotify".to_string()]);
+        assert_eq!(s.duck_level, 0.25);
+        assert!(s.chime);
+        assert!(s.thinking_sound);
+        assert_eq!(s.thinking_volume, 0.12);
+        assert_eq!(s.thinking_delay_secs, 0.5);
+        assert!(s.cache_dir.ends_with(".cache/ghost"));
+
         let s = AudioSettings::from_vars(vars(&[
             ("GHOST_INPUT_DEVICE", ""),
             ("GHOST_DUCK_APPS", "[]"),

@@ -234,6 +234,7 @@ impl Default for ConversationsOptions {
 }
 
 pub struct Conversations {
+    ghost_only: bool,
     store: Arc<Store>,
     pub config_dir: PathBuf,
     pub agents_dir: PathBuf,
@@ -255,7 +256,30 @@ impl Conversations {
         config_dir: impl AsRef<Path>,
         options: ConversationsOptions,
     ) -> Result<Self> {
-        let config_dir = expanduser(config_dir.as_ref());
+        Self::open(store, config_dir.as_ref(), options, false)
+    }
+
+    /// Open the existing Ghost identity and memory. Other folders and database
+    /// rows remain dormant, including when an old folder has moved away.
+    pub fn ghost(
+        store: Arc<Store>,
+        config_dir: impl AsRef<Path>,
+        options: ConversationsOptions,
+    ) -> Result<Self> {
+        Self::open(store, config_dir.as_ref(), options, true)
+    }
+
+    pub fn ghost_only(&self) -> bool {
+        self.ghost_only
+    }
+
+    fn open(
+        store: Arc<Store>,
+        config_dir: &Path,
+        options: ConversationsOptions,
+        ghost_only: bool,
+    ) -> Result<Self> {
+        let config_dir = expanduser(config_dir);
         let agents_dir = config_dir.join(AGENTS_DIR);
         let locate_root = agents_dir.clone();
         let files = Arc::new(ConversationFiles::new(Arc::new(move |slug: &str| {
@@ -267,6 +291,7 @@ impl Conversations {
             agents_dir.clone(),
         ));
         let this = Self {
+            ghost_only,
             store,
             config_dir,
             agents_dir,
@@ -305,10 +330,15 @@ impl Conversations {
             .collect();
         let mut ids: BTreeSet<String> = rows.values().map(|p| p.id.clone()).collect();
         ids.insert(self.ensure_ghost_in(&mut rows)?.id); // agents/ exists from here on
-        let mut folders: Vec<PathBuf> = std::fs::read_dir(&self.agents_dir)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_dir())
-            .collect();
+        let mut folders: Vec<PathBuf> = if self.ghost_only {
+            rows.retain(|slug, _| slug == GHOST);
+            vec![self.dir_for(GHOST)]
+        } else {
+            std::fs::read_dir(&self.agents_dir)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir())
+                .collect()
+        };
         folders.sort();
         for folder in folders {
             let file_name = folder
@@ -456,16 +486,25 @@ impl Conversations {
     }
 
     pub fn get(&self, slug: &str) -> Result<Option<Profile>> {
+        if self.ghost_only && slug != GHOST {
+            return Ok(None);
+        }
         Ok(self.store.get_conversation(slug, false)?)
     }
 
     pub fn by_id(&self, id: &str) -> Result<Option<Profile>> {
-        Ok(self.store.get_conversation_by_id(id)?)
+        Ok(self
+            .store
+            .get_conversation_by_id(id)?
+            .filter(|p| !self.ghost_only || p.is_ghost()))
     }
 
     /// Live agents, Ghost first. Retired ones are left out unless asked for: they are
     /// readable, not routable.
     pub fn list(&self, include_retired: bool) -> Result<Vec<Profile>> {
+        if self.ghost_only {
+            return Ok(vec![self.ensure_ghost()?]);
+        }
         Ok(self.store.list_conversations(include_retired, false)?)
     }
 
@@ -571,6 +610,9 @@ impl Conversations {
     // --- transcript ------------------------------------------------------------
 
     fn id(&self, slug: &str) -> Result<String> {
+        if self.ghost_only && slug != GHOST {
+            return Err(ConversationError::NoAgent(slug.into()));
+        }
         self.store
             .get_conversation(slug, true)?
             .map(|p| p.id)
@@ -621,7 +663,9 @@ impl Conversations {
     /// what it does not cover). The daemon runs this daily.
     pub fn prune(&self) -> Result<usize> {
         let now = utcnow();
-        Ok(self.store.prune_turns(
+        let id = self.ghost_only.then(|| self.id(GHOST)).transpose()?;
+        Ok(self.store.prune_conversation_turns(
+            id.as_deref(),
             self.retention.map(|r| now - r),
             now - Duration::days(HIDDEN_RETENTION_DAYS),
         )?)
@@ -630,6 +674,9 @@ impl Conversations {
     // --- operations for the gate --------------------------------------------------
 
     pub fn read_tools(self: &Arc<Self>) -> Vec<ReadTool> {
+        if self.ghost_only {
+            return Vec::new();
+        }
         let this = self.clone();
         vec![ReadTool {
             name: "list_agents".into(),
@@ -663,6 +710,14 @@ transferred to. Retired agents are not listed."
         }]
     }
 
+    pub fn supports_operation(&self, name: &str) -> bool {
+        !self.ghost_only
+            || matches!(
+                name,
+                "remember" | "forget" | "compact" | "set_voice" | "set_persona"
+            )
+    }
+
     pub fn operations(self: &Arc<Self>) -> Vec<Operation> {
         let voice_prop = {
             let mut prop = json!({"type": "string", "description": "A Kokoro voice id."});
@@ -675,7 +730,7 @@ transferred to. Retired agents are not listed."
             "type": "string",
             "description": "Which agent, by name. Omit for the one you are in.",
         });
-        vec![
+        let mut operations = vec![
             self.op(
                 "create",
                 "Hire a new agent: a conversation with its own persona and job. Use it \
@@ -764,7 +819,7 @@ transcript and memory, and can be rehired. Nothing is deleted.",
             ),
             self.op(
                 "set_persona",
-                "Set who this agent is, in the operator's own words, verbatim. Never paraphrase.",
+                "Set who you are, in the operator's own words, verbatim. Never paraphrase.",
                 json!({"conversation": conv, "text": {"type": "string"}}),
                 &["text"],
                 Self::prepare_set_persona,
@@ -792,7 +847,7 @@ Never summarized away.",
             ),
             self.op(
                 "compact",
-                "Replace this agent's rolling memory with a fresh summary you write: \
+                "Replace your rolling memory with a fresh summary you write: \
 facts, decisions, open items. Only when the operator asks.",
                 json!({"conversation": conv, "summary": {"type": "string"}}),
                 &["summary"],
@@ -819,7 +874,16 @@ Keeps the name, job and voice.",
                 Risk::High,
                 &[],
             ),
-        ]
+        ];
+        if self.ghost_only {
+            operations.retain(|op| self.supports_operation(&op.name));
+            for op in &mut operations {
+                if let Some(props) = op.properties.as_object_mut() {
+                    props.remove("conversation");
+                }
+            }
+        }
+        operations
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -845,7 +909,11 @@ Keeps the name, job and voice.",
             }),
             writer: self.writer.clone(),
             risk,
-            allowed: Arc::new(ConversationWriter::allowed),
+            allowed: if self.ghost_only {
+                Arc::new(|t| matches!(t, Target::Conversation(c) if c.slug == GHOST))
+            } else {
+                Arc::new(ConversationWriter::allowed)
+            },
             asked_by: asked_by.iter().map(|s| s.to_string()).collect(),
             tool_name: None,
         }
@@ -1427,15 +1495,58 @@ delete = 'announce'\nforget = 'announce'\n"
         assert!(e.contains(needle), "{e:?} does not contain {needle:?}");
     }
 
-    #[test]
-    fn slugify_() {
-        assert_eq!(slugify("Brand design (EMEA)"), "brand-design-emea");
-        assert_eq!(slugify("  Legal  "), "legal");
-        assert_eq!(slugify("!!!"), "agent");
+    #[tokio::test]
+    async fn ghost_reopens_its_memory_without_importing_or_modifying_old_agents() {
+        let w = world();
+        let ghost = w.convs.ensure_ghost().unwrap();
+        run(&w.gate, "create", args([("name", json!("Brand"))]))
+            .await
+            .unwrap();
+        let brand = w.convs.get("brand").unwrap().unwrap();
+        w.convs
+            .record(GHOST, "earlier", Role::User, "The boat is blue.")
+            .unwrap();
+        w.convs
+            .record("brand", "other", Role::User, "Private to Brand.")
+            .unwrap();
+        w.convs
+            .files
+            .write(GHOST, "memory.md", "Remember the boat")
+            .unwrap();
+        let old_path = w.convs.dir_for("brand");
+        let saved = std::fs::read(old_path.join("agent.json")).unwrap();
+        let active = Arc::new(
+            Conversations::ghost(w.store.clone(), &w.convs.config_dir, Default::default()).unwrap(),
+        );
+        assert_eq!(active.list(true).unwrap().len(), 1);
+        assert!(active.resolve("Brand", true).unwrap().is_none());
+        assert!(active.by_id(&brand.id).unwrap().is_none());
+        assert!(active.resume("brand").is_err());
+        assert!(active.turns("brand", 10).is_err());
+        assert!(active.read_tools().is_empty());
+        let ops = active.operations();
+        assert!(ops.iter().any(|op| op.name == "remember"));
+        assert!(
+            !ops.iter()
+                .any(|op| op.name == "create" || op.name == "retire")
+        );
+        let resume = active.resume(GHOST).unwrap();
+        assert_eq!(resume.profile.id, ghost.id);
+        assert!(resume.memory.contains("Remember the boat"));
+        assert_eq!(resume.recent.len(), 1);
+        assert_eq!(resume.recent[0].text, "The boat is blue.");
+        assert_eq!(std::fs::read(old_path.join("agent.json")).unwrap(), saved);
+        std::fs::rename(&old_path, w.tmp.path().join("archived")).unwrap();
+        active.sync().unwrap();
+        assert_eq!(
+            w.store.get_conversation("brand", false).unwrap(),
+            Some(brand)
+        );
+        assert_eq!(w.convs.turns("brand", 10).unwrap().len(), 1);
     }
 
     #[test]
-    fn ghost_is_agent_zero() {
+    fn ghost_is_agent_zero_and_slugs_are_plain() {
         let w = world();
         let convs = &w.convs;
         let slugs: Vec<String> = convs
@@ -1459,10 +1570,15 @@ delete = 'announce'\nforget = 'announce'\n"
         // idempotent
         convs.sync().unwrap();
         assert_eq!(convs.list(false).unwrap().len(), 1);
+
+        // Slugs are plain.
+        assert_eq!(slugify("Brand design (EMEA)"), "brand-design-emea");
+        assert_eq!(slugify("  Legal  "), "legal");
+        assert_eq!(slugify("!!!"), "agent");
     }
 
     #[tokio::test]
-    async fn hire_rename_resolve() {
+    async fn hire_rename_resolve_and_refuse_duplicates_and_bad_voices() {
         let w = world();
         let (convs, gate) = (&w.convs, &w.gate);
         let sub = run(
@@ -1538,6 +1654,61 @@ delete = 'announce'\nforget = 'announce'\n"
             convs.resolve("studio people", false).unwrap().unwrap().slug,
             "brand"
         );
+
+        // Hiring refuses duplicates and bad voices.
+        let w = world();
+        let (convs, gate) = (&w.convs, &w.gate);
+        run(gate, "create", args([("name", json!("Legal"))]))
+            .await
+            .unwrap();
+        err_contains(
+            run(gate, "create", args([("name", json!("legal"))])).await,
+            "already an agent",
+        );
+        err_contains(
+            run(gate, "create", args([("name", json!("Ghost"))])).await,
+            "already an agent",
+        );
+        err_contains(
+            run(
+                gate,
+                "create",
+                args([("name", json!("Ops")), ("voice", json!("zz_nobody"))]),
+            )
+            .await,
+            "not an installed voice",
+        );
+        assert!(!convs.operations().iter().any(|o| o.name == "move")); // ADR 0035
+        assert!(
+            !gate
+                .operation(SOURCE, "create")
+                .unwrap()
+                .properties
+                .as_object()
+                .unwrap()
+                .contains_key("department")
+        );
+
+        // An unused voice is one nobody uses.
+        let w = world();
+        let (convs, gate) = (&w.convs, &w.gate);
+        run(
+            gate,
+            "create",
+            args([("name", json!("Brand")), ("voice", json!("am_adam"))]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(convs.unused_voice().unwrap(), "bf_emma"); // the default and Brand's are taken
+        let bare = convs_with(
+            Arc::new(Store::in_memory().unwrap()),
+            &w.tmp.path().join("bare"),
+            ConversationsOptions {
+                default_voice: "af_heart".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(bare.unused_voice().unwrap(), "af_heart"); // no voice list: the default
     }
 
     #[tokio::test]
@@ -1577,43 +1748,7 @@ delete = 'announce'\nforget = 'announce'\n"
     }
 
     #[tokio::test]
-    async fn hire_rejects_duplicates_and_bad_voices() {
-        let w = world();
-        let (convs, gate) = (&w.convs, &w.gate);
-        run(gate, "create", args([("name", json!("Legal"))]))
-            .await
-            .unwrap();
-        err_contains(
-            run(gate, "create", args([("name", json!("legal"))])).await,
-            "already an agent",
-        );
-        err_contains(
-            run(gate, "create", args([("name", json!("Ghost"))])).await,
-            "already an agent",
-        );
-        err_contains(
-            run(
-                gate,
-                "create",
-                args([("name", json!("Ops")), ("voice", json!("zz_nobody"))]),
-            )
-            .await,
-            "not an installed voice",
-        );
-        assert!(!convs.operations().iter().any(|o| o.name == "move")); // ADR 0035
-        assert!(
-            !gate
-                .operation(SOURCE, "create")
-                .unwrap()
-                .properties
-                .as_object()
-                .unwrap()
-                .contains_key("department")
-        );
-    }
-
-    #[tokio::test]
-    async fn set_voice_and_persona() {
+    async fn set_voice_persona_remember_and_forget() {
         let w = world();
         let (convs, gate) = (&w.convs, &w.gate);
         let sub = run(
@@ -1649,10 +1784,8 @@ delete = 'announce'\nforget = 'announce'\n"
             convs.files.persona(GHOST).unwrap().trim(),
             "You are terse and dry."
         );
-    }
 
-    #[tokio::test]
-    async fn remember_and_forget() {
+        // Remember and forget.
         let w = world();
         let (convs, gate) = (&w.convs, &w.gate);
         run(
@@ -1688,35 +1821,8 @@ delete = 'announce'\nforget = 'announce'\n"
         );
     }
 
-    /// A request that opens a session follows a marked end, not the last goodbye: run
-    /// together, "let's work on the wake word" got "talk soon" and a hang-up (2026-10-24).
-    #[test]
-    fn the_record_marks_where_each_session_ended() {
-        let w = world();
-        let convs = &w.convs;
-        convs
-            .record(GHOST, "s1", Role::User, "You can hang up now.")
-            .unwrap();
-        convs
-            .record(
-                GHOST,
-                "s1",
-                Role::Assistant,
-                "Glad it's working, talk soon!",
-            )
-            .unwrap();
-        convs
-            .record(GHOST, "s2", Role::User, "What time is it?")
-            .unwrap();
-        let record = convs.resume(GHOST).unwrap().messages()[0].content.clone();
-        assert!(record.ends_with(
-            "Operator: You can hang up now.\nYou: Glad it's working, talk soon!\n\
-(next session)\nOperator: What time is it?\n(end of the record)"
-        ));
-    }
-
     #[tokio::test]
-    async fn turns_resume_compaction_and_prune() {
+    async fn turns_resume_compaction_and_prune_within_the_retention_window() {
         let w = world();
         let (store, convs, gate) = (&w.store, &w.convs, &w.gate);
         convs
@@ -1796,10 +1902,49 @@ delete = 'announce'\nforget = 'announce'\n"
         assert_eq!(convs.turns(GHOST, 200).unwrap().len(), 4);
         assert_eq!(store.prune_turns(Some(utcnow()), utcnow()).unwrap(), 4);
         assert!(convs.turns(GHOST, 200).unwrap().is_empty());
+
+        // The record marks where each session ended: a request that opens a session follows a
+        // marked end, not the last goodbye. Run together, "let's work on the wake word" got
+        // "talk soon" and a hang-up (2026-10-24).
+        let w = world();
+        let convs = &w.convs;
+        convs
+            .record(GHOST, "s1", Role::User, "You can hang up now.")
+            .unwrap();
+        convs
+            .record(
+                GHOST,
+                "s1",
+                Role::Assistant,
+                "Glad it's working, talk soon!",
+            )
+            .unwrap();
+        convs
+            .record(GHOST, "s2", Role::User, "What time is it?")
+            .unwrap();
+        let record = convs.resume(GHOST).unwrap().messages()[0].content.clone();
+        assert!(record.ends_with(
+            "Operator: You can hang up now.\nYou: Glad it's working, talk soon!\n\
+(next session)\nOperator: What time is it?\n(end of the record)"
+        ));
+
+        // The retention window is honoured.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::in_memory().unwrap());
+        let convs = convs_with(
+            store,
+            &layout(tmp.path()),
+            ConversationsOptions {
+                retention: Some(Duration::days(1)),
+                ..Default::default()
+            },
+        );
+        convs.record(GHOST, "s", Role::User, "fresh").unwrap();
+        assert_eq!(convs.prune().unwrap(), 0); // nothing summarized yet, nothing old
     }
 
     #[tokio::test]
-    async fn reset_hides_turns_and_keeps_the_before_in_the_audit() {
+    async fn reset_and_delete_keep_the_audit_and_ghost_is_never_deleted_retired_or_renamed() {
         let w = world();
         let (convs, gate) = (&w.convs, &w.gate);
         convs.record(GHOST, "s1", Role::User, "hello").unwrap();
@@ -1818,10 +1963,8 @@ delete = 'announce'\nforget = 'announce'\n"
         assert!(convs.files.note_lines(GHOST).unwrap().is_empty());
         let before = snap(&sub);
         assert!(before.memory.trim() == "some summary" && before.notes.contains("keep this"));
-    }
 
-    #[tokio::test]
-    async fn delete_removes_the_folder_and_hides_the_agent() {
+        // Delete removes the folder and hides the agent.
         let w = world();
         let (convs, gate) = (&w.convs, &w.gate);
         run(
@@ -1859,10 +2002,8 @@ delete = 'announce'\nforget = 'announce'\n"
             before.voice.as_deref() == Some("bf_emma")
                 && before.persona.trim() == "Careful and formal."
         );
-    }
 
-    #[tokio::test]
-    async fn ghost_cannot_be_deleted_retired_or_renamed() {
+        // Ghost cannot be deleted, retired or renamed.
         let w = world();
         let gate = &w.gate;
         err_contains(run(gate, "delete", args([])).await, "cannot be deleted");
@@ -1881,26 +2022,10 @@ delete = 'announce'\nforget = 'announce'\n"
         );
     }
 
-    #[test]
-    fn retention_window_is_honoured() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::in_memory().unwrap());
-        let convs = convs_with(
-            store,
-            &layout(tmp.path()),
-            ConversationsOptions {
-                retention: Some(Duration::days(1)),
-                ..Default::default()
-            },
-        );
-        convs.record(GHOST, "s", Role::User, "fresh").unwrap();
-        assert_eq!(convs.prune().unwrap(), 0); // nothing summarized yet, nothing old
-    }
-
     // --- the folders are the registry ---------------------------------------------------
 
     #[test]
-    fn sync_reads_folders() {
+    fn sync_reads_folders_and_their_rows_follow_them() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = layout(tmp.path());
         let store = Arc::new(Store::in_memory().unwrap());
@@ -1932,10 +2057,8 @@ delete = 'announce'\nforget = 'announce'\n"
         std::fs::remove_dir(&folder).unwrap();
         convs.sync().unwrap();
         assert!(convs.get("brand").unwrap().is_none());
-    }
 
-    #[test]
-    fn agent_folders_keep_their_rows_when_copied_or_edited() {
+        // Agent folders keep their rows when copied or edited.
         let tmp = tempfile::tempdir().unwrap();
         let cfg = layout(tmp.path());
         write(
@@ -1947,11 +2070,14 @@ delete = 'announce'\nforget = 'announce'\n"
             json!({"name": "Loud"}),
         );
         let db = tmp.path().join("g.db");
-        let convs = convs_with(
-            Arc::new(Store::open(&db).unwrap()),
-            &cfg,
-            ConversationsOptions::default(),
-        );
+        let open = || {
+            convs_with(
+                Arc::new(Store::open(&db).unwrap()),
+                &cfg,
+                ConversationsOptions::default(),
+            )
+        };
+        let convs = open();
         let brand = convs.get("brand").unwrap().unwrap();
         assert!(convs.get("loud").unwrap().is_none()); // not lower-case: not read
         convs
@@ -1973,38 +2099,16 @@ delete = 'announce'\nforget = 'announce'\n"
         data["id"] = json!("a-different-id");
         write(&cfg.join("agents").join("brand").join("agent.json"), data);
         drop(convs);
-        let again = convs_with(
-            Arc::new(Store::open(&db).unwrap()),
-            &cfg,
-            ConversationsOptions::default(),
-        ); // a restart with the edited file
+        let again = open(); // a restart with the edited file
         assert_eq!(again.get("brand").unwrap().unwrap().id, brand.id);
         assert_eq!(
             read_json(&cfg.join("agents").join("brand").join("agent.json"))["id"],
             brand.id
         );
-    }
 
-    #[test]
-    fn a_folder_made_again_under_an_old_slug_takes_its_row_back() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg = layout(tmp.path());
-        write(
-            &cfg.join("agents").join("brand").join("agent.json"),
-            json!({"name": "Brand"}),
-        );
-        let db = tmp.path().join("g.db");
-        let open = || {
-            convs_with(
-                Arc::new(Store::open(&db).unwrap()),
-                &cfg,
-                ConversationsOptions::default(),
-            )
-        };
-        let convs = open();
-        let ghost_id = convs.get(GHOST).unwrap().unwrap().id;
-        let brand_id = convs.get("brand").unwrap().unwrap().id;
-        drop(convs);
+        // A folder made again under an old slug takes its row back.
+        let ghost_id = again.get(GHOST).unwrap().unwrap().id;
+        drop(again);
         std::fs::remove_dir_all(cfg.join("agents")).unwrap();
         let convs = open(); // restart: brand marked deleted, Ghost made again
         assert!(
@@ -2017,13 +2121,10 @@ delete = 'announce'\nforget = 'announce'\n"
             json!({"name": "Brand"}),
         );
         let convs = open(); // restart again: no collision
-        assert_eq!(convs.get("brand").unwrap().unwrap().id, brand_id);
-    }
+        assert_eq!(convs.get("brand").unwrap().unwrap().id, brand.id);
 
-    /// ADR 0035: agents hired into a department under departments/ are not read; the
-    /// operator hires them again (`ghostd check` names the folder).
-    #[test]
-    fn an_old_department_folder_is_not_read() {
+        // ADR 0035: agents hired into a department under departments/ are not read; the operator
+        // hires them again (`ghostd check` names the folder).
         let tmp = tempfile::tempdir().unwrap();
         let cfg = layout(tmp.path());
         write(
@@ -2049,7 +2150,8 @@ delete = 'announce'\nforget = 'announce'\n"
     }
 
     #[tokio::test]
-    async fn a_reopened_store_keeps_timestamps_and_retired_state() {
+    async fn a_reopened_store_keeps_timestamps_and_retired_state_and_a_pre_0024_one_is_moved_aside()
+    {
         let tmp = tempfile::tempdir().unwrap();
         let db = tmp.path().join("ghost.db");
         let cfg = layout(tmp.path());
@@ -2095,10 +2197,8 @@ delete = 'announce'\nforget = 'announce'\n"
             .map(|p| p.slug)
             .collect();
         assert_eq!(slugs, vec![GHOST, "brand"]);
-    }
 
-    #[test]
-    fn a_pre_0024_database_is_moved_aside() {
+        // A database from before ADR 0024 is moved aside.
         let tmp = tempfile::tempdir().unwrap();
         let db = tmp.path().join("ghost.db");
         {
@@ -2132,7 +2232,7 @@ delete = 'announce'\nforget = 'announce'\n"
     // --- retire, rehire and the handoff (ADR 0019) ----------------------------------------
 
     #[tokio::test]
-    async fn retire_hides_from_resolve_and_the_default_list_but_stays_readable() {
+    async fn retire_hides_from_resolve_and_the_lists_but_stays_readable() {
         let w = world();
         let (convs, gate) = (&w.convs, &w.gate);
         run(
@@ -2235,33 +2335,8 @@ delete = 'announce'\nforget = 'announce'\n"
             run(gate, "rehire", args([("conversation", json!("heka new"))])).await,
             "not retired",
         );
-    }
 
-    #[tokio::test]
-    async fn unused_voice_prefers_one_nobody_uses() {
-        let w = world();
-        let (convs, gate) = (&w.convs, &w.gate);
-        run(
-            gate,
-            "create",
-            args([("name", json!("Brand")), ("voice", json!("am_adam"))]),
-        )
-        .await
-        .unwrap();
-        assert_eq!(convs.unused_voice().unwrap(), "bf_emma"); // the default and Brand's are taken
-        let bare = convs_with(
-            Arc::new(Store::in_memory().unwrap()),
-            &w.tmp.path().join("bare"),
-            ConversationsOptions {
-                default_voice: "af_heart".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(bare.unused_voice().unwrap(), "af_heart"); // no voice list: the default
-    }
-
-    #[tokio::test]
-    async fn list_agents_tool_lists_agents_and_hides_retired() {
+        // The list-agents tool lists agents and hides the retired.
         let w = world();
         let (convs, gate) = (&w.convs, &w.gate);
         run(

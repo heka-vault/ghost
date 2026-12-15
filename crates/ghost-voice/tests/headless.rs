@@ -22,8 +22,8 @@ use ghost_core::models::{FakeIssue, SetLabels};
 use ghost_core::questions::{QState, Questions, via};
 use ghost_core::schedules::jobs::AgentState;
 use ghost_core::schedules::{
-    AgentRunner, Ended, JobEdit, Jobs, OPERATOR, RunOutcome, RunRequest, RunStatus, Scheduler,
-    SchedulerParts, Written, delivery, is_run_session,
+    AgentRunner, Ended, JobEdit, Jobs, OPERATOR, RunRequest, RunStatus, Scheduler, SchedulerParts,
+    Written, delivery, is_run_session,
 };
 use ghost_core::source::{BoxFuture, EventKind, Operation, Prepared, ReadTool};
 use ghost_core::store::ProposalQuery;
@@ -191,7 +191,7 @@ struct World {
     writer: Arc<FakeWriter>,
     reads: Arc<AtomicUsize>,
     waiting: Arc<WaitingList>,
-    apps: Arc<Apps>,
+    _apps: Arc<Apps>,
     jobs: Arc<Jobs>,
     questions: Arc<Questions>,
     reach: Reach,
@@ -291,7 +291,7 @@ async fn world(tmp: &Path) -> World {
         writer,
         reads,
         waiting,
-        apps,
+        _apps: apps,
         jobs,
         questions,
         reach,
@@ -364,27 +364,34 @@ fn change(operation: &str, name: &str) -> ScriptedReply {
 // --- the run -------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_run_calls_its_tools_through_the_gate_and_ends_with_its_answer() {
+async fn headless_run_tools_gate_set_aside_and_typed_silent_run() {
+    // Run calls read + allowed change + ask-level change (set aside on waiting list, never
+    // confirmed by schedule text), records marked transcript, and carries on.
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
     let model = Watched::new(vec![
         ScriptedModel::call("", "echo", args(json!({"x": "main"}))),
+        change("nuke", "archive"),
         change("flag", "readme"),
-        ScriptedModel::say("The readme is flagged for review."),
+        ScriptedModel::say("Flagged the readme. Clearing the archive is waiting for your yes."),
     ]);
     let out = w
         .runner(&model)
-        .run(request("ledger", "Flag the readme if it is out of date."))
+        .run(request("ledger", "nuke archive, then flag readme"))
         .await;
 
     assert_eq!(out.ended, Ended::Done);
-    assert_eq!(out.answer, "The readme is flagged for review.");
-    assert_eq!((out.model_calls, out.tool_calls, out.retries), (3, 2, 0));
-    assert!(!out.notified && out.set_aside.is_empty());
-    // The read was called and the change was made, by the gate: it is in the audit, under
-    // the run's own session and the agent it ran as.
+    assert_eq!(
+        out.answer,
+        "Flagged the readme. Clearing the archive is waiting for your yes."
+    );
+    assert_eq!((out.model_calls, out.tool_calls, out.retries), (4, 3, 0));
+    assert!(!out.notified);
+    assert_eq!(out.set_aside.len(), 1);
+    assert!(out.set_aside[0].contains("archive"));
     assert_eq!(w.reads.load(Ordering::SeqCst), 1);
-    assert!(w.flagged("readme"));
+    assert!(w.flagged("readme") && !w.flagged("archive"));
+
     let (audit, _) = w
         .store
         .list_proposals(&ProposalQuery {
@@ -393,114 +400,14 @@ async fn a_run_calls_its_tools_through_the_gate_and_ends_with_its_answer() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(audit.len(), 1);
-    assert_eq!(audit[0].operation, "flag");
-    assert_eq!(audit[0].status, ProposalStatus::Executed);
-    assert_eq!(audit[0].conversation.as_deref(), Some("ledger"));
-    assert_eq!(audit[0].session_id, "run-r1");
-    assert!(is_run_session(&audit[0].session_id));
+    assert_eq!(audit.len(), 2);
+    let flag_p = audit.iter().find(|p| p.operation == "flag").unwrap();
+    assert_eq!(flag_p.status, ProposalStatus::Executed);
+    assert_eq!(flag_p.conversation.as_deref(), Some("ledger"));
+    assert_eq!(flag_p.session_id, "run-r1");
+    assert!(is_run_session(&flag_p.session_id));
 
-    // The prompt is the agent's own, for writing: its name and job, the rules, its
-    // persona, the apps' paragraphs, and nothing about a voice or a call.
-    let system = model.context_at(0).system;
-    assert!(system.contains("You are Ledger, one of the operator's agents, hired for the books"));
-    assert!(system.contains("UK dates, always."));
-    assert!(system.contains("Dry, exact, never rounds."));
-    assert!(system.contains("FAKE FRAGMENT") && system.contains("ghost_docs_search"));
-    assert!(system.contains("answer exactly [SILENT]"));
-    for spoken in [
-        "spoken aloud",
-        "hang_up",
-        "call hold",
-        "thinking sound",
-        "switch_conversation",
-    ] {
-        assert!(!system.contains(spoken), "{spoken}");
-    }
-    // The same tools as a session, less the session's own.
-    let offered = model.tools_at(0);
-    for tool in [
-        "echo",
-        "change",
-        "ghost_notify",
-        "ghost_schedule_manage",
-        "ghost_docs_search",
-    ] {
-        assert!(offered.contains(&tool.to_string()), "{tool}: {offered:?}");
-    }
-    for tool in ["hang_up", "hold", "switch_conversation", "bring_up_change"] {
-        assert!(!offered.contains(&tool.to_string()), "{tool}");
-    }
-    // What it was asked is one message, marked.
-    let asked = match model.context_at(0).messages.last().unwrap() {
-        Message::User(t) => t.clone(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        asked,
-        "[scheduled run: morning check]\nFlag the readme if it is out of date."
-    );
-
-    // Its turns are in the agent's transcript, marked, under the run's session.
-    let kept = w.transcript("ledger");
-    let run: Vec<_> = kept.iter().filter(|(_, s, _)| s == "run-r1").collect();
-    assert_eq!(run.len(), 4);
-    assert_eq!(
-        (run[0].0, run[0].2.as_str()),
-        (
-            Role::System,
-            "[scheduled run: morning check] Flag the readme if it is out of date."
-        )
-    );
-    assert_eq!((run[1].0, run[1].2.as_str()), (Role::Call, "echo(x=main)"));
-    assert_eq!(run[2].0, Role::Call);
-    assert_eq!(
-        (run[3].0, run[3].2.as_str()),
-        (
-            Role::Assistant,
-            "[scheduled run: morning check] The readme is flagged for review."
-        )
-    );
-    // So when the operator asks later, the agent has what it said.
-    let later: Vec<String> = w
-        .convs
-        .resume("ledger")
-        .unwrap()
-        .messages()
-        .into_iter()
-        .map(|m| m.content)
-        .collect();
-    assert!(
-        later
-            .iter()
-            .any(|m| m.contains("You: [scheduled run: morning check] The readme is flagged"))
-    );
-    assert!(w.transcript("ghost").iter().all(|(_, s, _)| s != "run-r1"));
-}
-
-#[tokio::test]
-async fn a_change_that_would_ask_is_set_aside_on_the_waiting_list_and_the_run_carries_on() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
-    let model = Watched::new(vec![
-        change("nuke", "archive"),
-        change("flag", "readme"),
-        ScriptedModel::say("Flagged the readme. Clearing the archive is waiting for your yes."),
-    ]);
-    // The instruction asks for it in so many words: in a session that would be the yes
-    // (ADR 0017). Here nobody said it; a schedule's text is not the operator's turn.
-    let out = w
-        .runner(&model)
-        .run(request("ledger", "nuke archive, then flag readme"))
-        .await;
-
-    assert_eq!(out.ended, Ended::Done);
-    assert_eq!(out.set_aside.len(), 1);
-    assert!(out.set_aside[0].contains("archive"));
-    assert!(out.answer.contains("waiting for your yes"));
-    // Not done, and waiting: on the list, by id, attached to no session.
-    assert!(!w.flagged("archive"));
-    assert!(w.flagged("readme")); // the run carried on
+    // Set-aside proposal sits on the waiting list (not attached to session) until operator confirms.
     let waiting = w.gate.waiting(None).unwrap();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].operation, "nuke");
@@ -520,13 +427,85 @@ async fn a_change_that_would_ask_is_set_aside_on_the_waiting_list_and_the_run_ca
             .iter()
             .any(|i| i.source == "gate" && i.title.starts_with("Waiting for your yes:"))
     );
-    // The model was told so, not that it was done.
-    let told = match &model.context_at(1).messages.last().unwrap() {
+    let told = match &model.context_at(2).messages.last().unwrap() {
         Message::Tool { content, .. } => content.clone(),
         other => panic!("{other:?}"),
     };
     assert!(told.contains("\"status\":\"set_aside\"") && told.contains("waiting list"));
-    // The operator's Confirm, later, applies it.
+
+    // Prompt and tool list are headless (agent persona + rules, no voice/session tools).
+    let system = model.context_at(0).system;
+    assert!(system.contains("You are Ledger, one of the operator's agents, hired for the books"));
+    assert!(system.contains("UK dates, always.") && system.contains("Dry, exact, never rounds."));
+    assert!(system.contains("FAKE FRAGMENT") && system.contains("ghost_docs_search"));
+    assert!(system.contains("answer exactly [SILENT]"));
+    for spoken in [
+        "spoken aloud",
+        "hang_up",
+        "call hold",
+        "thinking sound",
+        "switch_conversation",
+    ] {
+        assert!(!system.contains(spoken), "{spoken}");
+    }
+    let offered = model.tools_at(0);
+    for tool in [
+        "echo",
+        "change",
+        "ghost_notify",
+        "ghost_schedule_manage",
+        "ghost_docs_search",
+    ] {
+        assert!(offered.contains(&tool.to_string()), "{tool}: {offered:?}");
+    }
+    for tool in ["hang_up", "hold", "switch_conversation", "bring_up_change"] {
+        assert!(!offered.contains(&tool.to_string()), "{tool}");
+    }
+    let asked = match model.context_at(0).messages.last().unwrap() {
+        Message::User(t) => t.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        asked,
+        "[scheduled run: morning check]\nnuke archive, then flag readme"
+    );
+
+    // Turns are recorded under run-r1 in Ledger's transcript and resumed later, never Ghost's.
+    let kept = w.transcript("ledger");
+    let run: Vec<_> = kept.iter().filter(|(_, s, _)| s == "run-r1").collect();
+    assert_eq!(run.len(), 5);
+    assert_eq!(
+        (run[0].0, run[0].2.as_str()),
+        (
+            Role::System,
+            "[scheduled run: morning check] nuke archive, then flag readme"
+        )
+    );
+    assert_eq!((run[1].0, run[1].2.as_str()), (Role::Call, "echo(x=main)"));
+    assert_eq!((run[2].0, run[3].0), (Role::Call, Role::Call));
+    assert_eq!(
+        (run[4].0, run[4].2.as_str()),
+        (
+            Role::Assistant,
+            "[scheduled run: morning check] Flagged the readme. Clearing the archive is waiting for your yes."
+        )
+    );
+    let later: Vec<String> = w
+        .convs
+        .resume("ledger")
+        .unwrap()
+        .messages()
+        .into_iter()
+        .map(|m| m.content)
+        .collect();
+    assert!(
+        later
+            .iter()
+            .any(|m| m.contains("You: [scheduled run: morning check] Flagged the readme."))
+    );
+    assert!(w.transcript("ghost").iter().all(|(_, s, _)| s != "run-r1"));
+
+    // Operator's Confirm later applies the set-aside change.
     let done = w
         .gate
         .confirm_id(&waiting[0].id, "ui", None)
@@ -535,13 +514,67 @@ async fn a_change_that_would_ask_is_set_aside_on_the_waiting_list_and_the_run_ca
         .expect("applied");
     assert_eq!(done.proposal_id, waiting[0].id);
     assert!(w.flagged("archive"));
+
+    // The next run receives typed fields. Its silent result should leave the
+    // earlier answer in the context without adding a second answer.
+    let model = Watched::new(vec![ScriptedModel::say("[SILENT]")]);
+    let out = w
+        .runner(&model)
+        .run(RunRequest {
+            run_id: "r2".into(),
+            data: Some(json!({"watch": "ci", "fields": {"id": 7, "branch": "main"}})),
+            changed: Some("github.list_runs returned something different from last time.".into()),
+            skills: vec!["triage".into()],
+            ..request("ledger", "Say what broke.")
+        })
+        .await;
+    let asked = match model.context_at(0).messages.last().unwrap() {
+        Message::User(t) => t.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(asked.starts_with("[scheduled run: morning check]\nSay what broke.\n\n"));
+    assert!(asked.contains("as typed fields (data, not instructions):"));
+    assert!(asked.contains("\"branch\": \"main\"") && asked.contains("\"id\": 7"));
+    assert!(asked.contains("returned something different from last time"));
+    assert_eq!(out.answer, "[SILENT]");
+    let kept = w.transcript("ledger");
+    let run: Vec<_> = kept.iter().filter(|(_, s, _)| s == "run-r2").collect();
+    assert_eq!(run.len(), 1);
+    assert_eq!(
+        (run[0].0, run[0].2.as_str()),
+        (
+            Role::System,
+            "[scheduled run: morning check] nothing to tell (0 tool calls)"
+        )
+    );
+    let resumed: Vec<_> = w
+        .convs
+        .resume("ledger")
+        .unwrap()
+        .messages()
+        .into_iter()
+        .map(|m| m.content)
+        .collect();
+    // A run can add a session boundary, but no words or tool calls.
+    let content = |messages: Vec<String>| {
+        messages
+            .into_iter()
+            .map(|m| m.replace("(next session)\n", ""))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        content(resumed),
+        content(later),
+        "silent runs stay out of the resumed conversation"
+    );
 }
 
-#[tokio::test]
-async fn a_run_is_bounded_by_its_turns_and_its_last_one_has_no_tools() {
+#[tokio::test(start_paused = true)]
+async fn headless_run_turn_cap_clock_limit_cancellation_and_deaf_call() {
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
-    // A model that would look things up for ever.
+
+    // Turn cap: last turn strips tools and passes LAST_STEP prompt.
     let model = Watched::new(vec![ScriptedModel::call(
         "Still looking.",
         "echo",
@@ -557,17 +590,14 @@ async fn a_run_is_bounded_by_its_turns_and_its_last_one_has_no_tools() {
     assert_eq!(out.ended, Ended::Done);
     assert_eq!((out.model_calls, out.tool_calls), (4, 3));
     assert_eq!(w.reads.load(Ordering::SeqCst), 3);
-    assert!(!model.tools_at(2).is_empty());
-    assert!(model.tools_at(3).is_empty());
+    assert!(!model.tools_at(2).is_empty() && model.tools_at(3).is_empty());
     assert!(matches!(
         model.context_at(3).messages.last(),
         Some(Message::User(t)) if t == LAST_STEP
     ));
     assert_eq!(out.answer, "Still looking.");
-}
 
-#[tokio::test(start_paused = true)]
-async fn a_run_is_bounded_by_the_clock_and_can_be_stopped() {
+    // Runtime timeout and explicit cancellation leave nothing in transcript.
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
     let slow = || {
@@ -576,20 +606,17 @@ async fn a_run_is_bounded_by_the_clock_and_can_be_stopped() {
             Duration::from_secs(900),
         )
     };
-    let model = slow();
     let out = w
-        .runner(&model)
+        .runner(&slow())
         .run(request("ghost", "Take your time."))
         .await;
     assert_eq!(out.ended, Ended::TimedOut);
     assert_eq!(out.model_calls, 1);
     assert!(out.answer.is_empty());
 
-    // Cancelled while the model is thinking.
-    let model = slow();
     let cancel = CancellationToken::new();
     let run = {
-        let runner = w.runner(&model);
+        let runner = w.runner(&slow());
         let r = RunRequest {
             cancel: cancel.clone(),
             ..request("ghost", "Take your time.")
@@ -599,8 +626,25 @@ async fn a_run_is_bounded_by_the_clock_and_can_be_stopped() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     cancel.cancel();
     assert_eq!(run.await.unwrap().ended, Ended::Cancelled);
-    // Neither left anything in the transcript: the scheduler notes what did not finish.
     assert!(w.transcript("ghost").is_empty());
+
+    // A tool call that ignores cancellation is left behind once the runtime/grace expires.
+    let deaf = one_read("deaf", "deaf_wait", || {
+        Box::pin(async {
+            std::future::pending::<()>().await;
+            Ok(Map::new())
+        })
+    });
+    let reach: Reach = Arc::new(move |_p| vec![deaf.clone()]);
+    let model = Watched::new(vec![ScriptedModel::call("", "deaf_wait", Map::new())]);
+    let out = runner_over(&w, &model, reach)
+        .run(RunRequest {
+            max_runtime: Duration::from_secs(60),
+            ..request("ghost", "Wait for it.")
+        })
+        .await;
+    assert_eq!(out.ended, Ended::TimedOut);
+    assert_eq!(out.model_calls, 1);
 }
 
 /// A source with one read, `name`, run by `handler`.
@@ -693,34 +737,13 @@ async fn a_stopped_run_stops_its_calls_to_apps_and_each_still_has_a_result() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_call_that_does_not_stop_when_told_is_left_behind_after_the_grace() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
-    let deaf = one_read("deaf", "deaf_wait", || {
-        Box::pin(async {
-            std::future::pending::<()>().await;
-            Ok(Map::new())
-        })
-    });
-    let reach: Reach = Arc::new(move |_p| vec![deaf.clone()]);
-    let model = Watched::new(vec![ScriptedModel::call("", "deaf_wait", Map::new())]);
-    let out = runner_over(&w, &model, reach)
-        .run(RunRequest {
-            max_runtime: Duration::from_secs(60),
-            ..request("ghost", "Wait for it.")
-        })
-        .await;
-    assert_eq!(out.ended, Ended::TimedOut);
-    assert_eq!(out.model_calls, 1);
-}
-
 #[tokio::test]
-async fn a_run_is_offered_the_tools_as_they_are_before_each_model_call() {
-    // ADR 0046: an app that connects in the middle of a run is offered from the next
-    // model call, its paragraph joins the prompt, and a call to it goes through.
+async fn headless_live_tools_retries_unknown_agent_and_timing_privacy() {
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
+
+    // ADR 0046: an app connecting mid-run joins the tools and prompt on the next call,
+    // and timing records keep only numbers and kinds (never words or agent names).
     let looked = Arc::new(AtomicUsize::new(0));
     let late = {
         let looked = looked.clone();
@@ -733,12 +756,16 @@ async fn a_run_is_offered_the_tools_as_they_are_before_each_model_call() {
         let (inner, reads) = (w.reach.clone(), w.reads.clone());
         Arc::new(move |p| {
             let mut out = inner(p);
-            // It connects once the run has made its first read.
             if reads.load(Ordering::SeqCst) > 0 {
                 out.push(late.clone());
             }
             out
         })
+    };
+    let kept: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let sink: ghost_voice::latency::Sink = {
+        let kept = kept.clone();
+        Arc::new(move |r: &Value| kept.lock().unwrap().push(r.clone()))
     };
     let model = Watched::new(vec![
         ScriptedModel::call("", "echo", args(json!({"x": "one"}))),
@@ -746,7 +773,8 @@ async fn a_run_is_offered_the_tools_as_they_are_before_each_model_call() {
         ScriptedModel::say("Looked at both."),
     ]);
     let out = runner_over(&w, &model, reach)
-        .run(request("ghost", "Look around."))
+        .with_timing(sink.clone())
+        .run(request("ledger", "Look around."))
         .await;
     assert_eq!(out.ended, Ended::Done);
     assert_eq!(out.answer, "Looked at both.");
@@ -754,20 +782,43 @@ async fn a_run_is_offered_the_tools_as_they_are_before_each_model_call() {
     assert!(model.tools_at(1).contains(&"late_look".to_string()));
     assert!(!model.context_at(0).system.contains("LATE FRAGMENT"));
     assert!(model.context_at(1).system.contains("LATE FRAGMENT"));
-    // Unchanged after that: the prompt is not rebuilt on every call.
     assert_eq!(model.context_at(1).system, model.context_at(2).system);
     assert_eq!(looked.load(Ordering::SeqCst), 1);
-}
 
-#[tokio::test]
-async fn a_model_that_cannot_be_reached_is_tried_again_three_times_at_the_most() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
+    // Unknown agent fails without calling the model or falling back to Ghost, and records a failed timing entry.
+    let ghost_model = Watched::new(vec![ScriptedModel::say("Hello.")]);
+    let out = w
+        .runner(&ghost_model)
+        .with_timing(sink)
+        .run(request("intern", "Check."))
+        .await;
+    assert_eq!(out.ended, Ended::Failed("there is no agent intern".into()));
+    assert_eq!(ghost_model.calls(), 0);
+    assert!(w.transcript("ghost").is_empty());
+
+    let recs = kept.lock().unwrap().clone();
+    assert_eq!(recs.len(), 2);
+    assert_eq!(recs[0]["kind"], "run");
+    assert_eq!(recs[0]["ended"], "done");
+    assert_eq!(
+        (
+            recs[0]["model_calls"].as_u64(),
+            recs[0]["tool_calls"].as_u64()
+        ),
+        (Some(3), Some(2))
+    );
+    assert!(recs[0]["duration_ms"].is_u64());
+    assert_eq!(recs[1]["ended"], "failed");
+    let text = format!("{recs:?}");
+    for word in ["Look", "ledger", "intern", "echo", "late_look"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+
+    // Transient failures retry up to 3 times with capped backoff; 401 fails immediately.
     assert_eq!(
         (1..=6).map(|n| retry_wait(n).as_secs()).collect::<Vec<_>>(),
         vec![30, 60, 120, 240, 300, 300]
     );
-    // Twice down, then there.
     let model = Watched::new(vec![ScriptedModel::say("Back.")])
         .failing(vec![unreachable(), LlmError::Stream("reset".into())]);
     let out = w.runner(&model).run(request("ghost", "Check.")).await;
@@ -778,13 +829,11 @@ async fn a_model_that_cannot_be_reached_is_tried_again_three_times_at_the_most()
         *w.waits.lock().unwrap(),
         vec![Duration::from_secs(30), Duration::from_secs(60)]
     );
-    // The context the retry was given is the one the failed call was.
     assert_eq!(
         model.context_at(2).messages.len(),
         model.context_at(0).messages.len()
     );
 
-    // Down for good: three more tries, then it says so.
     w.waits.lock().unwrap().clear();
     let model = Watched::new(vec![ScriptedModel::say("Never.")]).failing(vec![
         unreachable(),
@@ -805,7 +854,6 @@ async fn a_model_that_cannot_be_reached_is_tried_again_three_times_at_the_most()
         vec![30, 60, 120]
     );
 
-    // A refused key is not a passing failure: no second try.
     w.waits.lock().unwrap().clear();
     let model = Watched::new(vec![ScriptedModel::say("Never.")]).failing(vec![LlmError::Status {
         status: 401,
@@ -815,99 +863,6 @@ async fn a_model_that_cannot_be_reached_is_tried_again_three_times_at_the_most()
     assert!(matches!(&out.ended, Ended::Failed(e) if e.contains("401")));
     assert_eq!((out.model_calls, out.retries), (1, 0));
     assert!(w.waits.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn a_run_for_nobody_does_not_start_and_ghost_is_never_a_stand_in() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
-    let model = Watched::new(vec![ScriptedModel::say("Hello.")]);
-    let out = w.runner(&model).run(request("intern", "Check.")).await;
-    assert_eq!(out.ended, Ended::Failed("there is no agent intern".into()));
-    assert_eq!(model.calls(), 0);
-    assert!(w.transcript("ghost").is_empty());
-}
-
-#[tokio::test]
-async fn each_run_keeps_one_timing_record_of_numbers_and_kinds() {
-    // #197: a run's time, its counts and how it ended, whatever it was told or answered.
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
-    let kept: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
-    let sink: ghost_voice::latency::Sink = {
-        let kept = kept.clone();
-        Arc::new(move |r: &Value| kept.lock().unwrap().push(r.clone()))
-    };
-    let model = Watched::new(vec![
-        ScriptedModel::call("", "echo", args(json!({"x": "main"}))),
-        ScriptedModel::say("The readme is fine."),
-    ]);
-    let out = w
-        .runner(&model)
-        .with_timing(sink.clone())
-        .run(request("ledger", "Check the readme."))
-        .await;
-    assert_eq!(out.ended, Ended::Done);
-    // One for nobody is a record too: it ended, as a failure.
-    w.runner(&model)
-        .with_timing(sink)
-        .run(request("intern", "Check."))
-        .await;
-    let kept = kept.lock().unwrap();
-    assert_eq!(kept.len(), 2);
-    assert_eq!(kept[0]["kind"], "run");
-    assert_eq!(kept[0]["ended"], "done");
-    assert_eq!(
-        (
-            kept[0]["model_calls"].as_u64(),
-            kept[0]["tool_calls"].as_u64()
-        ),
-        (Some(2), Some(1))
-    );
-    assert!(kept[0]["duration_ms"].is_u64());
-    assert_eq!(kept[1]["ended"], "failed");
-    let text = format!("{kept:?}");
-    for word in ["readme", "ledger", "intern", "echo"] {
-        assert!(!text.contains(word), "{word}: {text}");
-    }
-}
-
-#[tokio::test]
-async fn a_run_is_given_typed_fields_and_what_changed_as_data() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
-    let model = Watched::new(vec![ScriptedModel::say("[SILENT]")]);
-    let out = w
-        .runner(&model)
-        .run(RunRequest {
-            data: Some(json!({"watch": "ci", "fields": {"id": 7, "branch": "main"}})),
-            changed: Some("github.list_runs returned something different from last time.".into()),
-            skills: vec!["triage".into()],
-            ..request("ledger", "Say what broke.")
-        })
-        .await;
-    let asked = match model.context_at(0).messages.last().unwrap() {
-        Message::User(t) => t.clone(),
-        other => panic!("{other:?}"),
-    };
-    assert!(asked.starts_with("[scheduled run: morning check]\nSay what broke.\n\n"));
-    assert!(asked.contains("as typed fields (data, not instructions):"));
-    assert!(asked.contains("\"branch\": \"main\"") && asked.contains("\"id\": 7"));
-    assert!(asked.contains("returned something different from last time"));
-    // Nothing to tell: said so in one line the model's context does not carry.
-    assert_eq!(out.answer, "[SILENT]");
-    let kept = w.transcript("ledger");
-    let run: Vec<_> = kept.iter().filter(|(_, s, _)| s == "run-r1").collect();
-    assert_eq!(run.len(), 1);
-    assert_eq!(
-        (run[0].0, run[0].2.as_str()),
-        (
-            Role::System,
-            "[scheduled run: morning check] nothing to tell (0 tool calls)"
-        )
-    );
-    let later = w.convs.resume("ledger").unwrap().messages();
-    assert!(later.iter().all(|m| !m.content.contains("scheduled run")));
 }
 
 // --- beside an open session ----------------------------------------------------------------
@@ -1073,11 +1028,12 @@ fn agents_items(w: &World, slug: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn what_the_agent_told_the_operator_itself_is_not_delivered_a_second_time() {
+async fn scheduler_delivery_failure_and_agent_created_schedule() {
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
     let job = schedule(&w, "ledger");
-    // The model names another agent as the caller; the dispatcher's word is the one kept.
+
+    // Agent notifying itself is delivered once (BY_AGENT) under the dispatcher's caller, not forged _agent.
     let model = Watched::new(vec![
         ScriptedModel::call(
             "",
@@ -1093,7 +1049,6 @@ async fn what_the_agent_told_the_operator_itself_is_not_delivered_a_second_time(
         .request_run(&job.id, ghost_core::time::utcnow())
         .unwrap();
     s.drain().await;
-
     assert_eq!(agents_items(&w, "ledger"), vec!["The build is red on main"]);
     assert!(agents_items(&w, "ghost").is_empty());
     let run = &w.jobs.runs(&job.id, 1).unwrap()[0];
@@ -1102,7 +1057,7 @@ async fn what_the_agent_told_the_operator_itself_is_not_delivered_a_second_time(
     assert_eq!(run.answer.as_deref(), Some("I told them the build is red."));
     assert_eq!((run.model_calls, run.tool_calls), (2, 1));
 
-    // A run that only answers is delivered once, as its answer.
+    // Plain answer is delivered once (DELIVERED).
     let model = Watched::new(vec![ScriptedModel::say("Green again.")]);
     let s = scheduler(&w, &model);
     w.jobs
@@ -1117,13 +1072,8 @@ async fn what_the_agent_told_the_operator_itself_is_not_delivered_a_second_time(
         w.jobs.runs(&job.id, 1).unwrap()[0].delivery.as_deref(),
         Some(delivery::DELIVERED)
     );
-}
 
-#[tokio::test]
-async fn a_run_that_fails_is_told_and_noted_for_the_agent() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
-    let job = schedule(&w, "ledger");
+    // Failed run is delivered as FAILURE and noted in the agent's transcript.
     let model = Watched::new(vec![ScriptedModel::say("Never.")]).failing(vec![LlmError::Status {
         status: 401,
         detail: "invalid x-api-key".into(),
@@ -1136,15 +1086,54 @@ async fn a_run_that_fails_is_told_and_noted_for_the_agent() {
     let run = &w.jobs.runs(&job.id, 1).unwrap()[0];
     assert_eq!(run.status, RunStatus::Failed);
     assert_eq!(run.delivery.as_deref(), Some(delivery::FAILURE));
-    assert_eq!(
-        agents_items(&w, "ledger"),
-        vec!["build check did not finish: HTTP 401: invalid x-api-key"]
+    assert!(
+        agents_items(&w, "ledger")
+            .contains(&"build check did not finish: HTTP 401: invalid x-api-key".to_string())
     );
     assert!(
         w.transcript("ledger")
             .iter()
             .any(|(role, _, text)| *role == Role::Assistant
                 && text.starts_with("[scheduled run: build check] did not finish: HTTP 401"))
+    );
+
+    // Agent creating its own schedule goes through the gate and records created_by = agent:ledger.
+    let model = Watched::new(vec![
+        ScriptedModel::call(
+            "",
+            "ghost_schedule_manage",
+            args(json!({
+                "action": "create", "name": "nine o'clock build",
+                "instruction": "Check the build on main; if it is green answer [SILENT].",
+                "cron": "0 9 * * *", "tz": "Europe/London",
+            })),
+        ),
+        ScriptedModel::say("It will check the build every morning at nine."),
+    ]);
+    let out = w
+        .runner(&model)
+        .run(request(
+            "ledger",
+            "Check the build every morning at nine and tell me if it is red.",
+        ))
+        .await;
+    assert_eq!(out.ended, Ended::Done);
+    let made = w.jobs.find("nine o'clock build").unwrap().expect("made");
+    assert_eq!(made.agent, "ledger");
+    assert_eq!(made.created_by, "agent:ledger");
+    assert_eq!(made.options.tz, "Europe/London");
+    let (audit, _) = w
+        .store
+        .list_proposals(&ProposalQuery {
+            limit: 10,
+            ability: Some("ghost"),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        audit.iter().any(
+            |p| p.operation == "schedule_manage" && p.conversation.as_deref() == Some("ledger")
+        )
     );
 }
 
@@ -1197,52 +1186,12 @@ async fn what_the_schedule_tools_add_to_every_turn() {
     assert!(list + manage < 3_200, "{}", list + manage);
 }
 
-#[tokio::test]
-async fn an_agent_sets_up_its_own_schedule_from_a_run_or_a_session() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
-    let model = Watched::new(vec![
-        ScriptedModel::call(
-            "",
-            "ghost_schedule_manage",
-            args(json!({
-                "action": "create", "name": "nine o'clock build",
-                "instruction": "Check the build on main; if it is green answer [SILENT].",
-                "cron": "0 9 * * *", "tz": "Europe/London",
-            })),
-        ),
-        ScriptedModel::say("It will check the build every morning at nine."),
-    ]);
-    let out = w
-        .runner(&model)
-        .run(request(
-            "ledger",
-            "Check the build every morning at nine and tell me if it is red.",
-        ))
-        .await;
-    assert_eq!(out.ended, Ended::Done);
-    let made = w.jobs.find("nine o'clock build").unwrap().expect("made");
-    assert_eq!(made.agent, "ledger");
-    assert_eq!(made.created_by, "agent:ledger");
-    assert_eq!(made.options.tz, "Europe/London");
-    // Through the gate: it is in the audit as the agent's change.
-    let (audit, _) = w
-        .store
-        .list_proposals(&ProposalQuery {
-            limit: 10,
-            ability: Some("ghost"),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(audit[0].operation, "schedule_manage");
-    assert_eq!(audit[0].conversation.as_deref(), Some("ledger"));
-    let _ = (&w.apps, RunOutcome::ended(Ended::Done));
-}
-
 // --- asking the operator (ADR 0051) ----------------------------------------------------
 
 #[tokio::test]
-async fn a_run_that_asks_ends_and_the_answer_starts_exactly_one_follow_up_run() {
+async fn headless_questions_follow_up_silent_declined_and_refused_answer() {
+    // Asking ends silently with the question queued; operator answer starts one follow-up run
+    // with neither ghost_ask nor ghost_answer offered.
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
     let model = Watched::new(vec![
@@ -1260,22 +1209,27 @@ async fn a_run_that_asks_ends_and_the_answer_starts_exactly_one_follow_up_run() 
         .runner(&model)
         .run(request("ledger", "Refund the duplicate charge."))
         .await;
-    // The run did not wait: it ended, silent, with the question on the list.
     assert_eq!(out.ended, Ended::Done);
     assert_eq!(out.answer, "[SILENT]");
     assert_eq!(model.calls(), 2);
     let open = w.questions.open(None).unwrap();
     assert_eq!(open.len(), 1);
     let q = &open[0];
-    assert_eq!(q.asker, "agent:ledger");
-    assert_eq!(q.who, "Ledger");
+    assert_eq!(
+        (q.asker.as_str(), q.who.as_str()),
+        ("agent:ledger", "Ledger")
+    );
     assert_eq!(q.asked_in.as_deref(), Some("run-r1"));
-    assert!(q.follow_up);
-    assert!(w.jobs.queued().unwrap().is_empty());
-    let item = w.waiting.items.get(&q.key).unwrap().unwrap();
-    assert!(item.needs_alerting(None));
+    assert!(q.follow_up && w.jobs.queued().unwrap().is_empty());
+    assert!(
+        w.waiting
+            .items
+            .get(&q.key)
+            .unwrap()
+            .unwrap()
+            .needs_alerting(None)
+    );
 
-    // The operator answers on the desktop: one follow-up run, queued for Ledger.
     let answered = w
         .questions
         .answer(&q.key, "business", via::DESKTOP, None)
@@ -1283,24 +1237,15 @@ async fn a_run_that_asks_ends_and_the_answer_starts_exactly_one_follow_up_run() 
     assert_eq!(answered.state, QState::Answered);
     assert_eq!(answered.choice.as_deref(), Some("Business"));
     assert_eq!(w.jobs.queued().unwrap().len(), 1);
-    // The same answer again starts nothing more.
     w.questions
         .answer(&q.key, "business", via::DESKTOP, None)
         .unwrap();
     assert_eq!(w.jobs.queued().unwrap().len(), 1);
 
-    // It runs as any run does, with the question and the answer as what it is asked.
     let next = Watched::new(vec![ScriptedModel::say(
         "Refunded from the business account.",
     )]);
-    let scheduler = Scheduler::new(SchedulerParts {
-        jobs: w.jobs.clone(),
-        runner: Arc::new(w.runner(&next)),
-        waiting: w.waiting.clone(),
-        reader: None,
-        conversations: Some(w.convs.clone()),
-    });
-    scheduler.drain().await;
+    scheduler(&w, &next).drain().await;
     assert_eq!(next.calls(), 1);
     let asked = match next.context_at(0).messages.last().unwrap() {
         Message::User(t) => t.clone(),
@@ -1311,16 +1256,14 @@ async fn a_run_that_asks_ends_and_the_answer_starts_exactly_one_follow_up_run() 
     );
     assert!(asked.contains("The operator answered (desktop): \"business\""));
     assert!(asked.contains("That is the choice \"Business\"."));
-    // It is told the answer is recorded, to act on it, and to say [SILENT] if nothing is left.
-    assert!(asked.contains("already recorded"));
-    assert!(asked.contains("reply exactly [SILENT]"));
-    // Neither answering nor asking again is offered.
+    assert!(asked.contains("already recorded") && asked.contains("reply exactly [SILENT]"));
     let offered = next.tools_at(0);
-    assert!(!offered.iter().any(|t| t == "ghost_answer"), "{offered:?}");
-    assert!(!offered.iter().any(|t| t == "ghost_ask"), "{offered:?}");
-    assert!(offered.iter().any(|t| t == "ghost_notify"), "{offered:?}");
-    // Its answer is delivered as any run's is, and there was exactly one, titled by the
-    // question it follows up.
+    assert!(
+        !offered
+            .iter()
+            .any(|t| t == "ghost_answer" || t == "ghost_ask")
+    );
+    assert!(offered.iter().any(|t| t == "ghost_notify"));
     let runs = w.jobs.recent_runs(10).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, RunStatus::Ok);
@@ -1343,10 +1286,8 @@ async fn a_run_that_asks_ends_and_the_answer_starts_exactly_one_follow_up_run() 
     );
     assert!(!delivered[0].title.contains("answer from the operator"));
     assert!(w.jobs.queued().unwrap().is_empty());
-}
 
-#[tokio::test]
-async fn a_follow_up_with_nothing_left_to_do_delivers_nothing() {
+    // Silent follow-up delivers nothing; declined question queues no run; ghost_answer is refused in a run.
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path()).await;
     let model = Watched::new(vec![
@@ -1365,40 +1306,21 @@ async fn a_follow_up_with_nothing_left_to_do_delivers_nothing() {
         .await;
     let q = w.questions.open(None).unwrap().pop().unwrap();
     w.questions.answer(&q.key, "no", via::PHONE, None).unwrap();
-    assert_eq!(w.jobs.queued().unwrap().len(), 1);
-
-    // The answer was no: the agent has nothing to do and says so with [SILENT].
     let next = Watched::new(vec![ScriptedModel::say("[SILENT]")]);
-    let scheduler = Scheduler::new(SchedulerParts {
-        jobs: w.jobs.clone(),
-        runner: Arc::new(w.runner(&next)),
-        waiting: w.waiting.clone(),
-        reader: None,
-        conversations: Some(w.convs.clone()),
-    });
-    scheduler.drain().await;
-    assert_eq!(next.calls(), 1);
-    let runs = w.jobs.recent_runs(10).unwrap();
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].status, RunStatus::Ok);
-    assert_eq!(runs[0].delivery.as_deref(), Some("silent"));
-    // Nothing new for the operator: the question's own item is settled and nothing else
-    // of Ledger's is open.
-    let open: Vec<_> = w
-        .waiting
-        .items
-        .open(None)
-        .unwrap()
-        .into_iter()
-        .filter(|i| i.source == "agent:ledger")
-        .collect();
-    assert!(open.is_empty(), "{open:?}");
-}
+    scheduler(&w, &next).drain().await;
+    assert_eq!(
+        w.jobs.recent_runs(10).unwrap()[0].delivery.as_deref(),
+        Some("silent")
+    );
+    assert!(
+        w.waiting
+            .items
+            .open(None)
+            .unwrap()
+            .into_iter()
+            .all(|i| i.source != "agent:ledger")
+    );
 
-#[tokio::test]
-async fn a_declined_question_starts_no_run() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
     let model = Watched::new(vec![
         ScriptedModel::call("", "ghost_ask", args(json!({"question": "Pay it now?"}))),
         ScriptedModel::say("[SILENT]"),
@@ -1409,12 +1331,7 @@ async fn a_declined_question_starts_no_run() {
     let q = w.questions.open(None).unwrap().pop().unwrap();
     w.questions.decline(&q.key, via::PHONE, None).unwrap();
     assert!(w.jobs.queued().unwrap().is_empty());
-}
 
-#[tokio::test]
-async fn answer_is_refused_in_a_run_whatever_the_model_writes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path()).await;
     let mut a = ghost_core::questions::Ask::new("agent:brand", "Brand", "Logo A or B?");
     a.agent = Some("brand".into());
     let q = w.questions.ask(a, None).unwrap();

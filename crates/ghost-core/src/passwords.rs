@@ -1280,10 +1280,11 @@ mod tests {
     }
 
     #[test]
-    fn test_a_new_vault_is_open_and_needs_the_keyring_only_to_save() {
+    fn test_a_locked_keyring_waits_and_a_wrong_key_never_overwrites() {
+        // A new vault is open and needs the keyring only to save.
         let tmp = TempDir::new().unwrap();
         let ring = Arc::new(MemoryKeyring::locked());
-        let v = Passwords::new(vault_path(&tmp), ring);
+        let v = Passwords::new(vault_path(&tmp), ring.clone());
         assert!(v.open() && v.is_open() && v.is_empty());
         assert!(matches!(
             v.set("GITHUB_TOKEN", TOKEN),
@@ -1291,10 +1292,44 @@ mod tests {
         ));
         assert_eq!(v.state(), State::Locked);
         assert!(!vault_path(&tmp).exists());
+
+        ring.set_locked(false);
+        vault(&tmp, Some(ring.clone()), None)
+            .set("GITHUB_TOKEN", TOKEN)
+            .unwrap();
+        let path = vault_path(&tmp);
+        let before = fs::read(&path).unwrap();
+
+        ring.set_locked(true);
+        let locked = Passwords::new(&path, ring.clone());
+        assert!(!locked.open());
+        assert_eq!(locked.state(), State::Locked);
+        assert_eq!(locked.problem().as_deref(), Some("Your keyring is locked"));
+        assert!(locked.names().is_empty());
+        // Unlock asks the keyring, then opens.
+        assert!(locked.unlock() && locked.is_open());
+        assert_eq!(locked.names(), vec!["GITHUB_TOKEN"]);
+
+        let wrong = Passwords::new(&path, Arc::new(MemoryKeyring::with_key(&[1u8; 32])));
+        assert!(!wrong.open());
+        assert_eq!(wrong.state(), State::Broken);
+        assert!(matches!(
+            wrong.set("X_TOKEN", "a-value-long-enough"),
+            Err(PasswordsError::VaultClosed(_))
+        ));
+        // The keyring lost the key.
+        let gone = Passwords::new(&path, Arc::new(MemoryKeyring::new()));
+        assert!(!gone.open());
+        assert_eq!(gone.state(), State::Broken);
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let absent = Passwords::new(&path, Arc::new(MemoryKeyring::unavailable()));
+        assert!(!absent.open());
+        assert_eq!(absent.state(), State::Unavailable);
     }
 
     #[test]
-    fn test_saved_sealed_and_read_back() {
+    fn test_saved_sealed_and_read_back_as_the_python_daemon_wrote_it() {
         let tmp = TempDir::new().unwrap();
         let ring = Arc::new(MemoryKeyring::new());
         let v = vault(&tmp, Some(ring.clone()), None);
@@ -1318,61 +1353,41 @@ mod tests {
             again.value("GITHUB_TOKEN").map(|v| v.to_string()),
             Some(TOKEN.into())
         );
+
+        // The envelope and payload the Python daemon writes, sealed here with its layout
+        // and read back through `unseal`.
+        let key = [7u8; 32];
+        let sealed = seal(&key, &json!({"passwords": {"A_TOKEN": {"value": "v", "added": "2026-10-28T20:40:26.093494+00:00", "updated": "2026-10-28T20:40:26.093494+00:00", "last_used": null}}})).unwrap();
+        let text = String::from_utf8(sealed.clone()).unwrap();
+        assert!(
+            text.starts_with("{\"ghost_passwords\": 1, \"cipher\": \"AES-256-GCM\", \"nonce\": \"")
+        );
+        assert!(text.ends_with("\"}\n"));
+        let payload = unseal(&key, &sealed).unwrap();
+        assert_eq!(payload["passwords"]["A_TOKEN"]["value"], "v");
+        let broken: [([u8; 32], &[u8], &str); 3] = [
+            (
+                [8u8; 32],
+                sealed.as_slice(),
+                "the key in your keyring doesn't open this vault",
+            ),
+            (
+                key,
+                b"{\"ghost_passwords\": 2}",
+                "not a vault Ghost can read",
+            ),
+            (key, b"nonsense", "the vault file is damaged"),
+        ];
+        for (key, bytes, why) in broken {
+            assert!(
+                matches!(unseal(&key, bytes), Err(PasswordsError::VaultBroken(m)) if m == why),
+                "{why}"
+            );
+        }
     }
 
     #[test]
-    fn test_a_locked_keyring_waits_and_a_wrong_key_never_overwrites() {
-        let tmp = TempDir::new().unwrap();
-        let ring = Arc::new(MemoryKeyring::new());
-        vault(&tmp, Some(ring.clone()), None)
-            .set("GITHUB_TOKEN", TOKEN)
-            .unwrap();
-        let path = vault_path(&tmp);
-        let before = fs::read(&path).unwrap();
-
-        ring.set_locked(true);
-        let locked = Passwords::new(&path, ring.clone());
-        assert!(!locked.open());
-        assert_eq!(locked.state(), State::Locked);
-        assert_eq!(locked.problem().as_deref(), Some("Your keyring is locked"));
-        assert!(locked.names().is_empty());
-        ring.set_locked(false);
-        assert!(locked.open());
-        assert_eq!(locked.names(), vec!["GITHUB_TOKEN"]);
-
-        let wrong = Passwords::new(&path, Arc::new(MemoryKeyring::with_key(&[1u8; 32])));
-        assert!(!wrong.open());
-        assert_eq!(wrong.state(), State::Broken);
-        assert!(matches!(
-            wrong.set("X_TOKEN", "a-value-long-enough"),
-            Err(PasswordsError::VaultClosed(_))
-        ));
-        // The keyring lost the key.
-        let gone = Passwords::new(&path, Arc::new(MemoryKeyring::new()));
-        assert!(!gone.open());
-        assert_eq!(gone.state(), State::Broken);
-        assert_eq!(fs::read(&path).unwrap(), before);
-
-        let absent = Passwords::new(&path, Arc::new(MemoryKeyring::unavailable()));
-        assert!(!absent.open());
-        assert_eq!(absent.state(), State::Unavailable);
-    }
-
-    #[test]
-    fn test_unlock_asks_the_keyring_then_opens() {
-        let tmp = TempDir::new().unwrap();
-        let ring = Arc::new(MemoryKeyring::new());
-        vault(&tmp, Some(ring.clone()), None)
-            .set("GITHUB_TOKEN", TOKEN)
-            .unwrap();
-        ring.set_locked(true);
-        let v = Passwords::new(vault_path(&tmp), ring);
-        assert!(!v.open());
-        assert!(v.unlock() && v.is_open());
-    }
-
-    #[test]
-    fn test_names_and_metadata_never_the_value() {
+    fn test_names_metadata_and_use_never_the_value() {
         let tmp = TempDir::new().unwrap();
         let v = vault(&tmp, None, None);
         v.set("GITHUB_TOKEN", TOKEN).unwrap();
@@ -1384,8 +1399,29 @@ mod tests {
         assert!(!format!("{meta:?}").contains(TOKEN));
         assert!(!format!("{v:?}").contains(TOKEN));
         assert!(format!("{v:?}").contains("open, 1 kept"));
-        let inner = lock(&v.inner);
-        assert!(!format!("{:?}", inner.entries["GITHUB_TOKEN"]).contains(TOKEN));
+        {
+            let inner = lock(&v.inner);
+            assert!(!format!("{:?}", inner.entries["GITHUB_TOKEN"]).contains(TOKEN));
+        }
+
+        // Use is noted through the environ mapping.
+        let env = v.environ(Some(HashMap::from([(
+            "PATH".to_string(),
+            "/bin".to_string(),
+        )])));
+        assert!(env.contains_key("GITHUB_TOKEN") && env.contains_key("PATH"));
+        assert!(!env.contains_key("NOPE"));
+        assert_eq!(env.keys(), vec!["GITHUB_TOKEN", "PATH"]);
+        assert!(v.info()[0].last_used.is_none()); // asking isn't using
+        assert_eq!(
+            env.get("GITHUB_TOKEN").map(|t| format!("Bearer {}", *t)),
+            Some(format!("Bearer {TOKEN}"))
+        );
+        assert!(v.info()[0].last_used.is_some());
+        let reread = Passwords::new(vault_path(&tmp), v.keyring());
+        assert!(reread.open() && reread.info()[0].last_used.is_some()); // written back
+        assert!(env.get("NOPE").is_none());
+        assert_eq!(env.get("PATH").map(|p| p.to_string()), Some("/bin".into()));
     }
 
     #[test]
@@ -1405,10 +1441,7 @@ mod tests {
             vec!["GITHUB_TOKEN"]
         );
         assert!(env_map(&env).is_empty() && v.names().is_empty());
-    }
-
-    #[test]
-    fn test_bad_names_and_values_are_refused() {
+        // Bad names and values are refused.
         for (name, value) in [
             ("lower", TOKEN),
             ("1ABC", TOKEN),
@@ -1416,15 +1449,12 @@ mod tests {
             ("A", "  "),
             ("A", "two\nlines"),
         ] {
-            let tmp = TempDir::new().unwrap();
             assert!(
-                matches!(
-                    vault(&tmp, None, None).set(name, value),
-                    Err(PasswordsError::Invalid(_))
-                ),
+                matches!(v.set(name, value), Err(PasswordsError::Invalid(_))),
                 "{name}={value:?} was taken"
             );
         }
+        assert!(v.names().is_empty());
     }
 
     /// The keyring is a blocking Secret Service client that drives the bus on a tokio
@@ -1465,22 +1495,6 @@ mod tests {
         assert_eq!(v.state(), State::Unavailable);
     }
 
-    #[test]
-    fn test_a_write_from_another_process_is_not_lost() {
-        let tmp = TempDir::new().unwrap();
-        let ring = Arc::new(MemoryKeyring::new());
-        let daemon = vault(&tmp, Some(ring.clone()), None);
-        daemon.set("GITHUB_TOKEN", TOKEN).unwrap();
-        let cli = vault(&tmp, Some(ring.clone()), None);
-        cli.set("HF_TOKEN", "hf_abcdefghijklmnop").unwrap();
-        daemon.set("OPENROUTER_API_KEY", OTHER).unwrap();
-        assert!(Passwords::new(vault_path(&tmp), ring).open());
-        assert_eq!(
-            daemon.names(),
-            vec!["GITHUB_TOKEN", "HF_TOKEN", "OPENROUTER_API_KEY"]
-        );
-    }
-
     /// The daemon and a `ghostd check` or `ghostd passwords` each have the vault open. A
     /// deleted password stays deleted and a new one stays, whichever writes last.
     #[test]
@@ -1514,14 +1528,19 @@ mod tests {
             .set("ELEVENLABS_API_KEY", "el-0123456789abcdef")
             .unwrap();
         other.delete(&["GITHUB_TOKEN"]).unwrap();
+        other.set("HF_TOKEN", "hf_abcdefghijklmnop").unwrap();
+        // The next write refreshes the daemon's in-memory view of the file.
+        daemon.note_used(&["ELEVENLABS_API_KEY"]);
         assert_eq!(
             vault(&tmp, Some(ring), None).names(),
-            vec!["ELEVENLABS_API_KEY", "OPENROUTER_API_KEY"]
+            vec!["ELEVENLABS_API_KEY", "HF_TOKEN", "OPENROUTER_API_KEY"]
         );
-    }
+        assert_eq!(
+            daemon.names(),
+            vec!["ELEVENLABS_API_KEY", "HF_TOKEN", "OPENROUTER_API_KEY"]
+        );
 
-    #[test]
-    fn test_changes_from_many_threads_and_two_instances_all_land() {
+        // Changes from many threads and two instances all land.
         let tmp = TempDir::new().unwrap();
         let ring = Arc::new(MemoryKeyring::new());
         let a = vault(&tmp, Some(ring.clone()), None);
@@ -1551,38 +1570,15 @@ mod tests {
     }
 
     #[test]
-    fn test_use_is_noted_through_the_environ_mapping() {
-        let tmp = TempDir::new().unwrap();
-        let v = vault(&tmp, None, None);
-        v.set("GITHUB_TOKEN", TOKEN).unwrap();
-        let env = v.environ(Some(HashMap::from([(
-            "PATH".to_string(),
-            "/bin".to_string(),
-        )])));
-        assert!(env.contains_key("GITHUB_TOKEN") && env.contains_key("PATH"));
-        assert!(!env.contains_key("NOPE"));
-        assert_eq!(env.keys(), vec!["GITHUB_TOKEN", "PATH"]);
-        assert!(v.info()[0].last_used.is_none()); // asking isn't using
-        // `apps.fill_secrets` isn't ported yet; it reads the mapping the way this does.
-        assert_eq!(
-            env.get("GITHUB_TOKEN").map(|t| format!("Bearer {}", *t)),
-            Some(format!("Bearer {TOKEN}"))
-        );
-        assert!(v.info()[0].last_used.is_some());
-        let reread = Passwords::new(vault_path(&tmp), v.keyring());
-        assert!(reread.open() && reread.info()[0].last_used.is_some()); // written back
-        assert!(env.get("NOPE").is_none());
-        assert_eq!(env.get("PATH").map(|p| p.to_string()), Some("/bin".into()));
-    }
-
-    #[test]
-    fn test_redaction_replaces_every_value_in_nested_results() {
+    fn test_redaction_replaces_every_value_and_child_env_leaves_every_password_out() {
         let tmp = TempDir::new().unwrap();
         let v = vault(&tmp, None, None);
         v.set_many([
             ("GITHUB_TOKEN", TOKEN.to_string()),
             ("APP_KEY", format!("Bearer {OTHER}")),
             ("PIN", "1234".to_string()),
+            ("SHORT_KEY", "abcdefgh12".to_string()),
+            ("LONG_KEY", "abcdefgh12345678".to_string()),
         ])
         .unwrap();
         let result = json!({
@@ -1601,37 +1597,13 @@ mod tests {
         // A value shorter than the minimum isn't looked for: page 1234 stays page 1234.
         assert_eq!(redact_text("page 1234"), "page 1234");
         assert!(!serde_json::to_string(&out).unwrap().contains(TOKEN));
-    }
-
-    #[test]
-    fn test_a_value_inside_another_is_replaced_whole() {
-        let tmp = TempDir::new().unwrap();
-        let v = vault(&tmp, None, None);
-        v.set_many([
-            ("SHORT_KEY", "abcdefgh12"),
-            ("LONG_KEY", "abcdefgh12345678"),
-        ])
-        .unwrap();
+        // A value inside another is replaced whole.
         assert_eq!(
             redact_text("x abcdefgh12345678 y abcdefgh12"),
             "x [password: LONG_KEY] y [password: SHORT_KEY]"
         );
-    }
 
-    #[test]
-    fn test_deleted_passwords_stop_being_redacted() {
-        let tmp = TempDir::new().unwrap();
-        let v = vault(&tmp, None, None);
-        v.set("GITHUB_TOKEN", TOKEN).unwrap();
-        v.delete(&["GITHUB_TOKEN"]).unwrap();
-        assert_eq!(redact_text(TOKEN), TOKEN);
-    }
-
-    #[test]
-    fn test_child_env_leaves_every_password_out() {
-        let tmp = TempDir::new().unwrap();
-        let v = vault(&tmp, None, None);
-        v.set("GITHUB_TOKEN", TOKEN).unwrap();
+        // A child Ghost starts gets none of them, nor what another source asked to hide.
         redact::also_redact(
             "legacy",
             [("OLD_TOKEN".to_string(), "legacy-value-1234".to_string())],
@@ -1650,6 +1622,10 @@ mod tests {
             ]
         );
         assert_eq!(redact_text("legacy-value-1234"), "[password: OLD_TOKEN]");
+
+        // Deleted passwords stop being redacted.
+        v.delete(&["GITHUB_TOKEN"]).unwrap();
+        assert_eq!(redact_text(TOKEN), TOKEN);
     }
 
     #[test]
@@ -1675,32 +1651,5 @@ mod tests {
             assert!(is_password_name("CUSTOM", &["CUSTOM"]));
             assert!(is_password_name("custom", &["CUSTOM"]));
         }
-    }
-
-    #[test]
-    fn a_vault_the_python_daemon_wrote_opens() {
-        // The envelope and payload the Python daemon writes, sealed here with its layout
-        // and read back through `unseal`; and ours parses as JSON with the same fields.
-        let key = [7u8; 32];
-        let sealed = seal(&key, &json!({"passwords": {"A_TOKEN": {"value": "v", "added": "2026-10-28T20:40:26.093494+00:00", "updated": "2026-10-28T20:40:26.093494+00:00", "last_used": null}}})).unwrap();
-        let text = String::from_utf8(sealed.clone()).unwrap();
-        assert!(
-            text.starts_with("{\"ghost_passwords\": 1, \"cipher\": \"AES-256-GCM\", \"nonce\": \"")
-        );
-        assert!(text.ends_with("\"}\n"));
-        let payload = unseal(&key, &sealed).unwrap();
-        assert_eq!(payload["passwords"]["A_TOKEN"]["value"], "v");
-        assert!(matches!(
-            unseal(&[8u8; 32], &sealed),
-            Err(PasswordsError::VaultBroken(m)) if m == "the key in your keyring doesn't open this vault"
-        ));
-        assert!(matches!(
-            unseal(&key, b"{\"ghost_passwords\": 2}"),
-            Err(PasswordsError::VaultBroken(m)) if m == "not a vault Ghost can read"
-        ));
-        assert!(matches!(
-            unseal(&key, b"nonsense"),
-            Err(PasswordsError::VaultBroken(m)) if m == "the vault file is damaged"
-        ));
     }
 }

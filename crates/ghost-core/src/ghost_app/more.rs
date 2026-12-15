@@ -155,6 +155,10 @@ impl GhostServer {
         if more.runner.is_some() {
             self.tool_router.merge(Self::agents_router());
         }
+        if more.agents.as_ref().is_some_and(|a| a.ghost_only()) {
+            self.tool_router.remove_route("permissions_read");
+            self.tool_router.remove_route("ask_agent");
+        }
         self.more = Arc::new(more);
         self
     }

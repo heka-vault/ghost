@@ -106,6 +106,7 @@ fn floating_region(app: tauri::AppHandle, rects: Vec<[f64; 4]>) {
 #[derive(Debug, Clone, Serialize)]
 pub struct Summoned {
     pub choice: Option<Choice>,
+    pub anchor: Option<[i32; 2]>,
     pub monitor: Option<Monitor>,
     pub workspace: Option<u32>,
     /// Where the operator's work was known from: `helper`, `x11` or `nothing`.
@@ -114,7 +115,7 @@ pub struct Summoned {
 
 /// The wake: choose the monitor from what is known now, and move there.
 #[tauri::command]
-async fn floating_summon(app: tauri::AppHandle) -> Result<Summoned, String> {
+async fn floating_summon(app: tauri::AppHandle, dictating: bool) -> Result<Summoned, String> {
     let helper = match zbus::Connection::session().await {
         Ok(c) => desktop::helper_where(&c).await,
         Err(_) => None,
@@ -122,7 +123,7 @@ async fn floating_summon(app: tauri::AppHandle) -> Result<Summoned, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let app2 = app.clone();
     app.run_on_main_thread(move || {
-        let _ = tx.send(place_now(&app2, helper));
+        let _ = tx.send(place_now(&app2, helper, dictating));
     })
     .map_err(|e| e.to_string())?;
     rx.await.map_err(|e| e.to_string())?
@@ -131,6 +132,7 @@ async fn floating_summon(app: tauri::AppHandle) -> Result<Summoned, String> {
 fn place_now(
     app: &tauri::AppHandle,
     helper: Option<desktop::HelperWhere>,
+    dictating: bool,
 ) -> Result<Summoned, String> {
     let w = window(app).ok_or("no window")?;
     let gw = w.gtk_window().map_err(|e| e.to_string())?;
@@ -155,9 +157,21 @@ fn place_now(
         let state = app.state::<State>();
         state.shell.lock().unwrap().settings.monitor.clone()
     };
-    let choice = place::choose(&pref, &known);
+    let point = desktop::anchor(&known, &seen);
+    let choice = if dictating {
+        place::bubble(&known, point)
+    } else {
+        place::choose(&pref, &known)
+    };
+    let mut anchor = None;
     if let Some(c) = &choice {
         let g = workarea(&gw, c.monitor, mons[c.monitor].geometry);
+        if dictating
+            && let Some((x, y)) = point
+            && mons[c.monitor].geometry.contains(x, y)
+        {
+            anchor = Some([x - g.x, y - g.y]);
+        }
         let state = app.state::<State>();
         let mut at = state.at.lock().unwrap();
         if *at != Some(g) {
@@ -168,8 +182,9 @@ fn place_now(
     // Every workspace: re-asserted, since a window manager may drop it over a remap.
     gw.stick();
     gw.set_keep_above(true);
-    eprintln!("floating: summon pref {pref:?} source {source} seen {seen:?} -> {choice:?}",);
+    eprintln!("floating: summon source {source} -> {choice:?}");
     Ok(Summoned {
+        anchor,
         monitor: choice.map(|c| mons[c.monitor].clone()),
         choice,
         workspace: desktop::workspace(&seen),
@@ -272,7 +287,9 @@ fn listen_to_shell(app: tauri::AppHandle) {
             let Ok(msg) = serde_json::from_str::<ToSurface>(&line) else {
                 continue;
             };
-            {
+            // Publish the complete state, so a page starting between two
+            // messages cannot miss the visibility policy or a switch.
+            let snapshot = {
                 let state = app.state::<State>();
                 let mut s = state.shell.lock().unwrap();
                 match &msg {
@@ -284,8 +301,9 @@ fn listen_to_shell(app: tauri::AppHandle) {
                     ToSurface::Settings { settings } => s.settings = settings.clone(),
                     ToSurface::FirstMeeting { on } => s.first_meeting = *on,
                 }
-            }
-            let _ = app.emit_to(LABEL, "floating://shell", &msg);
+                s.clone()
+            };
+            let _ = app.emit_to(LABEL, "floating://shell", &snapshot);
         }
         // The shell is gone, or turned the floating room off.
         app.exit(0);

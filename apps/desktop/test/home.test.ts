@@ -2,8 +2,7 @@ import type { Turn } from "@ghost/client-ts";
 import { createVoiceLevel } from "@ghost/ui";
 import { describe, expect, it } from "vitest";
 
-import { agentPath } from "../src/screens/conversations/url";
-import { buildHistory } from "../src/screens/session/transcript";
+import { buildHistory, currentTurns } from "../src/screens/session/transcript";
 import { speechEnvelope } from "../src/ui/VoiceWave";
 
 const turn = (session_id: string, role: Turn["role"], text: string, at: string): Turn => ({ session_id, role, text, at, via: "voice" });
@@ -13,9 +12,13 @@ const lines = [
 ];
 
 describe("Ghost’s page is the conversation screen", () => {
-  it("sends Ghost to the conversation screen and every other agent to its page", () => {
-    expect(agentPath("ghost")).toBe("/");
-    expect(agentPath("accounting")).toBe("/agents/accounting");
+  it("shows only current turns and clears the transcript on hang-up without deleting earlier turns", () => {
+    const earlier = turn("a", "user", "Remember Friday.", "2026-11-01T10:00:00Z");
+    const now = turn("b", "assistant", "Friday.", "2026-11-02T10:00:00Z");
+    const stream = [earlier, now];
+    expect(currentTurns(stream, "b")).toEqual([now]);
+    expect(currentTurns(stream, null)).toEqual([]);
+    expect(stream).toEqual([earlier, now]);
   });
 
   it("starts each stored session with a dated caption and keeps every reply Ghost's", () => {

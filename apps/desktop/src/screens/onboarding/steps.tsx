@@ -44,7 +44,7 @@ import { otherProviderOf } from "../settings/ModelPage";
 import { SubscriptionPicker, useSubscriptions } from "../settings/SubscriptionPicker";
 import { onlyReady } from "../settings/subscriptions";
 import { HeroPresence, StepFrame, type StepFrameProps, useShortWindow } from "./frame";
-import { canFloat, setFirstMeeting, useFloating, useFloatingForward } from "../../app/floating";
+import { bubbleEnabled, canFloat, setFirstMeeting, useFloating, useFloatingForward } from "../../app/floating";
 import { markStateOf, moodOf } from "../../app/mood";
 import { useSaying } from "../session/live";
 import { gb, speechLine, SpeechRow } from "./speech";
@@ -121,7 +121,7 @@ function DoneLine({ children }: { children: ReactNode }) {
 
 const PROMISES = [
   { icon: <Ear />, title: "It listens only for its name", body: "Until it hears it, audio stays on this computer and is thrown away." },
-  { icon: <Hand />, title: "It does the work and tells you", body: "Anything it should ask about first, or never do, is one rule in Permissions." },
+  { icon: <Hand />, title: "It does the work and tells you", body: "Changes run immediately. You can review them in the audit log." },
   { icon: <KeyRound />, title: "Your passwords stay with you", body: "In its own vault, locked with your keyring. Never shown again." },
 ];
 
@@ -435,7 +435,7 @@ const NOT_HEARD_AFTER_MS = 12_000;
 
 /**
  * Where the moment will happen, in one line, with the switch right there (ADR 0059 as amended
- * 2026-11-14): over the desktop (on by default since 2026-11-25), or in this window and why.
+ * 2026-11-14): over the desktop (opt-in), or in this window and why.
  */
 function FloatLine({ floating, met }: { floating: ReturnType<typeof useFloating>; met: boolean }) {
   const st = floating.status;
@@ -447,10 +447,16 @@ function FloatLine({ floating, met }: { floating: ReturnType<typeof useFloating>
       <Switch
         checked={st.settings.on}
         onChange={(on) => void floating.set({ ...st.settings, on })}
-        label={met ? "Keep Ghost floating over your work" : "Ghost floats over your work when you call it"}
+        label={met ? "Show the large floating view on future calls" : "Show the large floating view when you call Ghost"}
       />
-      {shared && st.settings.on && <p className="onb-try__meta">Your screen is being shared, so this time Ghost answers here in this window.</p>}
-      {!st.settings.on && <p className="onb-try__meta">Off: Ghost answers in this window. Settings › General turns it back on.</p>}
+      {shared && st.settings.on && <p className="onb-try__meta">GNOME reports screen or input access, so Ghost answers here.</p>}
+      {!st.settings.on && (
+        <p className="onb-try__meta">
+          {bubbleEnabled(st.settings) && !shared
+            ? "Spoken replies can still appear in a speech bubble. You can turn it off in the tray."
+            : "Ghost answers in this window."}
+        </p>
+      )}
     </div>
   );
 }
@@ -489,8 +495,8 @@ function WindowMoment({ why }: { why: string | null }) {
  * no microphone) and Ghost comes forward over their desktop, lit, and says its own first line
  * (the daemon's `first_meeting`, never a model's), then answers what they said. The first run
  * arms it on Ghost (`PUT /first-meeting`) and on the floating room (`floating_first_meeting`,
- * so it floats over this window too), shows the floating room's switch under the title (on by
- * default since 2026-11-25, so the person can turn it off right there), and says where it
+ * so it floats over this window too), shows the optional floating room's switch under the title,
+ * and says where it
  * happened. Where the desktop can't
  * float, or the screen is shared, the moment happens on this beat itself (2026-11-14: there is
  * no room view any more): the lit mark, Ghost's state, its first line as it is spoken, and one
@@ -988,7 +994,7 @@ export function VoiceStep({ w }: { w: Wizard }) {
       />
       {mode === "realtime" && savedMode !== "realtime" && (
         <Notice tone="info" title="What changes with a realtime voice" className="onb-after-card">
-          While a session is open at your desk, its audio goes to OpenAI, never before Ghost hears its name, never on hold and never on the phone. Every read and change is still Ghost’s, through your permissions. It needs an OpenAI password, and you turn it on in Settings › Sound, where all of this is shown before anything changes.
+          While a session is open at your desk, its audio goes to OpenAI, never before Ghost hears its name, never on hold and never on the phone. Ghost still handles all tool calls. It needs an OpenAI password, and you turn it on in Settings › Sound, where all of this is shown before anything changes.
         </Notice>
       )}
       {mode === "local" && (
@@ -1038,7 +1044,7 @@ export function AppStep({ w }: { w: Wizard }) {
     <StepFrame
       id="app"
       title="Connect an app"
-      description="What Ghost works in: your issues, your calendar, your mail. Every agent reaches what you connect, under your permissions."
+      description="What Ghost works in: your issues, your calendar, your mail. Ghost can use all the tools in each app you connect."
       primary={connected.length ? { label: "Continue", onClick: w.next } : undefined}
       onBack={w.back}
       onSkip={connected.length ? undefined : w.skip}
@@ -1287,10 +1293,7 @@ export function DoneStep({ w }: { w: Wizard }) {
           );
         })}
       </Card>
-      {/* Hiring an agent left the first run (2026-11-14): one line says they exist and how to get one. */}
-      <p className="onb-try__meta onb-agents-line">
-        Agents take on work of their own, each with a name and a job. Ask Ghost to hire one, or choose All agents on the rail, then New agent.
-      </p>
+      <p className="onb-try__meta">Ghost remembers past conversations. Only the current session appears in your message box.</p>
     </StepFrame>
   );
 }

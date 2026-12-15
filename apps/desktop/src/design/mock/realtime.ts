@@ -20,7 +20,7 @@ export const REALTIME_PROVIDERS: RealtimeProviderView[] = [
     disclosure: [
       "After the wake, for the whole session, your voice itself goes to OpenAI Realtime: it hears you and answers in its own voice.",
       "Before the wake nothing changes: the wake word and everything Ghost hears while it waits stay on this machine. The phone’s calls, typed turns and scheduled runs keep the voice on this machine.",
-      "Ghost’s agent still does every lookup and every change, under your permissions. The realtime voice only talks: it hands your requests to the agent and says its answers word for word, and Ghost checks what it says.",
+      "Ghost handles lookups and changes immediately. The realtime voice hands your requests to Ghost and reads back the answers. Ghost checks what it says.",
       "It costs about 1 to 5 US cents a minute of conversation with the mini model and 5 to 15 with the full one, growing as a session gets long, on top of what the model connection already costs, billed by OpenAI Realtime to the key you give it. You can set a daily cap, after which Ghost uses the voice on this machine.",
       "You can switch back to the voice on this machine at any time. Ghost never switches it on by itself, and nothing an app, a tool or a model says can.",
     ],

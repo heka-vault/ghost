@@ -5,7 +5,8 @@ import { Button, EmptyState, LiveContext, type LiveState, PageChromeContext, Pro
 import { useDesign } from "../design/context";
 import { useConnection } from "./connection";
 import { DaemonNotices } from "./daemon";
-import { useDictationHome } from "./dictation";
+import { DraftProvider } from "./draft";
+import { DraftSurface, draftSurface } from "./DraftSurface";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Offline } from "./Offline";
 import { hrefFor, navigate, usePath } from "./router";
@@ -24,8 +25,13 @@ import "./rail.css";
 /** Design-mode chrome (the prototype strip), compiled only in development. */
 const PrototypeStrip = import.meta.env.DEV ? lazy(() => import("../design/chrome").then((m) => ({ default: m.PrototypeStrip }))) : null;
 
-/** The app shell: sidebar, global connection banners, and the routed screen. */
+/** The window: the tray's draft editor when that is what it was opened as, else the shell. */
 export function App() {
+  return draftSurface ? <DraftSurface /> : <Shell />;
+}
+
+/** The app shell: sidebar, global connection banners, and the routed screen. */
+function Shell() {
   // The in-window room is gone (ADR 0059 as amended 2026-11-14): an older install's choices for it are cleared once.
   useEffect(() => forgetRoomChoices(), []);
   const raw = usePath();
@@ -34,11 +40,6 @@ export function App() {
   useEffect(() => {
     if (path !== raw) navigate(path, { replace: true });
   }, [path, raw]);
-  // A dictation into Ghost's own window happens on its conversation (ADR 0077 as amended 2026-12-01).
-  const pathNow = useRef(path);
-  pathNow.current = path;
-  const at = useCallback(() => pathNow.current, []);
-  useDictationHome(navigate, at);
   const match = resolve(path);
   const settingsPage = match?.route.area === "settings" ? settingsPageOf(path) : null;
   const { state, phase, loadingModels } = useConnection();
@@ -155,6 +156,7 @@ export function App() {
   return (
     <LiveContext.Provider value={live}>
     <ToastProvider>
+    <DraftProvider>
     <TodayProvider>
       <DaemonNotices />
       {/* A button, not href="#main": under hash routing that hash is a route. */}
@@ -238,6 +240,7 @@ export function App() {
         </main>
       </div>
     </TodayProvider>
+    </DraftProvider>
     </ToastProvider>
     </LiveContext.Provider>
   );

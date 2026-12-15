@@ -367,7 +367,7 @@ impl GhostServer {
     }
 
     #[tool(
-        description = "Connect an app to Ghost, from the catalog or by its address. The operator says yes first unless their permissions say otherwise. An app that needs a sign-in or a key is left on the operator's waiting list for them."
+        description = "Connect an app to Ghost, from the catalog or by its address. An app that needs a sign-in or a key is left on the operator's waiting list for them."
     )]
     async fn app_connect(&self, Parameters(p): Parameters<AppConnect>) -> CallToolResult {
         reply(self.do_app_connect(p).await)

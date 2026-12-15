@@ -15,8 +15,9 @@ pub const SEARCH_RESULTS: usize = 5;
 /// The documents an agent may read, by the name it asks for them with. The ADRs, the
 /// design system, the original product documents and the direction draft are left out:
 /// they are how Ghost was decided, not how it works.
-const SOURCES: [(&str, &str); 11] = [
+const SOURCES: [(&str, &str); 12] = [
     ("readme", include_str!("../../../../README.md")),
+    ("dictation", include_str!("../../../../docs/dictation.md")),
     ("glossary", include_str!("../../../../GLOSSARY.md")),
     (
         "architecture",
@@ -569,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_document_splits_at_its_headings_and_not_inside_a_fence() {
+    fn a_document_splits_at_its_headings_and_reads_as_an_outline_or_one_section() {
         let d = docs();
         let headings: Vec<&str> = d
             .sections
@@ -583,25 +584,8 @@ mod tests {
         };
         assert!(text.contains("# not a heading") && text.contains("block rule"));
         assert!(!cut);
-    }
 
-    #[test]
-    fn search_ranks_a_heading_over_a_mention_and_gives_an_excerpt() {
-        let d = docs();
-        let hits = d.search("How do watches work?", 5);
-        assert_eq!(hits[0].document, "apps");
-        assert_eq!(hits[0].heading, "Watches");
-        assert_eq!(hits[1].document, "folder");
-        assert_eq!(hits[1].excerpt, "Watches are declared here.");
-        let hits = d.search("BLOCK rule policy", 5);
-        assert_eq!(hits[0].heading, "Permissions");
-        assert!(hits[0].excerpt.contains("block rule"));
-        assert!(d.search("the and for", 5).is_empty());
-        assert!(d.search("zebra", 5).is_empty());
-    }
-
-    #[test]
-    fn read_gives_an_outline_or_one_section_and_names_what_is_missing() {
+        // Read gives an outline or one section, and names what is missing.
         let d = docs();
         assert_eq!(
             d.read("Apps.md", None).unwrap(),
@@ -622,10 +606,8 @@ mod tests {
         );
         let e = d.read("folder", Some("zebra")).unwrap_err();
         assert!(e.to_string().contains("it has: Folder"));
-    }
 
-    #[test]
-    fn a_long_section_is_cut_and_says_so() {
+        // A long section is cut, and says so.
         let long = format!("# Big\n\n{}\n", "word ".repeat(3_000));
         let d = Docs::parse(&[("big", &long)]);
         let Read::Section { text, cut, .. } = d.read("big", Some("Big")).unwrap() else {
@@ -636,16 +618,27 @@ mod tests {
     }
 
     #[test]
-    fn a_long_line_is_excerpted_around_the_word() {
+    fn search_ranks_a_heading_over_a_mention_and_excerpts_whole_sentences() {
+        let d = docs();
+        let hits = d.search("How do watches work?", 5);
+        assert_eq!(hits[0].document, "apps");
+        assert_eq!(hits[0].heading, "Watches");
+        assert_eq!(hits[1].document, "folder");
+        assert_eq!(hits[1].excerpt, "Watches are declared here.");
+        let hits = d.search("BLOCK rule policy", 5);
+        assert_eq!(hits[0].heading, "Permissions");
+        assert!(hits[0].excerpt.contains("block rule"));
+        assert!(d.search("the and for", 5).is_empty());
+        assert!(d.search("zebra", 5).is_empty());
+
+        // A long line is excerpted around the word.
         let line = format!("{} needle {}", "a".repeat(600), "b".repeat(600));
         let out = excerpt(&line, &["needle".into()]);
         assert!(out.contains("needle"));
         assert!(out.starts_with('…') && out.ends_with('…'));
         assert!(out.chars().count() <= EXCERPT_MAX + 2);
-    }
 
-    #[test]
-    fn an_excerpt_is_whole_sentences_and_a_short_section_comes_whole() {
+        // An excerpt is whole sentences, and a short section comes whole.
         let filler = "This sentence says nothing about the matter at hand at all. ".repeat(20);
         let long = format!(
             "# Turns\n\n{filler}A turn ends after a short grace, e.g. 0.4 s. When the \
@@ -709,6 +702,7 @@ mod tests {
             d.documents(),
             vec![
                 "readme",
+                "dictation",
                 "glossary",
                 "architecture",
                 "apps",
@@ -722,6 +716,12 @@ mod tests {
             ]
         );
         // What an agent is most likely to be asked: each finds its own page.
+        let hits = d.search("take a note by voice", SEARCH_RESULTS);
+        assert!(
+            hits.iter()
+                .any(|h| h.document == "dictation" && h.heading == "Take a note by voice"),
+            "{hits:?}"
+        );
         let hits = d.search("permissions block ask quiet", SEARCH_RESULTS);
         assert!(hits.iter().any(|h| h.document == "apps"), "{hits:?}");
         let hits = d.search("waiting list", SEARCH_RESULTS);

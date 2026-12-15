@@ -34,8 +34,6 @@ import type {
   PendingProposal,
   PermissionsUpdate,
   PermissionsView,
-  PhonePairing,
-  PhoneView,
   PolicyUpdate,
   PolicyView,
   RulesView,
@@ -55,13 +53,13 @@ import type {
   WaitingItemView,
   WatchingView,
 } from "@ghost/client-ts";
-import { pairLink } from "@ghost/client-ts";
 
 import { DESKTOP_BUILD, DESKTOP_VERSION } from "../../app/version";
 import { HttpError } from "./errors";
 import { type HearDesign, MockHear } from "./hear";
 import { MockDictation } from "./dictation";
 import { MockReports } from "./reports";
+import { MockThreadLink } from "./threadLink";
 import { uninstallView } from "./uninstall";
 import { MockDeveloper } from "./developer";
 import { MockLive, type MeterRoom } from "./live";
@@ -184,10 +182,6 @@ export interface MockOptions {
   signIn?: "client" | null;
   /** The skills catalog (?skillsearch=down, #35): skills.sh doesn't answer, so a search says so. */
   skillSearch?: "down" | null;
-  /** The phone pairs this many ms after a code is issued (?phone=pairs). 0: it never does. */
-  pairsAfterMs?: number;
-  /** How long a pairing code lasts, in seconds (?phone=expires makes it short). The real one: 120. */
-  codeTtlSecs?: number;
   /**
    * What the daemon says it is (?build=…, docs/releasing.md): `dev` (default) a checkout at
    * this window's version that make dev started, `dirty` the same with uncommitted changes,
@@ -259,8 +253,6 @@ export class MockDaemon {
   /** The first run's moment is armed (`PUT /first-meeting`, ADR 0059 as amended 2026-11-14). */
   private firstMeeting = false;
   private voices: VoiceInfo[];
-  private phone: PhoneView;
-  private pairing: PhonePairing | null = null;
   /** The outside tools connected to Ghost (ADR 0048). */
   private clients: ClientView[];
   private options: MockOptions;
@@ -284,6 +276,7 @@ export class MockDaemon {
   private hear: MockHear;
   private wakeTakes = new MockWakeTakes();
   private reports = new MockReports();
+  private threadLink = new MockThreadLink();
   /** Settings › Developer (ADR 0073, ADR 0074): the switches, debug mode, the report. */
   private developer: MockDeveloper;
   /** Developer's live views: the meter and the turns' timings, synthetic. */
@@ -316,7 +309,6 @@ export class MockDaemon {
       scenario.dictation ?? null,
       () => this.passwords?.vault.state === "open" && !!this.passwords.passwords.find((x) => x.name === "OPENROUTER_API_KEY")?.set,
     );
-    this.phone = f.settings.phone;
     const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
     const cursor: ClientView = { name: "cursor", title: "Cursor", created_at: hoursAgo(24 * 3), last_used_at: null };
     this.clients =
@@ -454,7 +446,7 @@ export class MockDaemon {
       apps: f.apps.filter((a) => a.view.state === "connected").map((a) => a.view.name),
       pending: this.pending,
       conversation: scenario.session,
-      session_origin: scenario.session ? (scenario.origin ?? "desk") : null,
+      session_origin: scenario.session ? "desk" : null,
       session_typed: !!scenario.session && !!scenario.typed,
       ending: false,
       waiting: this.waitingItems.filter((i) => i.state === "new" || i.state === "delivered").length,
@@ -1359,8 +1351,8 @@ export class MockDaemon {
     if (listening) {
       this.pushStatus({ not_listening: null });
     } else {
-      // Turning it off ends a session at the desk; the phone's own call goes on.
-      if (this.status.session_id && this.status.session_origin !== "phone") this.sleepNow();
+      // Turning it off ends a live session at the desk.
+      if (this.status.session_id) this.sleepNow();
       const until = minutes ? new Date(Math.floor((Date.now() + minutes * 60_000) / 1000) * 1000).toISOString() : null;
       this.pushStatus({ not_listening: { until } });
     }
@@ -2074,6 +2066,10 @@ export class MockDaemon {
       const answer = this.reports.handle(method, path, b);
       if (answer !== undefined) return answer;
     }
+    if (path === "/thread-link" || path === "/thread-link/choices") {
+      const answer = this.threadLink.handle(method, path, b);
+      if (answer !== undefined) return answer;
+    }
     if (path.startsWith("/wake/takes")) {
       const answer = this.wakeTakes.handle(method, path, b);
       if (answer !== undefined) return answer;
@@ -2196,7 +2192,11 @@ export class MockDaemon {
         this.appsChanged(null);
       } else if (u.routes) {
         if (u.routes.escalate_after < 1) throw new HttpError(422, "[routes].escalate_after is a whole number from 1 to 1440");
-        const routes = { ...u.routes, enabled: (["digest", "desk", "desktop", "phone", "call", "sms", "whatsapp"] as const).filter((x) => u.routes!.enabled.includes(x)) };
+        const known = ["digest", "desk", "desktop", "sms", "whatsapp"] as const;
+        const knownSet = new Set<string>(known);
+        const preserved = u.routes.enabled.filter((x) => !knownSet.has(x));
+        const enabled = Array.from(new Set([...known.filter((x) => u.routes!.enabled.includes(x)), ...preserved])) as NonNullable<PolicyView["routes"]>["enabled"];
+        const routes = { ...u.routes, enabled };
         this.policy = { ...this.policy, routes, exists: true, text: renderPolicy(this.policy.permissions, routes) };
       }
       return { applied: true, policy: this.policy };
@@ -2331,16 +2331,6 @@ export class MockDaemon {
       return this.clientsView();
     }
 
-    if (method === "GET" && path === "/phone") return this.phone;
-    if (method === "POST" && path === "/phone/pairing") return this.newPairing();
-    if (method === "DELETE" && path === "/phone") {
-      if (!this.phone.device) return { ok: true, detail: "No phone was paired." };
-      const name = this.phone.device.name;
-      this.phone = { ...this.phone, device: null };
-      if (this.status.session_id && this.status.session_origin === "phone") this.sleepNow();
-      return { ok: true, detail: `Forgot ${name}.` };
-    }
-
     if (method === "GET" && path === "/conversations") {
       let out = [...this.agents.values()].map((l) => this.view(l.detail));
       const retired = query.get("retired");
@@ -2464,28 +2454,6 @@ export class MockDaemon {
 
   private clientsView(): ClientsView {
     return { clients: structuredClone(this.clients), listening: ["127.0.0.1:47824"], problem: null };
-  }
-
-  // ------------------------------------------------------------------ phone (ADR 0016)
-  /** A fresh six-digit code that replaces the last one; with ?phone=pairs the phone spends it. */
-  private newPairing(): PhonePairing {
-    if (!this.phone.address) throw new HttpError(409, "the phone listener is off (set GHOST_PHONE_LISTEN)");
-    const code = String(Math.floor(rand() * 1_000_000)).padStart(6, "0");
-    const ttl = this.options.codeTtlSecs ?? 120;
-    const addresses = this.phone.addresses?.length ? this.phone.addresses : [this.phone.address];
-    const p: PhonePairing = { code, address: this.phone.address, addresses, expires_at: new Date(Date.now() + ttl * 1000).toISOString(), link: pairLink(code, addresses) };
-    this.pairing = p;
-    const after = this.options.pairsAfterMs ?? 0;
-    if (after > 0) {
-      this.later(after, () => {
-        if (this.pairing?.code !== code || Date.now() > new Date(p.expires_at).getTime()) return;
-        this.pairing = null;
-        // The phone's first /hello comes in on the home address, right after it pairs.
-        const device = { id: hex(12, rand), name: "Pixel 9", paired_at: now(), last_seen: now(), last_address: addresses[0], last_network: "home" as const };
-        this.phone = { ...this.phone, device };
-      });
-    }
-    return p;
   }
 
   dispose() {

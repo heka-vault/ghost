@@ -108,7 +108,7 @@ pub fn disclosure(spec: &ProviderSpec) -> Vec<String> {
             spec.title
         ),
         "Before the wake nothing changes: the wake word and everything Ghost hears while it waits stay on this machine. The phone's calls, typed turns and scheduled runs keep the voice on this machine.".into(),
-        "Ghost's agent still does every lookup and every change, under your permissions. The realtime voice only talks: it hands your requests to the agent and says its answers word for word, and Ghost checks what it says.".into(),
+        "Ghost handles lookups and changes immediately. The realtime voice hands your requests to Ghost and reads back the answers. Ghost checks what it says.".into(),
         format!(
             "It costs {}, billed by {} to the key you give it. You can set a daily cap, after which Ghost uses the voice on this machine.",
             spec.cost_line, spec.title
@@ -273,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn what_turning_it_on_changes_is_said_as_the_operators_page_says_it() {
+    fn what_turning_it_on_changes_is_said_and_the_key_is_read_by_name_only() {
         let page = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/realtime-voice.md"),
         )
@@ -283,10 +283,19 @@ mod tests {
             let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(page.contains(&line), "docs/realtime-voice.md lacks: {line}");
         }
+
+        // The key is read by name and never described.
+        let s = read(&[("GHOST_VOICE_MODE", "realtime")]).unwrap();
+        assert!(s.key(|_| None).is_none());
+        let key = s
+            .key(|k| (k == "OPENAI_API_KEY").then(|| "sk-test-value-123".to_string()))
+            .unwrap();
+        assert_eq!(key.as_str(), "sk-test-value-123");
+        assert!(!s.describe().contains("sk-test"));
     }
 
     #[test]
-    fn the_default_is_the_voice_on_this_machine() {
+    fn the_default_is_the_voice_on_this_machine_and_realtime_only_by_its_own_setting() {
         let s = read(&[]).unwrap();
         assert!(!s.on);
         assert_eq!(s.provider, "openai");
@@ -295,10 +304,8 @@ mod tests {
         assert_eq!(s.password, "OPENAI_API_KEY");
         assert_eq!(s.daily_cap_usd, None);
         assert!(s.describe().starts_with("on this machine"));
-    }
 
-    #[test]
-    fn realtime_is_chosen_only_by_its_own_setting_and_reads_back() {
+        // Realtime is chosen only by its own setting, and reads back.
         let s = read(&[
             ("GHOST_VOICE_MODE", "realtime"),
             ("GHOST_REALTIME_VOICE", "cedar"),
@@ -310,26 +317,13 @@ mod tests {
         assert_eq!(s.daily_cap_usd, Some(1.5));
         assert!(s.describe().contains("MY_REALTIME_KEY"));
         assert!(s.prices().is_some());
-    }
 
-    #[test]
-    fn a_setting_that_does_not_read_is_an_error_not_a_guess() {
+        // A setting that does not read is an error, not a guess.
         assert!(read(&[("GHOST_VOICE_MODE", "cloud")]).is_err());
         assert!(read(&[("GHOST_REALTIME_PROVIDER", "elsewhere")]).is_err());
         assert!(read(&[("GHOST_REALTIME_VOICE", "nobody")]).is_err());
         assert!(read(&[("GHOST_REALTIME_DAILY_CAP_USD", "lots")]).is_err());
         assert!(read(&[("GHOST_REALTIME_PASSWORD", "sk-not-a-name")]).is_err());
         assert!(read(&[("GHOST_REALTIME_SILENCE_MS", "50")]).is_err());
-    }
-
-    #[test]
-    fn the_key_is_read_by_name_and_never_described() {
-        let s = read(&[("GHOST_VOICE_MODE", "realtime")]).unwrap();
-        assert!(s.key(|_| None).is_none());
-        let key = s
-            .key(|k| (k == "OPENAI_API_KEY").then(|| "sk-test-value-123".to_string()))
-            .unwrap();
-        assert_eq!(key.as_str(), "sk-test-value-123");
-        assert!(!s.describe().contains("sk-test"));
     }
 }

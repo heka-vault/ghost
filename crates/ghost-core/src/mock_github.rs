@@ -704,7 +704,52 @@ mod tests {
     }
 
     #[test]
-    fn seeded_state_and_persistence() {
+    fn the_mock_has_the_official_tool_shape_seeded_state_persistence_search_and_create() {
+        let srv = MockGithubServer::new(None).unwrap();
+        let tools: std::collections::BTreeMap<String, rmcp::model::Tool> = srv
+            .tools()
+            .into_iter()
+            .map(|t| (t.name.to_string(), t))
+            .collect();
+        assert_eq!(
+            tools.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "issue_read",
+                "issue_write",
+                "add_issue_comment",
+                "list_issues",
+                "search_issues",
+            ])
+        );
+        assert_eq!(
+            tools["issue_read"]
+                .annotations
+                .as_ref()
+                .and_then(|a| a.read_only_hint),
+            Some(true)
+        );
+        assert!(tools["issue_write"].annotations.is_none());
+        let properties: BTreeSet<&str> = tools["issue_write"].input_schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for want in ["method", "owner", "repo", "issue_number", "labels", "state"] {
+            assert!(
+                properties.contains(want),
+                "{want} missing from {properties:?}"
+            );
+        }
+        let per_page: Vec<&str> = tools["list_issues"].input_schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(per_page.contains(&"perPage"));
+
+        // Seeded state, and persistence.
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("mock.json");
         let mut gh = MockGitHub::new(Some(&state)).unwrap();
@@ -762,10 +807,8 @@ mod tests {
             file["issues"]["ghost-mock/infra#17"]["state_reason"],
             "completed"
         );
-    }
 
-    #[test]
-    fn search_and_create() {
+        // Search and create.
         let mut gh = MockGitHub::new(None).unwrap();
         let found = gh
             .search_issues(&SearchIssues {
@@ -796,52 +839,5 @@ mod tests {
         let made = parsed(made);
         assert_eq!(made["number"], 152);
         assert_eq!(made["state"], "open");
-    }
-
-    #[test]
-    fn server_has_the_official_tool_shape() {
-        let srv = MockGithubServer::new(None).unwrap();
-        let tools: std::collections::BTreeMap<String, rmcp::model::Tool> = srv
-            .tools()
-            .into_iter()
-            .map(|t| (t.name.to_string(), t))
-            .collect();
-        assert_eq!(
-            tools.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                "issue_read",
-                "issue_write",
-                "add_issue_comment",
-                "list_issues",
-                "search_issues",
-            ])
-        );
-        assert_eq!(
-            tools["issue_read"]
-                .annotations
-                .as_ref()
-                .and_then(|a| a.read_only_hint),
-            Some(true)
-        );
-        assert!(tools["issue_write"].annotations.is_none());
-        let properties: BTreeSet<&str> = tools["issue_write"].input_schema["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        for want in ["method", "owner", "repo", "issue_number", "labels", "state"] {
-            assert!(
-                properties.contains(want),
-                "{want} missing from {properties:?}"
-            );
-        }
-        let per_page: Vec<&str> = tools["list_issues"].input_schema["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert!(per_page.contains(&"perPage"));
     }
 }

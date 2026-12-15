@@ -194,7 +194,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_run_waits_for_an_ask_and_an_ask_goes_before_a_run() {
+    async fn a_run_waits_for_an_ask_an_ask_goes_first_and_two_asks_take_turns() {
         let t = AgentTurns::new();
         // A run has the agent: an ask waits for it.
         assert!(t.try_run("ledger"));
@@ -213,10 +213,22 @@ mod tests {
         assert!(t.try_run("ledger"));
         // Another agent is not held up by this one.
         assert!(t.try_run("ghost"));
+
+        // Two asks of one agent take turns.
+        let t = AgentTurns::new();
+        let first = t.ask("ledger", Duration::from_secs(5)).await.unwrap();
+        let second = tokio::spawn({
+            let t = t.clone();
+            async move { t.ask("ledger", Duration::from_secs(5)).await.map(|_| ()) }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!second.is_finished());
+        drop(first);
+        second.await.unwrap().unwrap();
     }
 
     #[tokio::test]
-    async fn an_ask_held_too_long_is_told_the_agent_is_busy() {
+    async fn an_ask_held_too_long_is_told_busy_and_one_dropped_holds_nothing_back() {
         let t = AgentTurns::new();
         let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         t.on_free({
@@ -236,10 +248,8 @@ mod tests {
         assert!(woken.load(std::sync::atomic::Ordering::SeqCst) >= 1);
         t.release("ledger");
         assert!(t.try_run("ledger"));
-    }
 
-    #[tokio::test]
-    async fn an_ask_dropped_while_it_waits_no_longer_holds_runs_back() {
+        // An ask dropped while it waits no longer holds runs back.
         let t = AgentTurns::new();
         let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         t.on_free({
@@ -268,19 +278,5 @@ mod tests {
         }
         assert!(t.lock().is_empty(), "the agent's entry is gone");
         assert!(t.try_run("ledger"));
-    }
-
-    #[tokio::test]
-    async fn two_asks_of_one_agent_take_turns() {
-        let t = AgentTurns::new();
-        let first = t.ask("ledger", Duration::from_secs(5)).await.unwrap();
-        let second = tokio::spawn({
-            let t = t.clone();
-            async move { t.ask("ledger", Duration::from_secs(5)).await.map(|_| ()) }
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!second.is_finished());
-        drop(first);
-        second.await.unwrap().unwrap();
     }
 }

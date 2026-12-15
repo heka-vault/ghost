@@ -152,6 +152,23 @@ fn the_inventory_finds_what_a_used_install_left_with_sizes() {
     sorted.sort();
     assert_eq!(cats, sorted);
     assert_eq!(Category::ALL.last(), Some(&Category::Vault));
+    // The categories parse, and say what cannot be had back.
+    for c in Category::ALL {
+        assert_eq!(Category::parse(c.id()), Some(c));
+    }
+    assert!(
+        Category::Vault
+            .warning()
+            .unwrap()
+            .contains("cannot be recovered")
+    );
+    assert!(
+        Category::Data
+            .warning()
+            .unwrap()
+            .contains("recordings of your voice")
+    );
+    assert_eq!(all_but_data().len(), 4);
 }
 
 #[test]
@@ -186,17 +203,14 @@ fn removing_everything_leaves_only_what_the_person_made() {
         again.iter().all(|o| o.done && o.said.is_empty()),
         "{again:#?}"
     );
-}
 
-#[test]
-fn keep_data_leaves_exactly_the_data_and_the_vault() {
+    // Keeping the data leaves exactly the data and the vault, and the keyring's key.
     let tmp = tempfile::tempdir().unwrap();
     used_home(tmp.path());
     let p = places(tmp.path());
-    let items = inventory(&p, &FilesOnly);
     let hands = Recorded::default();
     *hands.key.lock().unwrap() = true;
-    remove(&p, &items, &all_but_data(), &hands);
+    remove(&p, &inventory(&p, &FilesOnly), &all_but_data(), &hands);
     assert_eq!(
         files(tmp.path()),
         vec![
@@ -213,13 +227,7 @@ fn keep_data_leaves_exactly_the_data_and_the_vault() {
         ]
     );
     assert!(*hands.key.lock().unwrap(), "the keyring's key stays");
-}
-
-#[test]
-fn the_data_without_the_vault_keeps_the_vault() {
-    let tmp = tempfile::tempdir().unwrap();
-    used_home(tmp.path());
-    let p = places(tmp.path());
+    // Then the data without the vault keeps the vault.
     remove(
         &p,
         &inventory(&p, &FilesOnly),
@@ -241,6 +249,23 @@ fn the_data_without_the_vault_keeps_the_vault() {
 
 #[test]
 fn nothing_outside_the_home_folder_or_through_a_link_out_of_it_is_removed() {
+    // An empty, root or relative home removes nothing.
+    for home in ["", "/", "relative"] {
+        let p = Places::standard(Path::new(home), &BTreeMap::new());
+        let out = remove(
+            &p,
+            &inventory(&p, &FilesOnly),
+            &Category::ALL,
+            &Recorded::default(),
+        );
+        assert_eq!(out.len(), 1, "{home:?}");
+        assert!(
+            !out[0].done && out[0].said[0].contains("home folder"),
+            "{home:?}"
+        );
+        assert!(check_path(&p, Path::new("/etc/passwd")).is_err());
+    }
+
     let tmp = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     write(&outside.path().join("precious/file"), b"keep");
@@ -278,25 +303,6 @@ fn nothing_outside_the_home_folder_or_through_a_link_out_of_it_is_removed() {
     );
     assert!(!home.join(".local/share/dev.heka.ghost").exists());
     assert!(outside.path().join("precious/file").exists());
-}
-
-#[test]
-fn an_empty_or_root_home_removes_nothing() {
-    for home in ["", "/", "relative"] {
-        let p = Places::standard(Path::new(home), &BTreeMap::new());
-        let out = remove(
-            &p,
-            &inventory(&p, &FilesOnly),
-            &Category::ALL,
-            &Recorded::default(),
-        );
-        assert_eq!(out.len(), 1, "{home:?}");
-        assert!(
-            !out[0].done && out[0].said[0].contains("home folder"),
-            "{home:?}"
-        );
-        assert!(check_path(&p, Path::new("/etc/passwd")).is_err());
-    }
 }
 
 #[test]
@@ -441,6 +447,16 @@ fn every_folder_ghost_names_in_its_source_is_in_the_inventory() {
              to READ_NOT_WRITTEN with why"
         );
     }
+    // The echo canceller's installer and the inventory name the same files.
+    let script = include_str!("../../../infra/pipewire/install.sh");
+    for path in p.echo_cancel_paths() {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name == ECHO_UNIT {
+            assert!(script.contains("UNIT=\"ghost-echo-cancel.service\""));
+        } else {
+            assert!(script.contains(name), "{name}");
+        }
+    }
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -455,43 +471,9 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn the_echo_cancellers_paths_are_the_installers() {
-    // The installer and the inventory name the same files.
-    let script = include_str!("../../../infra/pipewire/install.sh");
-    let p = places(Path::new("/home/person"));
-    for path in p.echo_cancel_paths() {
-        let name = path.file_name().unwrap().to_str().unwrap();
-        if name == ECHO_UNIT {
-            assert!(script.contains("UNIT=\"ghost-echo-cancel.service\""));
-        } else {
-            assert!(script.contains(name), "{name}");
-        }
-    }
-}
-
-#[test]
-fn the_categories_parse_and_say_what_cannot_be_had_back() {
-    for c in Category::ALL {
-        assert_eq!(Category::parse(c.id()), Some(c));
-    }
-    assert!(
-        Category::Vault
-            .warning()
-            .unwrap()
-            .contains("cannot be recovered")
-    );
-    assert!(
-        Category::Data
-            .warning()
-            .unwrap()
-            .contains("recordings of your voice")
-    );
-    assert_eq!(all_but_data().len(), 4);
-}
-
-#[test]
-fn the_by_hand_list_names_the_two_paths_the_guide_missed() {
+fn the_readme_lists_every_path_of_the_by_hand_list() {
     let list: Vec<String> = by_hand().into_iter().map(|(_, p, _)| p).collect();
+    // Including the paths the guide once missed.
     for want in [
         "~/.config/autostart/heka-ghost-desktop.desktop",
         "~/.local/share/dev.heka.ghost",
@@ -502,10 +484,6 @@ fn the_by_hand_list_names_the_two_paths_the_guide_missed() {
     ] {
         assert!(list.iter().any(|p| p == want), "{want}: {list:?}");
     }
-}
-
-#[test]
-fn the_readme_lists_every_path() {
     // The README's by-hand list, for someone who removed the package first, names every path
     // the inventory does, so the two cannot drift.
     let readme = include_str!("../../../README.md");

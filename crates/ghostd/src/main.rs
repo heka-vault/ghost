@@ -9,8 +9,10 @@
 //! `ghostd debug-audio`: debug mode for an hour (ADR 0074). `ghostd diagnose`: a diagnostic
 //! report saved as a file (ADR 0073).
 //! `ghostd mcp`: the outside tools connected to Ghost, and the bridge one of them runs
-//! (ADR 0048). `ghostd version`: what this build is. `ghostd restore-volumes`: what the shell runs
-//! before a start and after a stop (ADR 0038).
+//! (ADR 0048). `ghostd voice serve`: the local voice channel a harness starts, `say` and
+//! `ask` over a private socket to the running daemon (ADR 0081). `ghostd version`: what this
+//! build is. `ghostd restore-volumes`: what the shell runs before a start and after a stop
+//! (ADR 0038).
 //!
 //! `ghostd perf`: the latency harness (`ghost_voice::perf`, ADR 0018), with the vault's
 //! keys. W1 of heka-vault/ghost#39: the daemon starts, opens the control socket and
@@ -106,7 +108,7 @@ fn main() -> anyhow::Result<()> {
         Some("sleep") => client("sleep", &args[1..]),
         // ADR 0057: for a keyboard shortcut of the desktop's own
         Some("listening") => client("listening", &args[1..]),
-        // ADR 0077: dictation to the clipboard, for a keyboard shortcut
+        // ADR 0077: dictation into Ghost's draft, for a keyboard shortcut (C5)
         Some("dictate") => std::process::exit(dictate(&args[1..])),
         Some("restore-volumes") => restore_volumes(),
         // ADR 0065: the retrained wake detectors, and the one-command way back
@@ -222,6 +224,8 @@ fn main() -> anyhow::Result<()> {
                 &mut std::io::stderr(),
             ))
         }
+        // ADR 0081: the voice channel a harness starts, on stdin and stdout
+        Some("voice") => std::process::exit(voice(&args[1..])),
         // ADR 0075: the `ghostd` command for the AppImage, in ~/.local/bin
         Some("command") => std::process::exit(ghostd::ghostd_command::cli(
             &args[1..],
@@ -242,7 +246,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(other) => anyhow::bail!(
-            "unknown command {other:?}; commands: run, status, wake, say, sleep, listening, dictate, check, models, echo-cancel, command, reports, debug-audio, diagnose, push, latency, llm, perf, restore-volumes, passwords, mcp, setup, uninstall, api-schema, version"
+            "unknown command {other:?}; commands: run, status, wake, say, sleep, listening, dictate, check, models, echo-cancel, command, reports, debug-audio, diagnose, push, latency, llm, perf, restore-volumes, passwords, mcp, voice, setup, uninstall, api-schema, version"
         ),
     }
 }
@@ -542,6 +546,13 @@ async fn reports(args: &[String], cfg: &GhostdSettings) -> i32 {
 #[tokio::main]
 async fn mcp_serve(args: &[String], cfg: &GhostdSettings) -> i32 {
     serve_cli(args, cfg).await
+}
+
+/// `ghostd voice serve`: a harness's stdin and stdout to the daemon's voice socket (ADR 0081).
+/// It reads no settings and opens no vault: the socket's place is the runtime folder's.
+#[tokio::main]
+async fn voice(args: &[String]) -> i32 {
+    ghostd::mcp::voice_channel::stdio::cli(args).await
 }
 
 /// `ghostd check`, on its own runtime: the apps connect to be described.

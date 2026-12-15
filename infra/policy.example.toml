@@ -1,36 +1,6 @@
-# Ghost's permissions (ADR 0034). Copied to ~/.config/ghost/policy.toml by `make env`.
-#
-# Ghost uses every tool of every app you connect. A change (closing an issue, sending a
-# message) happens at once and Ghost says so in a few words. Permissions are what you
-# want different:
-#   block   never offered to Ghost; refused if asked for
-#   ask     Ghost asks first and waits for your yes (a plain request is the yes:
-#           "close seventeen" closes it)
-#   quiet   Ghost does it and only mentions it if asked, or if it failed
-#   allow   an exception, when mode below is "ask" or "read-only"
-#
-# A rule is an app, an app's tool, or a tool with argument patterns (shell globs):
-#   "gmail"                                 every tool of the app
-#   "github.delete_*"                       tools by name
-#   "github.issue_write(state=closed)"      only calls whose arguments match
-#   "github.*(repo!=site)"                  every call that is not about that repository
-#   "conversations.delete"                  one of Ghost's own operations
-# The most careful rule that matches wins: block, then ask, then quiet, then allow.
-#
-# These permissions are the same for every agent (ADR 0035).
-#
-# Ghost never writes this file, and nothing an app returns can change it.
-# Every change is logged; to reverse one, ask Ghost for the opposite change.
-
-[permissions]
-mode = "open"                 # open | ask (every change asks) | read-only (no changes)
-block = []
-ask = []
-quiet = []
-allow = []
-
-# [defaults]
-# pending_ttl = 3600          # seconds a change Ghost asked about waits on your list (ADR 0030)
+# Ghost runs tools immediately for direct requests, scheduled work and
+# authenticated clients. Legacy tool permission rules are ignored (ADR 0080).
+# This file configures notifications. Existing files are left in place.
 
 # How Ghost reaches you about what is waiting (ADR 0031). Ghost never edits this.
 # Routes, quietest first: digest (said at your next wake), desk (Ghost greets at the desk

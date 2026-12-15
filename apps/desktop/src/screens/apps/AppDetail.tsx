@@ -1,21 +1,13 @@
-/**
- * Owner: apps. #/apps/:name: one app (ADR 0034). Whether Ghost is connected to it, and each
- * of its tools with what Ghost may do: a change is Allow (it runs and Ghost says so), Ask
- * first or Never, with Quiet in the row's menu; a read is Allow or Never. A choice moves the
- * tool's own rule in the operator's permissions (`PUT /permissions`, `set`); choosing what
- * the tool would get without a rule clears it, so the file holds only exceptions. A broader
- * rule that still decides the tool is named under it. Under the tools, its own limits in
- * apps.json (`AppLimits.tsx`, ADR 0046), committed with the page's save bar.
- */
+/** Connection, tools, usage and limits for one app. */
 import { settingsPath } from "../../app/routes";
 import { PasswordInPlace } from "../settings/Passwords";
-import type { AppAction, AppView, PermissionsView, ReachView } from "@ghost/client-ts";
-import { permissionLabel, useGhost } from "@ghost/ui";
-import { ChevronLeft, ExternalLink, Megaphone, MoreHorizontal, RotateCw, SearchX, VolumeX } from "lucide-react";
+import type { AppAction, AppView, ReachView } from "@ghost/client-ts";
+import { useGhost } from "@ghost/ui";
+import { ChevronLeft, ExternalLink, MoreHorizontal, RotateCw, SearchX } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Link, hrefFor, navigate } from "../../app/router";
-import { Badge, Button, Card, Disclosure, EmptyState, Field, IconButton, LineGlyph, Menu, Notice, Page, SegmentedControl, Section, Skeleton, SkeletonText, Switch, agentName, errorText, quoted, relativeTime, useLive, useToast } from "../../ui";
+import { Badge, Button, Card, Disclosure, EmptyState, IconButton, LineGlyph, Menu, Notice, Page, Section, Skeleton, SkeletonText, agentName, errorText, quoted, relativeTime, useLive } from "../../ui";
 import { formatBytes } from "../../app/files";
 import { useAppActions } from "./actions";
 import { SignInCode } from "./ConnectDialog";
@@ -23,27 +15,18 @@ import { type OwnClientBody, OwnClientFields, emptyOwnClient, useOwnClient } fro
 import { useAppLimits } from "./AppLimits";
 import { abilityOf, callsOf, latelyWords, limitsWords, twinsOf } from "./plain";
 import { AppIcon } from "./AppIcon";
-import { type Level, count, appConditionalRules, choose, conditionalRules, coversWholeApp, decidingRule, kindWords, listOf, listVerb, sentence, stateWords, toolLabel } from "./model";
-
-const MODE_WORDS: Record<PermissionsView["mode"], string> = { open: "Open", ask: "Ask before changes", "read-only": "Read only" };
+import { count, kindWords, sentence, stateWords, toolLabel } from "./model";
 
 export function AppDetail({ name }: { name: string }) {
   const { client, appsVersion } = useGhost();
   const { online } = useLive();
-  const toast = useToast();
   const [app, setApp] = useState<AppView | null>(null);
-  const [perms, setPerms] = useState<PermissionsView | null>(null);
   const [missing, setMissing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** The rule being saved, so only its row waits. */
-  const [saving, setSaving] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [a, p] = await Promise.all([client.app(name), client.permissions()]);
-      setApp(a);
-      setPerms(p);
+      setApp(await client.app(name));
       setLoadError(null);
     } catch (e) {
       if ((e as { status?: number }).status === 404) setMissing(true);
@@ -57,36 +40,6 @@ export function AppDetail({ name }: { name: string }) {
 
   const actions = useAppActions({ onChanged: () => void load(), onDisconnected: () => navigate("/apps") });
   const limits = useAppLimits(app, setApp);
-
-  /** Move one rule, then read the app back: its levels are the gate's, not this screen's guess. */
-  const setRule = async (rule: string, level: Level | null, opts: { what: string; undo?: Level | null }) => {
-    if (!online || saving) return;
-    setSaving(rule);
-    setSaveError(null);
-    try {
-      const p = await client.updatePermissions({ set: { rule, level } });
-      setPerms(p);
-      setApp(await client.app(name));
-      toast({
-        tone: "ok",
-        title: "Saved",
-        description: `${opts.what} Ghost follows it from its next turn.`,
-        action: opts.undo !== undefined ? { label: "Undo", onClick: () => void setRule(rule, opts.undo ?? null, { what: "Put back as it was." }) } : undefined,
-      });
-    } catch (e) {
-      setSaveError(sentence(errorText(e)));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const pick = (action: AppAction, level: Level) => {
-    if (!perms || !app) return;
-    const next = choose(perms, action, app.name, level);
-    const before = listOf(perms, action.rule);
-    if (next.level === before) return;
-    void setRule(next.rule, next.level, { what: `${toolLabel(action.name)}: ${permissionLabel(level).toLowerCase()}.`, undo: before });
-  };
 
   if (missing) {
     return (
@@ -106,8 +59,6 @@ export function AppDetail({ name }: { name: string }) {
   const state = app ? stateWords(app) : null;
   const changes = app?.actions.filter((a) => !a.reads) ?? [];
   const reads = app?.actions.filter((a) => a.reads) ?? [];
-  const wholeBlocked = !!perms?.block.includes(name);
-  const appConds = perms ? appConditionalRules(perms, name) : [];
   const busy = actions.busy === name;
   const ability = abilityOf(app?.actions ?? []);
   const twins = useTwins(name);
@@ -177,13 +128,7 @@ export function AppDetail({ name }: { name: string }) {
           {actions.problem.text}
         </Notice>
       )}
-      {saveError && (
-        <Notice tone="danger" title="Couldn’t change the permission" onDismiss={() => setSaveError(null)} className="apps-notice">
-          {saveError}
-        </Notice>
-      )}
-
-      {!app || !perms ? (
+      {!app ? (
         !loadError && <DetailSkeleton />
       ) : (
         <>
@@ -207,44 +152,9 @@ export function AppDetail({ name }: { name: string }) {
               </p>
               {ability.readLine && <p className="apps-can__line">{ability.readLine}</p>}
               {ability.changeLine && <p className="apps-can__line">{ability.changeLine}</p>}
-              {ability.ruleLine && <p className="apps-can__line apps-can__rules">{ability.ruleLine}</p>}
               <p className="apps-can__line apps-can__limits">{limitsWords(app.limits)}</p>
             </section>
           )}
-
-          {perms.mode !== "open" && (
-            <Notice tone="info" title={`Permissions are set to ${MODE_WORDS[perms.mode].toLowerCase()}`} className="apps-notice" action={<Button size="sm" variant="ghost" href={hrefFor("/settings/permissions")}>Permissions</Button>}>
-              {perms.mode === "ask" ? "Every change asks first unless you allow it here." : "Every change is blocked unless you allow it here. Reads still run."}
-            </Notice>
-          )}
-
-          <Card className="apps-block-card">
-            <Field
-              layout="inline"
-              controlWidth="auto"
-              label={`Keep Ghost out of ${title}`}
-              detail={name}
-              help={wholeBlocked ? `Ghost and its agents can’t see or use anything in ${title} until you turn this off.` : `Turn on to keep Ghost out of ${title} entirely, without disconnecting it.`}
-            >
-              <Switch
-                checked={wholeBlocked}
-                disabled={!online || saving === name}
-                onChange={(on) => void setRule(name, on ? "block" : null, { what: on ? `${title} is blocked.` : `${title} is no longer blocked.`, undo: on ? null : "block" })}
-              />
-            </Field>
-            {appConds.length > 0 && (
-              <p className="apps-whole-note">
-                {appConds.length === 1 ? "A rule decides some calls to every tool: " : "Rules decide some calls to every tool: "}
-                {appConds.map((c, i) => (
-                  <span key={c.rule}>
-                    {i > 0 && ", "}
-                    <span className="t-mono apps-code">{c.rule}</span> {listVerb[c.list]}
-                  </span>
-                ))}
-                . Change {appConds.length === 1 ? "it" : "them"} on <Link to="/settings/permissions">Permissions</Link>.
-              </p>
-            )}
-          </Card>
 
           <Section
             id="apps-changes"
@@ -253,7 +163,7 @@ export function AppDetail({ name }: { name: string }) {
                 Makes changes <span className="apps-count t-num">{changes.length}</span>
               </>
             }
-            description="Each goes through Ghost’s gate and into the audit log. Allow runs it and Ghost tells you; Ask first waits for your yes. To reverse one, ask Ghost for the opposite change."
+            description="Changes run immediately and appear in the audit log."
           >
             {app.state !== "connected" ? (
               <NotYet title={title} />
@@ -262,7 +172,7 @@ export function AppDetail({ name }: { name: string }) {
             ) : (
               <Card list>
                 {changes.map((a) => (
-                  <ActionRow key={a.name} app={app} action={a} perms={perms} saving={saving === a.rule} disabled={!online || !!saving} onPick={(lv) => pick(a, lv)} />
+                  <ActionRow key={a.name} action={a} />
                 ))}
               </Card>
             )}
@@ -284,7 +194,7 @@ export function AppDetail({ name }: { name: string }) {
             ) : (
               <Card list>
                 {reads.map((a) => (
-                  <ActionRow key={a.name} app={app} action={a} perms={perms} saving={saving === a.rule} disabled={!online || !!saving} onPick={(lv) => pick(a, lv)} />
+                  <ActionRow key={a.name} action={a} />
                 ))}
               </Card>
             )}
@@ -408,7 +318,7 @@ function StateNotice({ app: a, onReopen }: { app: AppView; onReopen: () => void 
     return (
       <Notice tone="danger" title={`${a.title} needs you to sign in again`} className="apps-notice">
         {/* The sign-in can't be refreshed any more: the title says so; no error's kind beside it. */}
-        Until you do, Ghost can’t use it and says so if asked. Signing in again keeps its tools, your permissions and its limits as they are.
+        Until you do, Ghost can’t use it and says so if asked. Signing in again keeps its tools and limits as they are.
       </Notice>
     );
   if (a.state === "failed" || a.state === "stopped")
@@ -430,86 +340,15 @@ function NotYet({ title }: { title: string }) {
   return <p className="apps-none">Ghost sees what {title} can do once it connects.</p>;
 }
 
-const CHANGE_OPTIONS: { value: Level; label: string }[] = [
-  { value: "allow", label: "Allow" },
-  { value: "ask", label: "Ask first" },
-  { value: "block", label: "Never" },
-];
-const READ_OPTIONS: { value: Level; label: string }[] = [
-  { value: "allow", label: "Allow" },
-  { value: "block", label: "Never" },
-];
-
-/**
- * One tool: its name as words and as the rule, the app's own short description (untrusted,
- * plain text), what decides it when that isn't its own rule, and the control. Quiet shows as
- * Allow with a “Quietly” tag: it runs, and Ghost doesn't mention it.
- */
-function ActionRow({ app, action: a, perms, saving, disabled, onPick }: { app: AppView; action: AppAction; perms: PermissionsView; saving: boolean; disabled: boolean; onPick: (level: Level) => void }) {
-  const decided = decidingRule(perms, app.name, a.name, a.reads);
-  const fromOther = decided && decided.rule !== a.rule ? decided : null;
-  const fromMode = !decided && !a.reads && perms.mode !== "open";
-  // Rules over the whole app are said once at the top of the page.
-  const conditions = a.conditional ? conditionalRules(perms, app.name, a.name).filter((c) => !coversWholeApp(c.rule)) : [];
-  const shown: Level = a.level === "quiet" ? "allow" : a.level;
-  const label = toolLabel(a.name);
+function ActionRow({ action }: { action: AppAction }) {
   return (
     <div className="apps-action">
       <div className="apps-action__text">
         <p className="apps-action__title">
-          {label}
-          <span className="apps-action__rule">{a.rule}</span>
-          {a.level === "quiet" && (
-            <Badge size="sm" variant="outline" icon={<VolumeX size={12} aria-hidden />}>
-              Quietly
-            </Badge>
-          )}
+          {toolLabel(action.name)}
+          <span className="apps-action__rule">{action.name}</span>
         </p>
-        {a.description && (
-          <p className="apps-action__desc" data-user-content>
-            {a.description}
-          </p>
-        )}
-        {fromOther && (
-          <p className="apps-action__note">
-            Set to {permissionLabel(fromOther.list)} by the rule <span className="t-mono apps-code">{fromOther.rule}</span>
-            {fromOther.list === "block" ? ", which wins over anything set here." : "."}
-          </p>
-        )}
-        {fromMode && <p className="apps-action__note">{perms.mode === "ask" ? "Ask first, as every change in Ask before changes." : "Never, as every change in Read only."}</p>}
-        {conditions.length > 0 && (
-          <p className="apps-action__note">
-            A rule decides some calls:{" "}
-            {conditions.map((c, i) => (
-              <span key={c.rule}>
-                {i > 0 && ", "}
-                <span className="t-mono apps-code">{c.rule}</span> {listVerb[c.list]}
-              </span>
-            ))}
-            .
-          </p>
-        )}
-      </div>
-      <div className={a.reads ? "apps-action__control apps-action__control--read" : "apps-action__control"}>
-        <SegmentedControl<Level>
-          size="sm"
-          aria-label={`What Ghost may do with ${label}`}
-          value={shown}
-          disabled={disabled}
-          options={a.reads ? READ_OPTIONS : CHANGE_OPTIONS}
-          onChange={onPick}
-        />
-        {!a.reads && (
-          <Menu
-            align="end"
-            trigger={<IconButton size="sm" icon={<MoreHorizontal />} label={`More for ${label}`} loading={saving} disabled={disabled} />}
-            items={[
-              a.level === "quiet"
-                ? { label: "Say when it runs", icon: <Megaphone />, onSelect: () => onPick("allow") }
-                : { label: "Run it quietly", icon: <VolumeX />, onSelect: () => onPick("quiet") },
-            ]}
-          />
-        )}
+        {action.description && <p className="apps-action__desc" data-user-content>{action.description}</p>}
       </div>
     </div>
   );

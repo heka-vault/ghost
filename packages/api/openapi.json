@@ -1985,7 +1985,7 @@
           },
           "into": {
             "$ref": "#/components/schemas/DictationInto",
-            "description": "Where the key's words go: typed where the cursor is, or into Ghost's own window and\nthen the clipboard."
+            "description": "Where the key's words go: typed where the cursor is, or into Ghost's message box."
           },
           "key": {
             "description": "The desktop's own words for the key (\"Press F9\"), once bound.",
@@ -2061,10 +2061,10 @@
         "properties": {
           "into": {
             "$ref": "#/components/schemas/DictationInto",
-            "description": "Where this dictation's words go: typed where the cursor is (`cursor`), or into the\nmessage box of Ghost's own window and onto the clipboard (`ghost`). The desktop draws\neither floating beside the work."
+            "description": "Where this dictation's words go: typed where the cursor is (`cursor`), or into the\nmessage box of Ghost's own window (`ghost`). The desktop draws\neither floating beside the work."
           },
           "key": {
-            "description": "From the dictation key (true) or a command (`ghostd dictate`, the API).",
+            "description": "True for a recording started with the dictation key. False for voice or a command.",
             "type": "boolean"
           },
           "level": {
@@ -2095,7 +2095,7 @@
             ]
           },
           "text": {
-            "description": "The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the\n`writing` scene, the text as it goes to the clipboard.",
+            "description": "The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the\n`draft` scene, the final draft.",
             "type": [
               "string",
               "null"
@@ -2117,6 +2117,7 @@
         "description": "How a dictation, or a request about one, ended.",
         "enum": [
           "typed",
+          "draft",
           "on_clipboard",
           "nothing_heard",
           "not_on_clipboard",
@@ -2144,6 +2145,7 @@
           "session_opened",
           "stopping",
           "no_display",
+          "no_desktop",
           "clipboard_failed",
           "too_long",
           "failed",
@@ -2156,12 +2158,12 @@
         "description": "What a dictation, or a request, ended with: kinds and numbers, never words.",
         "properties": {
           "chars": {
-            "description": "Characters written down (after the cleanup), typed or on the clipboard.",
+            "description": "Characters written down after cleanup, typed or sent to the draft.",
             "minimum": 0,
             "type": "integer"
           },
           "clipboard": {
-            "description": "The text is on the clipboard: when it was typed too (2026-12-09), and whenever it\nwent there instead.",
+            "description": "Always false for new recordings. Kept for compatibility with older daemons.",
             "type": "boolean"
           },
           "first_frame_ms": {
@@ -2228,6 +2230,7 @@
           "listening",
           "writing",
           "typed",
+          "draft",
           "clipboard",
           "nothing_heard",
           "stopped"
@@ -2269,7 +2272,8 @@
         "enum": [
           "unknown",
           "allowed",
-          "refused"
+          "refused",
+          "unavailable"
         ],
         "type": "string"
       },
@@ -8882,6 +8886,232 @@
         ],
         "type": "string"
       },
+      "ThreadChoiceView": {
+        "description": "One selectable T3 Code thread returned by `POST /thread-link/choices`.\n\nCustom `Debug` omits `title` so thread titles never leak into logs.",
+        "properties": {
+          "environment_id": {
+            "type": "string"
+          },
+          "linked": {
+            "description": "True if this choice matches Ghost's currently stored link.",
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "read_only": {
+            "description": "Read-only threads cannot be linked as the command destination.",
+            "type": "boolean"
+          },
+          "status": {
+            "description": "Lifecycle status reported by T3 Code (e.g. `idle`, `running`, `waiting`, `completed`).",
+            "type": "string"
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "title": {
+            "description": "Safe single-line display title; never persisted or logged.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "description": "Last update timestamp reported by T3 Code, when present.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "environment_id",
+          "project_id",
+          "thread_id",
+          "title",
+          "status",
+          "read_only",
+          "linked",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ThreadLinkChoicesRequest": {
+        "additionalProperties": false,
+        "description": "Explicit project selector for `POST /thread-link/choices`.\n\nSupply exactly one of `project_id` or `project_path`. Ghost never guesses a project from\nits working directory.",
+        "properties": {
+          "project_id": {
+            "description": "Canonical T3 project identifier (`projectId`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_path": {
+            "description": "Explicit absolute filesystem path to a T3 project workspace.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ThreadLinkChoicesView": {
+        "description": "Candidate T3 Code threads for an explicit project, in T3's order (newest first).\n\nGhost never auto-selects a thread from this list.",
+        "properties": {
+          "choices": {
+            "description": "Non-subagent threads returned by T3 Code.",
+            "items": {
+              "$ref": "#/components/schemas/ThreadChoiceView"
+            },
+            "type": "array"
+          },
+          "environment_id": {
+            "description": "T3 environment queried (e.g. `\"local\"`).",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "Canonical T3 `projectId` observed from the returned threads (or the requested\n`project_id`), or null when a `project_path` has zero threads.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "environment_id",
+          "project_id",
+          "choices"
+        ],
+        "type": "object"
+      },
+      "ThreadLinkSelectRequest": {
+        "additionalProperties": false,
+        "description": "Explicit operator selection for `PUT /thread-link`.\n\nBoth `project_id` and `thread_id` are required and verified against T3 Code before saving.",
+        "properties": {
+          "environment_id": {
+            "description": "Target T3 Code environment identifier (defaults to `\"local\"` when omitted).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "description": "Stable T3 project identifier (`projectId`).",
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "Stable T3 thread identifier (`threadId`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "thread_id"
+        ],
+        "type": "object"
+      },
+      "ThreadLinkState": {
+        "description": "Verification state of the stored T3 Code thread link.",
+        "enum": [
+          "unlinked",
+          "ready",
+          "read_only",
+          "archived",
+          "broken",
+          "unreachable"
+        ],
+        "type": "string"
+      },
+      "ThreadLinkTarget": {
+        "description": "Persisted destination identifiers of the linked T3 Code thread.\n\nMirrors `t3-link.json`: opaque identifiers and timestamp only, never titles or messages.",
+        "properties": {
+          "environment_id": {
+            "description": "Target T3 Code environment identifier (e.g. `\"local\"`).",
+            "type": "string"
+          },
+          "linked_at": {
+            "description": "UTC timestamp recording when the operator explicitly linked this thread.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "Stable T3 project identifier (`projectId`).",
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "Stable T3 thread identifier (`threadId`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "project_id",
+          "thread_id",
+          "linked_at"
+        ],
+        "type": "object"
+      },
+      "ThreadLinkUnlinkView": {
+        "description": "Result of `DELETE /thread-link`.",
+        "properties": {
+          "removed": {
+            "description": "True if a stored link existed and was removed; false if already unlinked.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "type": "object"
+      },
+      "ThreadLinkView": {
+        "description": "The currently stored T3 Code thread link and its live verification state.\n\nCustom `Debug` omits `title` so thread titles never leak into logs.",
+        "properties": {
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ThreadLinkTarget",
+                "description": "Stored destination identifiers, or null when unlinked (or when the link file cannot be\nparsed)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problem": {
+            "description": "Plain-language explanation when the link is read-only, archived, broken, or\nunreachable.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ThreadLinkState"
+          },
+          "title": {
+            "description": "Safe single-line display title resolved live from T3 Code when verified; never stored\non disk or logged.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verified": {
+            "description": "True when the stored link was verified against T3 Code on this call.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "verified",
+          "link",
+          "title",
+          "problem"
+        ],
+        "type": "object"
+      },
       "TidySource": {
         "description": "Where the dictation key's tidy sends the words (Settings › Sound › Dictation, \"Tidy with\").",
         "enum": [
@@ -11524,6 +11754,27 @@
           }
         },
         "summary": "Let Escape stop a dictation",
+        "tags": [
+          "dictation"
+        ]
+      }
+    },
+    "/dictation/key/typing": {
+      "post": {
+        "operationId": "dictation_key_typing",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictationKeyView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Allow Ghost to type into apps",
         "tags": [
           "dictation"
         ]
@@ -15237,6 +15488,154 @@
         "summary": "Use a subscription as Ghost's model",
         "tags": [
           "subscriptions"
+        ]
+      }
+    },
+    "/thread-link": {
+      "delete": {
+        "description": "Explicitly clear Ghost's stored T3 Code thread link.",
+        "operationId": "clear_thread_link_thread_link_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadLinkUnlinkView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Refused to remove an invalid link path"
+          },
+          "503": {
+            "description": "Thread linking is not available"
+          }
+        },
+        "summary": "Unlink T3 thread",
+        "tags": [
+          "thread-link"
+        ]
+      },
+      "get": {
+        "description": "Return the stored T3 Code destination and verify it against T3 without reading messages. Includes a sanitized display title when verified. Never auto-selects or clears a broken link.",
+        "operationId": "get_thread_link_thread_link_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadLinkView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "description": "Thread linking is not available"
+          }
+        },
+        "summary": "Get linked T3 thread",
+        "tags": [
+          "thread-link"
+        ]
+      },
+      "put": {
+        "description": "Verify that the chosen thread exists in the chosen project and is writable, then persist its opaque identifiers only (never titles or messages).",
+        "operationId": "set_thread_link_thread_link_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadLinkSelectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadLinkView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "T3 thread not found"
+          },
+          "409": {
+            "description": "Thread belongs to another project, is read-only, or is archived"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "T3 Code is unavailable"
+          }
+        },
+        "summary": "Set linked T3 thread",
+        "tags": [
+          "thread-link"
+        ]
+      }
+    },
+    "/thread-link/choices": {
+      "post": {
+        "description": "List non-subagent threads for an explicit T3 project ID or absolute workspace path. Never guesses a project from cwd and never auto-selects a thread.",
+        "operationId": "list_thread_link_choices_thread_link_choices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadLinkChoicesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadLinkChoicesView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "T3 project not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "T3 Code is unavailable"
+          }
+        },
+        "summary": "List linkable T3 threads",
+        "tags": [
+          "thread-link"
         ]
       }
     },

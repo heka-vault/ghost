@@ -21,16 +21,12 @@
  * the share with a mark that says the screen is being shared (the default since 2026-11-25),
  * nothing at all, or a small card asking Show or Hide.
  *
- * A dictation (ADR 0077 as amended 2026-11-25) floats by the same posture rule: Wisp listening
- * to the microphone's level, the words so far in the captions' band (the one place dictated
- * words are shown, beside the work, never kept), the state in a few words, then Ghost's own
- * sentence for how it ended, for a moment (`app/dictation.ts`). No beams, no cards, no buttons.
- *
- * `stage`: the same room in an ordinary window on its own backdrop (`stage.html`, ADR 0059 as
- * amended 2026-11-13), for showing Ghost to people. Opened on purpose and meant to be seen: it
- * never hides from a share, Ghost waits in the middle of it rather than as a line, a session
- * comes forward whichever window has the keyboard, there are no buttons but a yes's and a
- * question's, and Ghost's own words are captioned, since the people watching may not hear it.
+ * A dictation has its own switch and a small click-through balloon. Place it once per
+ * recording beside the caret or pointer. Its meter and newest words replace the field.
+ * Ghost's spoken reply uses the same balloon and switch (`reply.ts`): placed once where the
+ * caret or pointer is as the reply starts, its words growing with the voice, the newest in
+ * view, gone a moment after it ends. It never brings the room forward; with the room on, the
+ * balloon wins over the room while it is up. A dictation's balloon wins over it.
  */
 import { rereadDeveloper } from "../app/developer";
 import { typedSession } from "../app/listening";
@@ -45,9 +41,11 @@ import { useSaying, useSessionQuestions } from "../screens/session/live";
 import { Mascot } from "../ui/Mascot";
 import { NO, SAY_IT, YES, faceOf, plainSummary } from "../ui/always";
 import { createField, type Field, type FieldInputs } from "./field";
+import { bubblePosition } from "./bubble";
 import { layoutOf, type Layout } from "./layout";
+import { initialReply, needsClock, type ReplyInput, replyOf, replyView, stepReply } from "./reply";
 import { litOf, namesText, type Place, reachOf, returnOf, sizeOf, thisTurn } from "./reach";
-import { captionsShown, captionText, fpsOf, goneAfterGoodbye, isForward, labelOf, type Scene, sceneOf } from "./scene";
+import { askAboutShare, captionsShown, captionText, fpsOf, goneAfterGoodbye, isForward, labelOf, type Scene, sceneOf } from "./scene";
 import { answerShare, forwarded, hitRects, log, openApp, sendAway, setRegion, sound as readSound, type Sound, summon, useShellWord } from "./shell";
 
 const params = new URLSearchParams(window.location.search);
@@ -111,29 +109,27 @@ function useViewport(): { w: number; h: number } {
   return v;
 }
 
-export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
-  const { client, status, connected, turns, pending, activity, voice, dictation: dictationLive } = useGhost();
-  const word = useShellWord();
-  // The stage is its own window, meant to be seen: no share hides it, Ghost in the middle,
-  // Ghost's words captioned for the people watching.
-  const shell = stage ? { ...word, mainActive: false, capture: null, sharing: "none" as const, placement: "centre" as const, captions: "always" as const, firstMeeting: false } : word;
+export function FloatingRoom() {
+  const { client, status, connected, turns, pending, activity, speechCut, voice, dictation: dictationLive } = useGhost();
+  const shell = useShellWord();
   const view = useViewport();
   const session = status?.session_id ?? null;
   const deskSession = connected && !!session && status?.session_origin !== "phone";
   // A dictation on screen (ADR 0077 as amended 2026-11-25); a session's own scene wins over it.
-  // The stage is for showing a session to people: a dictation's words never go there.
   const dict = useDictation();
   // Into Ghost's message box too (`into: ghost`): the words show here, beside the work, while
-  // they fill the box in the main window behind (the operator, 2026-12-01).
-  const dictating = !stage && connected && dict.shown && !deskSession;
+  // they fill the box in the main window behind (the operator, 2026-12-01). When the large room
+  // is off, there is no room scene to take over, so dictation keeps the bubble over a voice-* reply.
+  const dictating = shell.bubble && connected && dict.shown && (!deskSession || !shell.room);
   const micOff = !!status?.not_listening;
-  // ADR 0074: debug mode is on, so Ghost wears it, as it wears “Screen shared”.
+  // ADR 0074: debug mode is on, so Ghost wears it, as it wears “Screen or input access”.
   const debugOn = !!status?.debug_audio;
   // A typed session opened no microphone (2026-11-13): Wisp and the label say typing.
   const typed = typedSession(status);
   // Developer's timing overlay is the main window's choice (ADR 0073 as amended): this second
   // process reads it again on focus and every few seconds.
   useEffect(() => {
+    if (import.meta.env.GHOST_SITE) return;
     const t = window.setInterval(rereadDeveloper, 3000);
     window.addEventListener("focus", rereadDeveloper);
     return () => {
@@ -147,7 +143,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   useEffect(() => {
     setSince(session ? new Date(Date.now() - 5_000).toISOString() : null);
   }, [session]);
-  const questions = useSessionQuestions(since);
+  const questions = useSessionQuestions(shell.room ? since : null);
   const question: QuestionView | null = useMemo(() => [...questions].reverse().find((q) => q.state === "open") ?? null, [questions]);
 
   // Where Ghost is looking this turn (reach.ts), from the activity alone.
@@ -168,7 +164,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   const posture = postureOf({
     deskSession,
     dictation: dictating,
-    floating: shell.sharing === "none" || shell.sharing === "shown",
+    floating: (shell.room || dictating) && (shell.sharing === "none" || shell.sharing === "shown"),
     windowActive: shell.mainActive,
     // The first run's wake beat (ADR 0059 as amended 2026-11-14): its moment floats over it.
     introducing: shell.firstMeeting,
@@ -187,6 +183,82 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
     dictating,
   });
 
+  // Ghost's spoken reply in the balloon (reply.ts). Its own idea of where it may be: the
+  // balloon switch, no share it is kept out of or asking about, the main window not in use.
+  const replyTurns = useMemo(() => replyOf(turns, session), [turns, session]);
+  const saying = useSaying(turns, status?.phase === "speaking", activity, 1);
+  const reply = lastOf(turns, "assistant", session);
+  const sayingNow = reply ? saying[reply.at] : undefined;
+  const replySaid = reply && replyTurns.reply?.key === `${session}|${reply.at}` ? sayingNow : undefined;
+  const lastMark = (kind: string) => {
+    for (let i = activity.length - 1; i >= 0; i--) if (activity[i].kind === kind && activity[i].session_id === session) return activity[i].at;
+    return null;
+  };
+  const [replyState, setReplyState] = useState(initialReply);
+  const replyIn: Omit<ReplyInput, "now"> = {
+    enabled: shell.bubble,
+    connected,
+    floatable: (shell.sharing === "none" || shell.sharing === "shown") && (!shell.mainActive || shell.firstMeeting),
+    session,
+    phone: status?.session_origin === "phone",
+    typed,
+    dictating: dict.shown || ruled === "dictation",
+    asking: !!pending || !!question,
+    speaking: status?.phase === "speaking",
+    reply: replyTurns.reply,
+    said: replySaid ? { chars: Math.max(replySaid.chars, replySaid.now?.end ?? 0), cut: replySaid.cut } : null,
+    operatorMark: lastMark("you_started"),
+    cutMark: speechCut && speechCut.session_id === (session ?? replyState.session) ? speechCut.at : lastMark("cut"),
+    userMark: replyTurns.userMark,
+    operatorTalking: youSpeaking(activity),
+  };
+  const replyLive = useRef(replyIn);
+  replyLive.current = replyIn;
+  const stepNow = useCallback(() => setReplyState((r) => stepReply(r, { ...replyLive.current, now: performance.now() })), []);
+  // Clear the previous words before the browser paints a change of visibility.
+  useLayoutEffect(stepNow, [
+    stepNow, replyIn.enabled, replyIn.connected, replyIn.floatable, replyIn.session, replyIn.phone, replyIn.typed, replyIn.dictating, replyIn.asking, replyIn.speaking,
+    replyIn.reply?.key, replyIn.reply?.text, replyIn.said?.chars, replyIn.said?.cut, replyIn.operatorMark, replyIn.cutMark, replyIn.userMark, replyIn.operatorTalking,
+  ]);
+  // The linger and a late turn are timed on the frame clock, with an interval behind it
+  // (WebKit throttles timers in a window that never takes focus), only while one is up.
+  const clocked = needsClock(replyState);
+  useEffect(() => {
+    if (!clocked) return;
+    let id = 0;
+    let last = 0;
+    const loop = (t: number) => {
+      if (t - last > 200) {
+        last = t;
+        stepNow();
+      }
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    const backup = window.setInterval(stepNow, 500);
+    return () => {
+      cancelAnimationFrame(id);
+      window.clearInterval(backup);
+    };
+  }, [clocked, stepNow]);
+  const said = replyView(replyState);
+  // Placed once per reply, where the caret or the pointer is as it starts; kept as words grow.
+  const [replyAt, setReplyAt] = useState<{ start: number; anchor: [number, number] | null; covered: boolean } | null>(null);
+  const replyStart = said?.startedAt ?? null;
+  useEffect(() => {
+    if (replyStart == null) return;
+    let current = true;
+    void summon(true).then((s) => {
+      if (current) setReplyAt({ start: replyStart, anchor: s.anchor, covered: !!s.choice?.covered });
+    });
+    return () => {
+      current = false;
+    };
+  }, [replyStart]);
+  const replyPlaced = said && replyAt?.start === said.startedAt ? replyAt : null;
+  // Up, or about to be: the room stays back, and its field and cards with it.
+  const replying = !!said && ruled !== "dictation" && ruled !== "hidden" && replyIn.enabled && connected;
+
   // A full-screen app on the only monitor: stay out of the way (the voice goes on).
   const [covered, setCovered] = useState(false);
   const [side, setSide] = useState<"centre" | "left" | "right">("centre");
@@ -201,26 +273,48 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   const [leaving, setLeaving] = useState(false);
   const moved = useRef({ arrive: 0, leave: 0 });
   const wasForward = useRef(false);
+  const [anchor, setAnchor] = useState<[number, number] | null | undefined>(undefined);
+  const dictBubble = ruled === "dictation";
+  const bubble = dictBubble || replying;
+  const bubbleStart = dictBubble ? dict.startedAt : undefined;
+  const lastBubble = useRef(false);
   const [trigger, setTrigger] = useState(0);
   const [snd, setSnd] = useState<Sound | null>(null);
   useEffect(() => {
+    // The reply's balloon is placed by its own summon (above); the room's comes after it.
+    if (!forwardWanted || replying) return;
+    let current = true;
+    setAnchor(undefined);
+    void summon(dictBubble).then((s) => {
+      if (!current) return;
+      setCovered(!!s.choice?.covered);
+      setSide(s.choice?.side ?? "centre");
+      setAnchor(s.anchor);
+    });
+    return () => { current = false; };
+  }, [forwardWanted, dictBubble, bubbleStart, replying]);
+
+  useEffect(() => {
+    if (bubble) {
+      lastBubble.current = true;
+      wasForward.current = false;
+      setArriving(false);
+      setLeaving(false);
+      return;
+    }
+    if (lastBubble.current) {
+      lastBubble.current = false;
+      setCovered(false);
+    }
     if (forwardWanted && !wasForward.current) {
       wasForward.current = true;
-      // The stage is its own window: nothing to move, Ghost in its middle.
-      if (!stage) {
-        void summon().then((s) => {
-          setCovered(!!s.choice?.covered);
-          setSide(s.choice?.side ?? "centre");
-          log(`summon ${JSON.stringify(s)}`);
-        });
-      }
       setLeaving(false);
       setArriving(!reduced());
       moved.current.arrive = performance.now();
       setTrigger((n) => n + 1);
       // The first run says the moment happened over the desktop.
       // A dictation isn't the first meeting, even while its beat is open.
-      if (!stage && shell.firstMeeting && !dictating) forwarded();
+      if (shell.firstMeeting && !dictating) forwarded();
       return;
     }
     if (!forwardWanted && wasForward.current) {
@@ -230,11 +324,9 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
       setLeaving(!reduced());
       moved.current.leave = performance.now();
     }
-  }, [forwardWanted]);
+  }, [forwardWanted, bubble]);
 
-  const shown = forward || leaving;
-  const reply = lastOf(turns, "assistant", session);
-  const saying = useSaying(turns, status?.phase === "speaking", activity, 1);
+  const shown = !bubble && (forward || leaving);
   const agent = agentName(status?.conversation ?? null);
 
   // Captions: read the output's mute when Ghost starts to speak (only if the setting needs it).
@@ -243,7 +335,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
     void readSound().then(setSnd);
   }, [shell.captions, scene, reply?.at]);
   const captions = captionsShown(shell.captions, scene, snd);
-  // The words so far of a dictation, under Wisp in its glow: the phrase just read fades in,
+  // The words so far of a dictation, in the speech balloon: the phrase just read fades in,
   // what was shown before dims. Made again from the event each time; never kept.
   const dictText = scene === "dictation" ? (dict.view?.text ?? null) : null;
   const [dictWords, setDictWords] = useState<{ before: string | null; older: string; newest: string; n: number }>({ before: null, older: "", newest: "", n: 0 });
@@ -268,6 +360,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   const sizes = useRef<Record<string, number>>({});
   const [, bumpSizes] = useState(0);
   useEffect(() => {
+    if (!shell.room) return;
     for (const p of reach.places) {
       if (p.open > 0) continue;
       for (const id of p.ids) {
@@ -282,17 +375,17 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
           .catch(() => undefined);
       }
     }
-  }, [reach, client]);
+  }, [reach, client, shell.room]);
   const placeSize = (p: Place) => sizeOf(Math.max(0, ...p.ids.map((id) => sizes.current[id] ?? 0)));
 
   const card = (scene === "okay" && !!pending) || (scene === "question" && !!question);
   const reaching = scene === "thinking" || scene === "speaking" || scene === "you" || scene === "listening";
   const places = reaching ? reach.places : [];
   const layout: Layout = useMemo(
-    () => layoutOf({ w: view.w, h: view.h, placement: shell.placement, side: side === "centre" ? null : side, places: places.length, card, captions: captions || !!dictWords }),
+    () => layoutOf({ w: view.w, h: view.h, placement: shell.placement, side: side === "centre" ? null : side, places: places.length, card, captions }),
     // `place.rs` says which side Ghost's stage sits on: away from the work; right when not known.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [view.w, view.h, shell.placement, side, places.length, card, captions, !!dictWords],
+    [view.w, view.h, shell.placement, side, places.length, card, captions],
   );
   const using = namesText(reach.places.filter((p) => p.open > 0).map((p) => p.name));
   const label = labelOf(scene, { agent, using, asker: question?.asked_by ?? null, micOff, modelSecs: waitingOnModel ? modelSecs : null, typed, dictation: dict.title });
@@ -301,6 +394,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const wisp = useRef<HTMLDivElement>(null);
+  const meter = useRef<HTMLSpanElement>(null);
   const nodeEls = useRef<(HTMLDivElement | null)[]>([]);
   const field = useRef<Field | null>(null);
   const raf = useRef(0);
@@ -335,15 +429,20 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
       const g = L.layout;
       const on = isForward(L.scene);
       const dictating = L.scene === "dictation";
-      // A dictation's end goes after its moment on the frame clock too (timers are throttled here).
-      if (dictating) L.dictCheck(performance.now());
-      // A dictation listens to the microphone's level (its own event, never a session's).
-      const d = dictationLive.level();
-      const dictLevel = dictating && L.dictTone === "listening" && performance.now() - d.at < 400 ? d.level : 0;
+      // No full-screen WebGL draw for a dictation. Only update the small meter
+      // and expire the result even when WebKit throttles background timers.
+      if (dictating) {
+        L.dictCheck(performance.now());
+        const d = dictationLive.level();
+        const level = L.dictTone === "listening" && performance.now() - d.at < 400 ? d.level : 0;
+        meter.current?.style.setProperty("--level", level.toFixed(3));
+        if (!reduced()) raf.current = requestAnimationFrame(frame);
+        return;
+      }
       const target = {
-        dim: !on ? 0 : L.scene === "speaking" || L.scene === "ending" ? 0.5 : dictating ? 0.45 : 0.6,
+        dim: !on ? 0 : L.scene === "speaking" || L.scene === "ending" ? 0.5 : 0.6,
         glow: !on ? 0 : L.arriving ? 1.3 : 1,
-        ring: L.scene === "you" ? 1 : L.scene === "listening" ? 0.35 : dictating && L.dictTone === "listening" ? 0.3 + 0.7 * dictLevel : 0,
+        ring: L.scene === "you" ? 1 : L.scene === "listening" ? 0.35 : 0,
         okay: L.scene === "okay" ? 1 : 0,
       };
       const fast = L.leaving ? 9 : 5;
@@ -351,7 +450,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
       A.glow = ease(A.glow, target.glow, fast, dt);
       A.ring = ease(A.ring, target.ring, 6, dt);
       A.okay = ease(A.okay, target.okay, 5, dt);
-      const tint = dictating ? DICTATION_TINT[L.dictTone] : TINT[L.scene];
+      const tint = TINT[L.scene];
       A.tint = [ease(A.tint[0], tint[0], 4, dt), ease(A.tint[1], tint[1], 4, dt), ease(A.tint[2], tint[2], 4, dt)];
       // The operator speaking is a sign, the same at any volume: a slow breath, never the mic.
       const breath = L.scene === "you" ? 0.45 + 0.25 * Math.sin(t * 2.4) : 0;
@@ -359,7 +458,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
       // Ghost's own voice level, as the daemon reports it at the speaker.
       const v = voice.get();
       const fresh = performance.now() - v.at < 400;
-      const level = dictating ? dictLevel : fresh ? v.level : 0;
+      const level = fresh ? v.level : 0;
       A.level = ease(A.level, level, 22, dt);
       // The goodbye: leave once its voice has been quiet a moment, or after its time.
       const gb = goodbye.current;
@@ -445,6 +544,16 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
 
   // Start the loop when Ghost comes forward (or draws one frame per change, reduced).
   useEffect(() => {
+    if (scene === "dictation") {
+      rest();
+      raf.current = requestAnimationFrame(frame);
+      return () => rest();
+    }
+    // The reply's balloon draws no field: the room's loop rests until it is gone.
+    if (replying) {
+      if (raf.current) rest();
+      return;
+    }
     if (!shown) return;
     if (canvas.current && field.current?.ok) canvas.current.style.visibility = "visible";
     if (raf.current && !reduced()) return;
@@ -453,24 +562,26 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
     anim.current.from = performance.now();
     raf.current = requestAnimationFrame(frame);
     log(`loop start scene=${scene} arriving=${arriving} leaving=${leaving}`);
-  }, [shown, scene, arriving, leaving, frame, places.length, openCalls]);
+  }, [shown, scene, arriving, leaving, frame, places.length, openCalls, replying]);
 
   useEffect(() => {
-    if (!canvas.current) return;
+    // With just the bubble enabled we do not need a monitor-sized WebGL context.
+    if (!canvas.current || !shell.room) return;
     try {
-      field.current = createField(canvas.current, RES);
+      field.current ??= createField(canvas.current, RES);
     } catch (e) {
       log(`field failed: ${String(e)}`);
     }
-    canvas.current.style.visibility = "hidden";
+    canvas.current.style.visibility = shown && field.current?.ok ? "visible" : "hidden";
     log(`ready webgl2=${field.current?.ok ?? false} dpr=${window.devicePixelRatio} viewport=${window.innerWidth}x${window.innerHeight} res=${RES} reduced=${reduced()}`);
     const onResize = () => field.current?.resize();
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
-      cancelAnimationFrame(raf.current);
     };
-  }, []);
+  }, [shell.room]);
+
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
 
   // The zoom from depth, and back. WAAPI: the compositor runs it.
   useLayoutEffect(() => {
@@ -499,15 +610,16 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   }, [arriving, leaving]);
 
   // The input region follows what can be clicked: nothing at rest, the buttons otherwise
-  // (the share card's too). The stage is an ordinary window and takes its own clicks.
-  const asking = !stage && shell.sharing === "asking";
-  useEffect(() => {
-    if (!root.current || stage) return;
-    const send = () => setRegion(forward || asking ? hitRects(root.current!) : []);
+  // (the share card's too).
+  const asking = askAboutShare(shell);
+  useLayoutEffect(() => {
+    if (!root.current) return;
+    // The reply's balloon takes no clicks: nothing of the room's is left in the region.
+    const send = () => setRegion((forward && !replying) || asking ? hitRects(root.current!) : []);
     send();
     const id = window.setTimeout(send, 225); // after the arrival settles
     return () => window.clearTimeout(id);
-  }, [forward, asking, scene, pending?.id, question?.key, layout]);
+  }, [forward, asking, scene, pending?.id, question?.key, layout, replying]);
 
   // ---------------------------------------------------------------- answers
   const [busy, setBusy] = useState(false);
@@ -533,11 +645,20 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
   };
 
   // ---------------------------------------------------------------- what is drawn
-  const said = reply ? saying[reply.at] : undefined;
-  const caption = captions && reply ? captionText(reply.text, said ? Math.max(said.chars, said.now?.end ?? 0) : null) : "";
+  const caption = captions && reply && !replying ? captionText(reply.text, sayingNow ? Math.max(sayingNow.chars, sayingNow.now?.end ?? 0) : null) : "";
   const s = layout.scale;
+  const pin = bubblePosition(view.w, view.h, anchor ?? null);
+  const replyPin = bubblePosition(view.w, view.h, replyPlaced?.anchor ?? null);
   // Ghost is in a share by the operator's choice: say so, on the surface itself.
-  const sharedMark = !stage && shell.sharing === "shown" && scene !== "hidden";
+  const sharedMark = shell.sharing === "shown" && scene !== "hidden";
+  // Announce the finished balloon once. Reading every update would speak over Ghost.
+  function announcement(): string {
+    if (scene === "hidden") return "";
+    if (replying) return replyPlaced && !replyPlaced.covered && said?.done ? said.text : "";
+    if (!forward) return micOff ? "Ghost is not listening." : "";
+    const words = scene === "speaking" && reply ? splitSaid(reply.text, reply.text.length).said : "";
+    return [label, words, scene === "dictation" ? dict.sentence : ""].filter(Boolean).join(". ");
+  }
 
   return (
     <div
@@ -545,21 +666,20 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
       className="flt-root"
       data-scene={scene}
       data-dictation={scene === "dictation" ? dict.tone : undefined}
+      data-reply={replying ? "1" : undefined}
       data-shown={shown ? "1" : "0"}
       data-mic={micOff ? "off" : "on"}
       data-placement={shell.placement}
-      data-stage={stage ? "1" : undefined}
       style={{ ["--flt-s" as string]: s.toFixed(3), ["--flt-wisp" as string]: `${layout.wisp}px` }}
     >
       <canvas ref={canvas} className="flt-field" aria-hidden />
 
-      {/* One sentence a screen reader hears per change: the state, and Ghost's reply whole when it starts. */}
-      <p className="flt-sr" role="status" aria-live="polite">
-        {scene === "hidden" ? "" : forward ? [label, scene === "speaking" && reply ? splitSaid(reply.text, reply.text.length).said : "", scene === "dictation" ? (dict.sentence ?? "") : ""].filter(Boolean).join(". ") : micOff ? "Ghost is not listening." : ""}
+      <p className="flt-sr" role="status" aria-live="polite" data-user-content>
+        {announcement()}
       </p>
 
       {/* At rest: the line says Ghost hears for its name; struck and red when it can't (ADR 0057). */}
-      {scene !== "hidden" && (
+      {scene !== "hidden" && scene !== "dictation" && shell.room && (
         <div className="flt-line" aria-hidden data-hold={scene === "hold" ? "1" : undefined}>
           {micOff ? <MicOff /> : <span className="flt-line__light" />}
           {scene === "hold" && <span className="flt-line__hold">{label}</span>}
@@ -568,26 +688,12 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
         </div>
       )}
 
-      {/* On stage, at rest: Ghost waits in the middle for its name, not as a line. */}
-      {stage && !shown && (
-        <div className="flt-rest" aria-hidden style={{ left: layout.core[0], top: layout.core[1] }}>
-          <div className="flt-rest__wisp">{DRAW_WISP && <Mascot size={Math.round(layout.wisp * 0.8)} mood={scene === "hold" ? "hold" : null} idle maxFps={30} lit={tintCss("hold")} />}</div>
-          <p className="flt-rest__say">{micOff ? "Mic off" : scene === "hold" ? "On hold · say “Ghost” to pick up" : "Say “Ghost”"}</p>
-        </div>
-      )}
-      {stage && (
-        <div className="flt-brand" aria-hidden>
-          <span className="flt-brand__dot" data-live={connected ? "1" : "0"} />
-          Ghost
-        </div>
-      )}
-
       {/* A share started and the operator chose to be asked: two buttons, nothing of Ghost. */}
       {asking && (
-        <div className="flt-sharecard" role="alertdialog" aria-label="Your screen is being shared. Show Ghost in it?">
+        <div className="flt-sharecard" role="alertdialog" aria-label="GNOME reports screen or input access. Show Ghost?">
           <p className="flt-sharecard__q">
             <span className="flt-shared__dot" />
-            Your screen is being shared. Show Ghost in it?
+            GNOME reports screen or input access. Show Ghost?
           </p>
           <div className="flt-ask__acts">
             <button type="button" data-hit className="flt-word flt-word--yes" onClick={() => answerShare(true)}>
@@ -600,16 +706,51 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
         </div>
       )}
 
+      {scene === "dictation" && anchor !== undefined && (
+        <div className="flt-bubble" data-right={pin.right} data-above={pin.above} style={pin.style}>
+          <div className="flt-pin" aria-hidden>
+            {DRAW_WISP && <Mascot size={36} mood={dict.tone === "writing" ? "thinking" : "listening"} idle maxFps={24} lit={tintCss(scene, dict.tone)} />}
+          </div>
+          <div className="flt-balloon">
+            <div className="flt-balloon__status">
+              {label}
+              {dict.tone === "listening" && <span className="flt-meter" ref={meter} />}
+              {sharedMark && <SharedMark />}
+              {debugOn && <DebugMark />}
+            </div>
+            {dict.sentence ? <p>{dict.sentence}</p> : (dictWords.older || dictWords.newest) && (
+              <p data-user-content><span>
+                {dictWords.older && <span className="flt-dictation__older">{dictWords.older} </span>}
+                <span key={dictWords.n} className="flt-dictation__newest">{dictWords.newest}</span>
+              </span></p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Ghost's reply as it is said: the newest words, click-through, never kept. */}
+      {replying && said && replyPlaced && !replyPlaced.covered && (
+        <div className="flt-bubble flt-bubble--reply" data-right={replyPin.right} data-above={replyPin.above} data-done={said.done ? "1" : undefined} style={replyPin.style}>
+          <div className="flt-pin" aria-hidden>
+            {DRAW_WISP && <Mascot size={36} mood={said.done ? "listening" : "speaking"} level={voice} idle maxFps={24} lit={tintCss("speaking")} />}
+          </div>
+          <div className="flt-balloon flt-balloon--reply">
+            <div className="flt-balloon__status">
+              {agent}
+              {sharedMark && <SharedMark />}
+              {debugOn && <DebugMark />}
+            </div>
+            <p data-user-content aria-hidden>
+              <span>{said.text}</span>
+            </p>
+          </div>
+        </div>
+      )}
+
       {shown && (
         <div className="flt-stage" style={{ left: layout.core[0], top: layout.core[1] }}>
           <div ref={wisp} className="flt-wisp" aria-hidden>
-            {DRAW_WISP &&
-              (scene === "dictation" ? (
-                // A dictation's Wisp: smaller, listening (thinking while it writes), lit by its state.
-                <Mascot size={Math.round(layout.wisp * 0.75)} mood={leaving ? null : dict.tone === "writing" ? "thinking" : "listening"} trigger={trigger} idle maxFps={30} lit={tintCss(scene, dict.tone)} />
-              ) : (
-                <Mascot size={layout.wisp} mood={leaving ? null : scene === "listening" && typed ? "passive" : MOOD[scene]} trigger={trigger} level={voice} idle maxFps={fpsOf(scene, arriving) || 60} lit={tintCss(scene)} />
-              ))}
+            {DRAW_WISP && <Mascot size={layout.wisp} mood={leaving ? null : scene === "listening" && typed ? "passive" : MOOD[scene]} trigger={trigger} level={voice} idle maxFps={fpsOf(scene, arriving) || 60} lit={tintCss(scene)} />}
           </div>
           <div className="flt-under">
             {sharedMark && <SharedMark />}
@@ -619,21 +760,10 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
               {label}
               {micOff && scene !== "listening" ? <span className="flt-label__mic"> · mic off</span> : null}
             </p>
-            {scene === "dictation" && (dictWords.older || dictWords.newest) && !dict.sentence && (
-              <p className="flt-dictation__words" aria-hidden>
-                <span className="flt-dictation__lines">
-                  {dictWords.older && <span className="flt-dictation__older">{dictWords.older} </span>}
-                  <span key={dictWords.n} className="flt-dictation__newest">
-                    {dictWords.newest}
-                  </span>
-                </span>
-              </p>
-            )}
-            {scene === "dictation" && dict.sentence && <p className="flt-dictation__said">{dict.sentence}</p>}
-            {!stage && scene !== "dictation" && <TimingLine className="flt-timing" />}
+            {!import.meta.env.GHOST_SITE && <TimingLine className="flt-timing" />}
             {/* The first meeting: how to send Ghost back, said once, in Ghost's own words. */}
-            {forward && !stage && shell.firstMeeting && scene !== "dictation" && <p className="flt-hint">Say “that’s all” to send me back</p>}
-            {forward && !stage && scene !== "dictation" && (
+            {forward && shell.firstMeeting && scene !== "dictation" && <p className="flt-hint">Say “that’s all” to send me back</p>}
+            {forward && scene !== "dictation" && (
               <p className="flt-acts">
                 <button type="button" data-hit className="flt-pill" onClick={openApp}>
                   Open in Ghost
@@ -671,7 +801,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
         </p>
       )}
 
-      {forward && card && layout.card && (
+      {forward && !replying && card && layout.card && (
         <div className="flt-card" style={{ left: layout.card.x, top: layout.card.y, width: layout.card.w, maxHeight: layout.card.h }}>
           {scene === "okay" && pending ? (
             <div className="flt-ask flt-ask--okay" role="alertdialog" aria-label={`Waiting for your yes: ${pending.summary}`}>
@@ -702,7 +832,7 @@ export function FloatingRoom({ stage = false }: { stage?: boolean } = {}) {
         </div>
       )}
 
-      {forward && caption && layout.captions && (
+      {forward && !replying && caption && layout.captions && (
         <p className="flt-captions" aria-hidden style={{ left: layout.captions.x, top: layout.captions.y, width: layout.captions.w }}>
           {caption}
         </p>
@@ -726,7 +856,7 @@ function SharedMark() {
   return (
     <span className="flt-shared" role="note">
       <span className="flt-shared__dot" />
-      Screen shared
+      Screen or input access
     </span>
   );
 }

@@ -21,7 +21,7 @@ fn ask(w: &World, text: &str, choices: &[&str]) -> String {
 }
 
 #[tokio::test]
-async fn a_question_is_listed_and_answered_with_a_choice_from_the_desktop() {
+async fn questions_list_answer_and_decline_from_desktop() {
     let w = World::new();
     let c = w.client();
     let key = ask(
@@ -63,12 +63,8 @@ async fn a_question_is_listed_and_answered_with_a_choice_from_the_desktop() {
         .post("/questions/answer", Some(json!({"key": key, "text": "No"})))
         .await;
     assert_eq!(again.status, 409, "{}", again.text);
-}
 
-#[tokio::test]
-async fn a_question_answered_in_words_and_one_declined() {
-    let w = World::new();
-    let c = w.client();
+    // Free-form answer and decline.
     let free = ask(&w, "Which account should it go from?", &[]);
     let out = c
         .post(

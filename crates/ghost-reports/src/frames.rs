@@ -259,30 +259,42 @@ mod tests {
     }
 
     #[test]
-    fn a_webkit_stack_keeps_the_path_only() {
-        let stack = "render@tauri://localhost/assets/index-AbC12.js:1:2345\n\
-                     dispatch@https://cdn.example.com/lib/vendor.js?token=secret123:4:5\n\
-                     global code@tauri://localhost/assets/index-AbC12.js:9:1";
-        let f = javascript(stack, &s(), None);
+    fn javascript_stacks_without_manifest_keep_minified_paths() {
+        // WebKit stack: strips origins, queries and secrets; keeps own asset paths.
+        let webkit = "render@tauri://localhost/assets/index-AbC12.js:1:2345\n\
+                      dispatch@https://cdn.example.com/lib/vendor.js?token=secret123:4:5\n\
+                      global code@tauri://localhost/assets/index-AbC12.js:9:1";
+        let f = javascript(webkit, &s(), None);
         assert_eq!(f.len(), 3);
         assert_eq!(f[2].function, "render");
         assert_eq!(f[2].filename.as_deref(), Some("assets/index-AbC12.js"));
         assert!(f[2].in_app);
         assert_eq!(f[1].filename.as_deref(), Some("vendor.js"));
         assert!(!serde_json::to_string(&f).unwrap().contains("secret"));
-    }
+        assert_eq!(
+            serde_json::to_value(&f[2]).unwrap(),
+            serde_json::json!({
+                "platform": "custom",
+                "lang": "javascript",
+                "function": "render",
+                "filename": "assets/index-AbC12.js",
+                "lineno": 1,
+                "colno": 2345,
+                "in_app": true,
+                "resolved": false,
+            })
+        );
 
-    #[test]
-    fn a_v8_stack_is_read_too() {
-        let f = javascript(
+        // V8 stack: anonymous frames become "?".
+        let v8 = javascript(
             "TypeError: x\n    at Foo (http://localhost:1430/src/app/App.tsx:10:3)\n    at http://localhost:1430/src/main.tsx:2:1",
             &s(),
             None,
         );
-        assert_eq!(f.len(), 2);
-        assert_eq!(f[1].function, "Foo");
-        assert_eq!(f[1].filename.as_deref(), Some("src/app/App.tsx"));
-        assert_eq!(f[0].function, "?");
+        assert_eq!(v8.len(), 2);
+        assert_eq!(v8[1].function, "Foo");
+        assert_eq!(v8[1].filename.as_deref(), Some("src/app/App.tsx"));
+        assert_eq!(v8[0].function, "?");
     }
 
     const CHUNK: &str = "1b7a3c6e-2f1d-5e8a-9b0c-4d3e2f1a0b9c";
@@ -292,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_in_a_script_with_a_chunk_id_is_sent_as_posthog_js_sends_it() {
+    fn javascript_frames_with_chunk_manifest_resolve_and_scrub() {
         let stack = "render@tauri://localhost/assets/index-AbC12.js:1:2345\n\
                      helper@tauri://localhost/assets/vendor-Q1.js:4:5";
         let f = javascript(stack, &s(), Some(&chunks()));
@@ -316,33 +328,12 @@ mod tests {
         assert_eq!(other["lang"], "javascript");
         assert_eq!(other["resolved"], false);
         assert!(other.get("chunk_id").is_none());
-    }
 
-    #[test]
-    fn without_a_manifest_page_frames_are_minified_as_before() {
-        let stack = "render@tauri://localhost/assets/index-AbC12.js:1:2345";
-        let f = javascript(stack, &s(), None);
-        assert_eq!(
-            serde_json::to_value(&f[0]).unwrap(),
-            serde_json::json!({
-                "platform": "custom",
-                "lang": "javascript",
-                "function": "render",
-                "filename": "assets/index-AbC12.js",
-                "lineno": 1,
-                "colno": 2345,
-                "in_app": true,
-                "resolved": false,
-            })
-        );
-    }
-
-    #[test]
-    fn a_resolved_frame_is_scrubbed_like_any_other() {
         // A function name a page could make up still passes the scrubber, and the filename
         // stays the bundle's relative path: the origin and the query never go.
-        let stack = "/home/alice/x@tauri://localhost/assets/index-AbC12.js?u=alice@example.com:3:4";
-        let f = javascript(stack, &s(), Some(&chunks()));
+        let hostile =
+            "/home/alice/x@tauri://localhost/assets/index-AbC12.js?u=alice@example.com:3:4";
+        let f = javascript(hostile, &s(), Some(&chunks()));
         let all = serde_json::to_string(&f).unwrap();
         assert!(!all.contains("alice") && !all.contains("tauri://"), "{all}");
         assert_eq!(f[0].filename.as_deref(), Some("assets/index-AbC12.js"));

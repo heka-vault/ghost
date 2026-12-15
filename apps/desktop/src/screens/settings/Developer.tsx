@@ -118,11 +118,10 @@ function AdvancedPages({ settingsPathText }: { settingsPathText: string | null }
     <Section id={sectionDomId("advanced")} title={SECTION_TITLE.advanced} description="Pages that were in the main list. Each is also linked from where it is used." className="set-section">
       <Card list>
         {row("passwords", "Passwords", "Every password in Ghost’s vault by name, what uses each and when it was last used. Never a value.")}
-        {row("skills", "Skills", "What Ghost’s agents know how to do, from Ghost and from your ~/.agents/skills.")}
+        {row("skills", "Skills", "What Ghost knows how to do, from Ghost and from your ~/.agents/skills.")}
         {row("tools", "Outside tools", "Other AI tools on this computer that reach Ghost as named clients.")}
         {row("audit", "Audit log", "Every change Ghost proposed and what came of it.")}
         {row("notifications", "Notification routes", "Every way Ghost can reach you, how long it waits before the next, quiet hours, ntfy.")}
-        <ListRow title="Permissions: Advanced" description="The mode, every rule, and the policy file itself." href={hrefFor("/settings/permissions/advanced")} chevron />
         <ListRow title="Settings file" description="Where Settings saves. Passwords are in Ghost’s vault, never in this file." meta={<span className="set-value is-mono">{settingsPathText ?? "~/.config/ghost/settings.env"}</span>} />
       </Card>
     </Section>

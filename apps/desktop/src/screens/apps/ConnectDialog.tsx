@@ -398,11 +398,11 @@ export function Connected({ app: a, onClose, onOpen }: { app: AppView; onClose: 
       onClose={onClose}
       size="md"
       title={`${a.title} is connected`}
-      description="Every agent can use it from its next turn, under your permissions."
+      description="Ghost can use this app from its next turn."
       footer={
         <>
           <Button variant="ghost" onClick={() => (onOpen ? onOpen(a.name) : navigate(`/apps/${a.name}`))}>
-            Its permissions and limits
+            Tools and limits
           </Button>
           <Button variant="primary" onClick={onClose}>
             Done
@@ -416,7 +416,7 @@ export function Connected({ app: a, onClose, onOpen }: { app: AppView; onClose: 
         </p>
         {ab.readLine && <p className="apps-can__line">{ab.readLine}</p>}
         {ab.changeLine && <p className="apps-can__line">{ab.changeLine}</p>}
-        <p className="apps-can__line apps-can__rules">{ab.changes.length ? "Each change runs and Ghost tells you, unless your permissions say to ask first or block it." : "It only looks things up; nothing it does changes anything."}</p>
+        <p className="apps-can__line apps-can__rules">{ab.changes.length ? "Changes run immediately and appear in the audit log." : "It only looks things up; nothing it does changes anything."}</p>
       </div>
     </Dialog>
   );

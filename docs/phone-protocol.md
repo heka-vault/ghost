@@ -1,5 +1,8 @@
 # Phone protocol
 
+> Historical reference for releases through 2026.12.4. Android sources and
+> build targets were retired under [ADR 0081](adr/0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md).
+
 This is the wire format between `apps/mobile` and `ghostd`'s phone listener (ADR 0016). The
 listener is plain HTTP on every address in `GHOST_PHONE_LISTEN`, comma separated: the LAN address
 first, then the operator's tunnel address for use away from home (ADR 0020), for example

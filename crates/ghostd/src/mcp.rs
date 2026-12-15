@@ -10,6 +10,8 @@
 //! one way in, so the token, the lockout, the budget and the audit are the same for every
 //! client, and a peer on a socket would only be "this user", never a named client.
 
+pub mod voice_channel;
+
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;

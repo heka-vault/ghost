@@ -10,6 +10,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./app/App";
+import { draftSurface } from "./app/DraftSurface";
 import { installErrorReporting } from "./app/reportError";
 import { type DesignState, DesignProvider } from "./design/context";
 import { makeTransport } from "./transport";
@@ -34,7 +35,7 @@ async function boot() {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <DesignProvider value={design}>
-        <GhostProvider client={client}>
+        <GhostProvider client={client} liveTurnsOnly={draftSurface}>
           <App />
         </GhostProvider>
       </DesignProvider>

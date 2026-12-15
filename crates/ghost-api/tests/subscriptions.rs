@@ -96,10 +96,12 @@ async fn wait_job(c: &common::TestClient, id: &str, until: &str) -> Value {
 }
 
 #[tokio::test]
-async fn the_three_are_listed_as_their_programs_say_and_nothing_inherited_signs_one_in() {
+async fn list_sign_in_paste_code_without_leaking_and_use_claude_code() {
     let s = setup();
     fake_claude(s.dir.path());
     let c = s.w.client();
+
+    // Initial listing: inherited ANTHROPIC_AUTH_TOKEN never makes Claude Code look signed in.
     let r = c.get("/subscriptions").await;
     assert_eq!(r.status, 200);
     let v = r.json;
@@ -125,13 +127,7 @@ async fn the_three_are_listed_as_their_programs_say_and_nothing_inherited_signs_
     assert_eq!(codex["ghost_can_use"], false);
     assert_eq!(v["subscriptions"][2]["sign_in_here"], false);
     assert_eq!(v["in_use"], Value::Null);
-}
 
-#[tokio::test]
-async fn sign_in_pastes_the_code_and_it_never_comes_back_then_use_it() {
-    let s = setup();
-    fake_claude(s.dir.path());
-    let c = s.w.client();
     // Not yet usable: refused with the program's own sentence.
     let r = c.put("/subscriptions/claude-code/use", json!({})).await;
     assert_eq!(r.status, 409);

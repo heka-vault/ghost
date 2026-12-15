@@ -424,37 +424,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_generator_is_seeded() {
+    fn scene_rng_active_level_reverb_and_noise_bed() {
+        // Seeded RNG is reproducible and seed-sensitive.
         let (mut a, mut b) = (Rng::new(7), Rng::new(7));
         let xs: Vec<u64> = (0..5).map(|_| a.next_u64()).collect();
         let ys: Vec<u64> = (0..5).map(|_| b.next_u64()).collect();
         assert_eq!(xs, ys);
         assert_ne!(Rng::new(8).next_u64(), xs[0]);
-    }
 
-    #[test]
-    fn the_active_level_ignores_the_pauses() {
+        // Active level ignores trailing pauses.
         let mut speech: Vec<f32> = (0..RATE).map(|i| 0.1 * (i as f32 * 0.05).sin()).collect();
         let alone = active_db(&speech);
-        speech.extend(vec![0.0; RATE * 2]); // two seconds of silence after it
+        speech.extend(vec![0.0; RATE * 2]);
         assert!((active_db(&speech) - alone).abs() < 0.5);
-    }
 
-    #[test]
-    fn a_reverb_keeps_the_direct_sound_and_adds_its_tail() {
+        // Reverb preserves direct impulse and adds matched tail energy.
         let mut click = vec![0.0f32; RATE];
         click[0] = 1.0;
         let wet = reverb(&click, 0.5, 0.0, &mut Rng::new(1));
         assert_eq!(wet[0], 1.0);
         let tail: f32 = wet[1..].iter().map(|x| x * x).sum();
-        // Equal to the direct sound's, give or take taps that land on the same sample.
         assert!((0.6..1.6).contains(&tail), "tail energy {tail}");
-    }
 
-    #[test]
-    fn noise_is_set_to_the_beds_level() {
-        let bed = noise_bed(RATE * 20, &mut Rng::new(3));
-        let mut b = bed.clone();
+        // Noise bed normalizes to -20 dB.
+        let mut b = noise_bed(RATE * 20, &mut Rng::new(3));
         normalize(&mut b);
         assert!((active_db(&b) + 20.0).abs() < 0.5);
     }

@@ -1,5 +1,5 @@
 /** Owner: settings. Settings, the passwords (names and metadata only, ADR 0036), audio devices, models. */
-import type { DevicesView, ModelsView, PasswordInfo, PasswordsView, PhoneAddress, PhoneView, SettingsView } from "@ghost/client-ts";
+import type { DevicesView, ModelsView, PasswordInfo, PasswordsView, SettingsView } from "@ghost/client-ts";
 
 import { ago, type Scenario } from "../scenarios";
 
@@ -7,44 +7,8 @@ export interface SettingsFixture {
   settings: SettingsView;
   devices: DevicesView;
   models: ModelsView;
-  /** The phone listener and the paired phone (ADR 0016). */
-  phone: PhoneView;
   /** Ghost's vault (ADR 0036): what GET /passwords answers. */
   passwords: PasswordsView;
-}
-
-/** The LAN address the phone listener binds in the mock (GHOST_PHONE_LISTEN). */
-export const PHONE_ADDRESS = "192.168.1.20:8765";
-/** The tunnel address, for ?phone=tunnel and tunnel-down (ADR 0020). */
-export const PHONE_TUNNEL_ADDRESS = "10.8.0.4:8765";
-
-/**
- * Off before setup, on with nothing paired when new, a phone paired after months of use. The
- * home address only, unless the state adds the tunnel; with a tunnel that is up, the phone
- * last came in through it.
- */
-function phone(s: Scenario): PhoneView {
-  const state = s.phone ?? (!s.configured ? "off" : s.data === "busy" ? "paired" : "unpaired");
-  if (state === "off") return { address: null, addresses: [], listen: [], device: null };
-  const home: PhoneAddress = { address: PHONE_ADDRESS, network: "home", listening: true };
-  const listen: PhoneAddress[] =
-    state === "tunnel" ? [home, { address: PHONE_TUNNEL_ADDRESS, network: "tunnel", listening: true }]
-    : state === "tunnel-down" ? [home, { address: PHONE_TUNNEL_ADDRESS, network: null, listening: false }]
-    : [home];
-  const view = { address: PHONE_ADDRESS, addresses: listen.map((a) => a.address), listen };
-  if (state === "unpaired") return { ...view, device: null };
-  const away = state === "tunnel";
-  return {
-    ...view,
-    device: {
-      id: "d7f3a91c2e4b",
-      name: "Pixel 9",
-      paired_at: ago(60 * 24 * 12),
-      last_seen: s.origin === "phone" ? ago(0.1) : away ? ago(3) : ago(95),
-      last_address: away ? PHONE_TUNNEL_ADDRESS : PHONE_ADDRESS,
-      last_network: away ? "tunnel" : "home",
-    },
-  };
 }
 
 const SECRET_NAMES = ["ANTHROPIC_AUTH_TOKEN", "GITHUB_TOKEN", "HF_TOKEN", "OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "ELEVENLABS_API_KEY"];
@@ -197,6 +161,5 @@ export default function settings(s: Scenario): SettingsFixture {
       kokoro_present: s.modelsReady || s.phase !== "starting",
       stt_model: "nemo-parakeet-tdt-0.6b-v3",
     },
-    phone: phone(s),
   };
 }

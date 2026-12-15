@@ -124,6 +124,7 @@ fn take(accepted: bool) -> NewTake {
 #[tokio::test]
 async fn the_takes_are_listed_labelled_played_and_deleted_without_audio() {
     let mut w = World::new();
+    assert_eq!(w.client().get("/wake/takes").await.status, 503);
     let port = Arc::new(Port {
         takes: Takes::new(&w.path().join("data")),
         played: Mutex::new(Vec::new()),
@@ -195,10 +196,4 @@ async fn the_takes_are_listed_labelled_played_and_deleted_without_audio() {
     assert_eq!(all["deleted"], 1);
     assert!(!w.path().join("data/wake/takes").exists());
     assert_eq!(c.get("/wake/takes").await["count"], 0);
-}
-
-#[tokio::test]
-async fn without_a_keeper_the_routes_say_so() {
-    let w = World::new();
-    assert_eq!(w.client().get("/wake/takes").await.status, 503);
 }

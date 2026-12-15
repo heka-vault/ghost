@@ -8,7 +8,6 @@ import audit from "./audit";
 import conversations from "./conversations";
 import { outputs, rules, schedules, watching } from "./folder";
 import hear from "./hear";
-import mobile from "./mobile";
 import policy from "./policy";
 import review from "./review";
 import session from "./session";
@@ -49,7 +48,6 @@ export function composeFixtures(s: Scenario) {
     prototypes: {
       review: review(s),
       tray: tray(s),
-      mobile: mobile(s),
     } as Record<string, unknown>,
   };
 }

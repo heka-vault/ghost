@@ -87,6 +87,12 @@ mod tests {
         );
         assert!(!keeps_request(false));
         assert!(keeps_request(true));
+        // The lines are short enough to say at once, and plain.
+        for l in [HELLO, INVITE, NEEDS_MODEL, NEEDS_MODEL_AGAIN] {
+            assert!(l.len() < 120, "{l}");
+            assert!(!l.contains('!'), "no exclamation marks: {l}");
+            assert!(!l.to_lowercase().contains("mcp"), "{l}");
+        }
     }
 
     #[test]
@@ -98,14 +104,5 @@ mod tests {
             !takes(false, "ghost", true),
             "a session Ghost raised itself"
         );
-    }
-
-    #[test]
-    fn the_lines_are_short_enough_to_say_at_once_and_plain() {
-        for l in [HELLO, INVITE, NEEDS_MODEL, NEEDS_MODEL_AGAIN] {
-            assert!(l.len() < 120, "{l}");
-            assert!(!l.contains('!'), "no exclamation marks: {l}");
-            assert!(!l.to_lowercase().contains("mcp"), "{l}");
-        }
     }
 }

@@ -68,7 +68,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
-    async fn the_socket_is_0600_and_a_live_one_is_refused() {
+    async fn bind_sets_0600_refuses_live_socket_and_replaces_stale() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("api.sock");
         let listener = bind(&path).await.unwrap();
@@ -78,13 +78,8 @@ mod tests {
         let err = bind(&path).await.unwrap_err().to_string();
         assert!(err.contains("another Ghost answers"), "{err}");
         drop(listener);
-    }
 
-    #[tokio::test]
-    async fn a_stale_socket_file_is_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("api.sock");
-        drop(UnixListener::bind(&path).unwrap()); // the file stays, nobody answers
+        // A stale socket file with nobody listening is replaced cleanly.
         assert!(path.exists());
         let listener = bind(&path).await.unwrap();
         drop(listener);

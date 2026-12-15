@@ -25,7 +25,6 @@ export type SectionId =
   | "voice"
   | "audio"
   | "models"
-  | "phone"
   | "privacy"
   | "sounds"
   | "wave"
@@ -33,8 +32,8 @@ export type SectionId =
   | "dictation"
   | "floating"
   | "login"
+  | "thread-link"
   | "reach"
-  | "connections"
   | "diagnostic"
   | "licences"
   | "advanced"
@@ -57,7 +56,6 @@ export const SECTION_TITLE: Record<SectionId, string> = {
   voice: "Voice and wake",
   audio: "Microphone and speakers",
   models: "Voice models",
-  phone: "Phone",
   privacy: "Privacy",
   sounds: "Sounds",
   wave: "While Ghost speaks",
@@ -65,8 +63,8 @@ export const SECTION_TITLE: Record<SectionId, string> = {
   dictation: "Dictation",
   floating: "Floating",
   login: "Start at login",
+  "thread-link": "Linked T3 thread",
   reach: "How Ghost reaches you",
-  connections: "Connections",
   diagnostic: "Diagnostic report",
   licences: "Licences",
   advanced: "Advanced pages",
@@ -78,17 +76,17 @@ export const SECTION_TITLE: Record<SectionId, string> = {
 
 /**
  * The pages this screen draws (SETTINGS_SCREEN_PAGES and DEVELOPER_SCREEN_PAGES in
- * app/routes.tsx): `passwords` and `tools` are Developer's sub-pages, `phone` General's.
+ * app/routes.tsx): `passwords`, `tools` and `live` are Developer's sub-pages, `remove` General's.
  */
-export type PageId = "general" | "model" | "sound" | "about" | "developer" | "passwords" | "phone" | "tools" | "live" | "remove";
+export type PageId = "general" | "model" | "sound" | "about" | "developer" | "passwords" | "tools" | "live" | "remove";
 
 /** The settings page each section is on (#/settings/<page>). */
 export const SECTION_PAGE: Record<SectionId, string> = {
   setup: "general",
   floating: "general",
   login: "general",
+  "thread-link": "general",
   reach: "general",
-  connections: "general",
   reports: "general",
   remove: "remove",
   sent: "about",
@@ -113,7 +111,6 @@ export const SECTION_PAGE: Record<SectionId, string> = {
   wave: "sound",
   "voice-mode": "sound",
   dictation: "sound",
-  phone: "phone",
 };
 export const isSectionId = (v: string | null): v is SectionId => !!v && v in SECTION_PAGE;
 
@@ -136,7 +133,6 @@ export const VALUE_KEYS = [
   "GHOST_INPUT_REPAIR",
   "GHOST_WAKE_PHRASES",
   "GHOST_WAKE_FUZZY",
-  "GHOST_JEV",
 ] as const;
 export type ValueKey = (typeof VALUE_KEYS)[number];
 
@@ -167,7 +163,6 @@ export const KEY_LABEL: Record<string, string> = {
   GHOST_INPUT_REPAIR: "When the microphone stops hearing well",
   GHOST_WAKE_PHRASES: "Wake phrases",
   GHOST_WAKE_FUZZY: "Wake sensitivity",
-  GHOST_JEV: "How Ghost hears your yes",
   [GHOST_VOICE]: "Ghost’s voice",
   // ADR 0036: the operator's word is password, whatever the service calls it.
   ANTHROPIC_AUTH_TOKEN: "Anthropic password",
@@ -185,7 +180,6 @@ export const KEY_SECTION: Record<string, SectionId> = {
   GHOST_INPUT_REPAIR: "audio",
   GHOST_WAKE_PHRASES: "voice",
   GHOST_WAKE_FUZZY: "voice",
-  GHOST_JEV: "voice",
   [GHOST_VOICE]: "voice",
 };
 
@@ -258,12 +252,6 @@ export function fuzzyWords(t: number): string {
   return "Forgiving";
 }
 
-export const JEV_OPTIONS = [
-  { value: "auto", label: "Automatic" },
-  { value: "on", label: "Always a model" },
-  { value: "off", label: "Word list only" },
-] as const;
-
 export type Values = Record<string, string>;
 
 export interface Draft {
@@ -274,24 +262,10 @@ export interface Draft {
 
 const isSet = (s: SettingsView | null, name: string) => !!s?.secrets.find((x) => x.name === name)?.set;
 
-export const JEV_NEEDS_KEY = "Hearing your yes with a model needs a TypeSafe or OpenRouter password. Add one under Passwords, or choose Automatic.";
-
-/** Which Jev path is live (or would be after a restart) for these values and secrets. */
-export function jevNow(mode: string, s: SettingsView | null, draftSecrets: Record<string, string>): { label: string; ok: boolean } {
-  const has = (k: string) => isSet(s, k) || !!draftSecrets[k];
-  const key = has("TYPESAFE_API_KEY") ? "TypeSafe" : has("OPENROUTER_API_KEY") ? "OpenRouter" : null;
-  const m = mode || "auto";
-  if (m === "off") return { label: "A fixed word list hears your yes.", ok: true };
-  if (key) return { label: `A small model hears your yes, through ${key}; a fixed word list stands in when it can’t.`, ok: true };
-  if (m === "on") return { label: JEV_NEEDS_KEY, ok: false };
-  return { label: "No password for that model yet, so a fixed word list hears your yes.", ok: true };
-}
-
 /** Field errors for the current draft, by key. Empty when it can be saved. */
-export function validate(d: Draft, s: SettingsView | null): Record<string, string> {
+export function validate(d: Draft, _s: SettingsView | null): Record<string, string> {
   const e: Record<string, string> = {};
   Object.assign(e, validateConnection(d.values));
-  if ((d.values.GHOST_JEV || "auto") === "on" && !jevNow("on", s, d.secrets).ok) e.GHOST_JEV = jevNow("on", s, d.secrets).label;
   if (d.values.GHOST_WAKE_PHRASES != null && d.values.GHOST_WAKE_PHRASES !== "" && splitList(d.values.GHOST_WAKE_PHRASES).length === 0)
     e.GHOST_WAKE_PHRASES = "Add at least one phrase.";
   return e;

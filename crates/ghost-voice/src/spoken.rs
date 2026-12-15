@@ -125,60 +125,45 @@ mod tests {
     }
 
     #[test]
-    fn test_drops_lines_with_nothing_to_say() {
-        assert_eq!(spoken("---"), "");
-        assert_eq!(spoken("***\n"), "");
-        assert_eq!(spoken("| --- | --- |"), "");
-    }
-
-    #[test]
-    fn test_unwraps_links_emphasis_and_code() {
-        let text = "**Your usage is high**. See [the plan](https://example.com/billing) and `needs-triage`.";
-        assert_eq!(
-            spoken(text),
-            "Your usage is high. See the plan and needs-triage."
-        );
-    }
-
-    #[test]
-    fn test_strips_list_heading_and_quote_markers() {
-        assert_eq!(
-            spoken("## Two apps\n- Subway\n- lululemon\n1. first\n> said"),
-            "Two apps\nSubway\nlululemon\nfirst\nsaid"
-        );
-    }
-
-    #[test]
-    fn test_leaves_plain_speech_and_arithmetic_alone() {
-        assert_eq!(
-            spoken("Subway and lululemon both have one. "),
-            "Subway and lululemon both have one. "
-        );
-        assert_eq!(
-            spoken("3 * 4 is 12, minus 2 - 1."),
-            "3 * 4 is 12, minus 2 - 1."
-        );
-        assert_eq!(spoken(""), "");
-    }
-
-    #[test]
-    fn test_the_notice_that_broke_kokoro() {
-        let reply = "Subway and lululemon both have one.\n\n---\n\n**Your Mobbin AI usage is high this \
-                     month**\n\nUsage is unlimited during beta. [View usage](https://mobbin.com/x)";
-        assert_eq!(
-            spoken(reply),
-            "Subway and lululemon both have one.\nYour Mobbin AI usage is high this month\n\
-             Usage is unlimited during beta. View usage"
-        );
-    }
-
-    #[test]
-    fn test_emphasis_markers_only_at_word_edges() {
-        assert_eq!(spoken("x**2 + y**2 = z**2"), "x**2 + y**2 = z**2");
-        assert_eq!(spoken("a_b__c__d"), "a_b__c__d");
-        assert_eq!(
-            spoken("**Bold** start and __under__ score."),
-            "Bold start and under score."
-        );
+    fn spoken_strips_markdown_and_keeps_plain_speech() {
+        for (input, want) in [
+            // Lines with nothing to say
+            ("---", ""),
+            ("***\n", ""),
+            ("| --- | --- |", ""),
+            // Links, emphasis, inline code
+            (
+                "**Your usage is high**. See [the plan](https://example.com/billing) and `needs-triage`.",
+                "Your usage is high. See the plan and needs-triage.",
+            ),
+            // Headings, lists, quotes
+            (
+                "## Two apps\n- Subway\n- lululemon\n1. first\n> said",
+                "Two apps\nSubway\nlululemon\nfirst\nsaid",
+            ),
+            // Plain speech and arithmetic
+            (
+                "Subway and lululemon both have one. ",
+                "Subway and lululemon both have one. ",
+            ),
+            ("3 * 4 is 12, minus 2 - 1.", "3 * 4 is 12, minus 2 - 1."),
+            ("", ""),
+            // Regression: the notice that broke Kokoro
+            (
+                "Subway and lululemon both have one.\n\n---\n\n**Your Mobbin AI usage is high this \
+                 month**\n\nUsage is unlimited during beta. [View usage](https://mobbin.com/x)",
+                "Subway and lululemon both have one.\nYour Mobbin AI usage is high this month\n\
+                 Usage is unlimited during beta. View usage",
+            ),
+            // Emphasis markers only at word edges
+            ("x**2 + y**2 = z**2", "x**2 + y**2 = z**2"),
+            ("a_b__c__d", "a_b__c__d"),
+            (
+                "**Bold** start and __under__ score.",
+                "Bold start and under score.",
+            ),
+        ] {
+            assert_eq!(spoken(input), want, "{input:?}");
+        }
     }
 }

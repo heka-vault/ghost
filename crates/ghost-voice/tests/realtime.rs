@@ -436,8 +436,34 @@ async fn end(w: World) {
 }
 
 #[tokio::test]
-async fn small_talk_is_the_voices_own_and_never_reaches_the_agent() {
-    let w = world(Setup::new(&["how are you"], vec![])).await;
+async fn realtime_session_small_talk_lookup_and_confirmed_change() {
+    let w = world(Setup::new(
+        &[
+            "how are you",
+            "anything critical in acme",
+            "nuke the readme",
+            "yes",
+        ],
+        vec![
+            vec![
+                ScriptedModel::call("", "github_search_issues", Map::new()),
+                ScriptedModel::say("Two are critical: 3 and 7."),
+            ],
+            vec![
+                ScriptedModel::call(
+                    "",
+                    "change",
+                    json!({"ability": "fake", "operation": "nuke", "args": {"name": "readme"}})
+                        .as_object()
+                        .cloned()
+                        .unwrap(),
+                ),
+                ScriptedModel::say("Shall I nuke readme?"),
+            ],
+            vec![ScriptedModel::say("Done, readme is nuked.")],
+        ],
+    ))
+    .await;
     opened(&w).await;
     // The greeting was a relay: said exactly, with no tool allowed.
     let creates = w.fake.of("response.create");
@@ -446,6 +472,8 @@ async fn small_talk_is_the_voices_own_and_never_reaches_the_agent() {
         format!("{SAY_EXACTLY}Yeah?")
     );
     assert_eq!(creates[0]["response"]["tool_choice"], "none");
+
+    // 1. Small talk stays with the realtime voice and never reaches the agent.
     turn(
         &w,
         "how are you",
@@ -466,15 +494,17 @@ async fn small_talk_is_the_voices_own_and_never_reaches_the_agent() {
         w.local.lock().unwrap().is_empty(),
         "the local voice said nothing"
     );
-    // The words of record are the ones heard on this machine.
     assert!(said(&w, "user").contains(&"how are you".to_string()));
     assert!(
         w.fake.audio_bytes() > 0,
         "the operator's audio went to the provider"
     );
     assert!(w.ear.seconds_played() > 0.0);
-    let talk = realtime_records(&w, "talk");
-    assert!(!talk.is_empty(), "{:?}", w.records.lock().unwrap());
+    assert!(
+        !realtime_records(&w, "talk").is_empty(),
+        "{:?}",
+        w.records.lock().unwrap()
+    );
     assert!(
         w.records
             .lock()
@@ -482,20 +512,9 @@ async fn small_talk_is_the_voices_own_and_never_reaches_the_agent() {
             .iter()
             .all(|r| r["voice"] == "realtime")
     );
-    end(w).await;
-}
+    quiet(&w).await;
 
-#[tokio::test]
-async fn a_lookup_is_the_agents_and_its_answer_is_said_exactly() {
-    let w = world(Setup::new(
-        &["anything critical in acme"],
-        vec![vec![
-            ScriptedModel::call("", "github_search_issues", Map::new()),
-            ScriptedModel::say("Two are critical: 3 and 7."),
-        ]],
-    ))
-    .await;
-    opened(&w).await;
+    // 2. A lookup consults the agent and relays its answer word for word.
     turn(
         &w,
         "anything critical in acme",
@@ -509,15 +528,16 @@ async fn a_lookup_is_the_agents_and_its_answer_is_said_exactly() {
         said(&w, "assistant").contains(&"Two are critical: 3 and 7.".to_string())
     })
     .await;
-    // The agent got the operator's own words and the voice's reading, marked as that.
     let asked = w.asked.lock().unwrap().clone();
     let first = &asked[0][0];
-    assert!(first.starts_with("anything critical in acme"), "{first}");
+    assert!(
+        first.starts_with("how are you anything critical in acme"),
+        "{first}"
+    );
     assert!(
         first.contains("passed this on as: \"critical issues in acme\""),
         "{first}"
     );
-    // The consult was answered, and the answer was asked for word for word.
     let outputs = w.fake.of("conversation.item.create");
     assert_eq!(outputs[0]["item"]["type"], "function_call_output");
     let last = w.fake.of("response.create").last().cloned().unwrap();
@@ -540,30 +560,9 @@ async fn a_lookup_is_the_agents_and_its_answer_is_said_exactly() {
         rec["answer"].as_f64().is_some() && rec["consult"].as_f64().is_some(),
         "{rec}"
     );
-    end(w).await;
-}
+    quiet(&w).await;
 
-#[tokio::test]
-async fn a_change_that_asks_is_made_on_the_operators_own_yes() {
-    let w = world(Setup::new(
-        &["nuke the readme", "yes"],
-        vec![
-            vec![
-                ScriptedModel::call(
-                    "",
-                    "change",
-                    json!({"ability": "fake", "operation": "nuke", "args": {"name": "readme"}})
-                        .as_object()
-                        .cloned()
-                        .unwrap(),
-                ),
-                ScriptedModel::say("Shall I nuke readme?"),
-            ],
-            vec![ScriptedModel::say("Done, readme is nuked.")],
-        ],
-    ))
-    .await;
-    opened(&w).await;
+    // 3. A change that asks suspends auto-replies until the operator's own yes confirms it.
     turn(
         &w,
         "nuke the readme",
@@ -577,7 +576,6 @@ async fn a_change_that_asks_is_made_on_the_operators_own_yes() {
         said(&w, "assistant").contains(&"Shall I nuke readme?".to_string())
     })
     .await;
-    // While the change waits, the voice does not answer on its own.
     until(
         "the voice's own replies off",
         Duration::from_secs(5),
@@ -586,8 +584,6 @@ async fn a_change_that_asks_is_made_on_the_operators_own_yes() {
     .await;
     quiet(&w).await;
     assert!(!made(&w, "readme"), "nothing made before the yes");
-    // The operator says yes: Ghost's own transcript is the evidence; the voice's own
-    // reply to it never comes.
     turn(&w, "yes", Some(Reply::Talk("All done!".into()))).await;
     until("the outcome said", Duration::from_secs(8), || {
         said(&w, "assistant").contains(&"Done, readme is nuked.".to_string())
@@ -779,7 +775,8 @@ async fn a_provider_that_drops_mid_answer_leaves_one_sentence_and_the_local_voic
 }
 
 #[tokio::test]
-async fn the_days_cap_hands_the_session_to_the_local_voice() {
+async fn realtime_startup_fallback_on_cap_and_refused_key() {
+    // Day's spend cap hands the session to the local voice immediately.
     let mut setup = Setup::new(&[], vec![]);
     setup.cap = Some(0.0);
     let w = world(setup).await;
@@ -790,10 +787,8 @@ async fn the_days_cap_hands_the_session_to_the_local_voice() {
     .await;
     assert_eq!(w.fallbacks.lock().unwrap()[0], Failure::Cap);
     end(w).await;
-}
 
-#[tokio::test]
-async fn a_key_refused_at_the_start_is_said_and_the_session_is_local() {
+    // A refused key says the start sentence + greeting locally, and subsequent turns stay local.
     let mut setup = Setup::new(
         &["what needs me"],
         vec![vec![ScriptedModel::say("Nothing today.")]],
@@ -815,10 +810,7 @@ async fn a_key_refused_at_the_start_is_said_and_the_session_is_local() {
         Failure::Refused(_)
     ));
     assert_eq!(w.fake.wrong_keys(), 1);
-    // The operator answers once Ghost's opening has played, as the other fallback's test does:
-    // `local` is what was rendered, not what was heard, and a turn begun 0.06 s into the
-    // opening falls inside the echo filter's warm-up over Ghost's voice, kept or dropped by
-    // how the scheduler ran (CI, 2026-11-14: "never: the agent answers locally").
+    // Wait for Ghost's opening to finish playing past the echo filter warm-up.
     quiet(&w).await;
     say(&w, 0.3).await;
     until("the agent answers locally", Duration::from_secs(8), || {

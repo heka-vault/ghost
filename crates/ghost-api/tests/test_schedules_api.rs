@@ -72,16 +72,17 @@ fn morning() -> Value {
 }
 
 #[tokio::test]
-async fn a_daemon_without_schedules_says_so() {
-    let c = World::new().client();
-    let r = c.get("/schedules").await;
+async fn schedules_unavailable_and_crud_lifecycle() {
+    // Without a scheduler, routes report 503.
+    let no_sched = World::new().client();
+    let r = no_sched.get("/schedules").await;
     assert_eq!(r.status, 503);
     assert_eq!(r.detail(), "schedules are not running");
-    assert_eq!(c.post("/schedules", Some(morning())).await.status, 503);
-}
+    assert_eq!(
+        no_sched.post("/schedules", Some(morning())).await.status,
+        503
+    );
 
-#[tokio::test]
-async fn a_schedule_is_added_listed_and_read() {
     let s = sched();
     let c = s.world.client();
     let empty = c.get("/schedules").await;
@@ -106,7 +107,6 @@ async fn a_schedule_is_added_listed_and_read() {
     assert_eq!(made["running"], false);
     assert!(made["next_run"].is_string());
     assert_eq!(made["last_outcome"], Value::Null);
-    // The defaults: two hours of grace, ten minutes, thirty turns, failures told.
     assert_eq!(made["grace_minutes"], 120);
     assert_eq!(made["max_runtime_minutes"], 10);
     assert_eq!(made["max_turns"], 30);
@@ -120,7 +120,7 @@ async fn a_schedule_is_added_listed_and_read() {
     assert_eq!(c.get(&format!("/schedules/{id}")).await.json, made.json);
     assert_eq!(c.get("/schedules/nope").await.status, 404);
 
-    // The other two kinds, with their options.
+    // Every and one-shot `at` schedules with their options.
     let every = c
         .post(
             "/schedules",
@@ -136,7 +136,7 @@ async fn a_schedule_is_added_listed_and_read() {
     assert_eq!(every.status, 200, "{}", every.text);
     assert_eq!(every["kind"], "every");
     assert_eq!(every["every"], "30m");
-    assert_eq!(every["agent"], "ghost"); // Ghost when none is named
+    assert_eq!(every["agent"], "ghost");
     assert_eq!(every["name"], "Look at the inbox.");
     assert_eq!(
         every["active_hours"],
@@ -166,77 +166,9 @@ async fn a_schedule_is_added_listed_and_read() {
             .len(),
         3
     );
-}
 
-#[tokio::test]
-async fn what_does_not_hold_is_refused_and_nothing_is_stored() {
-    let s = sched();
-    let c = s.world.client();
-    let refuse = |body: Value, why: &'static str| {
-        let c = &c;
-        async move {
-            let r = c.post("/schedules", Some(body)).await;
-            assert_eq!(r.status, 422, "{}", r.text);
-            assert!(r.detail().contains(why), "{}", r.detail());
-        }
-    };
-    refuse(json!({"instruction": "x"}), "at, every or cron").await;
-    refuse(json!({"every": "1h"}), "instruction").await;
-    refuse(
-        json!({"instruction": "x", "cron": "at nine"}),
-        "not a cron expression",
-    )
-    .await;
-    refuse(
-        json!({"instruction": "x", "every": "1h", "at": "20m"}),
-        "not two",
-    )
-    .await;
-    refuse(
-        json!({"instruction": "x", "every": "5s"}),
-        "a minute at the least",
-    )
-    .await;
-    refuse(
-        json!({"instruction": "x", "every": "1h", "agent": "intern"}),
-        "no agent intern",
-    )
-    .await;
-    refuse(
-        json!({"instruction": "x", "every": "1h", "agent": "old"}),
-        "retired",
-    )
-    .await;
-    refuse(
-        json!({"instruction": "x", "cron": "0 9 * * *", "time_zone": "Mars/Olympus"}),
-        "not a time zone",
-    )
-    .await;
-    // A value of the wrong type is where and why, as every route says it.
-    let r = c
-        .post(
-            "/schedules",
-            Some(json!({"instruction": "x", "every": "1h", "urgency": "loud"})),
-        )
-        .await;
-    assert_eq!(r.status, 422);
-    assert!(
-        c.get("/schedules").await["schedules"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn a_schedule_is_changed_paused_resumed_and_removed() {
-    let s = sched();
-    let c = s.world.client();
-    let made = c.post("/schedules", Some(morning())).await;
-    let id = made["id"].as_str().unwrap();
+    // Patch, pause, resume, and delete.
     let path = format!("/schedules/{id}");
-
-    // What is left out stays as it is.
     let edited = c
         .patch(
             &path,
@@ -286,7 +218,70 @@ async fn a_schedule_is_changed_paused_resumed_and_removed() {
 }
 
 #[tokio::test]
-async fn run_now_starts_a_run_and_its_runs_say_what_it_answered() {
+async fn schedules_validation_and_corrupt_entries() {
+    let s = sched();
+    let c = s.world.client();
+    for (body, why) in [
+        (json!({"instruction": "x"}), "at, every or cron"),
+        (json!({"every": "1h"}), "instruction"),
+        (
+            json!({"instruction": "x", "cron": "at nine"}),
+            "not a cron expression",
+        ),
+        (
+            json!({"instruction": "x", "every": "1h", "at": "20m"}),
+            "not two",
+        ),
+        (
+            json!({"instruction": "x", "every": "5s"}),
+            "a minute at the least",
+        ),
+        (
+            json!({"instruction": "x", "every": "1h", "agent": "intern"}),
+            "no agent intern",
+        ),
+        (
+            json!({"instruction": "x", "every": "1h", "agent": "old"}),
+            "retired",
+        ),
+        (
+            json!({"instruction": "x", "cron": "0 9 * * *", "time_zone": "Mars/Olympus"}),
+            "not a time zone",
+        ),
+    ] {
+        let r = c.post("/schedules", Some(body)).await;
+        assert_eq!(r.status, 422, "{}", r.text);
+        assert!(r.detail().contains(why), "{}", r.detail());
+    }
+    let r = c
+        .post(
+            "/schedules",
+            Some(json!({"instruction": "x", "every": "1h", "urgency": "loud"})),
+        )
+        .await;
+    assert_eq!(r.status, 422);
+    assert!(
+        c.get("/schedules").await["schedules"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Corrupt stored schedule is surfaced in `problems` instead of breaking the list.
+    let made = c.post("/schedules", Some(morning())).await;
+    s.scheduler.jobs().corrupt_for_test(
+        made["id"].as_str().unwrap(),
+        &json!({"kind": "cron", "expr": "whenever", "tz": "UTC"}),
+    );
+    let listed = c.get("/schedules").await;
+    assert!(listed["schedules"].as_array().unwrap().is_empty());
+    let problems = listed["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].as_str().unwrap().contains("does not read"));
+}
+
+#[tokio::test]
+async fn schedule_runs_execute_query_and_cancel() {
     let s = sched();
     let c = s.world.client();
     let made = c.post("/schedules", Some(morning())).await;
@@ -308,7 +303,7 @@ async fn run_now_starts_a_run_and_its_runs_say_what_it_answered() {
     assert_eq!(again["id"], run["id"]);
     assert_eq!(c.get(&path).await["running"], true);
 
-    s.scheduler.drain().await; // the daemon's ticker, here by hand
+    s.scheduler.drain().await;
     assert_eq!(
         *s.asked.0.lock().unwrap(),
         vec!["Check the build and say if it is red."]
@@ -328,10 +323,8 @@ async fn run_now_starts_a_run_and_its_runs_say_what_it_answered() {
     assert_eq!(after["last_outcome"], "ok");
     assert_eq!(after["running"], false);
     assert!(after["last_run"].is_string());
-    // Every schedule's runs, and a watch's, in one list.
     let all = c.get("/runs").await;
     assert_eq!(all["runs"][0]["id"], run["id"]);
-    // And by the day they were due (ADR 0060): today's has it, the day before does not.
     let day = |offset: i64| {
         (chrono::Utc::now() + chrono::Duration::days(offset))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -345,65 +338,24 @@ async fn run_now_starts_a_run_and_its_runs_say_what_it_answered() {
         .get(&format!("/runs?since={}&until={}", day(-3), day(-2)))
         .await;
     assert_eq!(before["runs"].as_array().unwrap().len(), 0);
-
     assert_eq!(c.post("/schedules/nope/run", None).await.status, 404);
     assert_eq!(c.get("/schedules/nope/runs").await.status, 404);
     assert_eq!(c.get(&format!("{path}/runs?limit=many")).await.status, 422);
-}
 
-#[tokio::test]
-async fn a_waiting_run_is_stopped_and_an_ended_one_is_not() {
-    let s = sched();
-    let c = s.world.client();
-    let made = c.post("/schedules", Some(morning())).await;
+    // A queued run can be cancelled before it runs; cancelling an ended or unknown run is 404.
+    let s2 = sched();
+    let c2 = s2.world.client();
+    let made = c2.post("/schedules", Some(morning())).await;
     let path = format!("/schedules/{}", made["id"].as_str().unwrap());
-    let run = c.post(&format!("{path}/run"), None).await;
-    let cancel = format!("/runs/{}/cancel", run["id"].as_str().unwrap());
-    assert_eq!(c.post(&cancel, None).await.status, 200);
-    s.scheduler.drain().await;
-    assert!(s.asked.0.lock().unwrap().is_empty());
+    let queued = c2.post(&format!("{path}/run"), None).await;
+    let cancel = format!("/runs/{}/cancel", queued["id"].as_str().unwrap());
+    assert_eq!(c2.post(&cancel, None).await.status, 200);
+    s2.scheduler.drain().await;
+    assert!(s2.asked.0.lock().unwrap().is_empty());
     assert_eq!(
-        c.get(&format!("{path}/runs")).await["runs"][0]["status"],
+        c2.get(&format!("{path}/runs")).await["runs"][0]["status"],
         "cancelled"
     );
-    assert_eq!(c.post(&cancel, None).await.status, 404);
-    assert_eq!(c.post("/runs/nope/cancel", None).await.status, 404);
-}
-
-#[tokio::test]
-async fn the_list_says_what_is_wrong_with_a_schedule() {
-    let s = sched();
-    let c = s.world.client();
-    let made = c.post("/schedules", Some(morning())).await;
-    s.scheduler.jobs().corrupt_for_test(
-        made["id"].as_str().unwrap(),
-        &json!({"kind": "cron", "expr": "whenever", "tz": "UTC"}),
-    );
-    let listed = c.get("/schedules").await;
-    assert!(listed["schedules"].as_array().unwrap().is_empty());
-    let problems = listed["problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 1);
-    assert!(problems[0].as_str().unwrap().contains("does not read"));
-}
-
-#[tokio::test]
-async fn a_watch_that_acts_says_through_which_agent() {
-    let w = World::new();
-    std::fs::write(
-        w.config.join("watches.json"),
-        json!({"ci": {
-            "app": "github", "read": "list_workflow_runs", "items": "workflow_runs",
-            "fields": {"id": {"at": "id", "type": "int"}},
-            "key": "{id}", "title": "CI failed: {id}",
-            "response": "act",
-            "act": {"agent": "ledger", "instruction": "Say what broke."},
-        }})
-        .to_string(),
-    )
-    .unwrap();
-    let r = w.client().get("/watches").await;
-    assert_eq!(r.status, 200, "{}", r.text);
-    assert_eq!(r["problems"], json!([]));
-    assert_eq!(r["watches"][0]["acts_through"], "ledger");
-    assert_eq!(r["watches"][0]["response"], "record");
+    assert_eq!(c2.post(&cancel, None).await.status, 404);
+    assert_eq!(c2.post("/runs/nope/cancel", None).await.status, 404);
 }

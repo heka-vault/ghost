@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn it_saves_one_0600_file_in_the_downloads_folder_never_over_another() {
+    fn it_saves_one_0600_file_in_the_downloads_or_a_real_folder_never_over_another() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
@@ -1106,10 +1106,7 @@ mod tests {
         // No user-dirs: ~/Downloads, else home.
         let bare = tempfile::tempdir().unwrap();
         assert_eq!(downloads(bare.path(), None), bare.path());
-    }
-
-    #[test]
-    fn a_folder_must_be_absolute_and_there() {
+        // A folder the person names must be absolute and there.
         let home = PathBuf::from("/nonexistent-home");
         let mut req = DiagnoseRequest {
             folder: Some("relative/dir".into()),

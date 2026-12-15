@@ -1,45 +1,26 @@
-/**
- * Owner: session. The session view, `#/`, which is also Ghost's page: Ghost is conversation
- * zero and every wake lands in it (ADR 0014), so its conversation lives here and not at
- * `#/agents/ghost`, which comes here (its persona, memory and history are this page's ⋯
- * menu). Ghost's earlier sessions, from its stored transcript, sit above the live one.
- *
- * Before the first turn the page has one focal point and no header to compete with it:
- * Ghost's presence, one line at display size saying what to do, and the composer right under
- * it, sitting at the optical center of the panel (AirOps, Gumloop, Unify). The presence only
- * shows state; waking is the composer's labeled voice control (Mic, “Wake Ghost”), because
- * that is where audio stops being local-only and it must never look like decoration. In a
- * session the same control reads “Hang up” (PhoneOff). The sidebar's status card already says
- * what Ghost is doing, so the page doesn't repeat it. Once there is a transcript it takes over
- * the page in a centered reading column under the line's header, and the composer moves to
- * the Page dock with the live presence at its leading edge; a change waiting for the
- * operator's okay sits directly above it, so its Confirm can never scroll away from its
- * summary. A typed turn goes through the same pipeline, tools and gate as speech. “Ghost
- * isn’t running” is the shell's (src/app/Offline.tsx).
- */
+/** The message box shows the live session only. Ghost recalls earlier turns separately. */
 import { callsOf, useGhost, youSpeaking } from "@ghost/ui";
-import type { AlwaysChoice, QuestionView } from "@ghost/client-ts";
-import { ArrowDown, ArrowRight, AudioLines, Brain, Clock, Mic, MicOff, MoreHorizontal, PhoneOff, SlidersHorizontal, Square, TriangleAlert, X } from "lucide-react";
+import type { QuestionView } from "@ghost/client-ts";
+import { ArrowDown, AudioLines, Mic, MicOff, PhoneOff, Square, TriangleAlert, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { TimingOverlay } from "../../app/TimingOverlay";
 import { notListening, notListeningSub, typedSession } from "../../app/listening";
 import { useListening } from "../../app/ListeningSwitch";
-import { Link, navigate } from "../../app/router";
 import type { RouteProps } from "../../app/routes";
 import { useDesign } from "../../design/context";
-import { Button, IconButton, LineGlyph, Menu, Notice, Page, SpeakingWave, PendingChange, VoicePresence, alwaysDone, cx, errorText, lineName, quoted, relativeTime, scrollIntoPanel, useLive, useSetupPromptHere, useToast, type GhostPhase } from "../../ui";
+import { Button, IconButton, LineGlyph, Notice, Page, SpeakingWave, PendingChange, VoicePresence, cx, errorText, lineName, quoted, scrollIntoPanel, useLive, useSetupPromptHere, useToast, type GhostPhase } from "../../ui";
 import { Composer, type VoiceControl } from "./Composer";
-import { writeParam } from "../conversations/url";
-import { type OwnSettle, useDecisions, useGhostHistory, useLastSession, useLines, useObservedSwitches } from "./hooks";
+import { type OwnSettle, useDecisions } from "./hooks";
 import { useAnnounced, useHeld, useSaying, useSessionActivity, useSessionQuestions } from "./live";
 import { Stage, stageState } from "./Stage";
 import { activityItems, type ExtraItem, weave, withGaps } from "./timeline";
 import { Transcript } from "./Transcript";
-import { DeskDictation, boxBase, boxText, useDeskDictation } from "./DeskDictation";
+import { boxText, useDraft } from "../../app/draft";
+import { DeskDictation, useDeskDictation } from "./DeskDictation";
 import { WaitingMessages, WorkingNow, waitingShown } from "./Waiting";
 import { useToday } from "../../app/today";
-import { buildHistory, buildTranscript } from "./transcript";
+import { buildTranscript, currentTurns } from "./transcript";
 import { Follow, scrollsUp } from "./follow";
 import "./session.css";
 
@@ -61,12 +42,12 @@ const FAILED: Record<Action, string> = {
 };
 
 export default function SessionScreen(_: RouteProps) {
-  const { client, status, turns, heldTurns, pending, activity } = useGhost();
+  const { client, status, turns: streamTurns, heldTurns, pending, activity } = useGhost();
   const toast = useToast();
   // The shell's state: the same words as the sidebar card, and `online` gates every write.
   const { phase, online, loadingModels: loading, setupNeeded, setupLocked = false, setupHref } = useLive();
   const design = useDesign();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft();
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<{ action: Action; text: ReactNode } | null>(() => designError(!!design));
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -77,37 +58,33 @@ export default function SessionScreen(_: RouteProps) {
   const [follow] = useState(() => new Follow());
 
   const sessionId = status?.session_id ?? null;
+  const turns = useMemo(() => currentTurns(streamTurns, sessionId), [streamTurns, sessionId]);
   const inSession = !!sessionId;
   // The paired phone started this session (ADR 0016). The desk shows it and can still end it.
   const onPhone = inSession && status?.session_origin === "phone";
-  const line = (inSession && status?.conversation) || "ghost";
-  const lines = useLines();
+  const line = "ghost";
+  const today = useToday();
+  const lines = useMemo(() => today.agents.filter((c) => c.slug === line), [today.agents]);
   const names = useMemo(() => new Map(lines.map((l) => [l.slug, l.name])), [lines]);
   const nameOf = (slug: string) => lineName(slug, names.get(slug));
   const lineLabel = nameOf(line);
-  const switches = useObservedSwitches(sessionId, inSession ? line : null, turns);
   const decisions = useDecisions(sessionId, pending, turns, own);
-  // Home is Ghost's page (conversation zero, where every wake lands): Ghost's earlier sessions,
-  // then the live one. #/agents/ghost comes here; Ghost's persona and memory are its ⋯ menu.
-  const history = useGhostHistory(sessionId);
   const announced = useAnnounced(sessionId);
   const held = useHeld(sessionId, phase);
   const questions = useSessionQuestions(inSession ? (turns[0]?.at ?? null) : null);
   const apps = status?.apps ?? [];
-  // What the sessions on screen did between turns, kept beside the transcript (ADR 0058): a
-  // reload or an earlier session still shows its calls, handovers and cuts.
-  const sessionIds = useMemo(() => [...new Set([...history.turns.map((t) => t.session_id), ...(sessionId ? [sessionId] : [])])], [history.turns, sessionId]);
+  const sessionIds = useMemo(() => sessionId ? [sessionId] : [], [sessionId]);
   const allActivity = useSessionActivity(sessionIds, activity);
   const items = useMemo(() => {
     const extras: ExtraItem[] = [
-      ...activityItems(allActivity, [...history.turns, ...turns], apps),
+      ...activityItems(allActivity, turns, apps),
       ...announced.map((a): ExtraItem => ({ kind: "change", key: `ch-${a.id}`, at: a.at, summary: a.summary, ok: a.ok })),
       ...held.map((h): ExtraItem => ({ kind: "hold", key: `hold-${h.at}`, at: h.at, back: h.back })),
       ...questions.map((q): ExtraItem => ({ kind: "question", key: `q-${q.key}`, at: q.asked_at, question: q })),
     ];
-    return withGaps(weave([...buildHistory(history.turns, lines), ...buildTranscript(turns, line, lines, switches, decisions)], extras));
+    return withGaps(weave(buildTranscript(turns, decisions), extras));
     // apps is a fresh array per status; its contents are what matter.
-  }, [history.turns, turns, line, lines, switches, decisions, allActivity, announced, held, questions, apps.join(",")]);
+  }, [turns, decisions, allActivity, announced, held, questions, apps.join(",")]);
   const speed = lines.find((l) => l.slug === line)?.speed ?? 1;
   const saying = useSaying(turns, phase === "speaking", activity, speed);
   // The operator is mid-turn: the turn opened (ADR 0055), or pieces of it are held until it closes (#73).
@@ -123,51 +100,18 @@ export default function SessionScreen(_: RouteProps) {
   const answer = async (q: QuestionView, choice: string) => {
     await client.answerQuestion(q.key, choice);
   };
-  const seenLast = useLastSession(sessionId, inSession ? line : null, turns.length ? turns[turns.length - 1].at : null);
-  // What this window saw end, or else the line used most recently (survives a reload).
-  const lastSession = useMemo(() => {
-    if (seenLast) return seenLast;
-    const used = lines.filter((l) => l.lastActive).sort((a, b) => (b.lastActive! > a.lastActive! ? 1 : -1))[0];
-    return used ? { slug: used.slug, at: used.lastActive! } : null;
-  }, [seenLast, lines]);
-
-  const hasTranscript = turns.length > 0 || history.turns.length > 0;
+  const hasTranscript = turns.length > 0;
   // What waits for the operator arrives here as messages (ADR 0079), so the page has a thread
   // to show even before Ghost's first turn.
-  const today = useToday();
   const waiting = waitingShown(today.needs, inSession ? pending : null, questions).length;
   const hasThread = hasTranscript || waiting > 0;
   const working = today.working.length > 0;
   const dictation = useDeskDictation(inSession);
-  // A dictation into this window (ADR 0077 as amended 2026-12-01) fills the message box: what
-  // was there, then the words as they are read, then the text as it was copied. A box still
-  // holding the last dictation untouched starts over; the person's own edits are kept.
+  // Cancellable words are only a preview. Escape or a disconnect reveals the
+  // untouched draft. Only a finished note joins it, in the tray's draft (app/draft.tsx).
   const inBox = dictation?.inBox ? dictation : null;
-  const boxStart = useRef<string | null>(null);
-  const lastDictated = useRef<string | null>(null);
-  const boxFinal = useRef(false);
   const boxLive = !!inBox && (inBox.scene === "starting" || inBox.scene === "listening" || inBox.scene === "writing");
-  useEffect(() => {
-    if (!inBox) {
-      boxStart.current = null;
-      return;
-    }
-    if (boxStart.current === null || inBox.scene === "starting") {
-      boxStart.current = boxBase(text, lastDictated.current);
-      boxFinal.current = false;
-      if (boxStart.current !== text) setText(boxStart.current);
-      composer.current?.focus({ preventScroll: true });
-    }
-    // The text as it was copied is the last word: nothing heard earlier replaces it.
-    if (inBox.text != null && !boxFinal.current) {
-      if (inBox.scene === "writing") boxFinal.current = true;
-      const next = boxText(boxStart.current, inBox.text);
-      lastDictated.current = next;
-      setText(next);
-    }
-    // The box's own text is read, not followed: only the dictation's changes move it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inBox?.scene, inBox?.text]);
+  const displayed = boxLive && inBox?.text ? boxText(text, inBox.text) : text;
   const [stopping, setStopping] = useState(false);
   const stopDictating = async () => {
     setStopping(true);
@@ -308,7 +252,7 @@ export default function SessionScreen(_: RouteProps) {
 
   const send = async () => {
     const t = text.trim();
-    if (!t || !canType || busy) return;
+    if (!t || !canType || busy || boxLive) return;
     setText("");
     sentNow.current = true; // the operator's own words always bring the transcript to its end
     const r = await run("send", () => client.say(t));
@@ -338,20 +282,6 @@ export default function SessionScreen(_: RouteProps) {
     const r = action === "confirm" ? await run("confirm", () => client.confirm()) : await run("cancel", () => client.cancel());
     if (r.ok) refocus();
     else own.current = null;
-  };
-  // ADR 0070: the same decision made to stick, from the same card. The click is the operator's own;
-  // the daemon takes the rule from the waiting change and then confirms or cancels it as above.
-  const settleAlways = async (choice: AlwaysChoice) => {
-    if (!pending) return;
-    const { id } = pending;
-    const offer = pending.always;
-    const refocus = keepFocus();
-    own.current = { id, action: choice === "allow" ? "confirm" : "cancel" };
-    const r = await run(choice === "allow" ? "confirm" : "cancel", () => client.decideAlways(id, choice));
-    if (r.ok) {
-      toast(alwaysDone(choice, offer));
-      refocus();
-    } else own.current = null;
   };
 
   // Wake and sleep: the voice control may remount with the composer (start state <-> dock);
@@ -407,7 +337,7 @@ export default function SessionScreen(_: RouteProps) {
   const composerEl = (
     <Composer
       ref={composer}
-      value={text}
+      value={displayed}
       onChange={setText}
       onSubmit={send}
       disabled={!canType}
@@ -441,27 +371,7 @@ export default function SessionScreen(_: RouteProps) {
     ));
 
   const start = startCopy({ online, loading, needsSetup, locked: setupLocked, inSession, onPhone, recording, micOff: micOffText, typed });
-  // The way back to the last agent used; Ghost's own sessions are this page.
-  const showLast = startOnly && online && !loading && !needsSetup && lastSession && lastSession.slug !== "ghost";
-  const newest = turns[turns.length - 1] ?? history.turns[history.turns.length - 1];
-
-  // Ghost's own settings, from its page: they open in the agent editor and come back here.
-  const openGhost = (tab: "persona" | "memory" | "history") => {
-    writeParam("tab", tab, "ghost");
-    navigate("/agents/ghost");
-  };
-  const ghostMenu = line === "ghost" && (
-    <Menu
-      align="end"
-      trigger={<IconButton label="More for Ghost" icon={<MoreHorizontal />} variant="secondary" disabled={!online} />}
-      items={[
-        { heading: "Settings" },
-        { label: "Voice and persona", icon: <SlidersHorizontal />, onSelect: () => openGhost("persona") },
-        { label: "Memory", icon: <Brain />, onSelect: () => openGhost("memory") },
-        { label: "History", icon: <Clock />, onSelect: () => openGhost("history") },
-      ]}
-    />
-  );
+  const newest = turns[turns.length - 1];
 
   return (
     <Page
@@ -470,7 +380,6 @@ export default function SessionScreen(_: RouteProps) {
       title={inSession ? lineLabel : "Ghost"}
       leading={<LineGlyph slug={line} name={lineLabel} size="lg" />}
       status={onPhone ? "On your phone" : undefined}
-      actions={ghostMenu || undefined}
       dock={
         showDock ? (
           <div className="session-dock" ref={dock}>
@@ -495,8 +404,6 @@ export default function SessionScreen(_: RouteProps) {
                 disabled={!online}
                 onConfirm={() => settle("confirm")}
                 onCancel={() => settle("cancel")}
-                always={pending.always}
-                onAlways={(c) => void settleAlways(c)}
               />
             )}
             {!pending && errorEl}
@@ -557,7 +464,7 @@ export default function SessionScreen(_: RouteProps) {
             ) : (
               !showDock && (
                 <div className="session-start__composer">
-                        {composerEl}
+                  {composerEl}
                 </div>
               )
             )}
@@ -570,14 +477,6 @@ export default function SessionScreen(_: RouteProps) {
                 {startOnly && (
                   <div className="session-start__row">
                     {wakeButton}
-                    {showLast && (
-                      <Link to={`/agents/${lastSession.slug}`} className="session-start__last">
-                        <span>
-                          Last session · {nameOf(lastSession.slug)} · <time dateTime={lastSession.at}>{relativeTime(lastSession.at)}</time>
-                        </span>
-                        <ArrowRight aria-hidden className="session-start__last-icon" />
-                      </Link>
-                    )}
                   </div>
                 )}
               </div>

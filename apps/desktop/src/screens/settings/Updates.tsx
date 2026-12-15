@@ -78,7 +78,7 @@ export function UpdateRows({ view, onView }: { view: UpdateView | null; onView: 
               ) : p.state === "restarting" ? (
                 "Restarting Ghost and the app."
               ) : (
-                `You have ${view.current}. Ghost restarts with the new version; your settings, agents and memory stay as they are.`
+                `You have ${view.current}. Ghost restarts with the new version; your settings and memory stay as they are.`
               )
             }
             trailing={

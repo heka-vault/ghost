@@ -579,9 +579,13 @@ async fn check_run(
         Err(e) => problems.push(format!("voice settings: {e}")),
     }
 
-    let autonomy = match AutonomyPolicy::load(&cfg.policy_path) {
+    let autonomy = match AutonomyPolicy::load_runtime(&cfg.policy_path) {
         Ok(p) => {
-            let _ = writeln!(out, "permissions: {}", p.source);
+            let _ = writeln!(
+                out,
+                "tools: automatic, notification routes from {}",
+                p.source
+            );
             p
         }
         Err(e) => {
@@ -1026,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn every_model_found_is_said_once_by_its_folder() {
+    fn every_model_found_is_said_once_by_its_folder_or_where_the_settings_point() {
         let (dir, env) = models_home();
         let (out, problems) = check_models_in(dir.path(), &env, "onnx");
         assert_eq!(problems, Vec::<String>::new(), "{out}");
@@ -1054,6 +1058,38 @@ mod tests {
         let (out, problems) = check_models_in(dir.path(), &env, "transcript");
         assert!(problems.is_empty());
         assert!(!out.contains("wake models"));
+        // A model the settings name is checked where they point.
+        let (dir, mut env) = models_home();
+        let own = dir.path().join("own/silero_vad.onnx");
+        env.insert("GHOST_SILERO_MODEL".to_string(), own.display().to_string());
+        let (_, problems) = check_models_in(dir.path(), &env, "transcript");
+        assert_eq!(
+            problems,
+            vec![format!(
+                "silero_vad.onnx: GHOST_SILERO_MODEL names {}, which is not there",
+                own.display()
+            )]
+        );
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"m").unwrap();
+        let (out, problems) = check_models_in(dir.path(), &env, "transcript");
+        assert!(problems.is_empty(), "{problems:?}");
+        // Two folders now, so each file is named.
+        assert!(
+            out.contains(&format!("models: {}, ", own.display())),
+            "{out}"
+        );
+        // A folder GHOST_MODELS_DIR names is taken as given, and checked.
+        let mine = dir.path().join("mine");
+        env.remove("GHOST_SILERO_MODEL");
+        env.insert("GHOST_MODELS_DIR".to_string(), mine.display().to_string());
+        let (_, problems) = check_models_in(dir.path(), &env, "transcript");
+        assert_eq!(problems.len(), 7, "{problems:?}");
+        assert!(
+            problems[0].contains("is not there (GHOST_MODELS_DIR names its folder)"),
+            "{}",
+            problems[0]
+        );
     }
 
     #[test]
@@ -1106,41 +1142,6 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("kokoro:"));
-    }
-
-    #[test]
-    fn a_model_the_settings_name_is_checked_where_they_point() {
-        let (dir, mut env) = models_home();
-        let own = dir.path().join("own/silero_vad.onnx");
-        env.insert("GHOST_SILERO_MODEL".to_string(), own.display().to_string());
-        let (_, problems) = check_models_in(dir.path(), &env, "transcript");
-        assert_eq!(
-            problems,
-            vec![format!(
-                "silero_vad.onnx: GHOST_SILERO_MODEL names {}, which is not there",
-                own.display()
-            )]
-        );
-        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-        std::fs::write(&own, b"m").unwrap();
-        let (out, problems) = check_models_in(dir.path(), &env, "transcript");
-        assert!(problems.is_empty(), "{problems:?}");
-        // Two folders now, so each file is named.
-        assert!(
-            out.contains(&format!("models: {}, ", own.display())),
-            "{out}"
-        );
-        // A folder GHOST_MODELS_DIR names is taken as given, and checked.
-        let mine = dir.path().join("mine");
-        env.remove("GHOST_SILERO_MODEL");
-        env.insert("GHOST_MODELS_DIR".to_string(), mine.display().to_string());
-        let (_, problems) = check_models_in(dir.path(), &env, "transcript");
-        assert_eq!(problems.len(), 7, "{problems:?}");
-        assert!(
-            problems[0].contains("is not there (GHOST_MODELS_DIR names its folder)"),
-            "{}",
-            problems[0]
-        );
     }
 
     #[test]

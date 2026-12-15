@@ -227,7 +227,7 @@ describe("answeredHere: the moment in this window (the room view removed, 2026-1
   });
   it("says a share kept it here, and never sends anyone to a room view", () => {
     const shared = answeredHere({ ...ok, capture: "yes", sharing: "hidden" });
-    expect(shared).toBe("Ghost answered here, not over your work, because your screen is being shared.");
+    expect(shared).toBe("Ghost answered here because GNOME reports screen or input access.");
     expect(answeredHere({ ...ok, capture: "yes", sharing: undefined })).toBe(shared);
     expect(answeredHere({ ...ok, capture: "yes", sharing: "shown" })).toBeNull();
     for (const s of [shared, answeredHere({ ...ok, settings: { on: false } })]) expect(s).not.toMatch(/room/i);

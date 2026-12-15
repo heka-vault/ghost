@@ -139,7 +139,7 @@ export function useAppLimits(app: AppView | null, onSaved: (a: AppView) => void)
             Always offered <span className="t-mono t-3 apps-pinned__key">pinned</span>
           </p>
           <p className="t-small t-2">
-            When the apps together offer more tools than a turn carries, these stay offered by name and the rest are found by search. Pinning is never a permission.
+            When the apps together offer more tools than a turn carries, these stay offered by name and the rest are found by search.
           </p>
           {tools.length === 0 && gone.length === 0 ? (
             <p className="t-small t-3">Its tools show here once it connects.</p>

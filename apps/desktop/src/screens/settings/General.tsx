@@ -2,21 +2,20 @@
  * Owner: settings. The parts of Settings › General that came from pages of their own until
  * 2026-11-14 (ADR 0073):
  *   StartAtLogin     the tray's “Start at login”, as a switch here too (the shell's choice)
- *   ReachSection     how Ghost reaches you, in sentences, with the three everyday routes as
+ *   ReachSection     how Ghost reaches you, in sentences, with the everyday routes as
  *                    switches; the rest of `[routes]` (how long before the next way, quiet
  *                    hours, ntfy, the greeting) is Developer › Notification routes
- *   ConnectionsSection  your phone (Pair a phone in two clicks from here); Apps is the rail's
  *   FinishSetupRow   back to the first run, only while something in it was skipped
  * Telling Ghost where to send updates by voice is a later step, not built here.
  */
-import type { PhoneView, RoutesView } from "@ghost/client-ts";
+import type { RoutesView } from "@ghost/client-ts";
 import { useGhost } from "@ghost/ui";
 import { useCallback, useEffect, useState } from "react";
 
 import { hrefFor } from "../../app/router";
 import { settingsPath } from "../../app/routes";
 import { inTauri } from "../../transport";
-import { Badge, Button, Card, ListRow, Section, Switch, errorText, useToast } from "../../ui";
+import { Button, Card, ListRow, Section, Switch, errorText, useToast } from "../../ui";
 import { SECTION_TITLE, sectionDomId } from "./model";
 import { EVERYDAY, type Route, reachSentence } from "./plain";
 import { loadSaved, storageKey } from "../onboarding/state";
@@ -199,40 +198,9 @@ export function ReachSection() {
         })}
         <ListRow
           title="Quiet hours and every other way"
-          description="How long Ghost waits before the next way, quiet hours, call limits, other services and what it says first."
+          description="How long Ghost waits before the next way, quiet hours, other services and what it says first."
           href={hrefFor(settingsPath("notifications"))}
           chevron
-        />
-      </Card>
-    </Section>
-  );
-}
-
-/* ------------------------------------------------------------------ connections */
-
-/** Your phone: pairing is at most two clicks from Settings. Apps are the rail's own place. */
-export function ConnectionsSection() {
-  const { client } = useGhost();
-  const [phone, setPhone] = useState<PhoneView | null>(null);
-  useEffect(() => {
-    client
-      .phone()
-      .then(setPhone)
-      .catch(() => setPhone(null));
-  }, [client]);
-  const paired = phone?.device ?? null;
-  return (
-    <Section id={sectionDomId("connections")} title="Your phone" className="set-section">
-      <Card list>
-        <ListRow
-          title={paired ? "Your phone" : "Talk to Ghost from your phone"}
-          description={paired ? "Paired. Talk to Ghost from it at home, or away through your own tunnel." : "At home, or away through your own tunnel."}
-          meta={paired ? <Badge size="sm" tone="ok" dot>Paired</Badge> : undefined}
-          trailing={
-            <Button size="sm" variant="secondary" href={hrefFor(paired ? settingsPath("phone") : `${settingsPath("phone")}/pair`)}>
-              {paired ? "Open" : "Pair a phone"}
-            </Button>
-          }
         />
       </Card>
     </Section>

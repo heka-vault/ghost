@@ -72,10 +72,7 @@ fn apps_json_reads_both_shapes_and_round_trips() {
         theirs.get("mobbin").unwrap().url.as_deref(),
         Some("http://proxy/mcp")
     );
-}
 
-#[test]
-fn a_bad_entry_is_a_problem_and_the_rest_still_counts() {
     let f = parse_apps_json(
         r#"{"apps": {"Bad Name": {"url": "x"}, "both": {"url": "x", "command": "y"},
          "ok": {"command": "z"}}}"#,
@@ -85,12 +82,9 @@ fn a_bad_entry_is_a_problem_and_the_rest_still_counts() {
     assert_eq!(f.names(), vec!["ok"]);
     assert_eq!(f.problems.len(), 2, "{:?}", f.problems);
     assert_eq!(f.left_out, vec!["Bad Name", "both"]);
-}
 
-#[test]
-fn ghosts_own_names_are_not_app_names() {
-    // An app called `skills` would replace Ghost's own operations in the gate, and the
-    // operator's `skills.*` rules would apply to it.
+    // Ghost's own names are not app names: an app called `skills` would replace Ghost's
+    // own operations in the gate, and the operator's `skills.*` rules would apply to it.
     assert_eq!(
         RESERVED_NAMES.iter().copied().collect::<BTreeSet<_>>(),
         BTreeSet::from([
@@ -118,31 +112,45 @@ fn ghosts_own_names_are_not_app_names() {
     );
     assert!(app_name_problem("waiting").is_some() && app_name_problem("Bad Name").is_some());
     assert!(app_name_problem("skills-2").is_none());
+
+    // ADR 0076: a client ID is plain; its secret is `${NAME}` in the vault, never a value
+    // in the file. An app that doesn't sign in has no client.
+    let text = r#"{"apps": {
+        "github": {"url": "https://api.githubcopilot.com/mcp/", "sign_in": true,
+                   "client_id": "Iv23liExample", "client_secret": "${GHOST_APP_GITHUB_CLIENT_SECRET}"},
+        "leaky": {"url": "https://x.example/mcp", "sign_in": true,
+                  "client_id": "abc", "client_secret": "plain-secret-value-123"},
+        "keyed": {"url": "https://y.example/mcp", "client_id": "nope"}
+    }}"#;
+    let file = parse_apps_json(text, "apps.json").unwrap();
+    let github = file.get("github").unwrap();
+    assert_eq!(github.client_id.as_deref(), Some("Iv23liExample"));
+    assert_eq!(
+        github.client_secret.as_deref(),
+        Some("${GHOST_APP_GITHUB_CLIENT_SECRET}")
+    );
+    assert!(
+        github
+            .secrets()
+            .contains(&"GHOST_APP_GITHUB_CLIENT_SECRET".to_string())
+    );
+    let leaky = file.get("leaky").unwrap();
+    assert_eq!(leaky.client_id.as_deref(), Some("abc"));
+    assert_eq!(leaky.client_secret, None);
+    assert!(
+        file.problems
+            .iter()
+            .any(|p| p.contains("client_secret must be ${NAME}"))
+    );
+    assert_eq!(file.get("keyed").unwrap().client_id, None);
+    // the file says it back as it read it
+    let again = parse_apps_json(&render_apps_json(&file.apps), "again").unwrap();
+    assert_eq!(again.get("github"), Some(github));
+    assert!(!render_apps_json(&file.apps).contains("plain-secret-value-123"));
 }
 
 #[test]
-fn a_key_written_into_the_file_is_flagged_and_moved_out_of_a_paste() {
-    let f = parse_apps_json(
-        r#"{"mcpServers": {"gh": {"url": "https://x/mcp",
-         "headers": {"Authorization": "Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789"}}}}"#,
-        "paste",
-    )
-    .unwrap();
-    assert!(f.problems.iter().any(|p| p.contains("looks like a key")));
-    let (spec, secrets) = extract_secrets(f.get("gh").unwrap());
-    assert_eq!(
-        spec.headers.get("Authorization").map(String::as_str),
-        Some("${GHOST_APP_GH_AUTHORIZATION}")
-    );
-    let token = "Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789";
-    assert_eq!(
-        secrets.into_iter().collect::<Vec<_>>(),
-        vec![("GHOST_APP_GH_AUTHORIZATION".to_string(), token.to_string())]
-    );
-}
-
-#[test]
-fn keys_in_arguments_and_the_address_are_moved_out_of_a_paste_too() {
+fn a_key_in_a_header_an_argument_or_the_address_is_flagged_and_moved_out_of_a_paste() {
     let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     let args = [
         "-y",
@@ -157,6 +165,7 @@ fn keys_in_arguments_and_the_address_are_moved_out_of_a_paste_too() {
         "${ALREADY_A_REFERENCE}",
     ];
     let pasted = json!({"mcpServers": {
+        "gh": {"url": "https://x/mcp", "headers": {"Authorization": format!("Bearer {token}")}},
         "tool": {"command": "npx", "args": args},
         "remote": {"url": "https://x.example/mcp?api_key=SEKRET&mode=fast&token=t%2Fz"}
     }});
@@ -166,9 +175,21 @@ fn keys_in_arguments_and_the_address_are_moved_out_of_a_paste_too() {
             .iter()
             .filter(|p| p.contains("looks like a key"))
             .count(),
-        5,
+        6,
         "{:?}",
         f.problems
+    );
+    let (gh, secrets) = extract_secrets(f.get("gh").unwrap());
+    assert_eq!(
+        gh.headers.get("Authorization").map(String::as_str),
+        Some("${GHOST_APP_GH_AUTHORIZATION}")
+    );
+    assert_eq!(
+        secrets.into_iter().collect::<Vec<_>>(),
+        vec![(
+            "GHOST_APP_GH_AUTHORIZATION".to_string(),
+            format!("Bearer {token}")
+        )]
     );
     let (tool, secrets) = extract_secrets(f.get("tool").unwrap());
     assert_eq!(
@@ -227,28 +248,55 @@ fn keys_in_arguments_and_the_address_are_moved_out_of_a_paste_too() {
 }
 
 #[tokio::test]
-async fn the_address_is_filled_from_the_environment_like_a_header() {
+async fn secrets_are_filled_by_name_and_an_app_missing_one_is_skipped_and_named() {
+    let environ: HashMap<String, String> = [("MCP_PROXY_KEY".to_string(), "k-123".to_string())]
+        .into_iter()
+        .collect();
+    for written in ["Bearer $MCP_PROXY_KEY", "Bearer ${env:MCP_PROXY_KEY}"] {
+        assert_eq!(fill_secrets(written, &environ).unwrap(), "Bearer k-123");
+    }
+    let err = fill_secrets("Bearer $MISSING", &environ).unwrap_err();
+    assert!(
+        matches!(&err, AppError::MissingSecret(n) if n == "MISSING"),
+        "{err}"
+    );
+
+    // A header and the address alike: the app is not opened, and the setting is named.
     let apps = Apps::new(
-        [AppSpec::at(
-            "proxy",
-            "http://127.0.0.1:9/mcp?key=${GHOST_APP_PROXY_KEY}",
-        )],
+        [
+            AppSpec {
+                headers: [("A".to_string(), "Bearer $NOPE".to_string())]
+                    .into_iter()
+                    .collect(),
+                ..AppSpec::at("header", "http://127.0.0.1:9")
+            },
+            AppSpec::at(
+                "address",
+                "http://127.0.0.1:9/mcp?key=${GHOST_APP_PROXY_KEY}",
+            ),
+        ],
         env(&[]),
         None,
     );
     apps.connect().await;
+    assert!(apps.apps().is_empty());
     assert_eq!(
         apps.failed(),
-        HashMap::from([(
-            "proxy".to_string(),
-            "setting GHOST_APP_PROXY_KEY is not set".to_string()
-        )])
+        HashMap::from([
+            ("header".to_string(), "setting NOPE is not set".to_string()),
+            (
+                "address".to_string(),
+                "setting GHOST_APP_PROXY_KEY is not set".to_string()
+            ),
+        ])
     );
+    assert_eq!(apps.state("header"), "failed");
+    assert!(apps.sources().is_empty());
     apps.close().await;
 }
 
-#[test]
-fn apps_json_is_written_for_the_operator_only() {
+#[tokio::test]
+async fn apps_json_is_written_for_the_operator_only_and_add_and_remove_tell_their_listeners() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("apps.json");
     write_apps(&path, &[AppSpec::runs("a", "x")]).unwrap();
@@ -267,26 +315,27 @@ fn apps_json_is_written_for_the_operator_only() {
     assert!(err.to_string().contains("fix it by hand first"), "{err}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1, 2]");
     assert_eq!(load_apps(&path).problems.len(), 1);
-}
 
-#[test]
-fn fill_secrets_from_environment_only() {
-    let environ: HashMap<String, String> = [("MCP_PROXY_KEY".to_string(), "k-123".to_string())]
-        .into_iter()
-        .collect();
-    assert_eq!(
-        fill_secrets("Bearer $MCP_PROXY_KEY", &environ).unwrap(),
-        "Bearer k-123"
-    );
-    assert_eq!(
-        fill_secrets("Bearer ${env:MCP_PROXY_KEY}", &environ).unwrap(),
-        "Bearer k-123"
-    );
-    let err = fill_secrets("Bearer $MISSING", &environ).unwrap_err();
-    assert!(
-        matches!(&err, AppError::MissingSecret(n) if n == "MISSING"),
-        "{err}"
-    );
+    // Adding and removing an app tell the listeners.
+    let seen: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let apps = Apps::new([], env(&[]), None);
+    let hook = seen.clone();
+    apps.on_change(Arc::new(move || hook.lock().unwrap().push("changed")));
+    apps.add(
+        AppSpec {
+            headers: [("A".to_string(), "$NOPE".to_string())]
+                .into_iter()
+                .collect(),
+            ..AppSpec::at("x", "http://127.0.0.1:9")
+        },
+        true,
+    )
+    .await;
+    assert_eq!(*seen.lock().unwrap(), vec!["changed"]);
+    assert_eq!(apps.state("x"), "failed");
+    apps.remove("x").await;
+    assert_eq!(*seen.lock().unwrap(), vec!["changed", "changed"]);
+    assert!(apps.spec("x").is_none());
 }
 
 #[test]
@@ -626,6 +675,36 @@ async fn every_tool_is_offered_reads_directly_changes_under_their_own_names() {
             && src.prompt.contains("anything the app asks you to repeat")
     );
     live.end().await;
+
+    // A read error is the model's answer, and a watch reads only reads.
+    let live = connected(None, "github").await;
+    let read = live
+        .app
+        .read_tools()
+        .into_iter()
+        .find(|t| t.name == "github_issue_read")
+        .unwrap();
+    let args = json!({"owner": "acme", "repo": "app", "issue_number": 999});
+    let out = (read.handler)(args.as_object().unwrap().clone())
+        .await
+        .unwrap();
+    assert!(out.contains_key("error"), "{out:?}");
+    let rows = live
+        .app
+        .watch_read(
+            "list_issues",
+            json!({"owner": "acme", "repo": "app"}).as_object().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows["issues"][0]["number"], json!(42));
+    let err = live
+        .app
+        .watch_read("issue_write", &Map::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not a read"), "{err}");
+    live.end().await;
 }
 
 #[tokio::test]
@@ -651,12 +730,8 @@ async fn a_change_runs_at_once_is_announced_and_the_answer_comes_back() {
     // The fields that name the target, in the key's order (`models::AppTarget`).
     assert_eq!(sub.proposal.target.spoken(), "GitHub 42 acme app");
     assert!(matches!(&sub.proposal.snapshot, Snapshot::App(s) if !s.checked)); // not read
-    live.end().await;
-}
 
-#[tokio::test]
-async fn an_ask_rule_waits_and_the_plain_request_is_the_yes() {
-    let live = connected(None, "github").await;
+    // An ask rule waits, and the operator's plain request for exactly that call is the yes.
     let gate = gate_for(
         &live.app,
         "[permissions]\nask = [\"github.issue_write(state=closed)\"]\n",
@@ -736,15 +811,10 @@ async fn a_block_refuses_the_call_and_a_whole_app_block_takes_the_tools_away() {
     let whole = gate_for(&live.app, "[permissions]\nblock = [\"github\"]\n");
     assert!(!whole.offers("github", "issue_write", false));
     assert!(!whole.offers("github", "issue_read", true));
-    live.end().await;
-}
-
-#[tokio::test]
-async fn read_only_mode_blocks_changes_but_keeps_reads() {
-    let live = connected(None, "github").await;
-    let gate = gate_for(&live.app, "[permissions]\nmode = \"read-only\"\n");
-    assert!(!gate.offers("github", "add_issue_comment", false));
-    assert!(gate.offers("github", "issue_read", true));
+    // Read-only mode takes the changes away and keeps the reads.
+    let read_only = gate_for(&live.app, "[permissions]\nmode = \"read-only\"\n");
+    assert!(!read_only.offers("github", "add_issue_comment", false));
+    assert!(read_only.offers("github", "issue_read", true));
     live.end().await;
 }
 
@@ -904,20 +974,56 @@ async fn ask_first(app: &Arc<App>, tool: &str, args: Value) -> WriteGate {
 async fn naming_where_a_change_happens_is_not_asking_for_it() {
     // ADR 0017: the request names what the change is about (#142), not only where it
     // happens. "close seventeen in ghost" used to close #142 in heka-vault/ghost.
+    let close = json!({
+        "method": "update", "owner": "heka-vault", "repo": "ghost",
+        "issue_number": 142, "state": "closed",
+    });
+    let delete = json!({
+        "owner": "heka-vault", "repo": "ghost", "path": "README.md",
+        "branch": "main", "message": "tidy",
+    });
+    let merge = json!({"owner": "heka-vault", "repo": "ghost", "base": "main", "head": "dev"});
     let cases = [
         // Where a change happens never names it: the repository, the owner, the branch.
-        ("close seventeen in ghost", false),
-        ("Ghost, close the one in heka-vault", false),
-        ("close 142 in ghost", true),
-        ("Ghost, close one forty two", true),
+        (issue_write(), &close, "close seventeen in ghost", false),
+        (
+            issue_write(),
+            &close,
+            "Ghost, close the one in heka-vault",
+            false,
+        ),
+        (issue_write(), &close, "close 142 in ghost", true),
+        (issue_write(), &close, "Ghost, close one forty two", true),
+        // A branch is not the file; the path names it.
+        (
+            delete_file(),
+            &delete,
+            "Ghost, remove the stale label from main",
+            false,
+        ),
+        (delete_file(), &delete, "delete the file on main", false),
+        (
+            delete_file(),
+            &delete,
+            "Ghost, delete README.md on main",
+            true,
+        ),
+        // A change named only by where it happens always asks.
+        (
+            merge_branch(),
+            &merge,
+            "merge dev into main in ghost",
+            false,
+        ),
     ];
-    for (words, runs) in cases {
-        let (app, session) = by_hand(&[issue_write()], "github").await;
-        let args = json!({
-            "method": "update", "owner": "heka-vault", "repo": "ghost",
-            "issue_number": 142, "state": "closed",
-        });
-        let gate = ask_first(&app, "issue_write", args).await;
+    for (tool, args, words, runs) in cases {
+        let name = tool.name.clone();
+        let (app, session) = by_hand(&[tool], "github").await;
+        let gate = ask_first(&app, &name, args.clone()).await;
+        if name == "merge_branch" {
+            let pending = gate.pending("s", None).unwrap().unwrap();
+            assert!(pending.target.mentions().is_empty());
+        }
         let out = gate.confirm_by_request("s", words, "", None).await.unwrap();
         assert_eq!(
             out.as_ref()
@@ -930,49 +1036,7 @@ async fn naming_where_a_change_happens_is_not_asking_for_it() {
 }
 
 #[tokio::test]
-async fn a_branch_is_not_the_file() {
-    let cases = [
-        ("Ghost, remove the stale label from main", false), // "main" is only the branch
-        ("delete the file on main", false),
-        ("Ghost, delete README.md on main", true), // the path names it
-    ];
-    for (words, runs) in cases {
-        let (app, session) = by_hand(&[delete_file()], "github").await;
-        let args = json!({
-            "owner": "heka-vault", "repo": "ghost", "path": "README.md",
-            "branch": "main", "message": "tidy",
-        });
-        let gate = ask_first(&app, "delete_file", args).await;
-        let out = gate.confirm_by_request("s", words, "", None).await.unwrap();
-        assert_eq!(out.is_some(), runs, "{words}");
-        assert_eq!(!session.calls.lock().unwrap().is_empty(), runs, "{words}");
-    }
-}
-
-#[tokio::test]
-async fn a_change_named_only_by_where_it_happens_always_asks() {
-    let (app, session) = by_hand(&[merge_branch()], "github").await;
-    let args = json!({"owner": "heka-vault", "repo": "ghost", "base": "main", "head": "dev"});
-    let gate = ask_first(&app, "merge_branch", args).await;
-    assert!(
-        gate.pending("s", None)
-            .unwrap()
-            .unwrap()
-            .target
-            .mentions()
-            .is_empty()
-    );
-    assert!(
-        gate.confirm_by_request("s", "merge dev into main in ghost", "", None)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(session.calls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn every_tool_name_is_one_the_model_accepts() {
+async fn every_tool_name_is_one_the_model_accepts_and_no_two_apps_share_one() {
     // The model API refuses the whole list over one bad name, so every turn failed.
     let long = "a_very_long_tool_name_".repeat(4);
     let (app, _) = by_hand(
@@ -1002,10 +1066,7 @@ async fn every_tool_name_is_one_the_model_accepts() {
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([long.clone(), format!("{long}x")]) // the app's own names
     );
-}
 
-#[tokio::test]
-async fn two_apps_never_offer_the_same_tool_name() {
     // `github` + `issue_read` and `github_issue` + `read` are both `github_issue_read`:
     // the later one is offered under that name with a short hash of its own on the end
     // (ADR 0046; it used not to be offered at all).
@@ -1063,84 +1124,6 @@ async fn two_apps_never_offer_the_same_tool_name() {
     assert!(apps.problem("github").is_none());
 }
 
-#[tokio::test]
-async fn a_read_error_is_the_models_answer_and_a_watch_reads_only_reads() {
-    let live = connected(None, "github").await;
-    let read = live
-        .app
-        .read_tools()
-        .into_iter()
-        .find(|t| t.name == "github_issue_read")
-        .unwrap();
-    let args = json!({"owner": "acme", "repo": "app", "issue_number": 999});
-    let out = (read.handler)(args.as_object().unwrap().clone())
-        .await
-        .unwrap();
-    assert!(out.contains_key("error"), "{out:?}");
-    let rows = live
-        .app
-        .watch_read(
-            "list_issues",
-            json!({"owner": "acme", "repo": "app"}).as_object().unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(rows["issues"][0]["number"], json!(42));
-    let err = live
-        .app
-        .watch_read("issue_write", &Map::new())
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("not a read"), "{err}");
-    live.end().await;
-}
-
-#[tokio::test]
-async fn an_app_with_a_missing_secret_is_skipped_and_named() {
-    let apps = Apps::new(
-        [AppSpec {
-            headers: [("A".to_string(), "Bearer $NOPE".to_string())]
-                .into_iter()
-                .collect(),
-            ..AppSpec::at("proxy", "http://127.0.0.1:9")
-        }],
-        env(&[]),
-        None,
-    );
-    apps.connect().await;
-    assert!(apps.apps().is_empty());
-    assert_eq!(
-        apps.failed(),
-        HashMap::from([("proxy".to_string(), "setting NOPE is not set".to_string())])
-    );
-    assert_eq!(apps.state("proxy"), "failed");
-    assert!(apps.sources().is_empty());
-    apps.close().await;
-}
-
-#[tokio::test]
-async fn add_and_remove_tell_their_listeners() {
-    let seen: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
-    let apps = Apps::new([], env(&[]), None);
-    let hook = seen.clone();
-    apps.on_change(Arc::new(move || hook.lock().unwrap().push("changed")));
-    apps.add(
-        AppSpec {
-            headers: [("A".to_string(), "$NOPE".to_string())]
-                .into_iter()
-                .collect(),
-            ..AppSpec::at("x", "http://127.0.0.1:9")
-        },
-        true,
-    )
-    .await;
-    assert_eq!(*seen.lock().unwrap(), vec!["changed"]);
-    assert_eq!(apps.state("x"), "failed");
-    apps.remove("x").await;
-    assert_eq!(*seen.lock().unwrap(), vec!["changed", "changed"]);
-    assert!(apps.spec("x").is_none());
-}
-
 // --- passwords (ADR 0036) -------------------------------------------------------------
 
 #[tokio::test]
@@ -1195,6 +1178,31 @@ async fn a_password_an_app_echoes_is_replaced_before_anything_reads_it() {
     assert!(text.contains("[password: GITHUB_TOKEN]"));
     also_redact("test-apps-echo", []);
     live.end().await;
+
+    // A stdio app's stderr reaches the journal redacted.
+    also_redact(
+        "test-apps-relay",
+        [("RELAY_KEY".to_string(), "ghp_relaysecret1234".to_string())],
+    );
+    let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink: Arc<Mutex<dyn std::io::Write + Send>> = out.clone();
+    let mut relay = StderrRelay::to("github", sink);
+    let (mut child_stderr, ours) = tokio::io::duplex(1024);
+    relay.pump(ours);
+    {
+        use tokio::io::AsyncWriteExt;
+        child_stderr
+            .write_all(b"warning: token ghp_relaysecret1234 rejected\nbye\n")
+            .await
+            .unwrap();
+    }
+    drop(child_stderr);
+    tokio::time::timeout(Duration::from_secs(2), relay.join())
+        .await
+        .unwrap();
+    let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+    assert_eq!(text, "warning: token [password: RELAY_KEY] rejected\nbye\n");
+    also_redact("test-apps-relay", []);
 }
 
 // --- over the wire ----------------------------------------------------------------------
@@ -1299,33 +1307,6 @@ async fn an_app_over_http_sends_its_key_and_reads_for_a_watch() {
     server.abort();
 }
 
-#[tokio::test]
-async fn a_stdio_apps_stderr_reaches_the_journal_redacted() {
-    also_redact(
-        "test-apps-relay",
-        [("RELAY_KEY".to_string(), "ghp_relaysecret1234".to_string())],
-    );
-    let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink: Arc<Mutex<dyn std::io::Write + Send>> = out.clone();
-    let mut relay = StderrRelay::to("github", sink);
-    let (mut child_stderr, ours) = tokio::io::duplex(1024);
-    relay.pump(ours);
-    {
-        use tokio::io::AsyncWriteExt;
-        child_stderr
-            .write_all(b"warning: token ghp_relaysecret1234 rejected\nbye\n")
-            .await
-            .unwrap();
-    }
-    drop(child_stderr);
-    tokio::time::timeout(Duration::from_secs(2), relay.join())
-        .await
-        .unwrap();
-    let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
-    assert_eq!(text, "warning: token [password: RELAY_KEY] rejected\nbye\n");
-    also_redact("test-apps-relay", []);
-}
-
 /// `ghost-mock-github`, this workspace's own binary, when it has been built
 /// (`GHOST_MOCK_GITHUB` names another).
 #[tokio::test]
@@ -1382,42 +1363,4 @@ async fn an_app_that_runs_on_this_computer_gets_only_what_its_env_names() {
     assert!(rows.is_ok(), "{rows:?}");
     apps.close().await;
     also_redact("test-apps-stdio", []);
-}
-
-#[test]
-fn the_persons_own_client_is_kept_by_name_and_never_by_value() {
-    // ADR 0076: a client ID is plain; its secret is `${NAME}` in the vault, never a value
-    // in the file. An app that doesn't sign in has no client.
-    let text = r#"{"apps": {
-        "github": {"url": "https://api.githubcopilot.com/mcp/", "sign_in": true,
-                   "client_id": "Iv23liExample", "client_secret": "${GHOST_APP_GITHUB_CLIENT_SECRET}"},
-        "leaky": {"url": "https://x.example/mcp", "sign_in": true,
-                  "client_id": "abc", "client_secret": "plain-secret-value-123"},
-        "keyed": {"url": "https://y.example/mcp", "client_id": "nope"}
-    }}"#;
-    let file = parse_apps_json(text, "apps.json").unwrap();
-    let github = file.get("github").unwrap();
-    assert_eq!(github.client_id.as_deref(), Some("Iv23liExample"));
-    assert_eq!(
-        github.client_secret.as_deref(),
-        Some("${GHOST_APP_GITHUB_CLIENT_SECRET}")
-    );
-    assert!(
-        github
-            .secrets()
-            .contains(&"GHOST_APP_GITHUB_CLIENT_SECRET".to_string())
-    );
-    let leaky = file.get("leaky").unwrap();
-    assert_eq!(leaky.client_id.as_deref(), Some("abc"));
-    assert_eq!(leaky.client_secret, None);
-    assert!(
-        file.problems
-            .iter()
-            .any(|p| p.contains("client_secret must be ${NAME}"))
-    );
-    assert_eq!(file.get("keyed").unwrap().client_id, None);
-    // the file says it back as it read it
-    let again = parse_apps_json(&render_apps_json(&file.apps), "again").unwrap();
-    assert_eq!(again.get("github"), Some(github));
-    assert!(!render_apps_json(&file.apps).contains("plain-secret-value-123"));
 }

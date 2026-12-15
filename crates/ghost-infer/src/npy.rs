@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_a_float32_array() {
+    fn parses_float32_and_int64_arrays_and_rejects_fortran_order_and_other_dtypes() {
         let body: Vec<u8> = [1.5f32, -2.0, 3.25, 4.0, 5.0, 6.0]
             .iter()
             .flat_map(|x| x.to_le_bytes())
@@ -265,10 +265,7 @@ mod tests {
         let npy = parse(&bytes).unwrap();
         assert_eq!(npy.shape, vec![2, 3]);
         assert_eq!(npy.to_f32().unwrap(), vec![1.5, -2.0, 3.25, 4.0, 5.0, 6.0]);
-    }
 
-    #[test]
-    fn parses_a_one_dimensional_int64_array() {
         let body: Vec<u8> = [7i64, 8].iter().flat_map(|x| x.to_le_bytes()).collect();
         let bytes = npy_bytes(
             "{'descr': '<i8', 'fortran_order': False, 'shape': (2,), }",
@@ -277,10 +274,7 @@ mod tests {
         let npy = parse(&bytes).unwrap();
         assert_eq!(npy.shape, vec![2]);
         assert_eq!(npy.to_i64().unwrap(), vec![7, 8]);
-    }
 
-    #[test]
-    fn rejects_fortran_order_and_other_dtypes() {
         let bytes = npy_bytes(
             "{'descr': '<f4', 'fortran_order': True, 'shape': (0,), }",
             &[],

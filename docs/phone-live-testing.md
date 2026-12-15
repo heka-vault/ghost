@@ -1,5 +1,8 @@
 # Testing the phone's live connection
 
+> Historical reference for releases through 2026.12.4. Android sources and
+> build targets were retired under [ADR 0081](adr/0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md).
+
 A ten-minute check, on a real Android phone, of what ADR 0051 added to the phone app: the
 connection that runs with the app closed, notifications you can act on, and a call from Ghost.
 The wire format is [phone-protocol.md](phone-protocol.md); the app side is described in

@@ -13,8 +13,8 @@ import type { DictationKeyBody, DictationKeyView, PasswordInfo, PasswordsView } 
 import { useGhost } from "@ghost/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, Card, Field, Input, Kbd, ListRow, Notice, Section, Select, Slider, Spinner, Switch, Textarea, errorText, useLive, useToast } from "../../ui";
-import { ANOTHER_OPENROUTER, BINDING, DICTATE_INTO, HOLD_OR_TAP, TYPES_WHERE, type DictateInto, dictateInto, dictionaryText, escapeRow, keyBusy, keyName, keyNotes, keyShown, parseDictionary, tidyBand, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere } from "./dictation";
+import { Badge, Button, Card, Field, Input, Kbd, ListRow, Notice, Section, Select, Slider, Spinner, Switch, Textarea, errorText, useLive, useToast } from "../../ui";
+import { ANOTHER_OPENROUTER, BINDING, DICTATE_INTO, HOLD_OR_TAP, TYPES_WHERE, TYPING_ASKING, type DictateInto, dictateInto, dictionaryText, escapeRow, keyBusy, keyName, keyNotes, keyShown, parseDictionary, tidyBand, tidyBody, tidyModelProblem, tidyOptions, tidyValue, tidyWhere, typingRow } from "./dictation";
 import { PasswordRow } from "./Passwords";
 import { Row } from "./parts";
 import { SECTION_TITLE, sectionDomId } from "./model";
@@ -70,6 +70,16 @@ export function DictationSection() {
       setPending(null);
     }
   };
+  const allowTyping = async () => {
+    setPending("typing");
+    try {
+      setView(await client.allowDictationTyping());
+    } catch (e) {
+      toast({ tone: "danger", title: "Couldn’t ask to allow typing", description: errorText(e) });
+    } finally {
+      setPending(null);
+    }
+  };
   const change = async () => {
     setPending("change");
     try {
@@ -90,6 +100,7 @@ export function DictationSection() {
       onTidy={(b) => void tidy(b)}
       onChange={() => void change()}
       onAllowEscape={() => void allowEscape()}
+      onAllowTyping={() => void allowTyping()}
       keyControl={<OpenRouterKey view={view} online={online} onView={setView} />}
     />
   );
@@ -152,7 +163,7 @@ function OpenRouterKey({ view, online, onView }: { view: DictationKeyView; onlin
   );
 }
 
-export type DictationPending = "on" | "off" | "tidy" | "change" | "escape" | null;
+export type DictationPending = "on" | "off" | "tidy" | "change" | "escape" | "typing" | null;
 
 /** The section as drawn from the key's view and what is in flight; the calls are the caller's. */
 export function DictationRows({
@@ -163,6 +174,7 @@ export function DictationRows({
   onTidy,
   onChange,
   onAllowEscape,
+  onAllowTyping,
   keyControl,
 }: {
   view: DictationKeyView;
@@ -173,14 +185,18 @@ export function DictationRows({
   onChange: () => void;
   /** Ask GNOME to let Escape stop a dictation. */
   onAllowEscape?: () => void;
+  /** Ask GNOME to let Ghost type into apps without enabling the dictation key. */
+  onAllowTyping?: () => void;
   /** OpenRouter's key, right under "Tidy with" while it isn't set or OpenRouter tidies. */
   keyControl?: ReactNode;
 }) {
-  const busy = keyBusy(view, pending === "on" || pending === "off");
+  const busy = keyBusy(view, pending === "on" || pending === "off" || pending === "typing");
   const asking = pending === "on" || view.state === "binding";
+  const askingTyping = pending === "typing";
   const name = keyName(view.key);
   const notes = keyNotes(view);
   const escape = escapeRow(view);
+  const typing = typingRow(view);
   const [another, setAnother] = useState<string | null>(null);
   const current = tidyValue(view);
   const value = another != null ? ANOTHER_OPENROUTER : current;
@@ -227,18 +243,47 @@ export function DictationRows({
   };
 
   return (
-    <Section id={sectionDomId("dictation")} title={SECTION_TITLE.dictation} description="Speak, and Ghost types it for you. Your voice is read on this computer." className="set-section">
+    <Section id={sectionDomId("dictation")} title={SECTION_TITLE.dictation} description="Speech recognition runs on this computer. While Ghost is listening, you can start by voice even with the key off." className="set-section">
       <Card list>
+        <ListRow title="Dictate into an app" description="Focus a text field and say “Hey Ghost, dictate this for me.” Ghost types once when you finish. If it can’t verify the field or doesn’t have keyboard access, it keeps a draft." />
+        <ListRow
+          title="Typing in other apps"
+          description={
+            <span aria-live="polite">
+              {askingTyping ? (
+                <span className="set-dictation__asking">
+                  <Spinner size={12} /> {TYPING_ASKING}
+                </span>
+              ) : (
+                typing.text
+              )}
+            </span>
+          }
+          meta={
+            <Badge size="sm" tone={typing.tone} dot={typing.dot}>
+              {typing.label}
+            </Badge>
+          }
+          trailing={
+            typing.action && onAllowTyping ? (
+              <Button size="sm" variant="secondary" loading={askingTyping} disabled={!online || !!pending} onClick={onAllowTyping}>
+                {typing.action}
+              </Button>
+            ) : undefined
+          }
+        />
+        <ListRow title="Take a private note" description="Say “Hey Ghost, write this down for me.” Wait for “Taking a note” before sharing anything private. Choose Edit draft or Copy draft from the tray. Quitting Ghost clears the draft." />
+        <ListRow title="Finish or cancel by voice" description="Pause and say “Ghost, stop dictating” to finish or “Ghost, cancel dictation” to discard this recording. You can also finish or cancel from the tray." />
         <ListRow
           title="Hold a key to dictate"
           description={
             <span aria-live="polite">
               {asking ? (
                 <span className="set-dictation__asking">
-                  <Spinner size={12} /> {BINDING}
+                  <Spinner size={12} /> {into.value === "ghost" ? "Allow the dictation key and Escape in the desktop dialogs." : BINDING}
                 </span>
               ) : into.value === "ghost" ? (
-                "Ghost writes down what you say in its message box, and copies it."
+                "Ghost writes in its message box. Choose Copy when you’re ready."
               ) : (
                 TYPES_WHERE
               )}
@@ -265,7 +310,7 @@ export function DictationRows({
             }
           />
         )}
-        {keyShown(view) && escape && (
+        {escape && (
           <ListRow
             title="Stop and keep nothing"
             description={<span aria-live="polite">{escape.text}</span>}

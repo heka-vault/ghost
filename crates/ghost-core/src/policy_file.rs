@@ -127,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn interleaved_writers_keep_both_rules() {
+    fn writers_take_turns_on_the_lock_beside_the_file_and_keep_each_others_rules() {
         // Many writers of both kinds at once, from threads: each change lands, none is lost.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.toml");
@@ -168,10 +168,8 @@ mod tests {
             );
         }
         assert_eq!(p.permissions.mode, crate::permissions::Mode::Ask);
-    }
 
-    #[test]
-    fn a_writer_waits_for_the_one_holding_the_lock_and_builds_on_its_result() {
+        // A writer waits for the one holding the lock, and builds on its result.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.toml");
         fs::write(&path, "[permissions]\n").unwrap();
@@ -187,10 +185,8 @@ mod tests {
         let p = AutonomyPolicy::load(&path).unwrap();
         assert_eq!(p.permissions.allow, vec![Rule::parse("a.one").unwrap()]);
         assert_eq!(p.permissions.block, vec![Rule::parse("b.two").unwrap()]);
-    }
 
-    #[test]
-    fn the_lock_is_beside_the_file_and_a_refused_edit_writes_nothing() {
+        // The lock is beside the file, and a refused edit writes nothing.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.toml");
         fs::write(&path, "x = 1\n").unwrap();

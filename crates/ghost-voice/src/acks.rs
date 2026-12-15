@@ -779,20 +779,21 @@ mod tests {
     }
 
     #[test]
-    fn test_every_line_is_one_or_two_words() {
+    fn ack_lines_trim_picker_and_cache() {
         for line in READ.iter().chain(CHANGE) {
             let n = crate::echo::words(line).len();
             assert!((1..=2).contains(&n), "{line}");
         }
         assert!(words().contains("sure") && words().contains("let's"));
-    }
+        for w in WAIT {
+            assert!(READ.contains(w), "{w}");
+        }
 
-    #[test]
-    fn test_a_clip_is_trimmed_to_its_words() {
+        // Trimming strips leading silence and quiet tail to LEAD_SECS + speech + TAIL_SECS.
         let rate = RATE as usize;
-        let mut pcm = vec![0i16; rate / 10]; // 0.1 s of silence
-        pcm.extend(vec![8000i16; rate / 4]); // 0.25 s of words
-        pcm.extend(vec![30i16; rate / 5]); // 0.2 s of Kokoro's quiet tail
+        let mut pcm = vec![0i16; rate / 10];
+        pcm.extend(vec![8000i16; rate / 4]);
+        pcm.extend(vec![30i16; rate / 5]);
         let t = trim(&pcm);
         let secs = t.len() as f64 / f64::from(RATE);
         assert!(
@@ -800,10 +801,8 @@ mod tests {
             "{secs}"
         );
         assert!(trim(&[0; 100]).is_empty());
-    }
 
-    #[test]
-    fn test_never_the_same_twice_in_a_row() {
+        // Picker never repeats consecutively when > 1 clip exists, and repeats a single-clip list.
         let acks = Acks::new(None);
         let v = acks.render(&synth(), "af_heart", 1.0);
         assert_eq!(v.read.len(), READ.len());
@@ -816,14 +815,11 @@ mod tests {
             last = c.text;
         }
         let one = vec![v.read[0].clone()];
-        assert_eq!(p.pick(&one).unwrap().text, v.read[0].text); // a list of one repeats
-    }
+        assert_eq!(p.pick(&one).unwrap().text, v.read[0].text);
 
-    #[test]
-    fn test_rendered_once_then_read_from_the_cache() {
+        // Disk cache renders once and reloads without calling the synthesizer again.
         let dir = tempfile::tempdir().unwrap();
-        let acks = Acks::new(Some(dir.path()));
-        let first = acks.render(&synth(), "af_heart", 1.0);
+        let first = Acks::new(Some(dir.path())).render(&synth(), "af_heart", 1.0);
         let file = dir
             .path()
             .join(VERSION)
@@ -848,8 +844,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_warm_renders_in_the_background() {
+    async fn warm_renders_in_background_and_unrendered_voice_stays_silent() {
         let acks = Acks::new(None);
+        let outside: Outside = Arc::new(|_| Some(AckKind::Read));
+        let mut s = AckStage::new(
+            acks.clone(),
+            Arc::new(Mutex::new(crate::tts::NoSynth)),
+            outside,
+            "am_adam",
+            1.0,
+            TurnControl::new(CancellationToken::new()),
+        );
+        assert!(
+            run(&mut s, vec![Frame::UserStopped, calls(&["github_x"])])
+                .await
+                .is_empty()
+        );
+
         acks.warm(synth(), "af_heart", 1.0);
         for _ in 0..200 {
             if acks.get("af_heart", 1.0).is_some() {
@@ -904,153 +915,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_a_hand_over_is_acknowledged_once_and_not_again_at_the_call() {
-        // ADR 0050: the fast model asked for the main one. The gap is covered whatever
-        // it asked for, a tool of an app's or `think_harder`; the main model's own call,
-        // when it comes, is not acknowledged a second time.
-        for names in [vec!["github_issue_read"], vec!["think_harder"], vec![]] {
-            let said = Arc::new(Mutex::new(Vec::new()));
-            let mut s = stage(said.clone());
-            let acks = run(
-                &mut s,
-                vec![
-                    Frame::UserStopped,
-                    handed(&names),
-                    calls(&["github_issue_read"]),
-                ],
-            )
-            .await;
-            assert_eq!(acks.len(), 1, "{names:?}");
-            assert!(READ.contains(&acks[0].as_str()), "{acks:?}");
-        }
-        // A change is acknowledged as one; a goodbye's own words are what is said.
-        let said = Arc::new(Mutex::new(Vec::new()));
-        let mut s = stage(said.clone());
-        let acks = run(
-            &mut s,
-            vec![Frame::UserStopped, handed(&["github_issue_write"])],
-        )
-        .await;
-        assert!(CHANGE.contains(&acks[0].as_str()), "{acks:?}");
-        let none = run(&mut s, vec![Frame::UserStopped, handed(&["hang_up"])]).await;
-        assert!(none.is_empty(), "{none:?}");
-    }
-
-    #[tokio::test]
-    async fn test_a_hand_over_before_the_close_waits_out_the_grace_and_is_not_said_if_the_operator_went_on()
-     {
-        // Seen before the turn closed, the operator may be pausing: the acknowledgment
-        // waits until the grace has run from the end of their speech; going on first
-        // takes the turn, and the word.
-        for goes_on in [false, true] {
-            let said = Arc::new(Mutex::new(Vec::new()));
-            let turns = TurnControl::new(CancellationToken::new());
-            let mut s = stage_with(said.clone(), turns.clone()).with_settle(0.3);
-            let (out, mut rx) = Out::capture();
-            for f in [
-                Frame::VadStopped { stop_secs: 0.2 },
-                handed(&["github_issue_read"]),
-            ] {
-                s.process(f, Direction::Down, &out).await;
-            }
-            let acks = |frames: Vec<Frame>| {
-                frames
-                    .iter()
-                    .filter(|f| matches!(f, Frame::Ack { .. }))
-                    .count()
-            };
-            assert_eq!(acks(drain(&mut rx).await), 0, "not yet");
-            if goes_on {
-                turns.interrupt();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            assert_eq!(acks(drain(&mut rx).await), usize::from(!goes_on));
-            assert_eq!(said.lock().unwrap().len(), usize::from(!goes_on));
-        }
-    }
-
-    #[tokio::test]
-    async fn test_a_turn_that_goes_to_an_app_is_acknowledged_once() {
-        let said = Arc::new(Mutex::new(Vec::new()));
-        let mut s = stage(said.clone());
-        let acks = run(
-            &mut s,
-            vec![
-                Frame::UserStopped,
-                Frame::LlmStart,
-                calls(&["github_acme_search_issues"]),
-                Frame::LlmEnd,
-                Frame::LlmStart,
-                calls(&["github_acme_issue_read"]), // a second round: no second ack
-                Frame::LlmEnd,
-            ],
-        )
-        .await;
-        assert_eq!(acks.len(), 1);
-        assert!(READ.contains(&acks[0].as_str()), "{acks:?}");
-        assert_eq!(*said.lock().unwrap(), acks); // the echo filter was told
-        // the next turn is acknowledged again, with other words
-        let next = run(
-            &mut s,
-            vec![Frame::UserStopped, calls(&["github_acme_issue_read"])],
-        )
-        .await;
-        assert_eq!(next.len(), 1);
-        assert_ne!(next[0], acks[0]);
-    }
-
-    #[tokio::test]
-    async fn test_a_change_gets_the_change_words() {
-        let mut s = stage(Arc::default());
-        let acks = run(
-            &mut s,
-            vec![
-                Frame::ThinkingStart, // the wake's own request
-                calls(&["github_acme_search_issues", "github_issue_write"]),
-            ],
-        )
-        .await;
-        assert!(CHANGE.contains(&acks[0].as_str()), "{acks:?}");
-    }
-
-    #[tokio::test]
-    async fn test_no_ack_for_what_ghost_has_a_goodbye_or_a_reply_already_speaking() {
-        let mut s = stage(Arc::default());
-        let none = run(
-            &mut s,
-            vec![
-                // an answer from what Ghost knows
-                Frame::UserStopped,
-                Frame::LlmStart,
-                Frame::LlmText("The first one was the Redis timeout.".into()),
-                Frame::LlmEnd,
-                // hanging up, holding
-                Frame::UserStopped,
-                calls(&["hang_up"]),
-                Frame::UserStopped,
-                starting("hold", None),
-                // a reply already being spoken when it reaches for an app
-                Frame::UserStopped,
-                Frame::LlmText("Here are the three. ".into()),
-                calls(&["github_acme_issue_read"]),
-            ],
-        )
-        .await;
-        assert!(none.is_empty(), "{none:?}");
-    }
-
-    #[tokio::test]
-    async fn ghosts_own_lookups_are_acknowledged_too() {
-        // 2026-11-12: recall, the tool search and the docs each sent the model round again,
-        // a second or two of silence each, and none was acknowledged.
-        let mut s = stage(Arc::default());
-        let read = run(&mut s, vec![Frame::UserStopped, calls(&["ghost_recall"])]).await;
-        assert!(READ.contains(&read[0].as_str()), "{read:?}");
-        let change = run(&mut s, vec![Frame::UserStopped, calls(&["change"])]).await;
-        assert!(CHANGE.contains(&change[0].as_str()), "{change:?}");
-    }
-
     fn starting(name: &str, said: Option<&str>) -> Frame {
         Frame::ToolStarting {
             name: name.into(),
@@ -1074,14 +938,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_is_acknowledged_as_it_starts_with_the_models_own_words_when_it_wrote_some() {
+    async fn ack_stage_classifies_handovers_calls_changes_and_skips() {
+        // ADR 0050: handover acknowledges once (read/change) and suppresses a duplicate call ack; hang_up skips.
+        for names in [vec!["github_issue_read"], vec!["think_harder"], vec![]] {
+            let mut s = stage(Arc::default());
+            let acks = run(
+                &mut s,
+                vec![
+                    Frame::UserStopped,
+                    handed(&names),
+                    calls(&["github_issue_read"]),
+                ],
+            )
+            .await;
+            assert_eq!(acks.len(), 1, "{names:?}");
+            assert!(READ.contains(&acks[0].as_str()), "{acks:?}");
+        }
+        let mut s = stage(Arc::default());
+        let acks = run(
+            &mut s,
+            vec![Frame::UserStopped, handed(&["github_issue_write"])],
+        )
+        .await;
+        assert!(CHANGE.contains(&acks[0].as_str()), "{acks:?}");
+        assert!(
+            run(&mut s, vec![Frame::UserStopped, handed(&["hang_up"])])
+                .await
+                .is_empty()
+        );
+
+        // Multi-round app calls ack once per turn, notify echo filter, and pick a different phrase next turn.
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let mut s = stage(said.clone());
+        let acks = run(
+            &mut s,
+            vec![
+                Frame::UserStopped,
+                Frame::LlmStart,
+                calls(&["github_acme_search_issues"]),
+                Frame::LlmEnd,
+                Frame::LlmStart,
+                calls(&["github_acme_issue_read"]),
+                Frame::LlmEnd,
+            ],
+        )
+        .await;
+        assert_eq!(acks.len(), 1);
+        assert!(READ.contains(&acks[0].as_str()), "{acks:?}");
+        assert_eq!(*said.lock().unwrap(), acks);
+        let next = run(
+            &mut s,
+            vec![Frame::UserStopped, calls(&["github_acme_issue_read"])],
+        )
+        .await;
+        assert_eq!(next.len(), 1);
+        assert_ne!(next[0], acks[0]);
+
+        // Mixed read+change or Ghost's own lookups/changes pick the right bank.
+        let wake_change = run(
+            &mut s,
+            vec![
+                Frame::ThinkingStart,
+                calls(&["github_acme_search_issues", "github_issue_write"]),
+            ],
+        )
+        .await;
+        assert!(CHANGE.contains(&wake_change[0].as_str()), "{wake_change:?}");
+        let ghost_read = run(&mut s, vec![Frame::UserStopped, calls(&["ghost_recall"])]).await;
+        assert!(READ.contains(&ghost_read[0].as_str()), "{ghost_read:?}");
+        let ghost_change = run(&mut s, vec![Frame::UserStopped, calls(&["change"])]).await;
+        assert!(
+            CHANGE.contains(&ghost_change[0].as_str()),
+            "{ghost_change:?}"
+        );
+
+        // ToolStarting uses the model's own words when provided (without duplicating on FunctionCallsStarted)
+        // and falls back to fixed read lines otherwise.
         let said = Arc::new(Mutex::new(Vec::new()));
         let mut s = stage(said.clone());
         let (out, mut rx) = Out::capture();
         for f in [
             Frame::UserStopped,
             starting("github_issue_read", Some("Checking four thirteen.")),
-            // the call made whole, a second later: not acknowledged again
             calls(&["github_issue_read"]),
         ] {
             s.process(f, Direction::Down, &out).await;
@@ -1091,76 +1029,73 @@ mod tests {
             vec!["Checking four thirteen."]
         );
         assert_eq!(*said.lock().unwrap(), vec!["Checking four thirteen."]);
-        // No words: one of the fixed lines, at once.
-        let none = run(
+        let fixed = run(
             &mut s,
             vec![Frame::UserStopped, starting("ghost_tools_search", None)],
         )
         .await;
-        assert!(READ.contains(&none[0].as_str()), "{none:?}");
-    }
+        assert!(READ.contains(&fixed[0].as_str()), "{fixed:?}");
 
-    #[tokio::test]
-    async fn a_call_start_before_the_close_waits_out_the_grace_and_is_not_said_if_the_operator_went_on()
-     {
-        for goes_on in [false, true] {
-            let turns = TurnControl::new(CancellationToken::new());
-            let mut s = stage_with(Arc::default(), turns.clone()).with_settle(0.3);
-            let (out, mut rx) = Out::capture();
-            for f in [
-                Frame::VadStopped { stop_secs: 0.2 },
-                starting("github_issue_read", Some("Checking.")),
-            ] {
-                s.process(f, Direction::Down, &out).await;
-            }
-            assert!(acks_within(&mut rx, 50).await.is_empty(), "not yet");
-            if goes_on {
-                turns.interrupt();
-            }
-            let later = acks_within(&mut rx, 400).await;
-            assert_eq!(later.len(), usize::from(!goes_on), "{later:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_a_cut_off_turn_is_not_acknowledged() {
-        let mut s = stage(Arc::default());
-        let token = CancellationToken::new();
-        token.cancel();
+        // Direct text answers, hang_up, hold, already-speaking turns, and cancelled turns emit no ack.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
         let none = run(
             &mut s,
             vec![
                 Frame::UserStopped,
-                Frame::ReplyTurn(token),
+                Frame::LlmStart,
+                Frame::LlmText("The first one was the Redis timeout.".into()),
+                Frame::LlmEnd,
+                Frame::UserStopped,
+                calls(&["hang_up"]),
+                Frame::UserStopped,
+                starting("hold", None),
+                Frame::UserStopped,
+                Frame::LlmText("Here are the three. ".into()),
+                calls(&["github_acme_issue_read"]),
+                Frame::UserStopped,
+                Frame::ReplyTurn(cancelled),
                 calls(&["github_acme_search_issues"]),
             ],
         )
         .await;
-        assert!(none.is_empty());
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[tokio::test]
-    async fn test_nothing_said_before_the_voice_is_rendered() {
-        let acks = Acks::new(None);
-        let outside: Outside = Arc::new(|_| Some(AckKind::Read));
-        let mut s = AckStage::new(
-            acks.clone(),
-            Arc::new(Mutex::new(crate::tts::NoSynth)),
-            outside,
-            "am_adam",
-            1.0,
-            TurnControl::new(CancellationToken::new()),
-        );
-        let none = run(&mut s, vec![Frame::UserStopped, calls(&["github_x"])]).await;
-        assert!(none.is_empty());
+    async fn pre_close_handover_and_call_start_wait_out_grace_and_cancel_on_interrupt() {
+        for frame in [
+            handed(&["github_issue_read"]),
+            starting("github_issue_read", Some("Checking.")),
+        ] {
+            for goes_on in [false, true] {
+                let said = Arc::new(Mutex::new(Vec::new()));
+                let turns = TurnControl::new(CancellationToken::new());
+                let mut s = stage_with(said.clone(), turns.clone()).with_settle(0.3);
+                let (out, mut rx) = Out::capture();
+                for f in [Frame::VadStopped { stop_secs: 0.2 }, frame.clone()] {
+                    s.process(f, Direction::Down, &out).await;
+                }
+                assert!(acks_within(&mut rx, 50).await.is_empty(), "not yet");
+                if goes_on {
+                    turns.interrupt();
+                }
+                let later = acks_within(&mut rx, 400).await;
+                assert_eq!(
+                    later.len(),
+                    usize::from(!goes_on),
+                    "{frame:?} goes_on={goes_on}: {later:?}"
+                );
+                assert_eq!(said.lock().unwrap().len(), usize::from(!goes_on));
+            }
+        }
     }
 
     // --- the close the turn got, and the first sound (2026-11-12) ----------------------
 
     #[tokio::test]
     async fn after_a_close_the_acknowledgment_waits_no_more_grace() {
-        // The turn closed on the short grace (0.35 s, ADR 0049); the call starts at once.
-        // It used to wait until 1.2 s from the end of speech whatever the close was.
+        // After UserStopped the ack fires immediately without waiting out the full settle grace.
         for frame in [
             starting("github_issue_read", None),
             handed(&["github_issue_read"]),
@@ -1176,12 +1111,8 @@ mod tests {
             }
             assert_eq!(acks_within(&mut rx, 30).await.len(), 1, "{frame:?}");
         }
-    }
 
-    #[tokio::test]
-    async fn after_a_close_the_models_words_are_not_said_if_the_operator_goes_on_first() {
-        // The protection the grace gave is the turn's own: going on cuts it, and the
-        // acknowledgment still on its way (its words being rendered) goes with it.
+        // If the operator goes on while custom model words are rendering, the ack is dropped.
         struct Slow;
         impl Synth for Slow {
             fn voices(&self) -> Vec<String> {
@@ -1211,7 +1142,7 @@ mod tests {
         ] {
             s.process(f, Direction::Down, &out).await;
         }
-        turns.interrupt(); // the operator goes on while the words render
+        turns.interrupt();
         assert!(acks_within(&mut rx, 200).await.is_empty());
     }
 
@@ -1227,7 +1158,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_silent_model_gets_one_wait_line_and_no_second_acknowledgment() {
+    async fn first_sound_wait_line_fires_once_and_skips_active_or_cancelled_turns() {
+        // Off by default.
+        let mut s = stage(Arc::default());
+        let (out, mut rx) = Out::capture();
+        for f in reply_begins() {
+            s.process(f, Direction::Down, &out).await;
+        }
+        assert!(acks_within(&mut rx, 100).await.is_empty(), "off by default");
+
+        // Silent model gets one wait line (echo filter notified) and suppresses subsequent call ack.
         let said = Arc::new(Mutex::new(Vec::new()));
         let mut s = first_sound(said.clone(), 60);
         let (out, mut rx) = Out::capture();
@@ -1238,8 +1178,7 @@ mod tests {
         let first = acks_within(&mut rx, 80).await;
         assert_eq!(first.len(), 1, "{first:?}");
         assert!(WAIT.contains(&first[0].as_str()), "{first:?}");
-        assert_eq!(*said.lock().unwrap(), first, "the echo filter was told");
-        // The call the slow model then starts is not acknowledged again.
+        assert_eq!(*said.lock().unwrap(), first);
         s.process(
             starting("github_issue_read", Some("Checking.")),
             Direction::Down,
@@ -1247,13 +1186,8 @@ mod tests {
         )
         .await;
         assert!(acks_within(&mut rx, 50).await.is_empty());
-    }
 
-    #[tokio::test]
-    async fn a_model_that_has_begun_writing_or_calling_gets_no_wait_line() {
-        // A one-word answer on its way is never given a "One sec." first; a call is
-        // acknowledged as a call; a goodbye's or a hold's own words follow; an answer
-        // already spoken needs nothing; a cut turn says nothing.
+        // Writing, spoken text, calls, hang_up, hold, operator resuming, and cancelled turns skip wait line.
         let cases: Vec<(&str, Vec<Frame>, usize)> = vec![
             ("writing", vec![Frame::ModelWriting], 0),
             ("spoken", vec![Frame::LlmText("Yes.".into())], 0),
@@ -1274,7 +1208,7 @@ mod tests {
                 assert!(!WAIT.contains(&acks[0].as_str()) || READ.contains(&acks[0].as_str()));
             }
         }
-        // The reply's turn cut (a barge-in) before the wait ends.
+
         let mut s = first_sound(Arc::default(), 60);
         let (out, mut rx) = Out::capture();
         let turn = CancellationToken::new();
@@ -1287,17 +1221,8 @@ mod tests {
         }
         turn.cancel();
         assert!(acks_within(&mut rx, 150).await.is_empty());
-    }
 
-    #[tokio::test]
-    async fn no_first_sound_unless_asked_for_and_never_on_a_later_round() {
-        let mut s = stage(Arc::default());
-        let (out, mut rx) = Out::capture();
-        for f in reply_begins() {
-            s.process(f, Direction::Down, &out).await;
-        }
-        assert!(acks_within(&mut rx, 100).await.is_empty(), "off by default");
-        // Acknowledged at the call; the round after the call's result is not timed.
+        // Never fires on a later LLM round within the same turn.
         let mut s = first_sound(Arc::default(), 40);
         let (out, mut rx) = Out::capture();
         for f in reply_begins()
@@ -1314,33 +1239,27 @@ mod tests {
     fn the_first_sound_follows_the_connections_first_word() {
         let secs = |w: Option<f64>| FirstSound::for_connection(w).after.as_secs_f64();
         let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        // Quick: past its usual first word, so only a slow turn hears it.
-        assert!(near(secs(Some(0.3)), FirstSound::FLOOR_SECS));
-        assert!(near(secs(Some(0.6)), 0.85));
-        // Slow: well ahead of its usual first word, never just before the answer.
-        assert!(
-            near(secs(Some(1.47)), FirstSound::FLOOR_SECS),
-            "{}",
-            secs(Some(1.47))
-        );
-        assert!(near(secs(Some(1.9)), 1.1), "{}", secs(Some(1.9)));
-        assert!(near(secs(Some(3.0)), FirstSound::CAP_SECS));
-        assert!(near(secs(None), FirstSound::UNKNOWN_SECS));
-        assert!(near(secs(Some(f64::NAN)), FirstSound::UNKNOWN_SECS));
-        // Never later than the cap, never sooner than the floor.
+        for (input, expected) in [
+            (Some(0.3), FirstSound::FLOOR_SECS),
+            (Some(0.6), 0.85),
+            (Some(1.47), FirstSound::FLOOR_SECS),
+            (Some(1.9), 1.1),
+            (Some(3.0), FirstSound::CAP_SECS),
+            (None, FirstSound::UNKNOWN_SECS),
+            (Some(f64::NAN), FirstSound::UNKNOWN_SECS),
+        ] {
+            assert!(
+                near(secs(input), expected),
+                "{input:?}: got {}, expected {expected}",
+                secs(input)
+            );
+        }
         for w in [0.1, 0.5, 0.75, 0.76, 1.0, 1.5, 2.0, 2.5, 5.0] {
             let s = secs(Some(w));
             assert!(
                 (FirstSound::FLOOR_SECS..=FirstSound::CAP_SECS).contains(&s),
                 "{w}: {s}"
             );
-        }
-    }
-
-    #[test]
-    fn every_wait_line_is_rendered_with_the_reads() {
-        for w in WAIT {
-            assert!(READ.contains(w), "{w}");
         }
     }
 }

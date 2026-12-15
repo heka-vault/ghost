@@ -451,3 +451,27 @@ enough to be useful in a meeting, ten minutes to start.
 - **Not taken yet:** a meeting mode. Dictation mutes the output, pauses the players, hears
   only the operator's microphone and ends on the clipboard: the opposite of what listening
   in on a call needs. That is its own decision (the meeting notes, #44).
+
+## Amendment, 2026-12-14. Voice notes and the clipboard
+
+The operator wants to dictate from the tray and keep a screenshot on the clipboard.
+This supersedes the automatic clipboard copy and the earlier restriction to key and
+command starts. It also gives dictation its own floating switch under ADR 0059.
+
+- A local spoken wake followed by a complete note request takes the exclusive
+  microphone lease. Only while passively listening, only from speech. No session,
+  model tidy, agent, typing permission or clipboard write. A separate “Ghost, stop
+  dictating” finishes a note. The key and tray can finish it too.
+  Words following the command in the same utterance become the first part of
+  the draft. Exclude recognized note requests from saved wake samples and
+  diagnostic transcripts.
+- A real portal key retains its exclusive permission to override mic-off and type.
+  Message-box dictation and failed typing now deliver an unsent draft. Only a
+  command still writes the clipboard automatically. GNOME cannot report a focused
+  window silently ignoring the keys.
+- A draft requires a desktop viewer. The final words travel once on the dedicated
+  live stream and append to the window’s in-memory draft. Cancelling drops only the
+  preview. Copy and Send are explicit. Normal events and stored results stay text-free.
+- The tray can finish or cancel a recording. Escape can use GNOME’s saved grant.
+  The bubble uses the caret or pointer at dictation start, subject to the sharing
+  policy. The optional GNOME helper reads positions without screen capture or text.

@@ -72,9 +72,9 @@ const RESTART_PAUSE: Duration = Duration::from_secs(1);
 /// What the model is told when it has these tools: the app's paragraph of the system
 /// prompt, in place of the one a connected app gets.
 pub const PROMPT: &str = "Ghost is an app too, and you have its tools. For a question about what Ghost is or how it \
-works (apps, permissions, agents, skills, the waiting list, routes, watches, the phone), look it \
+works (apps, memory, skills, the waiting list, routes, watches, the phone), look it \
 up with ghost_docs_search and answer from that, not from memory. Most of Ghost's own tools \
-(watches, apps, quiet, permissions, outputs, skills, your memory, asking another agent) are not \
+(watches, apps, quiet, outputs, skills, your memory) are not \
 listed until you find them with ghost_tools_search; check there and the docs before saying Ghost \
 itself can't do something. To \
 tell the operator something later, or when they are away, use ghost_notify, and ghost_resolve \
@@ -115,7 +115,7 @@ pub struct DocsSearch {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DocsRead {
-    /// readme, glossary, architecture, apps, connect-ghost, tools, skills, folder,
+    /// readme, dictation, glossary, architecture, apps, connect-ghost, tools, skills, folder,
     /// performance or phone-protocol.
     pub name: String,
     /// A heading of that document; leave out for its list of headings.

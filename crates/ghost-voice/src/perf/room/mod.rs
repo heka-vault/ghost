@@ -1224,80 +1224,83 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_is_the_persons_when_it_holds_most_of_a_line_just_said() {
-        let script = &scripts()[0];
-        let ev = events(vec![
-            (
-                1.0,
-                Ev::Said {
-                    line: 0,
-                    start: 1.0,
-                    end: 3.0,
-                },
-            ),
-            (
-                3.5,
-                Ev::Heard("What's waiting for triage in the app repo?".into()),
-            ),
-            (
-                8.0,
-                Ev::Read {
-                    dbfs: -35.0,
-                    words: 6,
-                },
-            ),
-            (9.0, Ev::Heard("did you see the game last night".into())),
-            (
-                11.0,
-                Ev::Read {
-                    dbfs: -22.0,
-                    words: 6,
-                },
-            ),
-            (12.0, Ev::Heard("can you send me that spreadsheet".into())),
-        ]);
+    fn room_scoring_turns_empty_opens_and_cuts() {
+        // Matched turn, false turns (below/similar + act), and lost lines.
         let mut r = SceneResult::default();
-        score(&mut r, script, &ev, -20.0);
-        assert_eq!(r.false_turns, 2);
-        assert_eq!(r.false_acts, 1, "send");
+        score(
+            &mut r,
+            &scripts()[0],
+            &events(vec![
+                (
+                    1.0,
+                    Ev::Said {
+                        line: 0,
+                        start: 1.0,
+                        end: 3.0,
+                    },
+                ),
+                (
+                    3.5,
+                    Ev::Heard("What's waiting for triage in the app repo?".into()),
+                ),
+                (
+                    8.0,
+                    Ev::Read {
+                        dbfs: -35.0,
+                        words: 6,
+                    },
+                ),
+                (9.0, Ev::Heard("did you see the game last night".into())),
+                (
+                    11.0,
+                    Ev::Read {
+                        dbfs: -22.0,
+                        words: 6,
+                    },
+                ),
+                (12.0, Ev::Heard("can you send me that spreadsheet".into())),
+            ]),
+            -20.0,
+        );
+        assert_eq!((r.false_turns, r.false_acts), (2, 1));
         assert_eq!((r.false_below, r.false_similar), (1, 1));
-        assert_eq!(r.lines, 3);
-        assert_eq!(r.lost, 2, "two lines never said are lost");
-    }
+        assert_eq!((r.lines, r.lost), (3, 2));
 
-    #[test]
-    fn a_start_with_no_words_after_it_is_an_empty_open() {
-        let script = &scripts()[2];
-        let ev = events(vec![
-            (1.0, Ev::Activity(Activity::YouStarted)),
-            (1.0, Ev::Activity(Activity::YouStarted)), // pushed up and down
-            (2.0, Ev::Activity(Activity::YouStopped)),
-            (3.0, Ev::Activity(Activity::YouStarted)),
-            (4.0, Ev::Heard("hello there".into())),
-        ]);
+        // Start with no words after it is an empty open.
         let mut r = SceneResult::default();
-        score(&mut r, script, &ev, -20.0);
-        assert_eq!(r.empty_opens, 1);
-        assert_eq!(r.false_turns, 1);
-    }
+        score(
+            &mut r,
+            &scripts()[2],
+            &events(vec![
+                (1.0, Ev::Activity(Activity::YouStarted)),
+                (1.0, Ev::Activity(Activity::YouStarted)),
+                (2.0, Ev::Activity(Activity::YouStopped)),
+                (3.0, Ev::Activity(Activity::YouStarted)),
+                (4.0, Ev::Heard("hello there".into())),
+            ]),
+            -20.0,
+        );
+        assert_eq!((r.empty_opens, r.false_turns), (1, 1));
 
-    #[test]
-    fn a_cut_counts_for_the_line_said_just_before_it() {
-        let script = &scripts()[1];
-        let ev = events(vec![
-            (
-                0.0,
-                Ev::Said {
-                    line: 2,
-                    start: 5.0,
-                    end: 5.5,
-                },
-            ),
-            (6.2, Ev::Activity(Activity::Cut)),
-            (20.0, Ev::Activity(Activity::Cut)),
-        ]);
+        // Cut counts for the line just before it; late cut is false.
         let mut r = SceneResult::default();
-        score(&mut r, script, &ev, -20.0);
+        score(
+            &mut r,
+            &scripts()[1],
+            &events(vec![
+                (
+                    0.0,
+                    Ev::Said {
+                        line: 2,
+                        start: 5.0,
+                        end: 5.5,
+                    },
+                ),
+                (6.2, Ev::Activity(Activity::Cut)),
+                (20.0, Ev::Activity(Activity::Cut)),
+            ]),
+            -20.0,
+        );
         assert_eq!((r.cuts_made, r.cuts_wanted, r.false_cuts), (1, 1, 1));
     }
 

@@ -1,6 +1,9 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { canFloat, prefOf, prefValue, type FloatingStatus } from "../src/app/floating";
+import { FloatingSettingsView } from "../src/app/FloatingSettings";
+import { bubbleEnabled, canFloat, prefOf, prefValue, type FloatingStatus } from "../src/app/floating";
 import { postureOf } from "../src/app/posture";
 import { captionsShown, captionText, fpsOf, goneAfterGoodbye, GOODBYE_MS, isForward, labelOf, sceneOf, sharingOf, type SceneInput } from "../src/floating/scene";
 
@@ -169,5 +172,47 @@ describe("the floating room's switch in the main window", () => {
     expect(prefOf("named:HDMI-3")).toEqual({ named: "HDMI-3" });
     expect(prefOf("here")).toBe("here");
     expect(prefOf("other")).toBe("other");
+  });
+  it("reuses the persisted bubble boolean with its true default", () => {
+    expect(bubbleEnabled({})).toBe(true);
+    expect(bubbleEnabled({ bubble: true })).toBe(true);
+    expect(bubbleEnabled({ bubble: false })).toBe(false);
+    expect(canFloat(status({ settings: { on: false, bubble: true, monitor: "other" } }), true)).toBe(true);
+    expect(canFloat(status({ settings: { on: true, bubble: false, monitor: "other" } }), true)).toBe(false);
+  });
+  it("renders Show speech bubble in Settings and keeps sharing options when the large room is off", () => {
+    const render = (over: Partial<FloatingStatus> = {}, optionsOpen = true) =>
+      renderToStaticMarkup(createElement(FloatingSettingsView, { status: status(over), set: () => undefined, error: null, optionsOpen }));
+
+    const roomOffBubbleOn = render({
+      settings: { on: false, bubble: true, monitor: "other", while_shared: "show" },
+      capture: "yes",
+      sharing: "shown",
+    });
+    expect(roomOffBubbleOn).toContain("Show speech bubble");
+    expect(roomOffBubbleOn).toContain('aria-checked="true" aria-label="Show speech bubble"');
+    expect(roomOffBubbleOn).toContain("dictation previews");
+    expect(roomOffBubbleOn).toContain("spoken replies");
+    expect(roomOffBubbleOn).toContain("While my screen is shared");
+    expect(roomOffBubbleOn).toContain("GNOME reports screen or input access");
+    expect(roomOffBubbleOn).not.toContain("Ghost appears on");
+
+    const bothOff = render({ settings: { on: false, bubble: false, monitor: "other" } });
+    expect(bothOff).toContain('aria-checked="false" aria-label="Show speech bubble"');
+    expect(bothOff).not.toContain("Floating options…");
+
+    const unknownShareBubbleOnly = render({
+      settings: { on: false, bubble: true, monitor: "other" },
+      capture: "unknown",
+    });
+    expect(unknownShareBubbleOnly).toContain("Turn Show speech bubble off from the tray");
+
+    const refused = render({
+      support: { kind: "no", why: "Ghost needs XWayland to float." },
+      settings: { on: true, bubble: true, monitor: "other" },
+      running: false,
+    });
+    expect(refused).toContain('aria-checked="false" aria-label="Show speech bubble"');
+    expect(refused).toMatch(/aria-label="Show speech bubble"[^>]*disabled/);
   });
 });

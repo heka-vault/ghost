@@ -27,7 +27,7 @@ fn q(t: chrono::DateTime<Utc>) -> String {
 }
 
 #[tokio::test]
-async fn reach_totals_a_day_by_app_agent_and_run() {
+async fn reach_totals_and_events_carry_counts_only() {
     let w = World::new();
     for (i, mut r) in [
         row("s1", "ghost", "github", true, 400, 3_000_000),
@@ -91,6 +91,19 @@ async fn reach_totals_a_day_by_app_agent_and_run() {
             .status,
         422
     );
+
+    // Reach bus event carries counts and times only, never contents.
+    let mut rx = w.state.bus.subscribe();
+    w.state
+        .publish_reach(&row("run-r1", "ledger", "github", true, 37, 2_050_000));
+    let text = rx.try_recv().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["type"], "reach");
+    assert_eq!(v["reach"]["session_id"], "run-r1");
+    assert_eq!(v["reach"]["items"], 37);
+    assert_eq!(v["reach"]["bytes"], 2_050_000);
+    let keys: Vec<&String> = v["reach"].as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 10, "app, tool, counts and times only: {keys:?}");
 }
 
 #[tokio::test]
@@ -116,20 +129,4 @@ async fn the_audit_reads_a_stretch_of_time() {
         ))
         .await;
     assert_eq!(yesterday["total"], 0);
-}
-
-#[tokio::test]
-async fn a_calls_counts_are_an_event_with_no_contents() {
-    let w = World::new();
-    let mut rx = w.state.bus.subscribe();
-    w.state
-        .publish_reach(&row("run-r1", "ledger", "github", true, 37, 2_050_000));
-    let text = rx.try_recv().unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["type"], "reach");
-    assert_eq!(v["reach"]["session_id"], "run-r1");
-    assert_eq!(v["reach"]["items"], 37);
-    assert_eq!(v["reach"]["bytes"], 2_050_000);
-    let keys: Vec<&String> = v["reach"].as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 10, "app, tool, counts and times only: {keys:?}");
 }

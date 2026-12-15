@@ -128,7 +128,7 @@ impl Daemon {
                 p = self.next_phone() => return Won::Phone(p),
                 text = typed => match text {
                     // A typed turn (the desktop's box, `say`): a session with a silent input.
-                    Some(text) => return Won::Wake(Some(text)),
+                    Some(text) => return Won::Wake(crate::wake::PassiveWake::Session(Some(text))),
                     None => {
                         info!("wake ignored: not listening");
                         if let Some(m) = &manual {

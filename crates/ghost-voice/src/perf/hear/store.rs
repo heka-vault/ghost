@@ -477,9 +477,11 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_plan_until_the_operator_saves_one_and_a_bad_one_is_refused() {
+    fn plan_editing_sessions_takes_redo_skip_and_path_validation() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
+
+        // Plan save, duplicate-id rejection, and reset.
         let (p, mine) = store.plan().unwrap();
         assert!(!mine);
         let mut edited = p.clone();
@@ -491,13 +493,17 @@ mod tests {
         assert!(store.save_plan(&bad).unwrap_err().contains("twice"));
         store.reset_plan().unwrap();
         assert!(!store.plan().unwrap().1);
-    }
 
-    #[test]
-    fn a_take_is_kept_with_its_manifest_line_and_a_redo_replaces_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
+        // Path traversal and invalid names never leave the store.
+        for bad in ["../x", "a/b", "", ".hidden", "a b"] {
+            assert!(store.session_dir(bad).is_err(), "{bad}");
+            assert!(store.run_dir(bad).is_err(), "{bad}");
+        }
+        assert!(store.session_dir("2026-11-06-2").is_ok());
+
+        // Take persistence, manifest privacy, redo dropping raw, and skip removing files.
         let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
+        assert_eq!(store.todays_session(day), None);
         let name = store.new_session(day).unwrap();
         assert_eq!(name, "2026-11-06");
         assert_eq!(store.todays_session(day).as_deref(), Some("2026-11-06"));
@@ -530,17 +536,16 @@ mod tests {
         assert_eq!(e.raw.as_deref(), Some("A02-speech.raw.wav"));
         assert_eq!(e.ending.as_deref(), Some("hold"));
         assert_eq!(e.text, t.text);
-        // the manifest holds the line asked for, never what was heard
         let manifest =
             std::fs::read_to_string(store.session_dir(&name).unwrap().join(MANIFEST)).unwrap();
         assert!(!manifest.contains("403"), "{manifest}");
-        // the harness reads it, either channel
         let (items, missing) =
             plan::recorded(&store.session_dir(&name).unwrap(), Channel::Raw, &[]).unwrap();
-        assert_eq!((items.len(), missing.len()), (1, 0));
-        assert_eq!(items[0].pcm.len(), 16_000);
+        assert_eq!(
+            (items.len(), missing.len(), items[0].pcm.len()),
+            (1, 0, 16_000)
+        );
 
-        // a redo without the raw array drops the old raw file
         store
             .save_take(
                 &name,
@@ -581,34 +586,13 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-    }
 
-    #[test]
-    fn opening_carries_on_todays_newest_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path());
-        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
-        assert_eq!(store.todays_session(day), None);
-        for n in 1..=10 {
+        // Numeric session suffixes sort past 10 for todays_session, and next day starts empty.
+        for n in 3..=10 {
             store.new_session(day).unwrap();
-            let want = if n == 1 {
-                "2026-11-06".to_string()
-            } else {
-                format!("2026-11-06-{n}")
-            };
-            assert_eq!(store.todays_session(day), Some(want));
+            assert_eq!(store.todays_session(day), Some(format!("2026-11-06-{n}")));
         }
         assert_eq!(store.todays_session(day.succ_opt().unwrap()), None);
-    }
-
-    #[test]
-    fn names_from_outside_never_leave_the_store() {
-        let store = Store::new("/tmp/nowhere");
-        for bad in ["../x", "a/b", "", ".hidden", "a b"] {
-            assert!(store.session_dir(bad).is_err(), "{bad}");
-            assert!(store.run_dir(bad).is_err(), "{bad}");
-        }
-        assert!(store.session_dir("2026-11-06-2").is_ok());
     }
 
     #[test]

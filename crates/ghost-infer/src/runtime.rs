@@ -118,142 +118,101 @@ pub fn resolve_for_process() -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
+pub(crate) mod tests {
+    use super::*;
     use std::fs;
 
-    use super::*;
-
-    struct Layout {
+    /// Empty installation and caches, shared by the runtime and model resolvers.
+    pub(crate) struct Layout {
         _dir: tempfile::TempDir,
-        exe: PathBuf,
-        bundle: PathBuf,
-        home: PathBuf,
-        home_cache: PathBuf,
-        other_cache_dir: PathBuf,
-        other_cache: PathBuf,
+        pub exe: PathBuf,
+        pub bundle: PathBuf,
+        pub home: PathBuf,
+        pub home_cache: PathBuf,
+        pub other_cache: PathBuf,
     }
 
-    /// A temp tree shaped like an installed bundle and a home: `usr/bin/ghostd`,
-    /// `usr/lib/heka-ghost-desktop/onnxruntime/`, `home/.cache/ghost/onnxruntime/1.24.4/lib/`
-    /// and a second cache; nothing in it yet.
-    fn layout() -> Layout {
+    pub(crate) fn layout() -> Layout {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let exe = root.join("usr/bin/ghostd");
-        fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        fs::write(&exe, b"").unwrap();
-        let bundle = root
-            .join("usr/lib")
-            .join(BUNDLE_NAME)
-            .join("onnxruntime")
-            .join(LIBRARY);
         let home = root.join("home");
-        let home_cache = home
-            .join(".cache/ghost/onnxruntime")
-            .join(VERSION)
-            .join("lib")
-            .join(LIBRARY);
-        let other_cache_dir = root.join("elsewhere");
-        let other_cache = other_cache_dir
-            .join("onnxruntime")
-            .join(VERSION)
-            .join("lib")
-            .join(LIBRARY);
+        let exe = put(&root.join("usr/bin"), "ghostd");
         Layout {
-            _dir: dir,
             exe,
-            bundle,
+            bundle: root.join("usr/lib").join(BUNDLE_NAME),
+            home_cache: home.join(".cache/ghost"),
             home,
-            home_cache,
-            other_cache_dir,
-            other_cache,
+            other_cache: root.join("elsewhere"),
+            _dir: dir,
         }
     }
 
-    fn put(path: &Path) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"not a library").unwrap();
+    pub(crate) fn put(dir: &Path, name: &str) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, b"fixture").unwrap();
+        path
     }
 
-    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
-        let map: HashMap<String, String> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        move |name: &str| map.get(name).map(OsString::from)
+    pub(crate) fn env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        }
+    }
+
+    fn library_dir(root: &Path) -> PathBuf {
+        root.join("onnxruntime").join(VERSION).join("lib")
     }
 
     #[test]
-    fn the_variable_wins_as_given_even_over_a_bundle_and_a_cache() {
+    fn the_runtime_uses_the_explicit_path_then_the_bundle_then_the_selected_cache() {
         let l = layout();
-        put(&l.bundle);
-        put(&l.home_cache);
-        let got = resolve(
-            env(&[(ENV_VAR, "/somewhere/else/libonnxruntime.so")]),
-            Some(&l.exe),
-            Some(&l.home),
-        )
-        .unwrap();
-        assert_eq!(got, PathBuf::from("/somewhere/else/libonnxruntime.so"));
+        let find = |vars: &[(&str, &str)]| resolve(env(vars), Some(&l.exe), Some(&l.home)).unwrap();
+        let custom = [("GHOST_CACHE_DIR", l.other_cache.to_str().unwrap())];
+        let home = put(&library_dir(&l.home_cache), LIBRARY);
+        let other = put(&library_dir(&l.other_cache), LIBRARY);
+        assert_eq!(find(&[]), home);
+        assert_eq!(find(&[("GHOST_CACHE_DIR", "")]), home);
+        assert_eq!(find(&custom), other);
+
+        let bundled = put(&l.bundle.join("onnxruntime"), LIBRARY);
+        assert_eq!(find(&[]), bundled);
+        assert_eq!(find(&custom), bundled);
+        assert_eq!(find(&[(ENV_VAR, "")]), bundled);
+        let explicit = "/somewhere/else/libonnxruntime.so";
+        assert_eq!(find(&[(ENV_VAR, explicit)]), Path::new(explicit));
     }
 
     #[test]
-    fn an_empty_variable_is_unset() {
-        let l = layout();
-        put(&l.home_cache);
-        let got = resolve(env(&[(ENV_VAR, "")]), Some(&l.exe), Some(&l.home)).unwrap();
-        assert_eq!(got, l.home_cache);
-    }
-
-    #[test]
-    fn the_bundle_beside_the_executable_wins_over_the_cache() {
-        let l = layout();
-        put(&l.bundle);
-        put(&l.home_cache);
-        let got = resolve(env(&[]), Some(&l.exe), Some(&l.home)).unwrap();
-        assert_eq!(got, l.bundle);
-    }
-
-    #[test]
-    fn the_cache_under_home_when_there_is_no_bundle() {
-        let l = layout();
-        put(&l.home_cache);
-        let got = resolve(env(&[]), Some(&l.exe), Some(&l.home)).unwrap();
-        assert_eq!(got, l.home_cache);
-    }
-
-    #[test]
-    fn ghost_cache_dir_moves_the_cache() {
-        let l = layout();
-        put(&l.home_cache);
-        put(&l.other_cache);
-        let got = resolve(
-            env(&[("GHOST_CACHE_DIR", l.other_cache_dir.to_str().unwrap())]),
-            Some(&l.exe),
-            Some(&l.home),
-        )
-        .unwrap();
-        assert_eq!(got, l.other_cache);
-        // Set but empty is unset: the home cache again.
-        let got = resolve(env(&[("GHOST_CACHE_DIR", "")]), Some(&l.exe), Some(&l.home)).unwrap();
-        assert_eq!(got, l.home_cache);
-    }
-
-    #[test]
-    fn nothing_found_names_the_script_and_the_variable() {
+    fn nothing_found_is_an_error_naming_the_script_and_the_variable_not_a_panic() {
         let l = layout();
         let err = resolve(env(&[]), Some(&l.exe), Some(&l.home)).unwrap_err();
         let text = err.to_string();
         assert!(text.contains("scripts/onnxruntime.sh"), "{text}");
         assert!(text.contains(ENV_VAR), "{text}");
         assert!(text.contains(VERSION), "{text}");
-        assert!(text.contains(&l.bundle.display().to_string()), "{text}");
-        assert!(text.contains(&l.home_cache.display().to_string()), "{text}");
-    }
-
-    #[test]
-    fn no_executable_and_no_home_is_an_error_not_a_panic() {
+        assert!(
+            text.contains(
+                &l.bundle
+                    .join("onnxruntime")
+                    .join(LIBRARY)
+                    .display()
+                    .to_string()
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                &library_dir(&l.home_cache)
+                    .join(LIBRARY)
+                    .display()
+                    .to_string()
+            ),
+            "{text}"
+        );
+        // No executable and no home either.
         let err = resolve(env(&[]), None, None).unwrap_err();
         assert!(matches!(err, InferError::Runtime(_)));
     }

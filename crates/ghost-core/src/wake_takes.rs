@@ -530,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn on_by_default_and_kept_private() {
+    fn keeping_is_on_by_default_private_off_writes_nothing_and_the_choice_holds() {
         let tmp = tempfile::tempdir().unwrap();
         let t = Takes::new(tmp.path());
         assert!(t.choice().keep);
@@ -551,10 +551,8 @@ mod tests {
             .map(|f| fs::metadata(dir.join(f)).unwrap().len())
             .sum();
         assert_eq!(total, m.bytes);
-    }
 
-    #[test]
-    fn off_writes_nothing() {
+        // Off writes nothing.
         let tmp = tempfile::tempdir().unwrap();
         let t = Takes::new(tmp.path());
         t.set_choice(Choice {
@@ -566,10 +564,8 @@ mod tests {
         assert!(t.keep(take(true, 3.0)).unwrap().is_none());
         assert!(t.keep(take(false, 3.0)).unwrap().is_none());
         assert!(!tmp.path().join(FOLDER).exists());
-    }
 
-    #[test]
-    fn the_choice_holds_over_a_restart() {
+        // The choice holds over a restart.
         let tmp = tempfile::tempdir().unwrap();
         let items = Items::new(Arc::new(Store::in_memory().unwrap()));
         let t = Takes::new(tmp.path());
@@ -586,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn the_caps_remove_the_oldest_first() {
+    fn the_caps_remove_the_oldest_first_and_delete_all_leaves_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let t = Takes::with_caps(tmp.path().join("t"), 3, u64::MAX);
         let t0 = Utc::now();
@@ -607,6 +603,19 @@ mod tests {
         }
         assert_eq!(small.list().len(), 1);
         assert!(small.usage().bytes <= one + one / 2);
+
+        // Delete all leaves nothing.
+        let tmp = tempfile::tempdir().unwrap();
+        let t = Takes::new(tmp.path());
+        for _ in 0..3 {
+            t.keep(take(true, 1.0)).unwrap();
+        }
+        assert_eq!(t.delete_all().unwrap(), 3);
+        assert!(!tmp.path().join(FOLDER).exists());
+        assert_eq!(t.usage(), Usage::default());
+        // and it keeps working after
+        t.keep(take(true, 1.0)).unwrap();
+        assert_eq!(t.list().len(), 1);
     }
 
     #[test]
@@ -626,10 +635,8 @@ mod tests {
         assert!(t.delete(&m.id).unwrap());
         assert!(files(&tmp.path().join(FOLDER)).is_empty());
         assert!(t.label("../../etc/passwd", None).is_err());
-    }
 
-    #[test]
-    fn a_take_cut_at_the_listeners_start_says_so() {
+        // A take cut at the listener's start says so.
         let tmp = tempfile::tempdir().unwrap();
         let t = Takes::new(tmp.path());
         let whole = t.keep(take(true, 3.0)).unwrap().unwrap();
@@ -643,25 +650,8 @@ mod tests {
             serde_json::from_slice(&fs::read(t.path(&whole.id, "json").unwrap()).unwrap()).unwrap();
         v.as_object_mut().unwrap().remove("cut_at_start");
         assert!(!serde_json::from_value::<TakeMeta>(v).unwrap().cut_at_start);
-    }
 
-    #[test]
-    fn delete_all_leaves_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let t = Takes::new(tmp.path());
-        for _ in 0..3 {
-            t.keep(take(true, 1.0)).unwrap();
-        }
-        assert_eq!(t.delete_all().unwrap(), 3);
-        assert!(!tmp.path().join(FOLDER).exists());
-        assert_eq!(t.usage(), Usage::default());
-        // and it keeps working after
-        t.keep(take(true, 1.0)).unwrap();
-        assert_eq!(t.list().len(), 1);
-    }
-
-    #[test]
-    fn a_wav_reads_back() {
+        // A take's wav reads back.
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("a.wav");
         write_wav(&p, &[1, -2, 3, -4], 2).unwrap();

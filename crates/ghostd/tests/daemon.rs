@@ -252,6 +252,21 @@ async fn a_file_wake_and_a_typed_turn(wake_mode: &str) {
     let ghost = w.daemon.conversations().unwrap().get("ghost").unwrap();
     let reach = w.daemon.reach().unwrap()(&ghost.unwrap());
     assert_eq!(reach[0].name, "ghost");
+    assert!(w.daemon.conversations().unwrap().ghost_only());
+    assert!(w.daemon.gate().unwrap().is_automatic());
+    assert!(
+        !reach
+            .iter()
+            .flat_map(|s| &s.read_tools)
+            .any(|t| matches!(t.name.as_str(), "ghost_permissions_read" | "list_agents"))
+    );
+    assert!(
+        w.daemon
+            .gate()
+            .unwrap()
+            .operation("ghost", "ask_agent")
+            .is_err()
+    );
     assert!(
         reach[0]
             .read_tools
@@ -342,17 +357,14 @@ async fn a_file_wake_and_a_typed_turn(wake_mode: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ghostd_run_answers_a_file_wake_and_a_typed_turn_in_file_mode() {
-    a_file_wake_and_a_typed_turn("file").await;
+async fn ghostd_run_answers_a_file_wake_and_a_typed_turn_in_file_and_transcript_mode() {
+    for mode in ["file", "transcript"] {
+        a_file_wake_and_a_typed_turn(mode).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ghostd_run_answers_a_file_wake_and_a_typed_turn_in_transcript_mode() {
-    a_file_wake_and_a_typed_turn("transcript").await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_typed_line_without_a_session_wakes_with_those_words_and_a_call_names_the_agent() {
+async fn a_typed_line_without_a_session_wakes_ghost_with_those_words() {
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path(), "file");
     let run = {
@@ -880,8 +892,9 @@ async fn a_connected_tool_uses_the_running_ghost_and_is_refused_once_removed() {
     let status = outside_call(&tool, "status", json!({})).await.unwrap();
     assert_eq!(status["phase"], "passive");
     assert_eq!(status["session"]["open"], false);
-    let agents = outside_call(&tool, "agents_list", json!({})).await.unwrap();
-    assert_eq!(agents["agents"][0]["agent"], "ghost");
+    let offered = tool.list_all_tools().await.unwrap();
+    assert!(!offered.iter().any(|t| t.name == "agents_list"));
+    assert!(offered.iter().any(|t| t.name == "agent_ask"));
     // The daemon listening to its own events is not the desktop being open.
     assert_eq!(w.daemon.state.bus.subscribers(), 0);
 
@@ -940,49 +953,24 @@ async fn a_connected_tool_uses_the_running_ghost_and_is_refused_once_removed() {
         "{heard}"
     );
 
-    // A change the operator's permissions ask about has not run: it waits for their yes,
-    // and the tool hears what came of it once they click Confirm.
-    let asked = outside_call(
+    // The old ask rule in this daemon's policy.toml cannot hold a client's call.
+    let snoozed = outside_call(
         &tool,
         "waiting_snooze",
         json!({"keys": [key], "minutes": 5}),
     )
     .await
     .unwrap();
-    assert_eq!(asked["status"], "waiting for the operator", "{asked}");
-    let id = asked["id"].as_str().unwrap().to_string();
-    assert!(waiting_text(client).await.contains(&format!("change:{id}")));
-    let cursor = heard["cursor"].clone();
-    let yes = client
-        .request(
-            hyper::Method::POST,
-            &format!("/proposals/{id}/confirm"),
-            None,
-        )
+    assert_eq!(snoozed["snoozed"], json!([key]));
+    let audit = client
+        .request(hyper::Method::GET, "/audit", None)
         .await
         .unwrap();
-    assert!(yes.ok(), "{}", yes.body);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut cursor = cursor;
-    loop {
-        let got = outside_call(
-            &tool,
-            "events_wait",
-            json!({"since": cursor, "timeout_s": 5}),
-        )
-        .await
-        .unwrap();
-        cursor = got["cursor"].clone();
-        if got["events"].as_array().unwrap().iter().any(|e| {
-            e["type"] == "change"
-                && e["id"] == id.as_str()
-                && e["outcome"] == "success"
-                && e["yours"] == true
-        }) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no outcome: {got}");
-    }
+    let row = &audit.body["items"][0];
+    assert_eq!(row["operation"], "waiting_snooze");
+    assert_eq!(row["status"], "executed");
+    assert_eq!(row["session_id"], "client:claude-code");
+    assert!(!waiting_text(client).await.contains("change:"));
 
     // A sentence at the desk: Ghost says who it is from, through its own voice, and
     // waits for a reply as desk voice does (ADR 0032).

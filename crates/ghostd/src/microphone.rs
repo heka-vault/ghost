@@ -1279,21 +1279,6 @@ mod tests {
         assert!(p.fell_back.is_some());
     }
 
-    /// A virtual source under the canceller is its microphone: the canceller is found and
-    /// Ghost listens through it (found in the release's container test, 2026-11-13).
-    #[test]
-    fn a_virtual_microphone_under_the_canceller_is_still_a_microphone() {
-        let mut facts = laptop(true);
-        for n in &mut facts.nodes {
-            if n.class == "Audio/Source" && n.name != CANCELLER_SOURCE {
-                n.class = "Audio/Source/Virtual".into();
-            }
-        }
-        let p = plan(None, None, None, Some(&facts));
-        assert_eq!(p.case, Case::HostCanceller, "{}", p.summary);
-        assert!(p.session.is_canceller());
-    }
-
     /// ADR 0064, ADR 0066: Repair sets the canceller up only where it is the right answer.
     #[test]
     fn repair_sets_the_canceller_up_only_where_it_belongs() {
@@ -1318,7 +1303,7 @@ mod tests {
     }
 
     #[test]
-    fn a_laptop_uses_the_canceller_when_it_is_there_and_warns_when_it_is_not() {
+    fn each_setup_gets_its_case_and_a_laptop_warns_without_the_canceller() {
         let p = plan(None, None, None, Some(&laptop(true)));
         assert_eq!(p.case, Case::HostCanceller);
         assert!(p.session.is_canceller());
@@ -1338,42 +1323,19 @@ mod tests {
             p.suggest,
             vec![("GHOST_INPUT_DEVICE".to_string(), "ghost.mic".to_string())]
         );
-    }
+        // A virtual source under the canceller is its microphone: the canceller is found
+        // and Ghost listens through it (found in the release's container test, 2026-11-13).
+        let mut facts = laptop(true);
+        for n in &mut facts.nodes {
+            if n.class == "Audio/Source" && n.name != CANCELLER_SOURCE {
+                n.class = "Audio/Source/Virtual".into();
+            }
+        }
+        let p = plan(None, None, None, Some(&facts));
+        assert_eq!(p.case, Case::HostCanceller, "{}", p.summary);
+        assert!(p.session.is_canceller());
 
-    #[test]
-    fn the_echo_warm_up_guard_is_kept_only_where_a_canceller_can_leak_at_the_onset() {
-        // The array heard directly: its chip leaves nothing at Ghost's onset (2026-11-13).
-        assert!(!plan(None, None, None, Some(&array_desk(false))).echo_warmup());
-        // The same array under ghost.mic: the host canceller is what is heard, and it
-        // leaks its first half second (#42).
-        let p = plan(Some("ghost.mic"), None, None, Some(&array_desk(true)));
-        assert_eq!(p.case, Case::OnChip);
-        assert!(p.echo_warmup());
-        // Ghost's voice in the operator's ears: nothing plays into the room.
-        assert!(!plan(None, None, None, Some(&headset())).echo_warmup());
-        assert!(!plan(None, None, None, Some(&puck())).echo_warmup());
-        assert!(plan(None, None, None, Some(&laptop(true))).echo_warmup()); // host canceller
-        assert!(plan(None, None, None, Some(&laptop(false))).echo_warmup()); // unprotected
-        assert!(plan(None, None, None, Some(&webcam())).echo_warmup());
-        assert!(plan(None, None, None, None).echo_warmup()); // unknown: as before
-    }
-
-    #[test]
-    fn the_room_gate_is_left_off_on_the_tested_array_and_on_everywhere_else() {
-        // ADR 0072: the array aims at the talker and cancels its own output, with its own
-        // gain control between Ghost and the room: a level of the person's means less there,
-        // and it is the setup Ghost is tested with. Leave it exactly as it was.
-        assert!(!plan(None, None, None, Some(&array_desk(false))).room_gate());
-        assert!(!plan(Some("ghost.mic"), None, None, Some(&array_desk(true))).room_gate());
-        assert!(plan(None, None, None, Some(&laptop(true))).room_gate());
-        assert!(plan(None, None, None, Some(&laptop(false))).room_gate());
-        assert!(plan(None, None, None, Some(&webcam())).room_gate());
-        assert!(plan(None, None, None, Some(&headset())).room_gate());
-        assert!(plan(None, None, None, None).room_gate()); // unknown: a laptop, most likely
-    }
-
-    #[test]
-    fn a_headset_a_puck_and_a_webcam_each_get_their_case() {
+        // A headset, a puck and a webcam each get their case.
         let p = plan(None, None, None, Some(&headset()));
         assert_eq!(p.case, Case::Headset);
         assert_eq!(
@@ -1403,6 +1365,52 @@ mod tests {
             Some(&f),
         );
         assert_eq!(p.case, Case::Unprotected);
+
+        // Without PipeWire the settings are taken as given.
+        let p = plan(Some("ghost.mic"), None, None, None);
+        assert_eq!(p.case, Case::Unknown);
+        assert!(p.session.is_canceller() && p.wake.is_canceller());
+        let p = plan(None, None, None, None);
+        assert_eq!(p.session, InputSpec::default());
+    }
+
+    #[test]
+    fn the_echo_warm_up_and_the_room_gate_are_kept_off_only_where_they_do_harm() {
+        // The warm-up guard is kept only where a canceller can leak at Ghost's onset: the
+        // array heard directly leaves nothing there (2026-11-13), the same array under
+        // ghost.mic leaks its first half second (#42), and with Ghost's voice in the
+        // operator's ears nothing plays into the room. ADR 0072: the room gate is left off on
+        // the tested array, which aims at the talker with its own gain control between Ghost
+        // and the room, and on everywhere else (unknown is a laptop, most likely).
+        // (the setup, ghost.mic set, the warm-up, the room gate)
+        for (what, facts, canceller, warmup, gate) in [
+            ("array", Some(array_desk(false)), false, false, Some(false)),
+            (
+                "array under ghost.mic",
+                Some(array_desk(true)),
+                true,
+                true,
+                Some(false),
+            ),
+            ("headset", Some(headset()), false, false, Some(true)),
+            ("puck", Some(puck()), false, false, None),
+            (
+                "laptop with the canceller",
+                Some(laptop(true)),
+                false,
+                true,
+                Some(true),
+            ),
+            ("laptop", Some(laptop(false)), false, true, Some(true)),
+            ("webcam", Some(webcam()), false, true, Some(true)),
+            ("unknown", None, false, true, Some(true)),
+        ] {
+            let p = plan(canceller.then_some("ghost.mic"), None, None, facts.as_ref());
+            assert_eq!(p.echo_warmup(), warmup, "{what}");
+            if let Some(gate) = gate {
+                assert_eq!(p.room_gate(), gate, "{what}");
+            }
+        }
     }
 
     #[test]
@@ -1436,15 +1444,6 @@ mod tests {
             "{}",
             p.summary
         );
-    }
-
-    #[test]
-    fn without_pipewire_the_settings_are_taken_as_given() {
-        let p = plan(Some("ghost.mic"), None, None, None);
-        assert_eq!(p.case, Case::Unknown);
-        assert!(p.session.is_canceller() && p.wake.is_canceller());
-        let p = plan(None, None, None, None);
-        assert_eq!(p.session, InputSpec::default());
     }
 
     #[test]
@@ -1567,7 +1566,7 @@ mod tests {
     }
 
     #[test]
-    fn loud_stretches_read_as_nothing_make_ghost_deaf_and_a_reading_clears_it() {
+    fn loud_stretches_read_as_nothing_make_ghost_deaf_until_a_reading_or_a_repair() {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut h = Health::default();
@@ -1589,10 +1588,7 @@ mod tests {
         assert!(h.problem(at(203)).is_some());
         h.check(-22.0, 4, true, at(204));
         assert_eq!(h.problem(at(205)), None);
-    }
-
-    #[test]
-    fn a_repair_clears_the_problem_and_an_automatic_one_waits_an_hour() {
+        // A repair clears it, and an automatic one waits an hour.
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut h = Health::default();
@@ -1624,6 +1620,15 @@ mod tests {
         assert!(!deaf.contains("canceller"));
         let drop = note(&Problem::Dropping { zero_share: 0.6 }, &direct);
         assert!(drop.contains("60%") && drop.contains("not a hub"));
+        // A loud room, in plain words, and what would help.
+        let laptop = plan(None, None, None, Some(&laptop(false)));
+        let n = note(&Problem::Noisy, &laptop);
+        assert!(n.contains("too loud"), "{n}");
+        assert!(n.contains("headset"), "{n}");
+        assert!(n.contains("reSpeaker XVF3800"), "{n}");
+        for word in ["MCP", "server", "dB", "VAD", "gate"] {
+            assert!(!n.contains(word), "{word} in {n}");
+        }
     }
 
     #[test]
@@ -1649,18 +1654,6 @@ mod tests {
         let mut only_noisy = Health::default();
         only_noisy.noisy(t0);
         assert!(!only_noisy.auto_repair_due(t0));
-    }
-
-    #[test]
-    fn the_loud_room_note_says_so_once_in_plain_words_and_what_would_help() {
-        let laptop = plan(None, None, None, Some(&laptop(false)));
-        let n = note(&Problem::Noisy, &laptop);
-        assert!(n.contains("too loud"), "{n}");
-        assert!(n.contains("headset"), "{n}");
-        assert!(n.contains("reSpeaker XVF3800"), "{n}");
-        for word in ["MCP", "server", "dB", "VAD", "gate"] {
-            assert!(!n.contains(word), "{word} in {n}");
-        }
     }
 
     #[test]

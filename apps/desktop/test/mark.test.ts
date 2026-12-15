@@ -3,7 +3,7 @@
  * the live mascot and every still mark, no tail, and the size ladder.
  */
 import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -120,7 +120,7 @@ describe("the silhouette", () => {
       .filter((f) => /\.(ts|tsx|js|mjs|astro|svg|xml|kt|java|json|css|html|md)$/.test(f))
       .filter((f) => !f.startsWith("docs/design/") && !f.startsWith("docs/adr/") && f !== "apps/desktop/test/mark.test.ts");
     const old = /16\.2[ ,]19\.8|18\.6[ ,]22\.9|23\.6 12\.6 22\.6/;
-    const hits = files.filter((f) => old.test(readFileSync(join(REPO, f), "utf8")));
+    const hits = files.filter((f) => existsSync(join(REPO, f)) && old.test(readFileSync(join(REPO, f), "utf8")));
     expect(hits).toEqual([]);
   });
 

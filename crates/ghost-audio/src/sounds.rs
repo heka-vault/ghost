@@ -183,7 +183,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chime_is_two_notes_of_90_ms() {
+    fn the_chime_is_two_notes_of_90_ms_and_the_thinking_loop_peaks_at_0_55() {
         let up = chime(true);
         assert_eq!(up.len(), 2 * 2160);
         assert_eq!(up[0], 0, "starts on the attack ramp");
@@ -194,10 +194,7 @@ mod tests {
         assert_eq!(down.len(), up.len());
         // the second note of the rising chime is the first of the falling one
         assert_eq!(&up[2160..2160 + 200], &down[..200]);
-    }
 
-    #[test]
-    fn thinking_loop_is_seconds_long_and_peaks_at_0_55() {
         let s = thinking_loop(24_000, THINKING_SECONDS);
         assert_eq!(s.len(), 38_400);
         let peak = s.iter().map(|v| v.unsigned_abs()).max().unwrap();
@@ -216,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_sound_is_rendered_once_and_loads() {
+    fn thinking_sound_is_rendered_once_and_loads_and_a_wav_of_another_rate_or_shape_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("ghost");
         let path = ensure_thinking_sound(&cache, 24_000).unwrap();
@@ -232,11 +229,8 @@ mod tests {
         assert_eq!(samples, thinking_loop(24_000, THINKING_SECONDS));
         let shared = thinking_sound(&cache, 24_000).unwrap();
         assert_eq!(shared.len(), 38_400);
-    }
 
-    #[test]
-    fn a_wav_at_the_wrong_rate_or_shape_is_refused_by_name() {
-        let dir = tempfile::tempdir().unwrap();
+        // Refused by name.
         let path = ensure_thinking_sound(dir.path(), 16_000).unwrap();
         let err = load_wav(&path, 24_000).unwrap_err();
         let text = err.to_string();

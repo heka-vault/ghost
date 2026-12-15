@@ -1,0 +1,49 @@
+/* ------------------------------------------------------------------ voice picker */
+.conv-picker__bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }
+/* The voices scroll inside the dialog, under a fixed bar and footer. 400px fits the English
+   bank at 1280x800 with the dialog's header and footer in view. Padding keeps focus rings whole. */
+.conv-picker__groups { display: flex; flex-direction: column; gap: var(--space-5); max-height: calc(var(--space-20) * 5); overflow: auto; padding: var(--space-1); margin: calc(var(--space-1) * -1); }
+.conv-picker__group { display: flex; flex-direction: column; gap: var(--space-2); }
+.conv-picker__accent { font-size: var(--text-md); line-height: var(--leading-md); font-weight: var(--weight-semibold); color: var(--text-1); }
+.conv-picker__row { display: grid; grid-template-columns: var(--space-16) minmax(0, 1fr); align-items: start; gap: var(--space-3); }
+.conv-picker__sex { padding-top: var(--space-1_5); font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--text-3); }
+.conv-picker__cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(var(--space-20) + var(--space-10)), 1fr)); gap: var(--space-2); }
+/* Other languages: a table, accent rows by female and male columns. */
+.conv-picker__table { display: grid; grid-template-columns: calc(var(--space-20) + var(--space-4)) minmax(0, 1fr) minmax(0, 1fr); column-gap: var(--space-4); row-gap: var(--space-2); }
+.conv-picker__trow { display: contents; }
+.conv-picker__col { font-size: var(--text-sm); line-height: var(--leading-sm); color: var(--text-3); }
+.conv-picker__accent--row { padding-top: var(--space-1_5); font-size: var(--text-md); }
+.conv-picker__cells--half { grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; }
+.conv-picker__foot { display: flex; align-items: center; gap: var(--space-3); flex: 1 1 auto; min-width: 0; }
+.conv-picker__chosen { flex: 1 1 auto; min-width: 0; }
+.conv-picker__hint { display: flex; align-items: center; gap: var(--space-1); min-height: var(--leading-sm); }
+
+/* One voice: pick it (the whole cell is the radio) or play it (its own button). */
+.conv-vc {
+  position: relative; display: flex; align-items: center;
+  height: var(--control-md); padding-right: var(--space-0_5);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  color: var(--text-1);
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+.conv-vc:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.conv-vc:has(.conv-vc__pick:active) { background: var(--bg-active); }
+.conv-vc.is-on { background: var(--accent-soft); border-color: var(--accent-border); }
+.conv-vc:has(.conv-vc__input:focus-visible) { outline: var(--focus-outline); outline-offset: var(--focus-offset); }
+.conv-vc__pick { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-1_5); flex: 1 1 auto; min-width: 0; height: 100%; padding-left: var(--space-3); cursor: pointer; font-size: var(--text-md); text-align: left; }
+.conv-vc.is-on .conv-vc__pick { padding-left: var(--space-2); }
+.conv-vc__input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; pointer-events: none; }
+.conv-vc__mark { flex: none; color: var(--accent-text); }
+.conv-vc__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-vc__play { flex: none; position: relative; color: var(--text-3); }
+.conv-vc:hover .conv-vc__play, .conv-vc.is-playing .conv-vc__play { color: var(--text-1); }
+.conv-vc.is-playing { border-color: var(--border-strong); }
+
+/* A sample playing: three bars, moving only while there is sound, still under reduced motion. */
+.conv-bars { display: inline-flex; align-items: flex-end; gap: var(--space-0_5); width: var(--icon-sm); height: var(--icon-sm); color: currentColor; }
+.conv-bars > span { flex: 1 1 0; height: 40%; border-radius: var(--radius-full); background: currentColor; animation: conv-bar var(--duration-slower) var(--ease-in-out) infinite alternate; }
+.conv-bars > span:nth-child(2) { animation-delay: calc(var(--duration-fast) * -1); height: 90%; }
+.conv-bars > span:nth-child(3) { animation-delay: calc(var(--duration-base) * -1); height: 60%; }
+@keyframes conv-bar { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
+.conv-bars > span { transform-origin: bottom; }
+@media (prefers-reduced-motion: reduce) { .conv-bars > span { animation: none; } }

@@ -132,13 +132,28 @@ impl ghost_voice::turns::TurnModel for Complete {
     }
 }
 
-#[derive(Default)]
-struct Board(Mutex<Vec<String>>);
+/// The tray's composer, connected: without one a command is refused (C5, `NoDesktop`), and
+/// with one its words go there as a draft and nowhere else.
+type Desktop = tokio::sync::broadcast::Receiver<String>;
 
-impl Clipboard for Board {
-    fn set(&self, text: Zeroizing<String>) -> Result<(), DictationReason> {
-        lock(&self.0).push(text.to_string());
-        Ok(())
+/// The drafts the composer was handed so far, each the final view's text.
+fn drafts(desktop: &mut Desktop) -> Vec<String> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = Vec::new();
+    loop {
+        match desktop.try_recv() {
+            Ok(event) => {
+                let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+                let view = &event["dictation"];
+                if view["scene"] == "draft"
+                    && let Some(text) = view["text"].as_str()
+                {
+                    out.push(text.to_owned());
+                }
+            }
+            Err(TryRecvError::Lagged(_)) => continue,
+            Err(_) => return out,
+        }
     }
 }
 
@@ -157,7 +172,6 @@ struct World {
     room: Arc<Room>,
     wake: Arc<RoomWake>,
     takes: Arc<Takes>,
-    board: Arc<Board>,
     recorder: Arc<Recorder>,
     _tmp: tempfile::TempDir,
 }
@@ -165,13 +179,11 @@ struct World {
 fn world() -> World {
     let tmp = tempfile::tempdir().unwrap();
     let room = Arc::new(Room::fixed(BEFORE));
-    let board = Arc::new(Board::default());
     let recorder = Arc::new(Recorder(Mutex::new(Vec::new())));
     let mut d = Arc::try_unwrap(crate::daemon::tests::daemon(tmp.path()))
         .ok()
         .expect("one reference");
     d.ports.sessions = recorder.clone();
-    d.ports.clipboard = board.clone();
     d.ports.dictation_media = Some({
         let room = room.clone();
         Arc::new(move || Ok(Box::new(RoomMic(room.clone())) as Box<dyn MediaIn>))
@@ -208,7 +220,6 @@ fn world() -> World {
         room,
         wake,
         takes,
-        board,
         recorder,
         _tmp: tmp,
     }
@@ -339,6 +350,7 @@ async fn dictation_never_reaches_the_wake_or_a_kept_take() {
         tokio::spawn(async move { d.passive(detector).await })
     };
     // Dictate as soon as the wake listens: the tape's open is likely still in flight.
+    let mut desktop = w.d.state.dictation_composer();
     until(|| wake.waiting.load(Ordering::SeqCst)).await;
     let v = w.d.dictation().start().await;
     assert_eq!(v.state, DictationState::Recording, "{v:?}");
@@ -346,7 +358,8 @@ async fn dictation_never_reaches_the_wake_or_a_kept_take() {
     // Stopped while the room is still going: the operator talks straight on.
     let v = w.d.dictation().stop().await;
     let r = v.result.unwrap();
-    assert_eq!(r.outcome, DictationOutcome::OnClipboard, "{r:?}");
+    assert_eq!(r.outcome, DictationOutcome::Draft, "{r:?}");
+    assert_eq!(drafts(&mut desktop), ["Pick up milk."]);
     let window = {
         let seen = lock(&seen);
         (*seen.iter().min().unwrap(), *seen.iter().max().unwrap())
@@ -403,6 +416,7 @@ async fn dictation_never_reaches_the_wake_or_a_kept_take() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_opening_or_listening_off_cancels_it_and_keeps_nothing() {
     let w = world();
+    let mut desktop = w.d.state.dictation_composer();
     let manual = crate::wake::FileWakeDetector::new(w._tmp.path().join("rt/wake"));
     *lock(&w.d.manual) = Some(manual.clone());
     let detector: Arc<dyn WakeDetector> = w.wake.clone();
@@ -431,7 +445,7 @@ async fn a_session_opening_or_listening_off_cancels_it_and_keeps_nothing() {
             Some(DictationReason::SessionOpened)
         )
     );
-    assert!(lock(&w.board.0).is_empty());
+    assert!(drafts(&mut desktop).is_empty());
     manual.arm(); // what the real wake's `arm` does at the top of each wait
     // Listening off: refused while off, and a dictation recording when it goes off is dropped.
     until(|| w.wake.waiting.load(Ordering::SeqCst)).await;
@@ -451,7 +465,7 @@ async fn a_session_opening_or_listening_off_cancels_it_and_keeps_nothing() {
     );
     let r = w.d.dictation().start().await.result.unwrap();
     assert_eq!(r.reason, Some(DictationReason::NotListening));
-    assert!(lock(&w.board.0).is_empty());
+    assert!(drafts(&mut desktop).is_empty());
     assert!(!lock(&w.wake.ever).contains(&DICTATED));
     w.d.stop.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), passive).await;
@@ -544,6 +558,7 @@ async fn a_capture_that_will_not_close_keeps_the_wake_off_says_so_and_shutdown_s
         let d = w.d.clone();
         tokio::spawn(async move { d.passive(detector).await })
     };
+    let mut desktop = w.d.state.dictation_composer();
     until(|| w.wake.waiting.load(Ordering::SeqCst)).await;
     let waits = w.wake.waits.load(Ordering::SeqCst);
     assert_eq!(
@@ -554,9 +569,10 @@ async fn a_capture_that_will_not_close_keeps_the_wake_off_says_so_and_shutdown_s
     let r = w.d.dictation().stop().await.result.unwrap();
     assert_eq!(
         r.outcome,
-        DictationOutcome::OnClipboard,
+        DictationOutcome::Draft,
         "the read does not wait on the close"
     );
+    assert_eq!(drafts(&mut desktop), ["Pick up milk."]);
     // The capture does not close: counted, the wake stays off, the waiting list says so.
     assert_eq!(
         w.d.captures.alive_for(ghost_audio::live::Holder::Dictation),
@@ -625,6 +641,7 @@ async fn a_start_dropped_mid_open_settles_and_the_wake_waits_for_its_capture() {
         let d = w.d.clone();
         tokio::spawn(async move { d.passive(detector).await })
     };
+    let mut desktop = w.d.state.dictation_composer();
     until(|| w.wake.waiting.load(Ordering::SeqCst)).await;
     let waits = w.wake.waits.load(Ordering::SeqCst);
     let request = tokio::spawn({
@@ -660,6 +677,7 @@ async fn a_start_dropped_mid_open_settles_and_the_wake_waits_for_its_capture() {
     let v = w.d.dictation().start().await;
     assert_eq!(v.state, DictationState::Recording, "{v:?}");
     w.d.dictation().cancel(DictationReason::Operator).await;
+    assert!(drafts(&mut desktop).is_empty(), "a cancel keeps no draft");
     w.d.stop.cancel();
     assert!(
         tokio::time::timeout(Duration::from_secs(3), passive)
@@ -747,6 +765,7 @@ async fn dictation_waits_for_a_tape_still_opening_when_the_wake_stopped() {
         1,
         "opening"
     );
+    let _desktop = w.d.state.dictation_composer();
     let v = w.d.dictation().start().await;
     assert_eq!(v.state, DictationState::Recording, "{v:?}");
     let opened = lock(&dictation_opened_at).expect("dictation opened");
@@ -762,4 +781,90 @@ async fn dictation_waits_for_a_tape_still_opening_when_the_wake_stopped() {
             .await
             .is_ok()
     );
+}
+
+/// A detected voice request must not enter the conversation pipeline or wait on a second
+/// lease from the passive loop that is already handing it over: a note, and "dictate this"
+/// with no field to check, end as a draft on a connected desktop only, and nothing is typed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spoken_note_or_dictation_from_passive_goes_only_to_a_connected_desktop() {
+    use ghost_voice::wakeword::Spoken;
+    struct Voice(AtomicBool, bool);
+    #[async_trait]
+    impl WakeDetector for Voice {
+        async fn wait(&self) -> Option<String> {
+            std::future::pending().await
+        }
+        async fn wait_passive(&self) -> crate::wake::PassiveWake {
+            if self.0.swap(true, Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.1 {
+                crate::wake::PassiveWake::Note(
+                    Spoken::Dictate,
+                    zeroize::Zeroizing::new("Hello.".into()),
+                )
+            } else {
+                crate::wake::PassiveWake::Note(Spoken::Note, Default::default())
+            }
+        }
+        async fn stop(&self) {}
+        fn close(&self) {}
+    }
+    for dictate in [false, true] {
+        let w = world();
+        let mut bubble = w.d.state.dictation_live();
+        assert!(!w.d.state.has_dictation_composer());
+        let mut desktop = w.d.state.dictation_composer();
+        let d = w.d.clone();
+        let passive = tokio::spawn(async move {
+            d.passive(Arc::new(Voice(AtomicBool::new(false), dictate)))
+                .await
+        });
+        until(|| w.d.dictation().recording_note().is_some()).await;
+        w.room.value.store(DICTATED, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The tray's Finish.
+        let r = w.d.dictation().stop().await.result.unwrap();
+        assert_eq!(r.outcome, DictationOutcome::Draft);
+        let mut found = false;
+        while let Ok(event) = desktop.try_recv() {
+            let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+            let view = &event["dictation"];
+            if view["scene"] == "draft" {
+                assert_eq!(view["into"], "ghost");
+                let text = view["text"].as_str().unwrap();
+                if dictate {
+                    assert!(text.starts_with("Hello."), "{text}");
+                } else {
+                    assert_eq!(text, "Pick up milk.");
+                }
+                found = true;
+            }
+        }
+        assert!(found);
+        if dictate {
+            assert_eq!(
+                r.reason,
+                Some(ghost_api::dictation::DictationReason::TypingFailed)
+            );
+        } else {
+            // The bubble shows it ended, never the words.
+            let mut finished = false;
+            while let Ok(event) = bubble.try_recv() {
+                let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+                if event["dictation"]["scene"] == "draft" {
+                    assert!(event["dictation"]["text"].is_null());
+                    finished = true;
+                }
+            }
+            assert!(finished);
+        }
+        drop(desktop);
+        assert!(!w.d.state.has_dictation_composer());
+        assert!(lock(&w.recorder.0).is_empty());
+        until(|| w.d.waiting_flag.load(Ordering::SeqCst)).await;
+        w.d.stop.cancel();
+        passive.await.unwrap();
+    }
 }

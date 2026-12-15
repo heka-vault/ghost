@@ -5,28 +5,26 @@
 //! takes, a diagnostic report saved with every box ticked), searched for the words and for
 //! the audio's bytes; every line logged at any level with debug mode on; every event on the
 //! bus (which the phone's stream and the desktop read); every answer the control API gave;
-//! every notification. The only place the words may be is the clipboard.
-//!
-//! Where Xvfb is installed the clipboard is the real one, on a display of the test's own,
-//! read back as another program pasting would; elsewhere a fake that keeps the same limit.
+//! every notification, and the desktop's own preview of a dictation (`/events`). The only
+//! place the words may be is the tray's composer, as the draft (C5: Ghost never writes the
+//! clipboard). The composer here is the daemon's own private channel, subscribed as the
+//! tray's socket subscribes it, and read the same way.
 //! Parakeet is a fake here (no model in CI); the live trial reads with the real one.
 //!
 //! Before the dictation that lands, the paths that must keep nothing: a read cancelled while
-//! it runs, listening turned off while recording, and a text too long for the clipboard.
+//! it runs, listening turned off while recording, a command with no desktop to hold its
+//! draft, and a desktop that went away while recording.
 //!
 //! Its own test binary: the log capture is the process's global subscriber.
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ghost_api::GhostClient;
-use ghost_api::dictation::DictationReason;
 use ghost_core::MemoryKeyring;
 use ghost_infer::TurnVerdict;
 use ghost_voice::VoiceSettings;
@@ -39,16 +37,11 @@ use ghost_voice::tts::{NoSynth, SharedSynth};
 use ghost_voice::turns::TurnModel;
 use ghostd::config::GhostdSettings;
 use ghostd::daemon::{Daemon, LogMirror, Ports};
-use ghostd::dictation::clipboard::{Auth, MAX_BYTES, XClipboard};
-use ghostd::dictation::{Clipboard, Note, Notifier};
+use ghostd::dictation::{Note, Notifier};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use x11rb::connection::Connection;
-use x11rb::protocol::Event;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, WindowClass};
-use x11rb::rust_connection::{DefaultStream, RustConnection};
-use zeroize::Zeroizing;
 
 /// The words Parakeet "reads", and the forms they could take on the way.
 const SAID: &str = "Um, the quokka marigold password is seventeen.";
@@ -57,8 +50,7 @@ const MARKS: [&str; 2] = ["quokka", "marigold"];
 /// The audio: a pattern no room makes, cycled.
 const PCM: [i16; 6] = [12_345, -23_456, 3_456, -4_567, 15_678, -26_789];
 
-/// 0: reads the sentence. 1: waits for `gate`, then reads it. 2: reads it over and over,
-/// longer than the clipboard takes.
+/// 0: reads the sentence. 1: waits for `gate`, then reads it.
 struct ReadsTheMark {
     mode: Arc<AtomicU8>,
     gate: Arc<AtomicBool>,
@@ -77,7 +69,6 @@ impl Recognizer for ReadsTheMark {
                 }
                 Ok(SAID.into())
             }
-            2 => Ok(SAID.repeat(MAX_BYTES / SAID.len() + 2)),
             _ => Ok(SAID.into()),
         }
     }
@@ -107,18 +98,26 @@ impl MediaIn for Marked {
     }
 }
 
-/// Where no display can be had: a clipboard that keeps the real one's limit.
-#[derive(Default)]
-struct Board(Mutex<Vec<String>>);
-
-impl Clipboard for Board {
-    fn set(&self, text: Zeroizing<String>) -> Result<(), DictationReason> {
-        if text.len() > MAX_BYTES {
-            return Err(DictationReason::TooLong);
+/// Every event a dictation channel has sent since the last call, as the socket reads them.
+fn drain(rx: &mut broadcast::Receiver<String>) -> Vec<Value> {
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(e) => out.push(serde_json::from_str(&e).unwrap()),
+            Err(broadcast::error::TryRecvError::Lagged(n)) => panic!("{n} events lost"),
+            Err(_) => return out,
         }
-        self.0.lock().unwrap().push(text.to_string());
-        Ok(())
     }
+}
+
+/// The drafts among `events`: the final view's text.
+fn drafts(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .map(|e| &e["dictation"])
+        .filter(|v| v["scene"] == "draft")
+        .filter_map(|v| v["text"].as_str().map(str::to_owned))
+        .collect()
 }
 
 #[derive(Default)]
@@ -129,6 +128,7 @@ impl Notifier for Shown {
         let line = match note {
             Note::Recording => "Dictating".to_string(),
             Note::Ended(r) => r.sentence(),
+            Note::Said(_, said) => said.to_string(),
         };
         self.0.lock().unwrap().push(line);
     }
@@ -214,115 +214,6 @@ fn files_with_mark(dir: &Path, found: &mut Vec<String>, seen: &mut usize) {
     }
 }
 
-// --- a display of the test's own ---------------------------------------------------------------
-
-struct Xvfb {
-    child: Child,
-    number: u16,
-}
-
-impl Drop for Xvfb {
-    fn drop(&mut self) {
-        let _ = self.child.kill(); // this test's own Xvfb only
-        let _ = self.child.wait();
-    }
-}
-
-fn xvfb() -> Option<Xvfb> {
-    if Command::new("Xvfb")
-        .arg("-help")
-        .stderr(Stdio::null())
-        .status()
-        .is_err()
-    {
-        eprintln!("no Xvfb: the clipboard is a fake in this run");
-        return None;
-    }
-    for number in (110u16..150).map(|n| n + (std::process::id() % 5) as u16) {
-        let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
-        if socket.exists() || Path::new(&format!("/tmp/.X{number}-lock")).exists() {
-            continue;
-        }
-        let child = Command::new("Xvfb")
-            .args([
-                format!(":{number}").as_str(),
-                "-nolisten",
-                "tcp",
-                "-noreset",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let x = Xvfb { child, number };
-        for _ in 0..100 {
-            if socket.exists() {
-                return Some(x);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-    None
-}
-
-/// What another program pasting would get from that display: CLIPBOARD as UTF8_STRING.
-fn paste(number: u16) -> Option<String> {
-    let s = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).ok()?;
-    let (stream, _) = DefaultStream::from_unix_stream(s).ok()?;
-    let conn = RustConnection::connect_to_stream(stream, 0).ok()?;
-    let root = conn.setup().roots[0].root;
-    let win = conn.generate_id().ok()?;
-    conn.create_window(
-        0,
-        win,
-        root,
-        0,
-        0,
-        1,
-        1,
-        0,
-        WindowClass::INPUT_ONLY,
-        0,
-        &CreateWindowAux::new(),
-    )
-    .ok()?;
-    let atom = |n: &[u8]| {
-        conn.intern_atom(false, n)
-            .ok()?
-            .reply()
-            .ok()
-            .map(|r| r.atom)
-    };
-    let (clipboard, utf8, prop) = (
-        atom(b"CLIPBOARD")?,
-        atom(b"UTF8_STRING")?,
-        atom(b"GHOST_TEST")?,
-    );
-    conn.convert_selection(win, clipboard, utf8, prop, x11rb::CURRENT_TIME)
-        .ok()?;
-    conn.flush().ok()?;
-    let until = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < until {
-        match conn.poll_for_event().ok()? {
-            Some(Event::SelectionNotify(e)) => {
-                if e.property == x11rb::NONE {
-                    return None;
-                }
-                let v = conn
-                    .get_property(false, win, prop, AtomEnum::ANY, 0, 1 << 20)
-                    .ok()?
-                    .reply()
-                    .ok()?;
-                return String::from_utf8(v.value).ok();
-            }
-            Some(_) => {}
-            None => std::thread::sleep(Duration::from_millis(10)),
-        }
-    }
-    None
-}
-
 /// A dictation start, once the passive loop waits for the microphone again.
 async fn start(client: &GhostClient, answers: &mut Vec<Value>) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -337,8 +228,23 @@ async fn start(client: &GhostClient, answers: &mut Vec<Value>) {
     }
 }
 
+/// A dictation request that is refused for something other than the passive loop not
+/// waiting yet (`busy`, which only means it hasn't got the microphone back).
+async fn refused(client: &GhostClient, verb: &str, answers: &mut Vec<Value>) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v = client.dictation(Some(verb)).await.unwrap();
+        answers.push(v.clone());
+        if v["result"]["reason"] != "busy" {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "still busy: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dictated_words_reach_only_the_clipboard() {
+async fn dictated_words_reach_only_the_composer() {
     // The search finds the audio as a frame of it lies in memory or a file.
     let frame: Vec<u8> = PCM
         .iter()
@@ -411,22 +317,6 @@ async fn dictated_words_reach_only_the_clipboard() {
     })
     .unwrap();
     std::fs::create_dir_all(t("rt")).unwrap();
-    let display = xvfb();
-    let board = Arc::new(Board::default());
-    let clipboard: Arc<dyn Clipboard> = match &display {
-        Some(x) => Arc::new(XClipboard::at(
-            format!("/tmp/.X11-unix/X{}", x.number),
-            x.number,
-            Auth::None,
-        )),
-        None => board.clone(),
-    };
-    let on_clipboard = |display: &Option<Xvfb>| -> Option<String> {
-        match display {
-            Some(x) => paste(x.number),
-            None => board.0.lock().unwrap().last().cloned(),
-        }
-    };
     let shown = Arc::new(Shown::default());
     let mode = Arc::new(AtomicU8::new(0));
     let gate = Arc::new(AtomicBool::new(false));
@@ -463,7 +353,6 @@ async fn dictated_words_reach_only_the_clipboard() {
     });
     ports.passive_media = Some(Arc::new(|| Ok(Box::new(Silent) as Box<dyn MediaIn>)));
     ports.dictation_media = Some(Arc::new(|| Ok(Box::new(Marked) as Box<dyn MediaIn>)));
-    ports.clipboard = clipboard;
     ports.dictation_notes = shown.clone();
     let daemon = Arc::new(
         Daemon::new(cfg.clone(), voice, ports)
@@ -500,12 +389,18 @@ async fn dictated_words_reach_only_the_clipboard() {
             }
         })
     };
+    // The tray's composer, connected, and the desktop's preview beside it (`/events`): every
+    // dictation event either is sent, kept to be searched. Only the composer may have words.
+    let mut composer = daemon.state.dictation_composer();
+    let mut preview = daemon.state.dictation_live();
+    let mut kept: Vec<Value> = Vec::new();
+    let mut previewed: Vec<Value> = Vec::new();
     // Debug mode on: what Ghost hears is logged now, and kept in its file.
     let on = client.debug_audio(Some(true)).await.unwrap();
     assert_eq!(on["on"], true);
     let mut answers = Vec::new();
 
-    // 1. A read cancelled while it runs: nothing reaches the clipboard.
+    // 1. A read cancelled while it runs: nothing reaches the composer.
     mode.store(1, Ordering::SeqCst);
     start(&client, &mut answers).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -529,11 +424,14 @@ async fn dictated_words_reach_only_the_clipboard() {
     let late = stopping.await.unwrap();
     assert_eq!(late["result"]["outcome"], "cancelled", "{late}");
     answers.extend([cancelled, late]);
+    let got = drain(&mut composer);
+    assert!(drafts(&got).is_empty(), "a cancelled read kept a draft");
     assert_eq!(
-        on_clipboard(&display),
-        None,
-        "a cancelled read reached the clipboard"
+        got.last().unwrap()["dictation"]["scene"],
+        "stopped",
+        "{got:?}"
     );
+    kept.extend(got);
 
     // 2. Listening turned off while recording: dropped, nothing read.
     mode.store(0, Ordering::SeqCst);
@@ -544,30 +442,94 @@ async fn dictated_words_reach_only_the_clipboard() {
     assert_eq!(v["result"]["reason"], "listening_turned_off", "{v}");
     answers.push(v);
     client.set_listening(true, None).await.unwrap();
-    assert_eq!(on_clipboard(&display), None);
+    let got = drain(&mut composer);
+    assert!(drafts(&got).is_empty(), "listening off kept a draft");
+    kept.extend(got);
 
-    // 3. Too long for the clipboard: said so, nothing kept.
-    mode.store(2, Ordering::SeqCst);
+    // 3. No desktop to hold the draft: refused before the microphone opens, nothing kept.
+    drop(composer);
+    assert!(!daemon.state.has_dictation_composer());
+    let v = refused(&client, "start", &mut answers).await;
+    assert_eq!(v["state"], "idle", "{v}");
+    assert_eq!(v["result"]["outcome"], "refused", "{v}");
+    assert_eq!(v["result"]["reason"], "no_desktop", "{v}");
+    let v = refused(&client, "toggle", &mut answers).await;
+    assert_eq!(v["result"]["reason"], "no_desktop", "{v}");
+    assert!(
+        shown
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "Open Ghost to take a note. No draft was kept."),
+        "the refusal is said"
+    );
+
+    // 3b. The desktop went away while recording: what was read is dropped, kept nowhere.
+    let mut composer = daemon.state.dictation_composer();
     start(&client, &mut answers).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    kept.extend(drain(&mut composer));
+    drop(composer);
     let v = client.dictation(Some("stop")).await.unwrap();
-    assert_eq!(v["result"]["outcome"], "not_on_clipboard", "{v}");
-    assert_eq!(v["result"]["reason"], "too_long", "{v}");
+    assert_eq!(v["result"]["outcome"], "refused", "{v}");
+    assert_eq!(v["result"]["reason"], "no_desktop", "{v}");
+    assert_eq!(
+        v["result"]["chars"],
+        CLEANED.len(),
+        "it was read, then dropped"
+    );
     answers.push(v);
-    assert_eq!(on_clipboard(&display), None);
+    let mut composer = daemon.state.dictation_composer();
 
-    // 4. The one that lands.
+    // 4. The one that lands: a private draft in the composer, never typed or tidied.
     mode.store(0, Ordering::SeqCst);
     start(&client, &mut answers).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     answers.push(client.dictation(None).await.unwrap());
     let stopped = client.dictation(Some("stop")).await.unwrap();
-    assert_eq!(stopped["result"]["outcome"], "on_clipboard", "{stopped}");
+    assert_eq!(stopped["result"]["outcome"], "draft", "{stopped}");
+    assert_eq!(stopped["result"]["reason"], Value::Null, "{stopped}");
+    assert_eq!(stopped["result"]["clipboard"], false, "{stopped}");
     assert_eq!(stopped["result"]["chars"], CLEANED.len());
     answers.push(stopped);
     answers.push(client.dictation(None).await.unwrap());
     answers.push(client.status().await.unwrap());
-    assert_eq!(on_clipboard(&display).as_deref(), Some(CLEANED));
+    let got = drain(&mut composer);
+    assert_eq!(drafts(&got), [CLEANED], "{got:?}");
+    let scenes: Vec<&Value> = got.iter().map(|e| &e["dictation"]["scene"]).collect();
+    assert_eq!(
+        scenes.first().copied(),
+        Some(&json!("starting")),
+        "{scenes:?}"
+    );
+    assert!(scenes.contains(&&json!("listening")), "{scenes:?}");
+    assert!(
+        scenes.ends_with(&[&json!("writing"), &json!("draft")]),
+        "{scenes:?}"
+    );
+    for e in &got {
+        assert_eq!(e["dictation"]["key"], false, "{e}");
+        assert_eq!(e["dictation"]["into"], "ghost", "{e}");
+    }
+    assert!(
+        shown
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "Open Ghost to edit or copy your draft."),
+        "the notification says where the draft is"
+    );
+    // Everything but the drafts' own text is searched like any other event.
+    kept.extend(got);
+    previewed.extend(drain(&mut preview));
+    assert!(
+        previewed
+            .iter()
+            .any(|e| e["dictation"]["scene"] == "draft" && e["dictation"]["text"].is_null()),
+        "the preview ends with the draft's scene, without its words"
+    );
 
     // A diagnostic report with every box ticked, saved into the temp folder.
     std::fs::create_dir_all(t("reports")).unwrap();
@@ -600,9 +562,25 @@ async fn dictated_words_reach_only_the_clipboard() {
     );
     collecting.abort();
     files_with_mark(tmp.path(), &mut found, &mut seen);
-    if display.is_some() {
-        // Ghost stopped: its owner gave the clipboard up and was joined.
-        assert_eq!(on_clipboard(&display), None, "the owner outlived Ghost");
+    kept.extend(drain(&mut composer));
+    previewed.extend(drain(&mut preview));
+    // The composer holds the words only as the one draft that landed, and only there.
+    let mut drafted = 0;
+    for e in &kept {
+        let mut e = e.clone();
+        if e["dictation"]["scene"] == "draft" && e["dictation"]["text"] == CLEANED {
+            drafted += 1;
+            e["dictation"]["text"] = Value::Null;
+        }
+        if let Some(m) = has_mark(e.to_string().as_bytes()) {
+            found.push(format!("a composer event holds {m}: {e}"));
+        }
+    }
+    assert_eq!(drafted, 1, "one draft, once");
+    for e in &previewed {
+        if let Some(m) = has_mark(e.to_string().as_bytes()) {
+            found.push(format!("a preview event holds {m}: {e}"));
+        }
     }
 
     for a in &answers {
@@ -618,8 +596,7 @@ async fn dictated_words_reach_only_the_clipboard() {
     let logged = lines.0.lock().unwrap().clone();
     let logged_text = String::from_utf8_lossy(&logged);
     assert!(
-        logged_text.contains("dictation: OnClipboard")
-            && logged_text.contains("dictation: cancelled"),
+        logged_text.contains("dictation: Draft") && logged_text.contains("dictation: cancelled"),
         "the log capture saw the dictations' numbers"
     );
     if let Some(m) = has_mark(&logged) {

@@ -14,10 +14,7 @@ export const PLACES: Record<Place, { path: string; label: string }> = {
   "outside-tools": { path: "/settings/developer/tools", label: "Open Outside tools" },
   developer: { path: "/settings/developer/debug", label: "Open Settings › Developer" },
   apps: { path: "/apps", label: "Open Apps" },
-  // The daemon still calls this place `watching` (schedules, watches, Ghost's folder). Its page
-  // was removed for the conversation (ADR 0079): the note leads to Ghost's folder under All
-  // agents, where watches.json lives, and asking Ghost does the rest.
-  watching: { path: "/agents", label: "Open Ghost’s folder" },
+  watching: { path: "/", label: "Open Ghost" },
 };
 
 /**

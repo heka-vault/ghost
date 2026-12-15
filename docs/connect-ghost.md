@@ -134,9 +134,8 @@ is refused from its next request.
 | `events_wait(since?, timeout_s?)` | Waits up to a minute for something to change, such as you acknowledging its item |
 | `status()`, `apps_list()`, `audit_recent()` | How Ghost is, the connected apps, recent changes |
 | `docs_search(query)`, `docs_read(name, section?)` | Ghost's documentation; also as `ghost://docs/<name>`, and `ghost://status` |
-| `agents_list()` | Your agents and their jobs |
-| `agent_ask(agent, text)` | A written question for an agent, and its written answer. The agent works as it does on a schedule: its own memory and tools, nothing spoken, ten minutes at the most. A change your permissions ask about is not made; it waits on your waiting list. The question and the answer are kept in that agent's transcript, marked as asked by the tool |
-| `schedules_list(id?)`, `schedule_manage(action, …)` | The schedules, and setting one up: an instruction an agent carries out on its own at a time. What a tool sets up is marked as its own and runs as the agent it names (Ghost when it names none); it changes, pauses and removes only its own, and of the others sees only that they are there |
+| `agent_ask(text, agent?)` | Request written work from Ghost. Omit `agent` or pass `ghost`. The request and answer stay in Ghost’s transcript with attribution to the client. |
+| `schedules_list(id?)`, `schedule_manage(action, …)` | Schedule work for Ghost. A client manages only its own schedules. |
 | `waiting_ack(keys)`, `waiting_snooze(keys, minutes)` | Marks items on the waiting list as heard, or quiet for a while |
 | `recall(query, agent?, since?, limit?)`, `transcript_read(agent?, before?, limit?)` | Searches, or pages back through, what was said in the turns of the runs that tool started (its `agent_ask` questions and its schedules' runs), and nothing else an agent said |
 | `watches_list()` | What Ghost watches, how often, and how the last check went |
@@ -146,26 +145,17 @@ is refused from its next request.
 `~/.config/ghost/policy.toml` (Settings › Developer › Notification routes), outside your quiet hours and
 do-not-disturb, with no session, hold or call under way.
 
-A tool cannot read your passwords, the policy file, your settings or permissions, an
-agent's memory, a transcript of yours or anything Ghost hears, and cannot change a
-permission, an app, a watch, a skill, quiet hours or another tool. The full list of
-Ghost's own tools, and which a tool is offered, is [tools.md](tools.md).
+## Access and tool execution
 
-## Your permissions apply
+The client authenticates with its own token. Its direct tools are listed in
+[Ghost’s tools](tools.md). Its transcript queries cover only runs it started.
+It has no direct microphone or password access.
 
-Every change a tool makes goes through the gate as `ghost.<tool>` and is in the audit log
-under the tool's name (the session `client:<name>`). The rules in `[permissions]` of
-`policy.toml` hold for it as for an agent:
-
-```toml
-[permissions]
-block = ["ghost.say"]            # no tool may make Ghost speak
-ask   = ["ghost.waiting_ack"]    # ask me before a tool marks things as heard
-```
-
-A change you are asked about waits on your waiting list; the tool is told "waiting for the
-operator" and nothing runs until you say yes. Each tool may make 60 calls a minute, 10 of
-which may tell you something.
+**Treat a connected client as trusted.** It can ask Ghost to work with the apps
+and memory available to Ghost. Tool calls run immediately, including scheduled
+work. Old approval and block rules have no effect. The audit records changes
+under `client:<name>`. Each client may make 60 calls per minute, including up to
+10 notifications or spoken messages.
 
 ## Where Ghost listens
 

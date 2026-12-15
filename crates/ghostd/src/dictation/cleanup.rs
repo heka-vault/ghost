@@ -4,7 +4,7 @@
 //!
 //! In order: control characters out (so a line break still separates words), fillers out
 //! with the capital and the sentence's end handed on, a word said three or more times in a
-//! row kept once, and the final sanitizer, the last thing before the clipboard.
+//! row kept once, and the final sanitizer, the last thing before the text is delivered.
 
 use zeroize::Zeroizing;
 
@@ -53,7 +53,7 @@ pub fn clean(read: &str) -> Zeroizing<String> {
     sanitize(&glue(tokens))
 }
 
-/// The last step before the clipboard: CR, LF, tab, vertical tab, form feed, NEL and the
+/// The last step before delivery (typed, or a draft): CR, LF, tab, vertical tab, form feed, NEL and the
 /// Unicode line and paragraph separators become a space; NUL, ESC, DEL and every other
 /// control character, and the bidirectional controls that reorder what a terminal shows,
 /// go; runs of spaces become one, and the ends are trimmed. Nothing here can end a line, so

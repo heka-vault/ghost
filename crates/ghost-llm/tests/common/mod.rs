@@ -139,6 +139,96 @@ pub async fn requests(server: &MockServer) -> Vec<Request> {
     server.received_requests().await.expect("recorded requests")
 }
 
+/// Run four turns against the same client so each successful retry must
+/// reset the retry budget. Both protocols make the same delivery promises.
+pub async fn check_cutoffs(
+    protocol: Protocol,
+    context: ghost_llm::Context,
+    tools: ghost_llm::Tools,
+    whole: String,
+    interrupted: String,
+    recovered: String,
+    cut: String,
+) {
+    use ghost_llm::{CUT_OFF_LINE, CUT_OFF_NOTE, FinishReason, Options};
+    let (dir, text_fixture, batch) = match protocol {
+        Protocol::Anthropic => ("anthropic", "max_tokens_text", 2),
+        Protocol::Openai => ("openai", "length_text", 3),
+    };
+    let server = serving([
+        fixture(dir, "cut_mid_arguments"),
+        whole,
+        interrupted,
+        recovered,
+        cut.clone(),
+        cut,
+        fixture(dir, text_fixture),
+    ])
+    .await;
+    let m = model(match protocol {
+        Protocol::Anthropic => anthropic_target(&server.uri()),
+        Protocol::Openai => openai_target(&server.uri()),
+    });
+    let opts = Options::default();
+    let turn = || events(m.stream(context.clone(), &tools, &opts));
+
+    // A partial batch never runs, whether capped or disconnected mid-call.
+    for (case, count) in [("capped", 3), ("disconnected", 1)] {
+        let evs = turn().await;
+        let k = kinds(&evs);
+        let redo = index_of(&k, "Redo");
+        assert!(!k[..redo].contains(&"ToolCall"), "{case}");
+        assert_eq!(cut_offs(&evs), [count], "{case}");
+        assert!(index_of(&k, "CutOff") < redo, "{case}");
+        assert_eq!(tool_calls(&evs[redo..]).len(), 1, "{case}");
+        assert!(said(&evs).is_empty(), "{case}");
+        if case == "capped" {
+            assert!(index_of(&k, "Finished") < index_of(&k, "CutOff"));
+            assert_eq!(evs.last(), Some(&Event::Finished(FinishReason::ToolUse)));
+            let sent = bodies(&server).await;
+            assert_eq!(sent.len(), 2);
+            let last = sent[1]["messages"].as_array().unwrap().last().unwrap();
+            match protocol {
+                Protocol::Anthropic => {
+                    assert_eq!(last["role"], "user");
+                    assert_eq!(
+                        last["content"].as_array().unwrap().last().unwrap()["text"],
+                        CUT_OFF_NOTE
+                    );
+                }
+                Protocol::Openai => {
+                    assert_eq!(*last, json!({"role": "user", "content": CUT_OFF_NOTE}))
+                }
+            }
+            assert!(CUT_OFF_NOTE.contains("smaller steps"));
+        }
+    }
+
+    // A second cut stops the retry and explains it aloud.
+    let evs = turn().await;
+    let k = kinds(&evs);
+    assert_eq!(k.iter().filter(|k| **k == "Redo").count(), 1);
+    if protocol == Protocol::Anthropic {
+        assert_eq!(
+            k.into_iter().filter(|k| *k != "Usage").collect::<Vec<_>>(),
+            ["Finished", "CutOff", "Redo", "Finished", "CutOff", "Say"]
+        );
+    }
+    assert_eq!(cut_offs(&evs), [batch, batch]);
+    assert!(tool_calls(&evs).is_empty());
+    assert_eq!(said(&evs), [CUT_OFF_LINE]);
+    assert_eq!(requests(&server).await.len(), 6);
+
+    // Text-only truncation has no redo or spoken error.
+    let evs = turn().await;
+    assert!(tool_calls(&evs).is_empty());
+    assert_eq!(cut_offs(&evs), [0]);
+    assert_eq!(text(&evs), "Fifty-four open issues. The first");
+    let k = kinds(&evs);
+    assert!(!k.contains(&"Redo") && !k.contains(&"Say"));
+    assert_eq!(requests(&server).await.len(), 7);
+}
+
 /// The tool calls delivered: (id, name, arguments).
 pub fn tool_calls(events: &[Event]) -> Vec<(String, String, Map<String, Value>)> {
     events

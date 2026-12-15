@@ -1179,17 +1179,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_host_is_named_without_its_path_or_credentials() {
-        assert_eq!(
-            host("https://api.anthropic.com/v1"),
-            "https://api.anthropic.com"
-        );
-        assert_eq!(
-            host("http://localhost:11434/v1/chat"),
-            "http://localhost:11434"
-        );
-        assert_eq!(host("http://user:pw@proxy:8317/x"), "http://proxy:8317");
-        assert_eq!(host("nonsense"), "it");
+    fn host_stripping_and_error_formatting() {
+        for (url, expected) in [
+            ("https://api.anthropic.com/v1", "https://api.anthropic.com"),
+            ("http://localhost:11434/v1/chat", "http://localhost:11434"),
+            ("http://user:pw@proxy:8317/x", "http://proxy:8317"),
+            ("nonsense", "it"),
+        ] {
+            assert_eq!(host(url), expected, "{url}");
+        }
+        for (err, expected) in [
+            (
+                LlmError::Status {
+                    status: 401,
+                    detail: "invalid x-api-key".into(),
+                },
+                "HTTP 401: invalid x-api-key",
+            ),
+            (
+                LlmError::Status {
+                    status: 502,
+                    detail: String::new(),
+                },
+                "HTTP 502",
+            ),
+            (
+                LlmError::Unreachable {
+                    host: "http://localhost:11434".into(),
+                    kind: "ConnectError",
+                },
+                "ConnectError: can't reach http://localhost:11434",
+            ),
+        ] {
+            assert_eq!(err.to_string(), expected);
+        }
     }
 
     fn anthropic_target(model: &str) -> Target {
@@ -1227,43 +1250,25 @@ mod tests {
     }
 
     #[test]
-    fn prefill_follows_the_list() {
-        assert!(prefill_supported("claude-sonnet-4-5-20250929"));
-        assert!(!prefill_supported("claude-sonnet-5-5"));
-        assert!(!prefill_supported("anthropic/claude-sonnet-5.5"));
-    }
-
-    #[test]
-    fn finish_reasons_share_one_vocabulary() {
-        assert_eq!(FinishReason::parse("end_turn"), FinishReason::End);
-        assert_eq!(FinishReason::parse("stop"), FinishReason::End);
-        assert_eq!(FinishReason::parse("tool_calls"), FinishReason::ToolUse);
-        assert_eq!(FinishReason::parse("length"), FinishReason::MaxTokens);
-        assert_eq!(
-            FinishReason::parse("content_filter"),
-            FinishReason::Other("content_filter".into())
-        );
-    }
-
-    #[test]
-    fn errors_read_as_the_python_said_them() {
-        let e = LlmError::Status {
-            status: 401,
-            detail: "invalid x-api-key".into(),
-        };
-        assert_eq!(e.to_string(), "HTTP 401: invalid x-api-key");
-        let e = LlmError::Status {
-            status: 502,
-            detail: String::new(),
-        };
-        assert_eq!(e.to_string(), "HTTP 502");
-        let e = LlmError::Unreachable {
-            host: "http://localhost:11434".into(),
-            kind: "ConnectError",
-        };
-        assert_eq!(
-            e.to_string(),
-            "ConnectError: can't reach http://localhost:11434"
-        );
+    fn prefill_and_finish_reason_tables() {
+        for (model, supported) in [
+            ("claude-sonnet-4-5-20250929", true),
+            ("claude-sonnet-5-5", false),
+            ("anthropic/claude-sonnet-5.5", false),
+        ] {
+            assert_eq!(prefill_supported(model), supported, "{model}");
+        }
+        for (raw, expected) in [
+            ("end_turn", FinishReason::End),
+            ("stop", FinishReason::End),
+            ("tool_calls", FinishReason::ToolUse),
+            ("length", FinishReason::MaxTokens),
+            (
+                "content_filter",
+                FinishReason::Other("content_filter".into()),
+            ),
+        ] {
+            assert_eq!(FinishReason::parse(raw), expected, "{raw}");
+        }
     }
 }

@@ -288,10 +288,6 @@ mod tests {
             .collect()
     }
 
-    fn none() -> Inherited {
-        Inherited::default()
-    }
-
     fn file(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -300,12 +296,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_env_fills_what_the_process_environment_does_not_set() {
+    fn settings_env_fills_what_the_start_does_not_set_and_only_the_rest_is_from_the_start() {
         // A plain `ghostd run` from a shell: the file's settings apply, and what the shell
         // exported for this start wins over them.
         let process = map(&[
             ("HOME", "/home/x"),
             ("ANTHROPIC_BASE_URL", "http://shell"),
+            ("ANTHROPIC_AUTH_TOKEN", "t"),
+            ("GHOST_LLM_PROVIDER", "custom"),
             ("GHOST_MCP_LISTEN", ""), // exported empty: off, on purpose
         ]);
         let f = file(&[
@@ -322,79 +320,57 @@ mod tests {
             vec!["ANTHROPIC_API_KEY"],
             "a password is never a setting"
         );
-        // And from_start (PR #109) still names exactly the export as from the environment.
+        // A launcher that loaded the file and said so (make dev, the unit, the desktop app)
+        // is not loaded over.
+        let loaded = map(&[(SETTINGS_LOADED, "1"), ("GHOST_LLM_MODEL", "m1")]);
+        let again = settings_file_under(&loaded, &f);
+        assert!(again.already_loaded && again.added.is_empty());
+
+        // From the start (PR #109) is only what nothing of Ghost's holds: not what the file
+        // or the vault also holds, and the start's value when the file says another.
         let mut started = process.clone();
         started.extend(s.added.clone());
-        let live = HashMap::new();
-        assert!(from_start("ANTHROPIC_BASE_URL", &started, &live, &f));
-        assert!(!from_start("GHOST_LLM_MODEL", &started, &live, &f));
+        let live = map(&[("ANTHROPIC_AUTH_TOKEN", "t")]); // the vault holds it too
+        for (name, from) in [
+            ("ANTHROPIC_BASE_URL", true),
+            ("GHOST_LLM_PROVIDER", true),
+            ("ANTHROPIC_AUTH_TOKEN", false),
+            ("GHOST_LLM_MODEL", false),
+            ("GHOST_LLM_BASE_URL", false),
+        ] {
+            assert_eq!(from_start(name, &started, &live, &f), from, "{name}");
+        }
+        let other = file(&[("GHOST_LLM_MODEL", "m9")]);
+        assert!(from_start("GHOST_LLM_MODEL", &started, &live, &other));
     }
 
     #[test]
-    fn a_launcher_that_loaded_settings_env_is_not_loaded_over() {
-        // make dev, the unit, the desktop app: they loaded the file and said so.
-        let process = map(&[(SETTINGS_LOADED, "1"), ("GHOST_LLM_MODEL", "m1")]);
-        let f = file(&[("GHOST_LLM_MODEL", "m1"), ("GHOST_LLM_FAST_MODEL", "f")]);
-        let s = settings_file_under(&process, &f);
-        assert!(s.already_loaded);
-        assert!(s.added.is_empty());
-    }
-
-    #[test]
-    fn the_daemons_own_values_win_over_the_start() {
+    fn the_daemons_own_values_win_over_the_start_and_a_cleared_one_stays_cleared() {
         let started = map(&[
             ("ANTHROPIC_BASE_URL", "http://a"),
             ("GHOST_LLM_MODEL", "m1"),
         ]);
-        let live = map(&[("GHOST_LLM_MODEL", "m2"), ("ANTHROPIC_AUTH_TOKEN", "t")]);
-        let env = resolve(&started, &live, &Inherited::default());
+        let mut live = map(&[("GHOST_LLM_MODEL", "m2"), ("ANTHROPIC_AUTH_TOKEN", "t")]);
+        let none = Inherited::default();
+        let env = resolve(&started, &live, &none);
         assert_eq!(env["ANTHROPIC_BASE_URL"], "http://a");
         assert_eq!(env["GHOST_LLM_MODEL"], "m2");
         assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "t");
-    }
-
-    #[test]
-    fn a_setting_cleared_since_the_start_stays_cleared() {
-        let started = map(&[("GHOST_LLM_MODEL", "m1")]);
-        let mut live = HashMap::new();
+        // Cleared since the start, it stays cleared; set again, it is the new value.
         apply(&started, &mut live, "GHOST_LLM_MODEL", None);
-        assert_eq!(resolve(&started, &live, &none())["GHOST_LLM_MODEL"], "");
+        assert_eq!(resolve(&started, &live, &none)["GHOST_LLM_MODEL"], "");
         apply(&started, &mut live, "GHOST_LLM_MODEL", Some("m3"));
-        assert_eq!(resolve(&started, &live, &none())["GHOST_LLM_MODEL"], "m3");
+        assert_eq!(resolve(&started, &live, &none)["GHOST_LLM_MODEL"], "m3");
         // Nothing at the start: cleared is simply gone.
         apply(&started, &mut live, "GHOST_LLM_FAST_MODEL", Some("f"));
         apply(&started, &mut live, "GHOST_LLM_FAST_MODEL", Some(""));
         assert!(!live.contains_key("GHOST_LLM_FAST_MODEL"));
     }
 
-    #[test]
-    fn only_what_nothing_of_ghosts_holds_is_from_the_start() {
-        let started = map(&[
-            ("ANTHROPIC_BASE_URL", "http://a"),
-            ("ANTHROPIC_AUTH_TOKEN", "t"),
-            ("GHOST_LLM_MODEL", "m1"),
-            ("GHOST_LLM_PROVIDER", "custom"),
-        ]);
-        let live = map(&[("ANTHROPIC_AUTH_TOKEN", "t")]); // the vault holds it too
-        let file: BTreeMap<String, String> = [("GHOST_LLM_MODEL".to_string(), "m1".to_string())]
-            .into_iter()
-            .collect();
-        assert!(from_start("ANTHROPIC_BASE_URL", &started, &live, &file));
-        assert!(!from_start("ANTHROPIC_AUTH_TOKEN", &started, &live, &file));
-        assert!(!from_start("GHOST_LLM_MODEL", &started, &live, &file));
-        assert!(from_start("GHOST_LLM_PROVIDER", &started, &live, &file));
-        assert!(!from_start("GHOST_LLM_BASE_URL", &started, &live, &file));
-        // settings.env saying something else than the start: the start's value is used.
-        let other: BTreeMap<String, String> = [("GHOST_LLM_MODEL".to_string(), "m9".to_string())]
-            .into_iter()
-            .collect();
-        assert!(from_start("GHOST_LLM_MODEL", &started, &live, &other));
-    }
-
     // --- #137: a key from the environment is offered, never used, until chosen ------------
 
     #[test]
-    fn a_providers_key_from_the_start_is_offered_and_not_used() {
+    fn a_providers_key_from_the_start_is_offered_and_not_used_unless_ghost_holds_it() {
         let started = map(&[
             ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317"),
             ("ANTHROPIC_AUTH_TOKEN", "sk-shell-0123456789"),
@@ -416,35 +392,8 @@ mod tests {
         // Ghost's own settings (GHOST_*) and everything else stay.
         assert_eq!(env["GHOST_LLM_MODEL"], "m1");
         assert_eq!(env["HOME"], "/home/x");
-    }
 
-    #[test]
-    fn the_choice_names_the_variables_it_takes() {
-        let mut started = map(&[
-            ("ANTHROPIC_API_KEY", "sk-a-0123456789"),
-            ("OPENAI_API_KEY", "sk-o-0123456789"),
-        ]);
-        let inherited = Inherited::from_start(&started, &file(&[]));
-        // Saved since the start (Settings › Model's Use it): this one only.
-        let live = map(&[(FROM_ENV, "ANTHROPIC_API_KEY")]);
-        let env = resolve(&started, &live, &inherited);
-        assert!(env.contains_key("ANTHROPIC_API_KEY"));
-        assert!(!env.contains_key("OPENAI_API_KEY"));
-        // The developer's switch: all of them.
-        started.insert(FROM_ENV.into(), "1".into());
-        let env = resolve(&started, &HashMap::new(), &inherited);
-        assert!(env.contains_key("ANTHROPIC_API_KEY") && env.contains_key("OPENAI_API_KEY"));
-        // Cleared on the page: the start's switch no longer counts.
-        let live = map(&[(FROM_ENV, "")]);
-        assert!(!resolve(&started, &live, &inherited).contains_key("OPENAI_API_KEY"));
-    }
-
-    #[test]
-    fn what_settings_env_or_the_vault_holds_is_ghosts_own() {
-        let started = map(&[
-            ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317"),
-            ("ANTHROPIC_AUTH_TOKEN", "sk-shell-0123456789"),
-        ]);
+        // What settings.env or the vault holds is Ghost's own.
         let f = file(&[("ANTHROPIC_BASE_URL", "http://proxy.lan:8317")]);
         let inherited = Inherited::from_start(&started, &f);
         assert_eq!(
@@ -459,26 +408,34 @@ mod tests {
     }
 
     #[test]
-    fn what_an_update_kept_holds_until_the_person_says_no() {
-        let started = map(&[("ANTHROPIC_API_KEY", "sk-a-0123456789")]);
+    fn the_choice_names_the_variables_it_takes_and_reads_as_written() {
+        let mut started = map(&[
+            ("ANTHROPIC_API_KEY", "sk-a-0123456789"),
+            ("OPENAI_API_KEY", "sk-o-0123456789"),
+        ]);
         let mut inherited = Inherited::from_start(&started, &file(&[]));
+        // Saved since the start (Settings › Model's Use it): this one only.
+        let live = map(&[(FROM_ENV, "ANTHROPIC_API_KEY")]);
+        let env = resolve(&started, &live, &inherited);
+        assert!(env.contains_key("ANTHROPIC_API_KEY"));
+        assert!(!env.contains_key("OPENAI_API_KEY"));
+        // What an update kept holds until the person says no.
         inherited.kept.insert("ANTHROPIC_API_KEY".into());
         assert!(resolve(&started, &HashMap::new(), &inherited).contains_key("ANTHROPIC_API_KEY"));
-        let live = map(&[(FROM_ENV, "0")]);
-        assert!(!resolve(&started, &live, &inherited).contains_key("ANTHROPIC_API_KEY"));
-    }
+        let no = map(&[(FROM_ENV, "0")]);
+        assert!(!resolve(&started, &no, &inherited).contains_key("ANTHROPIC_API_KEY"));
+        // The developer's switch: all of them; cleared on the page, it no longer counts.
+        started.insert(FROM_ENV.into(), "1".into());
+        let env = resolve(&started, &HashMap::new(), &inherited);
+        assert!(env.contains_key("ANTHROPIC_API_KEY") && env.contains_key("OPENAI_API_KEY"));
+        let cleared = map(&[(FROM_ENV, "")]);
+        assert!(!resolve(&started, &cleared, &inherited).contains_key("OPENAI_API_KEY"));
 
-    #[test]
-    fn the_choice_reads_as_written() {
         assert_eq!(FromEnv::parse(None), FromEnv::Unset);
         assert_eq!(FromEnv::parse(Some(" 1 ")), FromEnv::All);
         assert_eq!(FromEnv::parse(Some("none")), FromEnv::Nothing);
         let names = FromEnv::parse(Some("ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL"));
         assert!(names.accepts("ANTHROPIC_BASE_URL") && !names.accepts("OPENAI_API_KEY"));
-    }
-
-    #[test]
-    fn the_choice_is_not_a_password() {
         // It goes in settings.env, which never takes a password (ADR 0036).
         assert!(!looks_like_a_password(FROM_ENV));
         assert!(!crate::passwords::is_password_name(FROM_ENV, &[]));

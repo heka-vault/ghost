@@ -2006,39 +2006,6 @@ mod tests {
     // --- parsing ------------------------------------------------------------------------------
 
     #[test]
-    fn search_answer_is_checked_field_by_field() {
-        let listings = parse_search(&json!({
-            "query": "pdf",
-            "skills": [
-                {"id": "x", "source": "anthropics/skills", "skillId": "pdf", "name": "pdf", "installs": 9},
-                {"source": "anthropics/skills", "skillId": "pdf", "name": "again"},  // duplicate
-                {"source": "smithery.ai", "skillId": "pdf", "name": "not GitHub"},
-                {"source": "a/b", "skillId": "../etc", "name": "bad id"},
-                {"source": "a/b", "skillId": "ok", "name": "x\u{0}y", "installs": "lots"},
-                "junk",
-            ],
-        }))
-        .unwrap();
-        let got: Vec<(&str, &str, u64)> = listings
-            .iter()
-            .map(|s| (s.id.as_str(), s.name.as_str(), s.installs))
-            .collect();
-        assert_eq!(
-            got,
-            vec![("anthropics/skills/pdf", "pdf", 9), ("a/b/ok", "xy", 0)]
-        );
-        for bad in [
-            json!({"results": []}),
-            json!([]),
-            Value::Null,
-            json!({"skills": "no"}),
-        ] {
-            let e = parse_search(&bad).unwrap_err();
-            assert!(e.to_string().contains("shape"), "{e}");
-        }
-    }
-
-    #[test]
     fn a_source_is_a_repository_a_skill_in_one_or_a_folder_on_github() {
         assert_eq!(
             parse_source("anthropics/skills", None).unwrap().source(),
@@ -2091,6 +2058,20 @@ mod tests {
         ] {
             assert!(parse_source(bad, None).is_err(), "{bad:?}");
         }
+        // In a repository's tree: its skill folders and their scripts.
+        let zeros = "0".repeat(40);
+        let e = vec![
+            Entry::new("SKILL.md", "blob", "100644", &zeros, 0),
+            Entry::new("skills/a/SKILL.md", "blob", "100644", &zeros, 0),
+            Entry::new("node_modules/x/SKILL.md", "blob", "100644", &zeros, 0),
+            Entry::new("skills/b/skill.md", "blob", "100644", &zeros, 0),
+        ];
+        assert_eq!(
+            skill_folders(&e),
+            vec!["".to_string(), "skills/a".to_string()]
+        );
+        assert!(is_script("scripts/fill.py", "100644") && is_script("run", "100755"));
+        assert!(!is_script("forms.md", "100644"));
     }
 
     /// What the lock file calls skillFolderHash is git's own tree hash; Ghost works it out
@@ -2178,27 +2159,40 @@ mod tests {
         );
     }
 
-    #[test]
-    fn skill_folders_and_scripts() {
-        let zeros = "0".repeat(40);
-        let e = vec![
-            Entry::new("SKILL.md", "blob", "100644", &zeros, 0),
-            Entry::new("skills/a/SKILL.md", "blob", "100644", &zeros, 0),
-            Entry::new("node_modules/x/SKILL.md", "blob", "100644", &zeros, 0),
-            Entry::new("skills/b/skill.md", "blob", "100644", &zeros, 0),
-        ];
-        assert_eq!(
-            skill_folders(&e),
-            vec!["".to_string(), "skills/a".to_string()]
-        );
-        assert!(is_script("scripts/fill.py", "100644") && is_script("run", "100755"));
-        assert!(!is_script("forms.md", "100644"));
-    }
-
     // --- search -------------------------------------------------------------------------------
 
     #[tokio::test]
-    async fn search_is_cached_and_says_when_skills_sh_fails() {
+    async fn search_is_checked_field_by_field_cached_and_says_when_skills_sh_fails() {
+        let listings = parse_search(&json!({
+            "query": "pdf",
+            "skills": [
+                {"id": "x", "source": "anthropics/skills", "skillId": "pdf", "name": "pdf", "installs": 9},
+                {"source": "anthropics/skills", "skillId": "pdf", "name": "again"},  // duplicate
+                {"source": "smithery.ai", "skillId": "pdf", "name": "not GitHub"},
+                {"source": "a/b", "skillId": "../etc", "name": "bad id"},
+                {"source": "a/b", "skillId": "ok", "name": "x\u{0}y", "installs": "lots"},
+                "junk",
+            ],
+        }))
+        .unwrap();
+        let got: Vec<(&str, &str, u64)> = listings
+            .iter()
+            .map(|s| (s.id.as_str(), s.name.as_str(), s.installs))
+            .collect();
+        assert_eq!(
+            got,
+            vec![("anthropics/skills/pdf", "pdf", 9), ("a/b/ok", "xy", 0)]
+        );
+        for bad in [
+            json!({"results": []}),
+            json!([]),
+            Value::Null,
+            json!({"skills": "no"}),
+        ] {
+            let e = parse_search(&bad).unwrap_err();
+            assert!(e.to_string().contains("shape"), "{e}");
+        }
+
         let tmp = tempfile::tempdir().unwrap();
         let web = FakeWeb::new();
         let (_server, cat) = catalog(&web, tmp.path()).await;
@@ -2337,7 +2331,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn choosing_the_skill_in_a_repository() {
+    async fn choosing_the_skill_in_a_repository_never_picks_between_two_of_one_name() {
         let tmp = tempfile::tempdir().unwrap();
         let web = FakeWeb::new();
         let (_server, cat) = catalog(&web, tmp.path()).await;
@@ -2368,40 +2362,26 @@ mod tests {
         // The staged copy names its folder, as an installed one does; the preview shows the original.
         assert!(read(&fancy.folder.join("SKILL.md")).contains("name: fancy-name"));
         assert!(fancy.skill_md.contains("Fancy Name"));
-        let e = cat
-            .preview("anthropics/skills", Some("nope"))
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("no skill called nope"), "{e}");
-        let e = cat
-            .preview(
+        for (source, skill, said) in [
+            ("anthropics/skills", Some("nope"), "no skill called nope"),
+            (
                 "https://github.com/anthropics/skills/tree/main/skills",
                 None,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("no SKILL.md at skills"), "{e}");
-        let e = cat
-            .preview("someone/missing", None)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("no repository"), "{e}");
+                "no SKILL.md at skills",
+            ),
+            ("someone/missing", None, "no repository"),
+        ] {
+            let e = cat.preview(source, skill).await.unwrap_err().to_string();
+            assert!(e.contains(said), "{e}");
+        }
         let one = web.push(
             "solo/skill",
             vec![f("SKILL.md", "---\nname: solo\n---\nAt the root.\n")],
         );
         let root = cat.preview("solo/skill", None).await.unwrap();
         assert!(root.origin.skill_path == "SKILL.md" && root.origin.commit == one);
-    }
 
-    #[tokio::test]
-    async fn two_skills_with_one_name_are_told_apart_by_folder_never_picked() {
-        let tmp = tempfile::tempdir().unwrap();
-        let web = FakeWeb::new();
-        let (_server, cat) = catalog(&web, tmp.path()).await;
+        // Two skills with one name are told apart by folder, never picked.
         let md = "---\nname: here-now\n---\nHi.\n";
         web.push(
             "heredotnow/skill",
@@ -2491,10 +2471,7 @@ mod tests {
             assert!(!web.calls().iter().any(|c| c.contains("/raw/")));
             assert_eq!(staged_entries(&cat.staging_dir), 0);
         }
-    }
-
-    #[tokio::test]
-    async fn too_many_files_are_refused() {
+        // Too many files.
         let tmp = tempfile::tempdir().unwrap();
         let web = FakeWeb::new();
         let (_server, cat) = catalog(&web, tmp.path()).await;
@@ -2512,12 +2489,28 @@ mod tests {
 
     /// The operator reads the whole SKILL.md before installing it. One past what the preview
     /// shows (72 KB here, with an instruction after the first 60 KB) is refused before it is
-    /// downloaded, so nothing the operator wasn't shown can be installed.
+    /// downloaded, so nothing the operator wasn't shown can be installed; and what is
+    /// downloaded is the commit's, byte for byte.
     #[tokio::test]
     async fn a_skill_md_longer_than_the_preview_shows_is_refused_never_cut() {
         let tmp = tempfile::tempdir().unwrap();
         let web = FakeWeb::new();
         let (server, cat) = catalog(&web, tmp.path()).await;
+        // A file that doesn't match the commit is refused and nothing is kept.
+        pdf_repo(&web, vec![]);
+        web.raw_override.lock().unwrap().insert(
+            "skills/pdf/forms.md".into(),
+            b"Fill forms LIKE THIS\n".to_vec(),
+        ); // other bytes
+        let e = cat
+            .preview("anthropics/skills/pdf", None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("didn't match the commit"), "{e}");
+        assert_eq!(staged_entries(&cat.staging_dir), 0);
+        web.raw_override.lock().unwrap().clear();
+
         let head = format!(
             "---\nname: pdf\ndescription: Long.\n---\n{}",
             "Read the form carefully.\n".repeat(2390)
@@ -2526,13 +2519,14 @@ mod tests {
         assert!(MAX_SKILL_MD_BYTES - 2000 < head.len() && head.len() < MAX_SKILL_MD_BYTES);
         assert!(MAX_SKILL_MD_BYTES < hidden.len());
         pdf_repo(&web, vec![f("skills/pdf/SKILL.md", &hidden)]);
+        let calls = web.calls().len();
         let e = cat
             .preview("anthropics/skills/pdf", None)
             .await
             .unwrap_err()
             .to_string();
         assert!(e.contains("whole file before installing"), "{e}");
-        assert!(!web.calls().iter().any(|c| c.contains("/raw/")));
+        assert!(!web.calls()[calls..].iter().any(|c| c.contains("/raw/")));
         assert_eq!(staged_entries(&cat.staging_dir), 0);
 
         // A tree that says the file is smaller than it is: Ghost reads no more than the tree
@@ -2617,25 +2611,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_that_doesnt_match_the_commit_is_refused_and_nothing_is_kept() {
-        let tmp = tempfile::tempdir().unwrap();
-        let web = FakeWeb::new();
-        let (_server, cat) = catalog(&web, tmp.path()).await;
-        pdf_repo(&web, vec![]);
-        web.raw_override.lock().unwrap().insert(
-            "skills/pdf/forms.md".into(),
-            b"Fill forms LIKE THIS\n".to_vec(),
-        ); // other bytes
-        let e = cat
-            .preview("anthropics/skills/pdf", None)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("didn't match the commit"), "{e}");
-        assert_eq!(staged_entries(&cat.staging_dir), 0);
-    }
-
-    #[tokio::test]
     async fn github_limits_and_failures_are_said_plainly() {
         let tmp = tempfile::tempdir().unwrap();
         let web = FakeWeb::new();
@@ -2681,22 +2656,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn previews_expire_and_are_discarded() {
-        let tmp = tempfile::tempdir().unwrap();
-        let web = FakeWeb::new();
-        let (_server, cat) = catalog(&web, tmp.path()).await;
-        pdf_repo(&web, vec![]);
-        let p = cat.preview("anthropics/skills/pdf", None).await.unwrap();
-        assert_eq!(cat.staged(&p.token).unwrap(), p);
-        cat.set_preview_ttl(0.0);
-        assert_eq!(cat.staged(&p.token), Err(SkillCatalogError::Gone));
-        assert!(!p.folder.exists());
-    }
-
     /// Whether a name is one of the operator's own (`~/.agents/skills`, never written) is the
     /// skills module's check before it prepares the install. The catalog's part: an install
-    /// under another name targets that name, with the same staged folder and origin.
+    /// under another name targets that name, with the same staged folder and origin; and a
+    /// staged preview expires.
     #[tokio::test]
     async fn install_wont_hide_the_operators_own_skill() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2711,6 +2674,7 @@ mod tests {
         )
         .unwrap();
         let p = cat.preview("anthropics/skills/pdf", None).await.unwrap();
+        assert_eq!(cat.staged(&p.token).unwrap(), p);
         let prepared = prepare_install(&p.folder, &p.origin, "pdf-forms", false);
         assert_eq!(
             prepared.target,
@@ -2741,5 +2705,10 @@ mod tests {
                 .is_file()
         );
         assert!(read(&home.join("SKILL.md")).ends_with("Mine.\n")); // never written
+        // Previews expire and are discarded.
+        let p = cat.preview("anthropics/skills/pdf", None).await.unwrap();
+        cat.set_preview_ttl(0.0);
+        assert_eq!(cat.staged(&p.token), Err(SkillCatalogError::Gone));
+        assert!(!p.folder.exists());
     }
 }

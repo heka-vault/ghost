@@ -1829,9 +1829,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    // #195: every prefix ever sent was kept for the daemon's life, one per history.
     #[test]
-    fn a_prefix_past_its_freshness_is_forgotten() {
+    fn a_prefix_sent_lately_is_not_warmed_again() {
+        // #195: every prefix past `CACHE_FRESH` is forgotten and warmed again.
         let mut sent = SentPrefixes::default();
         let t0 = Instant::now();
         assert!(sent.note(1, t0));
@@ -1841,18 +1841,14 @@ mod tests {
         assert!(sent.note(3, later));
         assert_eq!(sent.0.len(), 1, "only the fresh prefix is kept");
         assert!(sent.note(1, later), "a forgotten prefix is warmed again");
-    }
 
-    #[test]
-    fn a_prefix_sent_lately_is_not_warmed_again() {
         // The five-minute cache: within `CACHE_FRESH` of the last request with the same
-        // tools, system prompt and thinking, a warm-up would only pay to write it again.
+        // tools, system prompt, history, and thinking, a warm-up would only pay to write it again.
         let ctx = Context::new("You are Ghost (a test of the warm-up).");
         let tools = Tools::new(vec![ToolSchema::new("a", "d", json!({}), vec![])]);
         let key = prefix_key("m-warm-test", &ctx, &tools, &Options::default());
         assert!(sent_now(key), "never sent");
         assert!(!sent_now(key), "just sent");
-        // Another model, other tools, another thinking setting: another prefix.
         assert_ne!(key, prefix_key("m2", &ctx, &tools, &Options::default()));
         assert_ne!(
             key,
@@ -1863,10 +1859,6 @@ mod tests {
                 &Options::default()
             )
         );
-        // The history it carries (live, 2026-11-12 23:07 to 23:11: every session's first
-        // call wrote about 3,000 tokens, the turns carried over from the session before,
-        // because a warm-up of the same system prompt and tools within four minutes was
-        // skipped, though the history after them had grown).
         let mut later = ctx.clone();
         later.push(Message::user("What's waiting?"));
         later.push(Message::assistant("Two issues."));
@@ -1896,13 +1888,13 @@ mod tests {
     }
 
     #[test]
-    fn the_fast_model_is_asked_with_its_own_thinking_setting() {
-        // Haiku 5.5 refuses `between_tools` with a 400, so every turn was handed over.
+    fn fast_model_thinking_options_for_first_and_answer_calls() {
+        // Haiku 5.5 refuses `between_tools` with a 400; default leaves thinking unset,
+        // and the post-read answer call can carry its own thinking setting.
         let main = Options::default();
         assert_eq!(main.thinking.as_deref(), Some("between_tools"));
         let fast = fast_options(&main, &FastAsk::thinking(Some(FAST_THINKING_OFF)), false);
         assert_eq!(fast.thinking.as_deref(), Some("disabled"));
-        // The default leaves the field out: Haiku 5.5 then thinks as it chooses.
         assert_eq!(
             fast_options(&main, &FastAsk::default(), false).thinking,
             None
@@ -1910,14 +1902,7 @@ mod tests {
         assert_eq!(fast.max_tokens, main.max_tokens);
         assert_eq!(fast.cache_system, main.cache_system);
         assert_eq!(fast.effort, None);
-    }
 
-    #[test]
-    fn the_fast_models_answer_after_its_reads_may_be_asked_otherwise() {
-        // 2026-11-12: Haiku 5.5 thought 36 to 280 tokens (0.2 to 1.1 s) before answering
-        // from a read's result it had only to say. The answer after its own reads has its
-        // own thinking setting; the first call, which decides what to do, keeps its own.
-        let main = Options::default();
         let ask = FastAsk {
             thinking: None,
             answer_thinking: Some(Some(FAST_THINKING_OFF.into())),
@@ -1926,9 +1911,10 @@ mod tests {
         let first = fast_options(&main, &ask, false);
         assert_eq!(first.thinking, None);
         assert_eq!(first.effort.as_deref(), Some("low"));
-        let answer = fast_options(&main, &ask, true);
-        assert_eq!(answer.thinking.as_deref(), Some(FAST_THINKING_OFF));
-        // Unset, the answer is asked as the first call is.
+        assert_eq!(
+            fast_options(&main, &ask, true).thinking.as_deref(),
+            Some(FAST_THINKING_OFF)
+        );
         let same = FastAsk::thinking(Some("adaptive"));
         assert_eq!(
             fast_options(&main, &same, true).thinking.as_deref(),
@@ -1998,55 +1984,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_main_model_is_asked_beside_the_fast_one_so_a_hand_over_waits_for_neither() {
-        // 2026-11-12, the real models through the proxy: Haiku 5.5 took 1.3 to 1.9 s to
-        // ask for a change it could not make, then Sonnet 5.5 began from nothing (1.4 to
-        // 2.1 s to its first token): a change paid both, one after the other.
+    async fn fast_main_race_handover_and_first_word_announcement() {
+        // With race enabled, main starts alongside fast so a hand-over does not pay both TTFBs.
         let fast = hands_over(Duration::from_millis(900));
         let main = says("Closed it.", Duration::from_millis(1500));
-        let mut call = call_with(Some(fast.clone()), main.clone());
+        let mut call = call_with(Some(fast), main);
         call.race = true;
         let (took, words) = main_words(call).await;
         assert_eq!(words, ["Closed", "it."]);
-        assert!(
-            took < Duration::from_millis(1600),
-            "the main model's word came {took:?} after the call, not after both"
-        );
-        // Without the race, the main model starts once the fast one has handed over.
+        assert!(took < Duration::from_millis(1600), "{took:?}");
+
+        // Without race, main starts only after fast hands over.
         let fast = hands_over(Duration::from_millis(900));
         let main = says("Closed it.", Duration::from_millis(1500));
         let (took, _) = main_words(call_with(Some(fast), main)).await;
         assert!(took >= Duration::from_millis(2400), "{took:?}");
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_race_the_fast_model_answers_is_dropped_unheard() {
-        // The fast model's plain answer is the reply: nothing of the main model's, asked
-        // beside it, reaches the turn, and its request is ended, not read to the end.
+        // When fast answers directly in a race, main's reply is dropped unheard.
         let fast = says("Doing well.", Duration::from_millis(500));
         let main = says("Main words.", Duration::from_millis(200));
         let mut call = call_with(Some(fast), main.clone());
         call.race = true;
         let (_, words) = main_words(call).await;
         assert_eq!(words, ["Doing", "well."]);
-        assert_eq!(
-            *main.calls.lock().unwrap(),
-            1,
-            "asked once, beside the fast model"
-        );
-    }
+        assert_eq!(*main.calls.lock().unwrap(), 1);
 
-    #[tokio::test]
-    async fn the_first_word_is_announced_even_while_the_fast_models_reply_is_held() {
-        // The first sound (`crate::acks::FirstSound`) must know the model is not silent
-        // while the fast model's plain reply is still held whole, or a quick one-word
-        // answer would get a "One sec." in front of it.
-        let reply = |t: &str| ScriptedReply {
-            text: t.into(),
-            ..Default::default()
-        };
-        let fast = ScriptedModel::new(vec![vec![reply("Doing well.")]], Duration::ZERO);
-        let main = ScriptedModel::new(vec![vec![reply("Main.")]], Duration::ZERO);
+        // Held::Writing is announced once before text, both with a held fast reply and main alone.
+        let fast = says("Doing well.", Duration::ZERO);
+        let main = says("Main.", Duration::ZERO);
         let seen = held_of(call_with(Some(fast), main.clone())).await;
         assert_eq!(
             seen.first().map(String::as_str),
@@ -2059,7 +2024,7 @@ mod tests {
             "{seen:?}"
         );
         assert!(seen.iter().any(|s| s.starts_with("text Doing")), "{seen:?}");
-        // The main model alone: announced once, before its words.
+
         let seen = held_of(call_with(None, main)).await;
         let w = seen.iter().position(|s| s == "writing").expect("announced");
         let t = seen

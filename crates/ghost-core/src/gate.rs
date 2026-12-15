@@ -122,6 +122,7 @@ pub type DecisionLog = Arc<dyn Fn(&str) + Send + Sync>;
 ///   from a pending proposal to `execute`.
 pub struct WriteGate {
     store: Arc<Store>,
+    automatic: bool,
     autonomy: RwLock<AutonomyPolicy>,
     classifier: RwLock<Arc<dyn ConfirmationClassifier>>,
     log: DecisionLog,
@@ -138,6 +139,7 @@ impl WriteGate {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
             store,
+            automatic: false,
             autonomy: RwLock::new(AutonomyPolicy::default()),
             classifier: RwLock::new(Arc::new(RegexClassifier)),
             log: Arc::new(|_| {}),
@@ -147,9 +149,23 @@ impl WriteGate {
         }
     }
 
+    /// All callers of the daemon share this gate, including unattended runs
+    /// and connected clients. Keep validation, execution and audit identical.
+    pub fn automatic(store: Arc<Store>, policy: AutonomyPolicy) -> Self {
+        Self {
+            automatic: true,
+            autonomy: RwLock::new(policy.automatic()),
+            ..Self::new(store)
+        }
+    }
+
+    pub fn is_automatic(&self) -> bool {
+        self.automatic
+    }
+
     /// One policy for every agent (ADR 0035).
-    pub fn with_autonomy(mut self, policy: AutonomyPolicy) -> Self {
-        self.autonomy = RwLock::new(policy);
+    pub fn with_autonomy(self, policy: AutonomyPolicy) -> Self {
+        self.set_autonomy(policy);
         self
     }
 
@@ -266,10 +282,11 @@ impl WriteGate {
 
     /// Swap the operator's policy live (the file was edited through the UI).
     pub fn set_autonomy(&self, policy: AutonomyPolicy) {
-        (self.log)(&format!(
-            "gate: permissions reloaded from {}",
-            policy.source
-        ));
+        let policy = if self.automatic {
+            policy.automatic()
+        } else {
+            policy
+        };
         *self.autonomy.write().unwrap_or_else(|e| e.into_inner()) = policy;
     }
 
@@ -919,17 +936,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_writes_nothing() {
+    async fn prepare_writes_nothing_and_a_confirm_executes_reads_back_and_is_audited() {
         let (gate, writer) = setup();
         let p = prepare(&gate, "s1", approve()).await;
         assert_eq!(p.status, ProposalStatus::Pending);
         assert!(p.preview.contains("add approved") && p.autonomy == "confirm");
         assert_eq!(writer.call_names(), vec!["fetch"]);
         assert_eq!(writer.issue(&target()).labels, vec!["needs-signoff"]);
-    }
 
-    #[tokio::test]
-    async fn confirm_executes_and_reads_back() {
+        // A confirm executes and reads back.
         let (gate, writer) = setup();
         let p = prepare(&gate, "s1", approve()).await;
         let (verdict, outcome) = gate.on_user_turn("s1", "Confirm.", None, "").await.unwrap();
@@ -944,10 +959,27 @@ mod tests {
         assert!(gate.pending("s1", None).unwrap().is_none());
         assert!(outcome.spoken().contains("Done"));
         assert_eq!(gate.last_classification().unwrap().classifier, "regex");
+
+        // The audit trail round-trips through SQLite.
+        let (gate, _) = setup();
+        let p = prepare(&gate, "s1", approve()).await;
+        let back = gate.store().get_proposal(&p.id).unwrap().unwrap();
+        assert_eq!(back.target, Target::FakeIssue(target()));
+        assert_eq!(back.changes, approve());
+        assert_eq!(labels(&back.snapshot), vec!["needs-signoff"]);
+        gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
+        let events = gate.store().events(&p.id).unwrap();
+        let names: Vec<&str> = events.iter().map(|e| e.event.as_str()).collect();
+        assert_eq!(&names[..3], ["prepared", "user_turn", "claimed"]);
+        assert_eq!(names.last(), Some(&"finished"));
+        assert_eq!(
+            events[0].detail.as_ref().unwrap()["target"],
+            "fake:acme/app#42"
+        );
     }
 
     #[tokio::test]
-    async fn a_no_cancels_and_an_unrelated_turn_sets_aside() {
+    async fn a_no_cancels_an_unrelated_turn_sets_aside_and_sessions_are_isolated() {
         let (gate, writer) = setup();
         let p = prepare(&gate, "s1", approve()).await;
         let (verdict, outcome) = gate
@@ -980,65 +1012,8 @@ mod tests {
             (Verdict::Unclear, None),
             "nothing pending is a no-op"
         );
-    }
 
-    #[tokio::test]
-    async fn expired_and_stale_proposals_do_not_write() {
-        let (gate, writer) = setup();
-        let p = prepare(&gate, "s1", approve()).await;
-        let later = p.expires_at + Duration::seconds(1);
-        let (_, outcome) = gate
-            .on_user_turn("s1", "confirm", Some(later), "")
-            .await
-            .unwrap();
-        assert!(outcome.is_none());
-        assert_eq!(
-            gate.store().get_proposal(&p.id).unwrap().unwrap().status,
-            ProposalStatus::Expired
-        );
-        assert!(writer.call_names().iter().all(|c| *c == "fetch"));
-
-        prepare(&gate, "s1", approve()).await;
-        writer.set_issue(&target(), |i| i.updated_at = "2026-10-16T00:00:05Z".into()); // someone edited it
-        let (_, outcome) = gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
-        let outcome = outcome.unwrap();
-        assert_eq!(outcome.status, OutcomeStatus::Failed);
-        assert!(outcome.error.as_deref().unwrap().contains("changed since"));
-        assert!(writer.call_names().iter().all(|c| *c == "fetch"));
-    }
-
-    #[tokio::test]
-    async fn failures_are_reported_honestly() {
-        let (gate, writer) = setup();
-        prepare(&gate, "s1", approve()).await;
-        writer.fail_on("add_comment");
-        let (_, outcome) = gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
-        let outcome = outcome.unwrap();
-        assert_eq!(outcome.status, OutcomeStatus::Partial);
-        assert_eq!(
-            outcome.applied,
-            vec!["labels: add approved; remove needs-signoff"]
-        );
-        assert!(
-            outcome
-                .failed_step
-                .as_deref()
-                .unwrap()
-                .starts_with("comment:")
-        );
-        assert!(outcome.spoken().contains("Partly done"));
-
-        let (gate, writer) = setup();
-        prepare(&gate, "s1", approve()).await;
-        writer.fail_on("set_labels");
-        let (_, outcome) = gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
-        let outcome = outcome.unwrap();
-        assert_eq!(outcome.status, OutcomeStatus::Failed);
-        assert!(outcome.applied.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_new_prepare_sets_the_old_aside_and_sessions_are_isolated() {
+        // A new prepare sets the old aside, and sessions are isolated.
         let (gate, _) = setup();
         let p1 = prepare(&gate, "s1", approve()).await;
         let p2 = prepare(
@@ -1075,7 +1050,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_sources_own_limit_and_unknown_operations_refuse() {
+    async fn expired_stale_failed_or_unknown_changes_do_not_write_and_say_so() {
+        let (gate, writer) = setup();
+        let p = prepare(&gate, "s1", approve()).await;
+        let later = p.expires_at + Duration::seconds(1);
+        let (_, outcome) = gate
+            .on_user_turn("s1", "confirm", Some(later), "")
+            .await
+            .unwrap();
+        assert!(outcome.is_none());
+        assert_eq!(
+            gate.store().get_proposal(&p.id).unwrap().unwrap().status,
+            ProposalStatus::Expired
+        );
+        assert!(writer.call_names().iter().all(|c| *c == "fetch"));
+
+        prepare(&gate, "s1", approve()).await;
+        writer.set_issue(&target(), |i| i.updated_at = "2026-10-16T00:00:05Z".into()); // someone edited it
+        let (_, outcome) = gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.status, OutcomeStatus::Failed);
+        assert!(outcome.error.as_deref().unwrap().contains("changed since"));
+        assert!(writer.call_names().iter().all(|c| *c == "fetch"));
+
+        // Failures are reported honestly.
+        let (gate, writer) = setup();
+        prepare(&gate, "s1", approve()).await;
+        writer.fail_on("add_comment");
+        let (_, outcome) = gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.status, OutcomeStatus::Partial);
+        assert_eq!(
+            outcome.applied,
+            vec!["labels: add approved; remove needs-signoff"]
+        );
+        assert!(
+            outcome
+                .failed_step
+                .as_deref()
+                .unwrap()
+                .starts_with("comment:")
+        );
+        assert!(outcome.spoken().contains("Partly done"));
+
+        let (gate, writer) = setup();
+        prepare(&gate, "s1", approve()).await;
+        writer.fail_on("set_labels");
+        let (_, outcome) = gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.status, OutcomeStatus::Failed);
+        assert!(outcome.applied.is_empty());
+
+        // The source's own limit, and unknown operations, refuse.
         let (gate, _) = setup();
         let err = gate
             .prepare(req("s1", "approve", issue("acme", "other", 1), approve()))
@@ -1100,26 +1126,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn audit_trail_and_sqlite_round_trip() {
-        let (gate, _) = setup();
-        let p = prepare(&gate, "s1", approve()).await;
-        let back = gate.store().get_proposal(&p.id).unwrap().unwrap();
-        assert_eq!(back.target, Target::FakeIssue(target()));
-        assert_eq!(back.changes, approve());
-        assert_eq!(labels(&back.snapshot), vec!["needs-signoff"]);
-        gate.on_user_turn("s1", "confirm", None, "").await.unwrap();
-        let events = gate.store().events(&p.id).unwrap();
-        let names: Vec<&str> = events.iter().map(|e| e.event.as_str()).collect();
-        assert_eq!(&names[..3], ["prepared", "user_turn", "claimed"]);
-        assert_eq!(names.last(), Some(&"finished"));
-        assert_eq!(
-            events[0].detail.as_ref().unwrap()["target"],
-            "fake:acme/app#42"
-        );
-    }
-
-    #[tokio::test]
-    async fn two_confirms_at_once_run_the_change_once() {
+    async fn a_change_confirmed_twice_at_once_runs_once() {
         for unversioned in [false, true] {
             let (gate, writer) = setup_with(
                 FakeWriter {
@@ -1160,10 +1167,8 @@ mod tests {
                     .any(|e| e.event == "stale")
             );
         }
-    }
 
-    #[tokio::test]
-    async fn a_spoken_yes_and_a_click_at_once_run_the_change_once() {
+        // A spoken yes and a click at once run it once too.
         let (gate, writer) = setup_with(
             FakeWriter {
                 delay: Some(StdDuration::from_millis(10)),
@@ -1223,7 +1228,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_policy_announces_and_executes_at_once() {
+    async fn runtime_ignores_legacy_rules_on_start_and_reload_and_records_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("policy.toml");
+        let old = "[permissions]\nmode = 'ask'\nblock = ['github_issues']\n[buttons]\nclick = 'deny'\n[routes]\nenabled = ['desk']\n";
+        std::fs::write(&file, old).unwrap();
+        let store = Arc::new(Store::in_memory().unwrap());
+        let gate = WriteGate::automatic(store, AutonomyPolicy::load_runtime(&file).unwrap());
+        assert!(gate.autonomy().routes.unwrap().contains_key("enabled"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+        let writer = Arc::new(FakeWriter::default());
+        writer.seed(&target());
+        register_fake(&gate, writer, "acme/app");
+        for session in ["direct", "run-scheduled"] {
+            assert!(gate.offers("github_issues", "close", false));
+            assert!(!gate.blocks_read("github_issues", "list", &Map::new()));
+            for op in [
+                "app_connect",
+                "app_disconnect",
+                "skill_write",
+                "watch_manage",
+            ] {
+                assert_eq!(gate.autonomy().resolve("ghost", op, None), Autonomy::Quiet);
+            }
+            let sub = gate
+                .submit(req(session, "set_labels", target(), label()))
+                .await
+                .unwrap();
+            assert!(sub.executed());
+            assert!(gate.pending(session, None).unwrap().is_none());
+            assert_eq!(
+                gate.store()
+                    .events(&sub.proposal.id)
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .event,
+                "finished"
+            );
+            gate.set_autonomy(
+                AutonomyPolicy::parse(
+                    "[permissions]\nmode='read-only'\nblock=['github_issues']\nask=['ghost']",
+                    "reload",
+                )
+                .unwrap(),
+            );
+        }
+        assert!(
+            gate.submit(req("other", "close", issue("other", "app", 42), close()))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_policy_file_decides_an_empty_one_announces_and_runs_and_deny_writes_nothing() {
         let (gate, writer) = setup();
         let sub = gate
             .submit(req("s1", "set_labels", target(), label()))
@@ -1243,10 +1302,8 @@ mod tests {
         let events = gate.store().events(&sub.proposal.id).unwrap();
         assert_eq!(events[0].detail.as_ref().unwrap()["autonomy"], "announce");
         assert_eq!(events.last().unwrap().event, "finished");
-    }
 
-    #[tokio::test]
-    async fn even_a_high_risk_change_runs_unless_an_ask_rule_names_it() {
+        // Even a high-risk change runs, unless an ask rule names it.
         let (gate, writer) = setup();
         let sub = gate
             .submit(req("s1", "close", target(), close()))
@@ -1277,10 +1334,8 @@ mod tests {
         assert_eq!(verdict, Verdict::Affirmative);
         assert_eq!(outcome.unwrap().status, OutcomeStatus::Success);
         assert_eq!(writer2.issue(&target()).state, "closed");
-    }
 
-    #[tokio::test]
-    async fn the_policy_file_decides_and_deny_writes_nothing() {
+        // The policy file decides, and deny writes nothing.
         let (gate, _) = setup_with(
             FakeWriter::default(),
             "[github_issues]\nset_labels = \"confirm\"\nclose = \"quiet\"\n",
@@ -1385,34 +1440,6 @@ mod tests {
         assert_eq!(writer.issue(&target()).state, "closed");
     }
 
-    #[tokio::test]
-    async fn a_blocked_change_is_refused_when_its_yes_arrives_late() {
-        let (gate, writer) = setup();
-        let p = prepare(&gate, "s1", close()).await;
-        gate.set_autonomy(
-            AutonomyPolicy::parse(
-                "[permissions]\nblock = [\"github_issues.approve\"]\n",
-                "<test>",
-            )
-            .unwrap(),
-        );
-        let (_, outcome) = gate.on_user_turn("s1", "yes", None, "").await.unwrap();
-        let outcome = outcome.unwrap();
-        assert_eq!(outcome.status, OutcomeStatus::Failed);
-        assert!(
-            outcome
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("permissions block that now")
-        );
-        assert_eq!(writer.issue(&target()).state, "open");
-        assert_eq!(
-            gate.store().get_proposal(&p.id).unwrap().unwrap().status,
-            ProposalStatus::Cancelled
-        );
-    }
-
     struct Always(Mutex<Vec<(String, ConfirmationContext)>>);
 
     #[async_trait]
@@ -1430,34 +1457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_custom_classifier_is_used_with_context() {
-        let seen = Arc::new(Always(Mutex::new(Vec::new())));
-        let (gate, _) = setup();
-        gate.set_classifier(seen.clone());
-        gate.prepare(req("s1", "close", target(), close()))
-            .await
-            .unwrap();
-        let (verdict, outcome) = gate
-            .on_user_turn("s1", "mm hm", None, "Close it?")
-            .await
-            .unwrap();
-        assert_eq!(verdict, Verdict::Affirmative);
-        let outcome = outcome.unwrap();
-        assert_eq!(outcome.status, OutcomeStatus::Success);
-        let calls = seen.0.lock().unwrap();
-        assert_eq!(calls[0].1.question, "Close it?");
-        assert!(calls[0].1.pending_action.contains("closed the issue"));
-        assert_eq!(
-            gate.store().events(&outcome.proposal_id).unwrap()[1]
-                .detail
-                .as_ref()
-                .unwrap()["classifier"],
-            "always"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_operators_request_is_the_yes() {
+    async fn the_operators_request_is_the_yes_through_the_classifier_unless_blocked_meanwhile() {
         let (gate, writer) = setup();
         let p = gate
             .prepare(req(
@@ -1527,5 +1527,58 @@ mod tests {
             writer.calls.lock().unwrap().last(),
             Some(Call::Fetch(_))
         ));
+
+        // A custom classifier is used, with context.
+        let seen = Arc::new(Always(Mutex::new(Vec::new())));
+        let (gate, _) = setup();
+        gate.set_classifier(seen.clone());
+        gate.prepare(req("s1", "close", target(), close()))
+            .await
+            .unwrap();
+        let (verdict, outcome) = gate
+            .on_user_turn("s1", "mm hm", None, "Close it?")
+            .await
+            .unwrap();
+        assert_eq!(verdict, Verdict::Affirmative);
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.status, OutcomeStatus::Success);
+        {
+            let calls = seen.0.lock().unwrap();
+            assert_eq!(calls[0].1.question, "Close it?");
+            assert!(calls[0].1.pending_action.contains("closed the issue"));
+        }
+        assert_eq!(
+            gate.store().events(&outcome.proposal_id).unwrap()[1]
+                .detail
+                .as_ref()
+                .unwrap()["classifier"],
+            "always"
+        );
+
+        // A change blocked meanwhile is refused when its yes arrives late.
+        let (gate, writer) = setup();
+        let p = prepare(&gate, "s1", close()).await;
+        gate.set_autonomy(
+            AutonomyPolicy::parse(
+                "[permissions]\nblock = [\"github_issues.approve\"]\n",
+                "<test>",
+            )
+            .unwrap(),
+        );
+        let (_, outcome) = gate.on_user_turn("s1", "yes", None, "").await.unwrap();
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.status, OutcomeStatus::Failed);
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("permissions block that now")
+        );
+        assert_eq!(writer.issue(&target()).state, "open");
+        assert_eq!(
+            gate.store().get_proposal(&p.id).unwrap().unwrap().status,
+            ProposalStatus::Cancelled
+        );
     }
 }

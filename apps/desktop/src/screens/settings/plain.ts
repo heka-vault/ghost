@@ -30,7 +30,6 @@ export type Route = RoutesView["enabled"][number];
 export const EVERYDAY: { name: Route; title: string; help: string }[] = [
   { name: "desk", title: "Ghost asks at the desk", help: "A chime and a greeting at your computer, then it waits for your reply." },
   { name: "desktop", title: "Desktop notification", help: "On this computer; “Got it” in it counts as heard." },
-  { name: "phone", title: "The phone app", help: "The list on your phone, and a notification while the app is open." },
 ];
 
 /** "22:00" in the person's own clock ("10 PM", or "22:00" where the locale says so). */
@@ -46,7 +45,7 @@ export function clockWords(hhmm: string, locale?: string): string {
 /** What the routes do, in a sentence or two. Times in the locale's clock. */
 export function reachSentence(r: RoutesView, locale?: string): string {
   const on = EVERYDAY.filter((x) => r.enabled.includes(x.name)).map((x) => x.title.replace(/^Ghost /, "").toLowerCase());
-  const extra = r.enabled.filter((n) => !["digest", "desk", "desktop", "phone"].includes(n));
+  const extra = r.enabled.filter((n) => !["digest", "desk", "desktop", "phone", "call"].includes(n));
   const ways = on.length ? ` If you don’t hear about it, it ${on.length === 1 ? "uses" : "tries, in order:"} ${on.join(", ")}` : " It doesn’t reach out otherwise";
   const more = extra.length ? `, and ${extra.length} more way${extra.length === 1 ? "" : "s"} you set up` : "";
   const [from, to] = (r.quiet_hours ?? "").split("-");

@@ -575,8 +575,10 @@ pub async fn conversation(d: &Arc<Daemon>, start: SessionStart) {
             return;
         }
     };
-    let (Some(gate), Some(models)) = (d.gate(), d.models()) else {
-        error!("session: the daemon is not running");
+    // Hearing alone (ghost-voice-refactor M1) is the wake and dictation, never a session
+    // that cannot speak: the waiting list says why the voice is not loaded.
+    let (Some(gate), Some(models)) = (d.gate(), d.models().filter(|_| d.speaks())) else {
+        error!("session: the daemon is not running, or Ghost's voice is not loaded");
         if let Some(du) = &ducker {
             du.restore();
         }
@@ -1011,7 +1013,7 @@ pub fn timing_sink(
 }
 
 /// The pipeline's activity as the event stream carries it (`Event::Activity`, ADR 0055).
-fn activity_view(a: ghost_voice::activity::Activity) -> ghost_api::models::ActivityView {
+pub(crate) fn activity_view(a: ghost_voice::activity::Activity) -> ghost_api::models::ActivityView {
     use ghost_api::models::{ActivityKind, ActivityView};
     use ghost_voice::activity::Activity;
     let mut v = ActivityView {
@@ -1063,7 +1065,8 @@ mod stop_winding_down_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_session_that_will_not_wind_down_is_stopped_at_the_hard_deadline() {
+    async fn a_session_that_will_not_wind_down_is_stopped_at_the_hard_deadline_and_one_that_does_is_left()
+     {
         let gone = Arc::new(AtomicBool::new(false));
         let held = Held(gone.clone());
         let run = tokio::spawn(async move {
@@ -1081,10 +1084,7 @@ mod stop_winding_down_tests {
         );
         watcher.await.unwrap();
         assert!(gone.load(Ordering::SeqCst), "aborted, its state dropped");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_session_that_winds_down_in_time_is_left_to_end() {
+        // One that winds down in time is left to end.
         let run = tokio::spawn(tokio::time::sleep(Duration::from_secs(1)));
         let soft = Duration::from_secs(3);
         let watcher = stop_winding_down(run, soft, Duration::from_secs(30), "s1").await;

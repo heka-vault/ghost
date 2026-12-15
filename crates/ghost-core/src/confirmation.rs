@@ -206,7 +206,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn affirmatives() {
+    fn affirmatives_negatives_and_unclear() {
         for text in [
             "Confirm.",
             "yes",
@@ -228,10 +228,7 @@ mod tests {
                 "{text:?}"
             );
         }
-    }
 
-    #[test]
-    fn negatives() {
         for text in [
             "no",
             "Cancel that",
@@ -244,10 +241,7 @@ mod tests {
         ] {
             assert_eq!(classify_confirmation(text), Verdict::Negative, "{text:?}");
         }
-    }
 
-    #[test]
-    fn unclear() {
         for text in [
             "",
             "yes I think the login page should also get a dark mode toggle before confirm",

@@ -69,12 +69,11 @@ export default defineConfig({
     // tauri.release.conf.json) writes source maps, "hidden" so no script names one; they are
     // uploaded to PostHog and moved out of dist before the shell embeds it, so none ships.
     sourcemap: process.env.GHOST_REPORT_SOURCEMAPS === "1" ? "hidden" : false,
-    // Three pages: the app's window, the floating room's surface, and the stage (ADR 0059).
+    // Two pages: the app's window and the floating room's surface (ADR 0059).
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("index.html", import.meta.url)),
         floating: fileURLToPath(new URL("floating.html", import.meta.url)),
-        stage: fileURLToPath(new URL("stage.html", import.meta.url)),
       },
     },
   },

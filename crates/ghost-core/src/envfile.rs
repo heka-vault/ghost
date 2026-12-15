@@ -142,7 +142,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn reads_quotes_exports_and_comments_as_python_did() {
+    fn reads_and_updates_as_python_did_atomically_keeping_comments() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.env");
         std::fs::write(
@@ -161,10 +161,8 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-    }
 
-    #[test]
-    fn update_writes_atomically_keeps_comments_and_refuses_bad_names() {
+        // An update writes atomically, keeps comments and refuses bad names.
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("sub").join("settings.env");
         let mut changes = BTreeMap::new();

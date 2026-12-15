@@ -334,140 +334,77 @@ mod tests {
     ];
     const NONE: &[&str] = &[];
 
+    fn wake(phrase: &str, remainder: &str) -> Option<WakeMatch> {
+        Some(WakeMatch::new(phrase, remainder))
+    }
+
     #[test]
-    fn test_matches() {
-        for (text, phrase, remainder) in [
-            ("Hey Ghost.", "hey ghost", ""),
-            ("hey, ghost!", "hey ghost", ""),
-            ("Ghost, you there?", "ghost you there", ""),
-            ("Ghost, are you there?", "ghost are you there", ""),
+    fn match_wake_takes_a_phrase_said_exactly_and_nothing_else_without_fuzz() {
+        let cases: &[(&str, &[&str], Option<WakeMatch>)] = &[
+            ("Hey Ghost.", PHRASES, wake("hey ghost", "")),
+            ("hey, ghost!", PHRASES, wake("hey ghost", "")),
+            ("Ghost, you there?", PHRASES, wake("ghost you there", "")),
+            (
+                "Ghost, are you there?",
+                PHRASES,
+                wake("ghost are you there", ""),
+            ),
             (
                 "Okay Ghost, what needs my sign-off?",
-                "okay ghost",
-                "what needs my sign-off?",
+                PHRASES,
+                wake("okay ghost", "what needs my sign-off?"),
             ),
-            ("um hey ghost what's pending", "hey ghost", "what's pending"),
-        ] {
-            let m = match_wake(text, PHRASES, 0.0).unwrap_or_else(|| panic!("{text}"));
-            assert_eq!(m, WakeMatch::new(phrase, remainder), "{text}");
-        }
-    }
-
-    #[test]
-    fn test_non_matches() {
-        for text in [
-            "",
-            "the ghost of christmas past",
-            "hey, is the ghost build green",
-            "you there ghost",
-            "ghostly",
-            "hey ghosts",
-        ] {
-            assert_eq!(match_wake(text, PHRASES, 0.0), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn test_longest_phrase_wins() {
-        let m = match_wake("hey ghost", &["ghost", "hey ghost"], 0.0).unwrap();
-        assert_eq!(m.phrase, "hey ghost");
-    }
-
-    #[test]
-    fn test_parse_phrases_defaults_and_normalises() {
-        let defaults: Vec<String> = DEFAULT_WAKE_PHRASES.iter().map(|p| p.to_string()).collect();
-        assert_eq!(parse_phrases(None), defaults);
-        assert_eq!(parse_phrases(Some("  ,  ")), defaults);
-        assert_eq!(
-            parse_phrases(Some("Hey Ghost, Ghost: you there?")),
-            vec!["hey ghost".to_string(), "ghost you there".to_string()]
-        );
-    }
-
-    #[test]
-    fn heys_spelling_takes_parakeets_reading_of_the_operators_hey_ghost() {
-        // What Parakeet wrote for the operator's real "Hey Ghost" on ghost.mic, scored
-        // 0.32-0.92 by the detector (2026-10-30 clips, 2026-11-12 rubric run).
-        for (heard, remainder) in [
-            ("A ghost.", ""),
-            ("A ghost?", ""),
-            ("A ghost. A ghost.", ""),
-            ("A ghost a ghost", ""),
-            ("A Ghost", ""),
             (
-                "Eh, ghost, what needs my sign-off?",
-                "what needs my sign-off?",
+                "um hey ghost what's pending",
+                PHRASES,
+                wake("hey ghost", "what's pending"),
             ),
-            ("Hey ghost.", ""),
+            // The longest phrase wins.
+            ("hey ghost", &["ghost", "hey ghost"], wake("hey ghost", "")),
+            ("", PHRASES, None),
+            ("the ghost of christmas past", PHRASES, None),
+            ("hey, is the ghost build green", PHRASES, None),
+            ("you there ghost", PHRASES, None),
+            ("ghostly", PHRASES, None),
+            ("hey ghosts", PHRASES, None),
+            // Fuzzy matching is off at 0.0.
+            ("Hey guys.", DEFAULT_WAKE_PHRASES, None),
+        ];
+        for (text, phrases, expected) in cases {
+            assert_eq!(&match_wake(text, phrases, 0.0), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn fuzzy_match_wake_takes_asr_spellings_and_the_strict_bar_refuses_measured_false_wakes() {
+        for (heard, expected) in [
+            // What Parakeet made of "hey ghost" through the AEC.
+            ("Hey guys.", wake("hey ghost", "")),
+            ("There he goes.", wake("hey ghost", "")),
+            ("Hey ghosts.", wake("hey ghost", "")),
             (
-                "Okay. A ghost, list the open pull requests.",
-                "list the open pull requests.",
+                "He goes what a fear is.",
+                wake("hey ghost", "what a fear is."),
             ),
-            ("Ghost.", ""),
-        ] {
-            let m = match_heys_spelling(heard).unwrap_or_else(|| panic!("{heard}"));
-            assert_eq!(m, WakeMatch::new("hey ghost", remainder), "{heard}");
-        }
-    }
-
-    #[test]
-    fn heys_spelling_wants_the_name_to_open_a_sentence() {
-        for heard in [
-            "",
-            "I saw a ghost.",
-            "There's a ghost in the hallway.",
-            "The ghost story was long.",
-            "A ghostly light.",
-            "A ghosts.",
-            "It goes.",
-            "He goes.",
-            "Eggs, please.",
-            "A goat.",
-            "So a ghost walked in.",
-            "Whatever, ghost.",
-        ] {
-            assert_eq!(match_heys_spelling(heard), None, "{heard}");
-        }
-    }
-
-    #[test]
-    fn test_fuzzy_matches_asr_spellings() {
-        for (heard, phrase, remainder) in [
-            ("Hey guys.", "hey ghost", ""), // what Parakeet made of "hey ghost" through the AEC
-            ("There he goes.", "hey ghost", ""),
-            ("Hey ghosts.", "hey ghost", ""),
-            ("He goes what a fear is.", "hey ghost", "what a fear is."),
-            ("okay goes", "okay ghost", ""),
-        ] {
-            let m =
-                match_wake(heard, DEFAULT_WAKE_PHRASES, 0.8).unwrap_or_else(|| panic!("{heard}"));
-            assert_eq!(m, WakeMatch::new(phrase, remainder), "{heard}");
-        }
-    }
-
-    #[test]
-    fn test_fuzzy_rejects_unrelated_speech() {
-        for heard in [
-            "There you go.",
-            "We go.",
-            "No see you there.",
-            "see you there",
-            "hey there",
-            "hey toast",
-            "the ghost",
-            "he gets it",
-            "",
+            ("okay goes", wake("okay ghost", "")),
+            // An exact match wins over a fuzzy one.
+            ("hey ghost close it", wake("hey ghost", "close it")),
+            ("There you go.", None),
+            ("We go.", None),
+            ("No see you there.", None),
+            ("see you there", None),
+            ("hey there", None),
+            ("hey toast", None),
+            ("the ghost", None),
+            ("he gets it", None),
+            ("", None),
         ] {
             assert_eq!(
                 match_wake(heard, DEFAULT_WAKE_PHRASES, 0.8),
-                None,
+                expected,
                 "{heard}"
             );
         }
-    }
-
-    #[test]
-    fn test_strict_fuzzy_rejects_measured_false_wakes() {
         // Each woke Ghost at 0.8 in the 2026-10-21 measurements: LibriSpeech, then the
         // room's confusable sentences.
         for heard in [
@@ -487,10 +424,7 @@ mod tests {
                 "{heard}"
             );
         }
-    }
-
-    #[test]
-    fn test_strict_fuzzy_keeps_same_sound_spellings() {
+        // The strict bar keeps the same-sound spellings.
         for heard in ["He ghost.", "Hay ghost, what's new?", "Ok, ghost."] {
             assert!(
                 match_wake(heard, DEFAULT_WAKE_PHRASES, 0.9).is_some(),
@@ -500,152 +434,158 @@ mod tests {
     }
 
     #[test]
-    fn test_fuzzy_off_by_default() {
-        assert_eq!(match_wake("Hey guys.", DEFAULT_WAKE_PHRASES, 0.0), None);
+    fn test_parse_phrases_defaults_and_normalises() {
+        let defaults: Vec<String> = DEFAULT_WAKE_PHRASES.iter().map(|p| p.to_string()).collect();
+        assert_eq!(parse_phrases(None), defaults);
+        assert_eq!(parse_phrases(Some("  ,  ")), defaults);
+        assert_eq!(
+            parse_phrases(Some("Hey Ghost, Ghost: you there?")),
+            vec!["hey ghost".to_string(), "ghost you there".to_string()]
+        );
     }
 
     #[test]
-    fn test_exact_match_wins_over_fuzzy() {
-        let m = match_wake("hey ghost close it", DEFAULT_WAKE_PHRASES, 0.8);
-        assert_eq!(m, Some(WakeMatch::new("hey ghost", "close it")));
+    fn heys_spelling_takes_parakeets_reading_of_hey_ghost_when_the_name_opens_a_sentence() {
+        for (heard, remainder) in [
+            // What Parakeet wrote for the operator's real "Hey Ghost" on ghost.mic, scored
+            // 0.32-0.92 by the detector (2026-10-30 clips, 2026-11-12 rubric run).
+            ("A ghost.", Some("")),
+            ("A ghost?", Some("")),
+            ("A ghost. A ghost.", Some("")),
+            ("A ghost a ghost", Some("")),
+            ("A Ghost", Some("")),
+            (
+                "Eh, ghost, what needs my sign-off?",
+                Some("what needs my sign-off?"),
+            ),
+            ("Hey ghost.", Some("")),
+            (
+                "Okay. A ghost, list the open pull requests.",
+                Some("list the open pull requests."),
+            ),
+            ("Ghost.", Some("")),
+            ("", None),
+            ("I saw a ghost.", None),
+            ("There's a ghost in the hallway.", None),
+            ("The ghost story was long.", None),
+            ("A ghostly light.", None),
+            ("A ghosts.", None),
+            ("It goes.", None),
+            ("He goes.", None),
+            ("Eggs, please.", None),
+            ("A goat.", None),
+            ("So a ghost walked in.", None),
+            ("Whatever, ghost.", None),
+        ] {
+            assert_eq!(
+                match_heys_spelling(heard),
+                remainder.map(|r| WakeMatch::new("hey ghost", r)),
+                "{heard}"
+            );
+        }
     }
 
     #[test]
-    fn test_addressing_ghost_opens_with_the_name() {
-        for (heard, asked) in [
+    fn the_name_opens_what_was_said_or_a_later_sentence() {
+        for (heard, fuzzy, asked) in [
             (
                 "Ghost, what is the status of the infra repo?",
-                "what is the status of the infra repo?",
+                0.9,
+                Some("what is the status of the infra repo?"),
             ),
             (
                 "So, Ghost, let's work on the wake word.",
-                "let's work on the wake word.",
+                0.9,
+                Some("let's work on the wake word."),
             ),
-            ("Ghost.", ""),
+            ("Ghost.", 0.9, Some("")),
+            // The check reads from where the operator started talking, which can be a
+            // sentence before they turned to Ghost.
+            (
+                "Let me try again. Ghost, I need you to look.",
+                0.9,
+                Some("I need you to look."),
+            ),
+            ("I read it. The ghost story was good.", 0.9, None),
+            ("The ghost story was good.", 0.8, None), // the name inside a sentence
+            ("We should fix that bug in Ghost.", 0.8, None),
+            ("Coast, I need you.", 0.8, None), // not the name's sound
+            ("", 0.8, None),
+            // The check stays strict; splitting off the request may take "goes" for "ghost".
+            ("Goes, I need you.", 0.9, None),
+            ("Goes, I need you.", 0.8, Some("I need you.")),
         ] {
             assert_eq!(
-                match_opening(heard, "ghost", 0.9, NONE),
-                Some(WakeMatch::new("ghost", asked)),
-                "{heard}"
+                match_opening(heard, "ghost", fuzzy, NONE),
+                asked.map(|a| WakeMatch::new("ghost", a)),
+                "{heard} at {fuzzy}"
             );
         }
     }
 
     #[test]
-    fn test_the_name_must_open_what_was_said() {
-        for heard in [
-            "The ghost story was good.", // the name inside a sentence
-            "We should fix that bug in Ghost.",
-            "Coast, I need you.", // not the name's sound
-            "",
-        ] {
-            assert_eq!(match_opening(heard, "ghost", 0.8, NONE), None, "{heard}");
-        }
-    }
-
-    #[test]
-    fn test_the_name_may_open_a_later_sentence() {
-        // The check reads from where the operator started talking, which can be a sentence
-        // before they turned to Ghost.
-        let m = match_opening(
-            "Let me try again. Ghost, I need you to look.",
-            "ghost",
-            0.9,
-            NONE,
-        );
-        assert_eq!(m, Some(WakeMatch::new("ghost", "I need you to look.")));
-        assert_eq!(
-            match_opening("I read it. The ghost story was good.", "ghost", 0.9, NONE),
-            None
-        );
-    }
-
-    const OPENERS: &[&str] = &["i need you", "let's work on", "what's the status of"];
-
-    #[test]
-    fn test_a_word_shaped_like_the_name_counts_when_an_opener_follows() {
-        for (heard, asked) in [
+    fn a_word_shaped_like_the_name_or_missing_its_onset_counts_only_before_an_opener() {
+        const OPENERS: &[&str] = &["i need you", "let's work on", "what's the status of"];
+        // #192: the shipped openers, for the operator's "Ghost, can you …" with the "G" lost.
+        const SHIPPED: &[&str] = &["can you", "what", "what's"];
+        for (heard, openers, asked) in [
             // Parakeet's own spelling of the operator's "Ghost" on 2026-10-24.
             (
                 "Coach, I need you to work on the build.",
-                "I need you to work on the build.",
+                OPENERS,
+                Some("I need you to work on the build."),
             ),
             (
                 "Coast, let's work on the wake word.",
-                "let's work on the wake word.",
+                OPENERS,
+                Some("let's work on the wake word."),
             ),
             (
                 "Go. What's the status of the infra repo?",
-                "What's the status of the infra repo?",
+                OPENERS,
+                Some("What's the status of the infra repo?"),
             ),
-            ("So, goes, I need you.", "I need you."),
-        ] {
-            assert_eq!(
-                match_opening(heard, "ghost", 0.9, OPENERS),
-                Some(WakeMatch::new("ghost", asked)),
-                "{heard}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_the_names_shape_alone_is_not_the_name() {
-        for heard in [
-            "Coach, can you check the build.", // the name's shape, but not an opener
-            "Dave, I need you to look at this.", // an opener, but nothing like the name
-            "I need you to work on some things.", // no name at all
-            "Close the door, I need you to.",
-        ] {
-            assert_eq!(match_opening(heard, "ghost", 0.9, OPENERS), None, "{heard}");
-            assert_eq!(match_opening(heard, "ghost", 0.9, NONE), None, "{heard}");
-        }
-    }
-
-    #[test]
-    fn test_the_name_without_its_onset_opens_what_was_heard() {
-        // #192: the operator's "Ghost, can you …" as Parakeet read it, the "G" lost.
-        const SHIPPED: &[&str] = &["can you", "what", "what's"];
-        for (heard, asked) in [
+            ("So, goes, I need you.", OPENERS, Some("I need you.")),
             (
                 "Oh, can you tell me the capital of Michigan?",
-                "can you tell me the capital of Michigan?",
+                SHIPPED,
+                Some("can you tell me the capital of Michigan?"),
             ),
             (
                 "Host, can you tell me the capital admission?",
-                "can you tell me the capital admission?",
+                SHIPPED,
+                Some("can you tell me the capital admission?"),
             ),
-            ("Oh what time is it?", "what time is it?"),
+            ("Oh what time is it?", SHIPPED, Some("what time is it?")),
+            // The name's shape, but not an opener.
+            ("Coach, can you check the build.", OPENERS, None),
+            // An opener, but nothing like the name.
+            ("Dave, I need you to look at this.", OPENERS, None),
+            ("I need you to work on some things.", OPENERS, None), // no name at all
+            ("Close the door, I need you to.", OPENERS, None),
+            ("Right. Oh, can you pass the salt?", SHIPPED, None), // not the first word heard
+            ("Oh, I'm not sure.", SHIPPED, None),                 // no opener after it
+            ("So can you tell me the capital?", SHIPPED, None),   // "so" is not the name
+            ("Okay, can you send it?", SHIPPED, None),            // nor "okay"
+            ("Only can you know.", SHIPPED, None),
         ] {
             assert_eq!(
-                match_opening(heard, "ghost", 0.9, SHIPPED),
-                Some(WakeMatch::new("ghost", asked)),
+                match_opening(heard, "ghost", 0.9, openers),
+                asked.map(|a| WakeMatch::new("ghost", a)),
                 "{heard}"
             );
         }
+        // Without openers (transcript wake's check) the shape alone is never the name.
         for heard in [
+            "Coach, can you check the build.",
+            "Dave, I need you to look at this.",
+            "I need you to work on some things.",
+            "Close the door, I need you to.",
             "Oh, can you tell me the capital of Michigan?",
             "Host, can you tell me.",
         ] {
-            // Without openers (transcript wake's check) it is not the name.
             assert_eq!(match_opening(heard, "ghost", 0.9, NONE), None, "{heard}");
         }
-        for heard in [
-            "Right. Oh, can you pass the salt?", // not the first word heard
-            "Oh, I'm not sure.",                 // no opener after it
-            "So can you tell me the capital?",   // "so" is not the name
-            "Okay, can you send it?",            // nor "okay"
-            "Only can you know.",
-        ] {
-            assert_eq!(match_opening(heard, "ghost", 0.9, SHIPPED), None, "{heard}");
-        }
-    }
-
-    #[test]
-    fn test_a_looser_opening_takes_the_names_near_spellings() {
-        // The check stays strict; splitting off the request may take "goes" for "ghost".
-        assert_eq!(match_opening("Goes, I need you.", "ghost", 0.9, NONE), None);
-        let loose = match_opening("Goes, I need you.", "ghost", 0.8, NONE);
-        assert_eq!(loose, Some(WakeMatch::new("ghost", "I need you.")));
     }
 
     #[test]

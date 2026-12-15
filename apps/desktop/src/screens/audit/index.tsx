@@ -14,7 +14,6 @@ import { useGhost } from "@ghost/ui";
 import { ScrollText, Search, SearchX, X } from "lucide-react";
 import { type KeyboardEvent, type RefObject, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { hrefFor } from "../../app/router";
 import type { RouteProps } from "../../app/routes";
 import { useDesign } from "../../design/context";
 import { Button, ButtonSizeContext, Card, EmptyState, IconButton, Input, Kbd, Notice, Page, Select, Skeleton, errorText, formatTime, useLive } from "../../ui";
@@ -278,12 +277,7 @@ export default function AuditScreen(_: RouteProps) {
             <EmptyState
               icon={<ScrollText />}
               title="No changes yet"
-              description={"When Ghost changes something, or asks\u00a0to, it shows up here with every step it took."}
-              actions={
-                <Button variant="secondary" size="sm" href={hrefFor("/settings/permissions")}>
-                  See permissions
-                </Button>
-              }
+              description="When Ghost changes something, you’ll see what happened here."
             />
           </Card>
         )}

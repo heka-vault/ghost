@@ -1,5 +1,5 @@
-//! Dictation (ADR 0077): the operator starts it, speaks, stops it, and Ghost's own Parakeet
-//! reads what was said; in this slice the text ends on the clipboard.
+//! Dictation (ADRs 0077 and 0081). Ghost transcribes locally. Recordings started
+//! through this API go to the tray's private draft.
 //!
 //! These routes never carry the words. Every answer is a state, an outcome and its reason,
 //! each from a closed list, and numbers (seconds, characters, milliseconds): the types here
@@ -39,16 +39,17 @@ pub enum DictationState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DictationOutcome {
-    /// Typed into the window that has the keyboard (the dictation key only, ADR 0077 as
-    /// amended 2026-11-25).
+    /// Typed into the focused app by a spoken or key dictation.
     Typed,
-    /// The text is on the clipboard.
+    /// Delivered to the desktop as an unsent draft.
+    Draft,
+    /// Legacy outcome from a daemon that wrote the clipboard.
     OnClipboard,
     /// Parakeet read nothing, or nothing was left after the fillers.
     NothingHeard,
-    /// Parakeet read words, but the clipboard could not be set; the words are gone.
+    /// Legacy outcome from a daemon that failed to write the clipboard.
     NotOnClipboard,
-    /// Stopped before the text reached the clipboard; nothing was kept.
+    /// Cancelled before delivery. Nothing was kept.
     Cancelled,
     /// Not started, or the request did not apply.
     Refused,
@@ -90,6 +91,8 @@ pub enum DictationReason {
     Stopping,
     /// No X display to own the clipboard on (no `DISPLAY`, or no libX11).
     NoDisplay,
+    /// Nobody is connected to receive a message box draft.
+    NoDesktop,
     /// The display would not let Ghost own the clipboard.
     ClipboardFailed,
     /// More text than Ghost puts on the clipboard at once.
@@ -97,10 +100,10 @@ pub enum DictationReason {
     /// Something in Ghost failed while dictating (a fault in the recording or the read).
     Failed,
     /// The text has a character the keyboard cannot type (an accent, another script, an
-    /// emoji): it went to the clipboard instead, whole.
+    /// emoji): it went to the message box instead, whole.
     NoKeys,
     /// Typing into the window failed (no typing permission, or the desktop refused): it went
-    /// to the clipboard instead.
+    /// to the message box instead.
     TypingFailed,
 }
 
@@ -112,10 +115,9 @@ pub struct DictationResult {
     pub reason: Option<DictationReason>,
     /// Seconds of audio recorded.
     pub seconds: f64,
-    /// Characters written down (after the cleanup), typed or on the clipboard.
+    /// Characters written down after cleanup, typed or sent to the draft.
     pub chars: usize,
-    /// The text is on the clipboard: when it was typed too (2026-12-09), and whenever it
-    /// went there instead.
+    /// Always false for new recordings. Kept for compatibility with older daemons.
     #[serde(default)]
     pub clipboard: bool,
     /// From the start request to the first frame captured, in milliseconds: how much of a
@@ -158,6 +160,13 @@ impl DictationResult {
         use DictationOutcome as O;
         use DictationReason as R;
         match (self.outcome, self.reason) {
+            (O::Draft, Some(R::TypingFailed | R::NoKeys)) => {
+                "Ghost couldn't type it. Open Ghost to edit or copy your draft.".into()
+            }
+            (O::Draft, Some(R::Limit)) => {
+                "Stopped at the limit. Open Ghost to edit or copy your draft.".into()
+            }
+            (O::Draft, _) => "Open Ghost to edit or copy your draft.".into(),
             (O::Typed, Some(R::Limit)) if self.clipboard => format!(
                 "Stopped at the limit. Typed {} characters, and they're on your clipboard.",
                 self.chars
@@ -220,6 +229,7 @@ fn refusal_sentence(r: DictationReason) -> &'static str {
     use DictationReason as R;
     match r {
         R::NotListening => "Ghost isn't listening. Turn listening on to dictate.",
+        R::NoDesktop => "Open Ghost to take a note. No draft was kept.",
         R::Busy => "Ghost is in a conversation. Dictate when it ends.",
         R::HearingTest => "The Hearing test has the microphone. Finish it first.",
         R::NoSpeechModel => "Dictation needs Ghost's speech model, which isn't ready yet.",
@@ -261,6 +271,8 @@ pub enum DictationScene {
     Writing,
     /// Typed into the window that has the keyboard.
     Typed,
+    /// Ready to edit or copy in Ghost.
+    Draft,
     /// On the clipboard: "Press Ctrl+V".
     Clipboard,
     /// Nothing was heard.
@@ -282,7 +294,7 @@ pub enum DictationInto {
     #[default]
     Cursor,
     /// The words fill the message box in Ghost's own window as they are read, and show
-    /// floating beside the work; at the stop the text is on the clipboard. Nothing is typed
+    /// floating beside the work. Copy is explicit. Nothing is typed
     /// into another app, and the window is not brought forward.
     Ghost,
 }
@@ -306,18 +318,18 @@ pub const SOUNDS_LIKE_MAX: usize = 5;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DictationLiveView {
     pub scene: DictationScene,
-    /// From the dictation key (true) or a command (`ghostd dictate`, the API).
+    /// True for a recording started with the dictation key. False for voice or a command.
     pub key: bool,
     /// The microphone's level, 0.0 to 1.0 (the RMS of the last 50 ms, -50 dBFS to 0 dBFS),
     /// while listening.
     #[schema(required)]
     pub level: Option<f32>,
     /// The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the
-    /// `writing` scene, the text as it goes to the clipboard.
+    /// `draft` scene, the final draft.
     #[schema(required)]
     pub text: Option<String>,
     /// Where this dictation's words go: typed where the cursor is (`cursor`), or into the
-    /// message box of Ghost's own window and onto the clipboard (`ghost`). The desktop draws
+    /// message box of Ghost's own window (`ghost`). The desktop draws
     /// either floating beside the work.
     #[serde(default)]
     pub into: DictationInto,
@@ -335,12 +347,12 @@ pub trait DictationPort: Send + Sync {
     fn view(&self) -> DictationView;
     /// Open the microphone and record, or refuse with a reason.
     async fn start(&self) -> DictationView;
-    /// Stop recording and read; answers once the text is on the clipboard (or not). A
+    /// Stop recording and return the delivery outcome. A
     /// stop while the microphone is still opening cancels the start.
     async fn stop(&self) -> DictationView;
     /// Start when idle, stop when recording, refuse while reading.
     async fn toggle(&self) -> DictationView;
-    /// Drop it, recorded or being read; nothing reaches the clipboard.
+    /// Cancel a recording or a read before delivery.
     async fn cancel(&self) -> DictationView;
 }
 
@@ -367,12 +379,14 @@ pub enum DictationKeyState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DictationTyping {
-    /// Not asked yet.
+    /// Not asked yet, or no saved typing permission is held.
     Unknown,
-    /// Allowed: the text is typed.
+    /// Allowed: Ghost holds a saved typing permission and can type into apps.
     Allowed,
-    /// Refused or unavailable: the text goes to the clipboard.
+    /// The operator said no at GNOME's dialog: dictation keeps a draft instead.
     Refused,
+    /// This desktop does not offer remote keyboard typing: dictation keeps a draft instead.
+    Unavailable,
 }
 
 /// Whether Escape may stop a dictation (2026-12-09): GNOME's dialog, asked once. Escape is
@@ -446,8 +460,7 @@ pub struct DictationKeyView {
     #[serde(default = "tidy_level_default")]
     #[schema(required, maximum = 100)]
     pub tidy_level: u8,
-    /// Where the key's words go: typed where the cursor is, or into Ghost's own window and
-    /// then the clipboard.
+    /// Where the key's words go: typed where the cursor is, or into Ghost's message box.
     #[serde(default)]
     pub into: DictationInto,
     /// The words Ghost should know, for the tidy.
@@ -507,6 +520,9 @@ pub trait DictationKeyPort: Send + Sync {
     async fn change(&self) -> DictationKeyView;
     /// Ask GNOME to let Escape stop a dictation (its dialog).
     async fn escape(&self) -> DictationKeyView;
+    /// Ask GNOME to let Ghost type into apps (keyboard-only RemoteDesktop grant), without
+    /// enabling the dictation key or starting dictation.
+    async fn typing(&self) -> DictationKeyView;
 }
 
 fn key_port(deps: &SharedDeps) -> ApiResult<&dyn DictationKeyPort> {
@@ -553,6 +569,16 @@ async fn dictation_key_escape(State(deps): State<SharedDeps>) -> ApiResult<Json<
     Ok(Json(key_port(&deps)?.escape().await))
 }
 
+/// Ask the desktop to let Ghost type into apps (GNOME's keyboard-only RemoteDesktop dialog
+/// the first time), and answer once it is settled. Independent of the dictation key: does not
+/// enable F9 and does not start dictation.
+#[utoipa::path(post, path = "/dictation/key/typing", operation_id = "dictation_key_typing",
+    tag = "dictation", summary = "Allow Ghost to type into apps",
+    responses((status = 200, description = "Successful Response", body = DictationKeyView)))]
+async fn dictation_key_typing(State(deps): State<SharedDeps>) -> ApiResult<Json<DictationKeyView>> {
+    Ok(Json(key_port(&deps)?.typing().await))
+}
+
 fn port(deps: &SharedDeps) -> ApiResult<&dyn DictationPort> {
     deps.dictation
         .as_deref()
@@ -567,8 +593,8 @@ async fn dictation_get(State(deps): State<SharedDeps>) -> ApiResult<Json<Dictati
     Ok(Json(port(&deps)?.view()))
 }
 
-/// Start dictating: the microphone opens and the wake pauses. Refused while not listening,
-/// in a session, without the speech model or a microphone.
+/// Record a private draft. Requires a connected tray, listening enabled, an idle
+/// microphone and a speech recognition model.
 #[utoipa::path(post, path = "/dictation/start", operation_id = "dictation_start",
     tag = "dictation", summary = "Start dictating",
     responses((status = 200, description = "Successful Response", body = DictationView)))]
@@ -576,7 +602,7 @@ async fn dictation_start(State(deps): State<SharedDeps>) -> ApiResult<Json<Dicta
     Ok(Json(port(&deps)?.start().await))
 }
 
-/// Stop dictating and read it; answers when the text is on the clipboard, with its length.
+/// Finish the active dictation and return the outcome and character count.
 #[utoipa::path(post, path = "/dictation/stop", operation_id = "dictation_stop",
     tag = "dictation", summary = "Stop dictating",
     responses((status = 200, description = "Successful Response", body = DictationView)))]
@@ -592,7 +618,7 @@ async fn dictation_toggle(State(deps): State<SharedDeps>) -> ApiResult<Json<Dict
     Ok(Json(port(&deps)?.toggle().await))
 }
 
-/// Drop the dictation; nothing reaches the clipboard.
+/// Cancel the current dictation without changing an earlier draft.
 #[utoipa::path(post, path = "/dictation/cancel", operation_id = "dictation_cancel",
     tag = "dictation", summary = "Cancel dictating",
     responses((status = 200, description = "Successful Response", body = DictationView)))]
@@ -610,6 +636,7 @@ pub fn router() -> OpenApiRouter<SharedDeps> {
         .routes(routes!(dictation_key_get, dictation_key_set))
         .routes(routes!(dictation_key_change))
         .routes(routes!(dictation_key_escape))
+        .routes(routes!(dictation_key_typing))
 }
 
 #[cfg(test)]
@@ -617,7 +644,8 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    const OUTCOMES: [DictationOutcome; 6] = [
+    const OUTCOMES: [DictationOutcome; 7] = [
+        DictationOutcome::Draft,
         DictationOutcome::Typed,
         DictationOutcome::OnClipboard,
         DictationOutcome::NothingHeard,
@@ -625,7 +653,8 @@ mod tests {
         DictationOutcome::Cancelled,
         DictationOutcome::Refused,
     ];
-    const REASONS: [DictationReason; 21] = [
+    const REASONS: [DictationReason; 22] = [
+        DictationReason::NoDesktop,
         DictationReason::NotListening,
         DictationReason::Busy,
         DictationReason::HearingTest,
@@ -776,5 +805,106 @@ mod tests {
             on.sentence(),
             "On your clipboard: 42 characters. Press Ctrl+V."
         );
+    }
+
+    #[tokio::test]
+    async fn typing_permission_route_contract_and_port_dispatch() {
+        let doc = serde_json::to_value(crate::openapi::document()).unwrap();
+        let route = &doc["paths"]["/dictation/key/typing"]["post"];
+        assert_eq!(route["operationId"], "dictation_key_typing");
+        let schema = &doc["components"]["schemas"]["DictationTyping"];
+        assert_eq!(
+            schema["enum"],
+            serde_json::json!(["unknown", "allowed", "refused", "unavailable"])
+        );
+        free_strings("DictationTyping", schema);
+
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use ghost_core::gate::WriteGate;
+        use ghost_core::store::Store;
+        use tower::ServiceExt;
+
+        use crate::controller::Unavailable;
+        use crate::deps::Deps;
+        use crate::state::DaemonState;
+
+        struct FakeKey {
+            typing_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl DictationKeyPort for FakeKey {
+            fn view(&self) -> DictationKeyView {
+                DictationKeyView {
+                    on: false,
+                    state: DictationKeyState::Off,
+                    key: None,
+                    typing: if self.typing_calls.load(Ordering::SeqCst) > 0 {
+                        DictationTyping::Allowed
+                    } else {
+                        DictationTyping::Unknown
+                    },
+                    tidy: true,
+                    tidy_with: None,
+                    tidy_source: TidySource::Subscription,
+                    tidy_model: String::new(),
+                    tidy_model_default: String::new(),
+                    openrouter: false,
+                    subscription: false,
+                    tidy_level: 80,
+                    into: DictationInto::Cursor,
+                    dictionary: Vec::new(),
+                    escape: DictationEscape::Unknown,
+                }
+            }
+            async fn set(&self, _body: DictationKeyBody) -> DictationKeyView {
+                panic!("set must not be called")
+            }
+            async fn change(&self) -> DictationKeyView {
+                panic!("change must not be called")
+            }
+            async fn escape(&self) -> DictationKeyView {
+                panic!("escape must not be called")
+            }
+            async fn typing(&self) -> DictationKeyView {
+                self.typing_calls.fetch_add(1, Ordering::SeqCst);
+                self.view()
+            }
+        }
+
+        let port = Arc::new(FakeKey {
+            typing_calls: AtomicUsize::new(0),
+        });
+        let store = Arc::new(Store::in_memory().unwrap());
+        let gate = Arc::new(WriteGate::new(store.clone()));
+        let state = Arc::new(DaemonState::new("test", "test"));
+        let mut deps = Deps::minimal(state, Arc::new(Unavailable), store, gate);
+        deps.dictation_key = Some(port.clone());
+        let (app, _) = crate::app::create_app(Arc::new(deps));
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/dictation/key/typing")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let view: DictationKeyView = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(port.typing_calls.load(Ordering::SeqCst), 1);
+        assert!(!view.on);
+        assert_eq!(view.state, DictationKeyState::Off);
+        assert_eq!(view.key, None);
+        assert_eq!(view.typing, DictationTyping::Allowed);
     }
 }

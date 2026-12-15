@@ -1114,7 +1114,10 @@ impl ParakeetStt {
             debug::audio(|| format!("heard nothing in a {secs:.1}s segment at {level:.0} dBFS"));
             out.push(Frame::HeardNothing { secs, dbfs: level }).await;
         } else {
-            debug::audio(|| format!("heard: {text:?}"));
+            // The passive reader can hear a private note in the wake itself.
+            if self.on_level.is_none() {
+                debug::audio(|| format!("heard: {text:?}"));
+            }
             out.push(Frame::Transcript(text)).await;
         }
         words
@@ -1289,23 +1292,6 @@ impl Stage for ParakeetStt {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn test_the_dither_is_a_quiet_deterministic_floor() {
-        let silence = vec![0.0f32; 16000];
-        let a = super::dithered(&silence);
-        let b = super::dithered(&silence);
-        assert_eq!(a, b);
-        let rms = (a.iter().map(|x| x * x).sum::<f32>() / a.len() as f32).sqrt();
-        let db = 20.0 * rms.log10();
-        assert!(
-            (super::DITHER_DBFS - 2.0..=super::DITHER_DBFS + 2.0).contains(&db),
-            "{db}"
-        );
-        let speech = vec![0.1f32; 100];
-        let d = super::dithered(&speech);
-        assert!(d.iter().all(|x| (x - 0.1).abs() < 0.001));
-    }
-
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -1323,10 +1309,52 @@ mod tests {
 
     const RATE: u32 = 16000;
 
+    #[test]
+    fn dither_gate_level_and_shared_model_locking() {
+        // Dither is a quiet deterministic floor that barely perturbs speech.
+        let silence = vec![0.0f32; 16000];
+        let a = super::dithered(&silence);
+        let b = super::dithered(&silence);
+        assert_eq!(a, b);
+        let rms = (a.iter().map(|x| x * x).sum::<f32>() / a.len() as f32).sqrt();
+        let db = 20.0 * rms.log10();
+        assert!(
+            (super::DITHER_DBFS - 2.0..=super::DITHER_DBFS + 2.0).contains(&db),
+            "{db}"
+        );
+        let speech = vec![0.1f32; 100];
+        assert!(
+            super::dithered(&speech)
+                .iter()
+                .all(|x| (x - 0.1).abs() < 0.001)
+        );
+
+        // Wake gate_level leaves out pre-roll room audio while keeping short segments.
+        let mut seg = vec![300i16; 16_000];
+        seg.extend(vec![3000i16; 8_000]);
+        let level = gate_level(&seg).unwrap();
+        assert!((level + 20.8).abs() < 0.5, "{level}");
+        assert!(gate_level(&[3000i16; 4_000]).is_some());
+
+        // Forked stages share one recognizer mutex; non-blocking recognize skips while locked.
+        let m = model("stop that", 0.0);
+        let (session, wake) = (m.fork(0.3), m.fork(0.0));
+        assert!(Arc::ptr_eq(session.model(), wake.model()));
+        let pcm = vec![0.0f32; 1600];
+        {
+            let _busy = wake.model().lock().unwrap();
+            assert_eq!(recognize(session.model(), &pcm, false), None);
+        }
+        assert_eq!(m.calls(), 0);
+        assert_eq!(
+            recognize(session.model(), &pcm, false).as_deref(),
+            Some("stop that")
+        );
+    }
+
     #[tokio::test]
-    async fn test_the_vad_settings_follow_ghosts_voice_between_segments() {
-        // 2026-10-30: under a reading the operator came through in 150–350 ms pieces the
-        // room's VAD settings never started on.
+    async fn vad_mode_switching_and_segment_length_cap() {
+        // 2026-10-30: VAD settings switch for Ghost speaking and closing, only between segments.
         let room = VadParams::default();
         let over = VadParams {
             start_secs: 0.1,
@@ -1334,49 +1362,72 @@ mod tests {
             confidence: 0.5,
             ..room
         };
-        let model: SharedRecognizer = Arc::new(Mutex::new(FakeModel {
-            text: "stop".into(),
-            delay: Duration::ZERO,
-            calls: Arc::new(Mutex::new((0, 0, 0))),
-        }));
-        let speaking = Speaking::new();
-        let mut stt = ParakeetStt::new(model, None, room, 0.0)
+        let mut stt = model("stop", 0.0)
+            .fork(0.0)
             .with_params_over_ghost(over)
-            .with_closing_start_secs(0.1)
-            .with_speaking(speaking.clone());
+            .with_closing_start_secs(0.1);
+        let speaking = Speaking::new();
+        stt = stt.with_speaking(speaking.clone());
         let (out, _rx) = Out::capture();
-        let audio = || Frame::AudioIn(Audio::new(vec![0; 320], RATE));
-        stt.process(audio(), Direction::Down, &out).await;
+        let frame = || Frame::AudioIn(Audio::new(vec![0; 320], RATE));
+        stt.process(frame(), Direction::Down, &out).await;
         assert_eq!(stt.active_params(), room);
         speaking.set(true);
-        stt.process(audio(), Direction::Down, &out).await;
-        assert_eq!(
-            stt.active_params(),
-            over,
-            "Ghost speaks: the quicker settings"
-        );
-        // a segment under way keeps its settings until it ends
+        stt.process(frame(), Direction::Down, &out).await;
+        assert_eq!(stt.active_params(), over);
         stt.process(Frame::VadStarted { start_secs: 0.1 }, Direction::Down, &out)
             .await;
         speaking.set(false);
-        stt.process(audio(), Direction::Down, &out).await;
-        assert_eq!(stt.active_params(), over, "not under a segment");
+        stt.process(frame(), Direction::Down, &out).await;
+        assert_eq!(stt.active_params(), over, "not switched mid-segment");
         stt.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
             .await;
-        assert_eq!(
-            stt.active_params(),
-            room,
-            "the segment ended: the room's again"
-        );
-        // while a close waits, the VAD re-arms quicker for the operator going on
+        assert_eq!(stt.active_params(), room);
         speaking.set_closing(true);
-        stt.process(audio(), Direction::Down, &out).await;
+        stt.process(frame(), Direction::Down, &out).await;
         assert_eq!(stt.vad_mode(), VadMode::Closing);
         assert_eq!(stt.active_params().start_secs, 0.1);
         assert_eq!(stt.active_params().min_volume, room.min_volume);
         speaking.set_closing(false);
-        stt.process(audio(), Direction::Down, &out).await;
+        stt.process(frame(), Direction::Down, &out).await;
         assert_eq!(stt.vad_mode(), VadMode::Room);
+
+        // #195: a continuous segment past SEGMENT_MAX_SECS splits cleanly into two reads.
+        let (rec, calls) = counting(0);
+        let mut stt = ParakeetStt::new(rec, None, VadParams::default(), 0.0);
+        let (out, mut rx) = Out::capture();
+        stt.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        let cap = (SEGMENT_MAX_SECS * f64::from(SAMPLE_RATE)) as usize;
+        let trailing = (TRAILING_SECS * f64::from(SAMPLE_RATE)) as usize;
+        let mut heard = Vec::new();
+        for f in speech(SEGMENT_MAX_SECS + 5.0) {
+            stt.process(f, Direction::Down, &out).await;
+            heard.extend(drain(&mut rx).await);
+        }
+        stt.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        heard.extend(drain(&mut rx).await);
+        let reads = calls.lock().unwrap().clone();
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert_eq!(reads[0], cap + trailing);
+        assert_eq!(
+            reads[0] + reads[1],
+            (SEGMENT_MAX_SECS + 5.0) as usize * 16_000 + 2 * trailing
+        );
+        let marks: Vec<&str> = heard
+            .iter()
+            .filter_map(|f| match f {
+                Frame::VadStarted { .. } => Some("started"),
+                Frame::VadStopped { .. } => Some("stopped"),
+                Frame::Transcript(_) => Some("words"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            ["started", "stopped", "words", "started", "stopped", "words"]
+        );
     }
 
     /// `recognize` with a delay, counting calls that overlap.
@@ -1536,17 +1587,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_speech_far_under_the_persons_level_never_reaches_the_turn() {
+    async fn room_gate_filters_quiet_room_while_taking_person_and_wake_address() {
+        // Gated: quiet room segment never opens a turn and is excluded from microphone health reads.
+        let health_reads = Arc::new(Mutex::new(Vec::new()));
+        let hr = health_reads.clone();
+        let on_read: OnRead = Arc::new(move |db, words| hr.lock().unwrap().push((db, words)));
         let down = run(
-            gated("did you see the game last night", None, None),
+            gated("did you see the game last night", Some(on_read), None),
             seq(vec![segment_at(1.0, 3000), segment_at(1.0, 300)]),
         )
         .await;
-        assert_eq!(
-            opened(&down),
-            1,
-            "the person's segment opens, the room's never does"
-        );
+        assert_eq!(opened(&down), 1);
         assert_eq!(finals(&down).len(), 1);
         assert_eq!(
             down.iter()
@@ -1554,21 +1605,17 @@ mod tests {
                 .count(),
             1
         );
-    }
+        assert_eq!(health_reads.lock().unwrap().len(), 1);
 
-    #[tokio::test]
-    async fn test_without_the_gate_every_segment_reaches_the_turn_as_before() {
+        // Ungated: both loud and quiet segments pass through.
         let down = run(
             model("did you see the game last night", 0.0).fork(0.0),
             seq(vec![segment_at(1.0, 3000), segment_at(1.0, 300)]),
         )
         .await;
-        assert_eq!(opened(&down), 2);
-        assert_eq!(finals(&down).len(), 2);
-    }
+        assert_eq!((opened(&down), finals(&down).len()), (2, 2));
 
-    #[tokio::test]
-    async fn test_a_quiet_segment_that_begins_with_the_name_is_taken() {
+        // Quiet segment beginning with Ghost's name still passes.
         let down = run(
             gated("Ghost, what time is it?", None, None),
             seq(vec![segment_at(1.0, 3000), segment_at(1.0, 300)]),
@@ -1576,10 +1623,8 @@ mod tests {
         .await;
         assert_eq!(opened(&down), 2);
         assert_eq!(finals(&down), vec!["Ghost, what time is it?"; 2]);
-    }
 
-    #[tokio::test]
-    async fn test_a_segment_that_grows_to_the_persons_level_opens_late() {
+        // Segment that starts quiet and grows to the person's level opens late.
         let down = run(
             gated("so what I meant was the other one", None, None),
             seq(vec![
@@ -1592,27 +1637,9 @@ mod tests {
             ]),
         )
         .await;
-        assert_eq!(opened(&down), 2);
-        assert_eq!(finals(&down).len(), 2);
-    }
+        assert_eq!((opened(&down), finals(&down).len()), (2, 2));
 
-    #[tokio::test]
-    async fn test_the_rooms_segments_are_not_counted_for_the_microphones_health() {
-        let reads = Arc::new(Mutex::new(Vec::new()));
-        let r = reads.clone();
-        let on_read: OnRead = Arc::new(move |db, words| r.lock().unwrap().push((db, words)));
-        run(
-            gated("did you see the game", Some(on_read), None),
-            seq(vec![segment_at(1.0, 3000), segment_at(1.0, 300)]),
-        )
-        .await;
-        assert_eq!(reads.lock().unwrap().len(), 1, "the person's read only");
-    }
-
-    #[tokio::test]
-    async fn test_with_the_persons_level_from_the_wake_the_room_is_held_from_the_start() {
-        // A noisy room, 2026-11-14: before the person had said a word in the session, the
-        // room talked over the greeting, was taken for them, and set their level.
+        // Seeded person level from wake holds the room from the very first segment.
         let stt = model("did you see the game last night", 0.0)
             .fork(0.0)
             .with_room(Some(
@@ -1625,16 +1652,63 @@ mod tests {
                 .with_person(Some(-21.0)),
             ));
         let down = run(stt, seq(vec![segment_at(1.0, 300), segment_at(1.0, 3000)])).await;
-        assert_eq!(opened(&down), 1, "the room first, then the person");
-        assert_eq!(finals(&down).len(), 1);
+        assert_eq!((opened(&down), finals(&down).len()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn room_gate_handles_short_utterances_and_repeated_drop_notice() {
+        // Short 0.1 s "Stop." over Ghost passes at full level and -6 dB softer, in Started->Stopped order.
+        for amp in [3000, 1500] {
+            let down = run(
+                gated("Stop.", None, None),
+                seq(vec![
+                    segment_at(1.0, 3000),
+                    vec![bot_started()],
+                    segment_at(0.1, amp),
+                ]),
+            )
+            .await;
+            assert_eq!(opened(&down), 2, "amp={amp}");
+            assert_eq!(finals(&down), vec!["Stop."; 2], "amp={amp}");
+            let at = down
+                .iter()
+                .rposition(|f| matches!(f, Frame::VadStarted { .. }))
+                .unwrap();
+            let after = &down[at + 1..];
+            let stop = after
+                .iter()
+                .position(|f| matches!(f, Frame::VadStopped { .. }))
+                .unwrap();
+            assert_eq!(finals(&after[stop + 1..]), ["Stop."], "amp={amp}");
+            // The softer word is judged only at its end, so both events arrive together.
+            if amp == 1500 {
+                assert_eq!(stop, 0);
+            }
+        }
+
+        // Repeated room drops fire on_too_loud once.
+        let said = Arc::new(Mutex::new(0usize));
+        let s = said.clone();
+        let too_loud: OnTooLoud = Arc::new(move || *s.lock().unwrap() += 1);
+        let mut steps = segment_at(1.0, 3000);
+        for _ in 0..(ROOM_NOTE_DROPS + 3) {
+            steps.extend(segment_at(0.5, 300));
+        }
+        run(gated("did you see the game", None, Some(too_loud)), steps).await;
+        assert_eq!(*said.lock().unwrap(), 1);
     }
 
     #[tokio::test]
     async fn test_the_live_meter_sees_the_room_held_and_the_person_taken_and_no_words() {
-        // Developer's meter (ADR 0073, amended 2026-11-14): levels and decisions by kind,
-        // never the words. The transcript here is a hostile fixture: it must reach nothing
-        // the meter holds.
+        // Developer's meter (ADR 0073, amended 2026-11-14): stays empty while closed, and
+        // when open reports levels and decision kinds only, never words.
         let _g = crate::meter::TEST_LOCK.lock().await;
+        crate::meter::set_open(false);
+        let stt = gated("hello", None, None).with_meter(crate::meter::Source::Session);
+        run(stt, segment_at(1.0, 3000)).await;
+        let closed = crate::meter::take();
+        assert!(closed.source.is_none() && closed.decisions.is_empty());
+
         crate::meter::set_open(true);
         let stt = gated("SECRET-WORDS the operator said", None, None)
             .with_meter(crate::meter::Source::Session);
@@ -1668,66 +1742,38 @@ mod tests {
         assert!(!format!("{r:?}").contains("SECRET"), "{r:?}");
     }
 
-    #[tokio::test]
-    async fn test_the_live_meter_stays_empty_unless_it_is_open() {
-        let _g = crate::meter::TEST_LOCK.lock().await;
-        crate::meter::set_open(false);
-        let stt = gated("hello", None, None).with_meter(crate::meter::Source::Session);
-        run(stt, segment_at(1.0, 3000)).await;
-        let r = crate::meter::take();
-        assert!(r.source.is_none() && r.decisions.is_empty());
+    async fn reads(text: &str, ghost_speaking: bool) -> Vec<(f64, usize)> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let speaking = Speaking::new();
+        speaking.set(ghost_speaking);
+        let mut stt = ParakeetStt::new(model(text, 0.0).shared, None, VadParams::default(), 0.0)
+            .with_speaking(speaking)
+            .with_on_read(Some(Arc::new(move |db, words| {
+                s.lock().unwrap().push((db, words))
+            })));
+        let (out, _rx) = Out::capture();
+        stt.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        for f in speech(0.5) {
+            stt.process(f, Direction::Down, &out).await;
+        }
+        stt.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
+            .await;
+        seen.lock().unwrap().clone()
     }
 
     #[tokio::test]
-    async fn test_a_word_at_the_persons_level_shorter_than_the_judging_still_goes_on() {
-        // "Stop." over Ghost, or "Yes." to a question: over before 0.4 s of it was heard.
-        // At the person's level: it opens at once, as before.
-        let down = run(
-            gated("Stop.", None, None),
-            seq(vec![
-                segment_at(1.0, 3000),
-                vec![bot_started()],
-                segment_at(0.1, 3000),
-            ]),
-        )
-        .await;
-        assert_eq!(opened(&down), 2);
-        assert_eq!(finals(&down), vec!["Stop."; 2]);
-        // 6 dB softer: judged on all of it at its end, and it goes on.
-        let down = run(
-            gated("Stop.", None, None),
-            seq(vec![
-                segment_at(1.0, 3000),
-                vec![bot_started()],
-                segment_at(0.1, 1500),
-            ]),
-        )
-        .await;
-        assert_eq!(opened(&down), 2);
-        assert_eq!(finals(&down), vec!["Stop."; 2]);
-        let at = down
-            .iter()
-            .rposition(|f| matches!(f, Frame::VadStarted { .. }))
-            .unwrap();
-        assert!(
-            matches!(down[at + 1], Frame::VadStopped { .. }),
-            "opened and closed in order, then its words"
-        );
-    }
+    async fn read_and_passive_level_callbacks_report_numbers_only() {
+        // ADR 0064: on_read reports dBFS and word count while Ghost is silent, skipped while Ghost speaks.
+        let empty = reads("", false).await;
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].1, 0);
+        assert!(empty[0].0 > -35.0, "{}", empty[0].0);
+        assert_eq!(reads("what is on today", false).await[0].1, 4);
+        assert!(reads("", true).await.is_empty());
 
-    #[test]
-    fn test_the_wakes_level_leaves_out_the_room_before_it() {
-        // "Hey Ghost." as the passive stage hears it: a second of the room, then the person.
-        let mut segment = vec![300i16; 16_000];
-        segment.extend(vec![3000i16; 8_000]);
-        let level = gate_level(&segment).unwrap();
-        assert!((level + 20.8).abs() < 0.5, "{level}");
-        // A short segment has no pre-roll to leave out.
-        assert!(gate_level(&[3000i16; 4_000]).is_some());
-    }
-
-    #[tokio::test]
-    async fn test_the_passive_stage_reports_the_level_of_a_segment_with_words_only() {
+        // Passive on_level fires only when a segment produces words.
         let levels = Arc::new(Mutex::new(Vec::new()));
         let l = levels.clone();
         let on_level: OnLevel = Arc::new(move |db| l.lock().unwrap().push(db));
@@ -1748,23 +1794,11 @@ mod tests {
         assert!((levels[0] + 20.8).abs() < 0.5, "{levels:?}");
     }
 
-    #[tokio::test]
-    async fn test_the_room_let_go_again_and_again_is_said_once() {
-        let said = Arc::new(Mutex::new(0usize));
-        let s = said.clone();
-        let too_loud: OnTooLoud = Arc::new(move || *s.lock().unwrap() += 1);
-        let mut steps = segment_at(1.0, 3000);
-        for _ in 0..(ROOM_NOTE_DROPS + 3) {
-            steps.extend(segment_at(0.5, 300));
-        }
-        run(gated("did you see the game", None, Some(too_loud)), steps).await;
-        assert_eq!(*said.lock().unwrap(), 1);
-    }
-
     // --- when they are made -------------------------------------------------------
 
     #[tokio::test]
-    async fn test_interims_while_ghost_speaks_and_the_operator_is_mid_sentence() {
+    async fn interims_emit_only_while_ghost_speaks_over_open_segment() {
+        // Active barge-in via BotStarted frame and via Speaking flag before BotStarted arrives.
         let m = model("stop that", 0.0);
         let down = run(
             m.fork(0.05),
@@ -1777,13 +1811,8 @@ mod tests {
         .await;
         assert!(interims(&down).len() >= 3, "{:?}", interims(&down));
         assert!(interims(&down).iter().all(|t| t == "stop that"));
-        assert_eq!(finals(&down), vec!["stop that"]); // the final still comes, once, at the pause
-    }
+        assert_eq!(finals(&down), vec!["stop that"]);
 
-    #[tokio::test]
-    async fn test_interims_follow_the_speaking_flag_before_bot_started_arrives() {
-        // The first clause is at the speaker and the BotStarted frame is still behind the
-        // TTS stage: the operator's open segment is re-read all the same.
         let m = model("stop that", 0.0);
         let speaking = Speaking::new();
         speaking.set(true);
@@ -1793,56 +1822,46 @@ mod tests {
         )
         .await;
         assert!(interims(&down).len() >= 3, "{:?}", interims(&down));
-    }
 
-    #[tokio::test]
-    async fn test_no_interims_outside_ghost_speaking_over_an_open_segment() {
-        let cases: Vec<(&str, Vec<Step>)> = vec![
-            // Ghost is quiet: an ordinary turn, which waits for its final
+        // No interims outside an open segment over Ghost speaking, or when interim_secs == 0.
+        let cases: Vec<(&str, f64, Vec<Step>)> = vec![
             (
                 "ghost-quiet",
+                0.05,
                 seq(vec![vec![vad_start()], audio(0.3), vec![vad_stop()]]),
             ),
-            // Ghost speaks, the operator doesn't
-            ("operator-quiet", seq(vec![vec![bot_started()], audio(0.3)])),
-            // the operator's segment ended: nothing more until the next one opens
+            (
+                "operator-quiet",
+                0.05,
+                seq(vec![vec![bot_started()], audio(0.3)]),
+            ),
             (
                 "segment-closed",
+                0.05,
                 seq(vec![
                     vec![bot_started(), vad_start(), vad_stop()],
                     audio(0.3),
                 ]),
             ),
-            // Ghost stopped (or was interrupted) while the operator goes on
             (
                 "ghost-stopped",
+                0.05,
                 seq(vec![
                     vec![bot_started(), vad_start(), bot_stopped()],
                     audio(0.3),
                 ]),
             ),
-        ];
-        for (name, steps) in cases {
-            let m = model("stop that", 0.0);
-            let down = run(m.fork(0.05), steps).await;
-            assert!(interims(&down).is_empty(), "{name}");
-            assert_eq!(m.calls(), finals(&down).len(), "{name}"); // and no pass was spent on one
-        }
-    }
-
-    #[tokio::test]
-    async fn test_off_at_zero_and_for_the_wake_listener() {
-        // ghostd builds the passive listener with the default stage, which never makes an
-        // interim, whatever the frames say.
-        for interim_secs in [0.0, 0.0] {
-            let m = model("stop that", 0.0);
-            let down = run(
-                m.fork(interim_secs),
+            (
+                "disabled-at-zero",
+                0.0,
                 seq(vec![vec![bot_started(), vad_start()], audio(0.3)]),
-            )
-            .await;
-            assert!(interims(&down).is_empty());
-            assert_eq!(m.calls(), 0);
+            ),
+        ];
+        for (name, interval, steps) in cases {
+            let m = model("stop that", 0.0);
+            let down = run(m.fork(interval), steps).await;
+            assert!(interims(&down).is_empty(), "{name}");
+            assert_eq!(m.calls(), finals(&down).len(), "{name}");
         }
     }
 
@@ -1896,51 +1915,6 @@ mod tests {
             .collect()
     }
 
-    // #195: a TV or a fan holds the speech detector in Speaking; the segment grew without
-    // bound and was then one read, ONNX Runtime's arena kept at its size for good.
-    #[tokio::test]
-    async fn a_segment_past_its_length_cap_is_read_as_a_stop_would_and_speech_goes_on() {
-        let (model, calls) = counting(0);
-        let mut stt = ParakeetStt::new(model, None, VadParams::default(), 0.0);
-        let (out, mut rx) = Out::capture();
-        stt.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        let cap = (SEGMENT_MAX_SECS * f64::from(SAMPLE_RATE)) as usize;
-        let trailing = (TRAILING_SECS * f64::from(SAMPLE_RATE)) as usize;
-        let mut heard = Vec::new();
-        for f in speech(SEGMENT_MAX_SECS + 5.0) {
-            stt.process(f, Direction::Down, &out).await;
-            heard.extend(drain(&mut rx).await);
-        }
-        stt.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        heard.extend(drain(&mut rx).await);
-        // Two reads: the capped segment whole, then the rest, nothing dropped.
-        let reads = calls.lock().unwrap().clone();
-        assert_eq!(reads.len(), 2, "{reads:?}");
-        assert_eq!(reads[0], cap + trailing);
-        assert_eq!(
-            reads[0] + reads[1],
-            (SEGMENT_MAX_SECS + 5.0) as usize * 16_000 + 2 * trailing
-        );
-        // The turn sees the cap as a stop and the rest as a segment of its own.
-        let marks: Vec<&str> = heard
-            .iter()
-            .filter_map(|f| match f {
-                Frame::VadStarted { .. } => Some("started"),
-                Frame::VadStopped { .. } => Some("stopped"),
-                Frame::Transcript(_) => Some("words"),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            marks,
-            ["started", "stopped", "words", "started", "stopped", "words"]
-        );
-    }
-
-    /// One segment as the VAD would mark it: speech, the first quiet frame (where the
-    /// early read starts), then the stop's quiet; `resume` puts speech back in between.
     async fn segment(mode: EarlyReadMode, resume: bool) -> (Vec<Frame>, Vec<usize>) {
         let (model, calls) = counting(30);
         let mut stt =
@@ -1962,7 +1936,6 @@ mod tests {
             }
             stt.silence_began(&out);
         }
-        // The rest of the VAD's stop: 0.2 s of quiet, then the stop.
         for f in quiet(0.2) {
             stt.process(f, Direction::Down, &out).await;
         }
@@ -1975,21 +1948,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_speculate_sends_the_early_words_on_and_the_stops_words_are_the_segments() {
-        // ADR 0054: the early read's words go on as soon as they are read; the segment's
-        // transcript is the stop's read, word for word the read `Off` makes.
-        let (off, _) = segment(EarlyReadMode::Off, false).await;
-        let (spec, calls) = segment(EarlyReadMode::Speculate, false).await;
-        let finals = |down: &[Frame]| -> Vec<String> {
-            down.iter()
-                .filter_map(|f| match f {
-                    Frame::Transcript(t) => Some(t.clone()),
-                    _ => None,
-                })
-                .collect()
-        };
-        assert_eq!(finals(&spec), finals(&off), "the stop's words, as today");
-        assert_eq!(calls.len(), 2, "the early read and the stop's");
+    async fn early_read_modes_match_stop_transcript_and_discard_on_resume() {
+        // Clean stop: On reuses one identical-length read; Verify checks twice; Speculate emits EarlyTranscript before Transcript.
+        let (off, off_calls) = segment(EarlyReadMode::Off, false).await;
+        assert_eq!(off_calls.len(), 1);
+        assert!(early_reads(&off).is_empty());
+
+        let (on, on_calls) = segment(EarlyReadMode::On, false).await;
+        assert_eq!(on_calls, off_calls);
+        assert_eq!(finals(&on), finals(&off));
+        assert_eq!(early_reads(&on), vec![EARLY_USED]);
+
+        let (verify, verify_calls) = segment(EarlyReadMode::Verify, false).await;
+        assert_eq!(verify_calls.len(), 2);
+        assert_eq!(finals(&verify), finals(&off));
+        assert_eq!(early_reads(&verify), vec!["same"]);
+
+        let (spec, spec_calls) = segment(EarlyReadMode::Speculate, false).await;
+        assert_eq!(finals(&spec), finals(&off));
+        assert_eq!(spec_calls.len(), 2);
         let early: Vec<usize> = spec
             .iter()
             .enumerate()
@@ -2001,87 +1978,26 @@ mod tests {
             .position(|f| matches!(f, Frame::Transcript(_)))
             .unwrap();
         assert_eq!(early.len(), 1, "{spec:?}");
-        assert!(early[0] < last, "the early words come before the stop's");
-        // Speech again before the stop: the half segment's early words never go on.
-        let (resumed, _) = segment(EarlyReadMode::Speculate, true).await;
-        let early: Vec<&Frame> = resumed
+        assert!(early[0] < last);
+
+        // Resumed speech before VadStopped discards the half-segment early read in both On and Speculate.
+        let (off_res, _) = segment(EarlyReadMode::Off, true).await;
+        let (on_res, on_res_calls) = segment(EarlyReadMode::On, true).await;
+        assert_eq!(early_reads(&on_res), vec![EARLY_DISCARDED, EARLY_USED]);
+        assert_eq!(on_res_calls.len(), 2);
+        assert_eq!(finals(&on_res), finals(&off_res));
+
+        let (spec_res, _) = segment(EarlyReadMode::Speculate, true).await;
+        let early_count = spec_res
             .iter()
             .filter(|f| matches!(f, Frame::EarlyTranscript(_)))
-            .collect();
-        assert_eq!(early.len(), 1, "only the whole segment's: {resumed:?}");
-        assert!(early_reads(&resumed).contains(&EARLY_DISCARDED));
+            .count();
+        assert_eq!(early_count, 1, "only the whole segment's: {spec_res:?}");
+        assert!(early_reads(&spec_res).contains(&EARLY_DISCARDED));
     }
 
     #[tokio::test]
-    async fn test_a_segment_read_from_its_first_quiet_frame_says_what_the_stop_would() {
-        let (off, off_calls) = segment(EarlyReadMode::Off, false).await;
-        let (on, on_calls) = segment(EarlyReadMode::On, false).await;
-        // One read each, of audio of the same length, and the same words.
-        assert_eq!(off_calls.len(), 1);
-        assert_eq!(on_calls, off_calls, "the same length of audio");
-        assert_eq!(finals(&on), finals(&off));
-        assert_eq!(finals(&on).len(), 1);
-        assert_eq!(early_reads(&on), vec![EARLY_USED]);
-        assert!(early_reads(&off).is_empty());
-        // Verifying reads twice, keeps the stop's words, and says they were the same.
-        let (verify, calls) = segment(EarlyReadMode::Verify, false).await;
-        assert_eq!(calls.len(), 2);
-        assert_eq!(finals(&verify), finals(&off));
-        assert_eq!(early_reads(&verify), vec!["same"]);
-    }
-
-    /// One segment through a stage that reads `text`, with `speaking` on or off: what
-    /// `on_read` was told.
-    async fn reads(text: &str, ghost_speaking: bool) -> Vec<(f64, usize)> {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let s = seen.clone();
-        let speaking = Speaking::new();
-        speaking.set(ghost_speaking);
-        let mut stt = ParakeetStt::new(model(text, 0.0).shared, None, VadParams::default(), 0.0)
-            .with_speaking(speaking)
-            .with_on_read(Some(Arc::new(move |db, words| {
-                s.lock().unwrap().push((db, words))
-            })));
-        let (out, _rx) = Out::capture();
-        stt.process(Frame::VadStarted { start_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        for f in speech(0.5) {
-            stt.process(f, Direction::Down, &out).await;
-        }
-        stt.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        seen.lock().unwrap().clone()
-    }
-
-    #[tokio::test]
-    async fn test_each_read_is_reported_as_its_level_and_word_count() {
-        // A loud segment read as nothing inside a session is what the passive check
-        // watches for (ADR 0064): the daemon's health hears it as numbers only.
-        let empty = reads("", false).await;
-        assert_eq!(empty.len(), 1);
-        assert_eq!(empty[0].1, 0);
-        assert!(empty[0].0 > -35.0, "{}", empty[0].0);
-        assert_eq!(reads("what is on today", false).await[0].1, 4);
-        // Ghost talking: its echo is not the microphone's fault
-        assert!(reads("", true).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_speech_again_before_the_stop_discards_the_early_read() {
-        let (off, _) = segment(EarlyReadMode::Off, true).await;
-        let (on, calls) = segment(EarlyReadMode::On, true).await;
-        // The first quiet's read was of half the segment and is thrown away; the second
-        // quiet's read is the whole segment's, and says what the stop's read says.
-        assert_eq!(early_reads(&on), vec![EARLY_DISCARDED, EARLY_USED]);
-        assert_eq!(calls.len(), 2);
-        assert_eq!(finals(&on), finals(&off));
-        assert_eq!(finals(&on).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_the_early_read_is_not_waited_for_twice_at_the_stop() {
-        // With the read 0.15 s long and started 0.2 s before the stop, the words come at
-        // the stop: the stage reports the time it waited, not the read's.
+    async fn early_read_ttfb_measures_wait_at_stop_not_read_duration() {
         let (model, _) = counting(150);
         let mut stt = ParakeetStt::new(model, None, VadParams::default(), 0.0)
             .with_early_read(EarlyReadMode::On);
@@ -2114,8 +2030,9 @@ mod tests {
     // --- one recognition at a time ---------------------------------------------------
 
     #[tokio::test]
-    async fn test_recognitions_never_overlap_and_busy_ticks_are_skipped() {
-        let m = model("stop that", 0.1); // slower than the interval
+    async fn interims_never_overlap_and_drop_stale_in_flight_at_pause() {
+        // Busy ticks are skipped while a slower recognition runs; concurrency stays 1.
+        let m = model("stop that", 0.1);
         let down = run(
             m.fork(0.03),
             seq(vec![
@@ -2127,17 +2044,13 @@ mod tests {
         .await;
         assert_eq!(m.most_at_once(), 1);
         let n = interims(&down).len();
-        assert!((2..=6).contains(&n), "{n}"); // not one per 0.03 s tick
+        assert!((2..=6).contains(&n), "{n}");
         assert_eq!(finals(&down), vec!["stop that"]);
-    }
 
-    #[tokio::test]
-    async fn test_an_interim_in_flight_at_the_pause_is_dropped_and_the_final_waits() {
+        // An interim still in flight at VadStopped is dropped whether or not speech resumes,
+        // and the final waits for its turn.
         for goes_on in [false, true] {
             let m = model("stop that", 0.2);
-            // the first interim starts 0.1 s in and is still running when the segment
-            // ends; the operator may already be in the next one when it returns, with the
-            // old one's words
             let then = if goes_on {
                 seq(vec![vec![vad_start()], audio(0.1)])
             } else {
@@ -2154,28 +2067,11 @@ mod tests {
                 ]),
             )
             .await;
-            assert!(interims(&down).is_empty(), "goes_on={goes_on}"); // stale: the final is the word
+            assert!(interims(&down).is_empty(), "goes_on={goes_on}");
             assert_eq!(finals(&down), vec!["stop that"]);
             assert_eq!(m.calls(), 2, "goes_on={goes_on}");
             assert_eq!(m.most_at_once(), 1);
         }
-    }
-
-    #[test]
-    fn test_forks_share_one_model_and_one_turn_at_it() {
-        let m = model("stop that", 0.0);
-        let (session, wake) = (m.fork(0.3), m.fork(0.0));
-        assert!(Arc::ptr_eq(session.model(), wake.model()));
-        let pcm = vec![0.0f32; 1600];
-        {
-            let _busy = wake.model().lock().unwrap(); // another pipeline's final is running
-            assert_eq!(recognize(session.model(), &pcm, false), None);
-        }
-        assert_eq!(m.calls(), 0);
-        assert_eq!(
-            recognize(session.model(), &pcm, false).as_deref(),
-            Some("stop that")
-        );
     }
 
     // --- only barge-in reads them -------------------------------------------------------
@@ -2202,7 +2098,7 @@ mod tests {
     #[async_trait]
     impl SessionGate for Gate {
         fn pending(&self, _s: &str) -> bool {
-            true // a change waits for a yes
+            true
         }
         fn cancel(&self, _s: &str, _r: &str) {}
         fn set_aside(&self, _s: &str, _r: &str) {}
@@ -2220,7 +2116,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_interims_reach_no_transcript_store_interceptor_or_confirmation() {
+    async fn interims_bypass_store_interceptors_confirmation_hold_and_echo() {
+        // UserTap, InterceptorProcessor, and ConfirmationProcessor forward Interim without acting.
         let turns = Arc::new(Mutex::new(Vec::new()));
         let t = turns.clone();
         let on_turn: crate::tap::OnTurn = Arc::new(move |role, text| {
@@ -2243,19 +2140,16 @@ mod tests {
         let stages: Vec<&mut dyn Stage> = vec![&mut tap, &mut intercept, &mut confirm];
         for stage in stages {
             let (out, mut rx) = Out::capture();
-            // Ghost is quiet: the moment a final would be taken as a turn or a yes
             stage
                 .process(interim("yes close it"), Direction::Down, &out)
                 .await;
-            assert_eq!(interims_of(&mut rx).await, vec!["yes close it"]); // passed on, for the turn strategy below
+            assert_eq!(interims_of(&mut rx).await, vec!["yes close it"]);
         }
         assert!(turns.lock().unwrap().is_empty());
         assert!(seen.lock().unwrap().is_empty());
         assert!(judged.lock().unwrap().is_empty());
-    }
 
-    #[tokio::test]
-    async fn test_hold_drops_interims() {
+        // HoldGate drops interims without resuming.
         let on_resume: OnResume = Arc::new(|_rest| {
             Box::pin(async {
                 panic!("an interim never resumes a hold");
@@ -2267,10 +2161,8 @@ mod tests {
         hold.process(interim("okay ghost we're back"), Direction::Down, &out)
             .await;
         assert!(drain(&mut rx).await.is_empty());
-    }
 
-    #[tokio::test]
-    async fn test_an_interim_echo_of_two_of_ghosts_words_is_dropped() {
+        // EchoFilter drops two-word echoes while Ghost speaks and keeps them once Ghost stops.
         let mut echo = EchoFilter::new(3.0);
         let (out, mut rx) = Out::capture();
         echo.spoke("I found three open issues in the app repository.");
@@ -2279,15 +2171,10 @@ mod tests {
             interim("three issues"),
             interim("wait stop"),
             interim("stop the"),
+            Frame::Transcript("three issues".into()),
         ] {
             echo.process(f, Direction::Down, &out).await;
         }
-        echo.process(
-            Frame::Transcript("three issues".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
         let texts = |frames: &[Frame]| -> Vec<String> {
             frames
                 .iter()
@@ -2297,10 +2184,7 @@ mod tests {
                 })
                 .collect()
         };
-        // While Ghost speaks a two-word final can only be a barge-in, and these are
-        // Ghost's words: dropped like the interim.
         assert_eq!(texts(&drain(&mut rx).await), vec!["wait stop", "stop the"]);
-        // Once Ghost has stopped the same two words are a short answer, kept.
         echo.process(Frame::BotStopped, Direction::Down, &out).await;
         echo.process(
             Frame::Transcript("three issues".into()),

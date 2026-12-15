@@ -543,13 +543,9 @@ mod tests {
     }
 
     #[test]
-    fn short_phonemes_are_one_batch() {
+    fn short_phonemes_are_one_batch_and_long_ones_split_at_sentences_then_clauses_then_words() {
         assert_eq!(split_phonemes("a b c.", 510), vec!["a b c.".to_string()]);
         assert_eq!(split_phonemes("   ", 510), Vec::<String>::new());
-    }
-
-    #[test]
-    fn long_phonemes_split_at_sentences_then_clauses_then_words() {
         let sentence = "aaaa bbbb cccc. ";
         let text = sentence.repeat(10).trim().to_string(); // 159 chars
         let out = split_phonemes(&text, 40);
@@ -573,17 +569,14 @@ mod tests {
     }
 
     #[test]
-    fn split_after_cuts_only_after_marks() {
+    fn splitting_cuts_only_after_marks_and_packs_within_the_limit() {
         assert_eq!(
             split_after("a. b, c d", SENTENCE_MARKS),
             vec!["a.", "b, c d"]
         );
         assert_eq!(split_after("a. b, c d", CLAUSE_MARKS), vec!["a. b,", "c d"]);
         assert_eq!(split_after("a. b,  c d", &[]), vec!["a.", "b,", "c", "d"]);
-    }
 
-    #[test]
-    fn pack_groups_within_the_limit() {
         assert_eq!(pack(&[3, 3, 3], 7), vec![(0, 2), (2, 3)]);
         assert_eq!(pack(&[8, 1], 7), vec![(0, 1), (1, 2)]);
         assert_eq!(pack(&[], 7), Vec::<(usize, usize)>::new());

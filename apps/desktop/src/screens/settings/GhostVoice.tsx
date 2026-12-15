@@ -1,14 +1,10 @@
-/**
- * Owner: settings. Ghost's voice on Sound: the same voice as on Ghost's own agent page, kept
- * on Ghost's agent (ADR 0014), heard with a sample and chosen in the agents' voice picker.
- * One store, two ways in. The page keeps the choice in its draft and Save writes it.
- */
+/** Sound previews the available voices. Save applies the choice to Ghost. */
 import { useGhost } from "@ghost/ui";
 import { Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { PlayingBars, VoicePicker, voiceTitle } from "../conversations/VoicePicker";
-import { type Voice, parseVoice, voiceKind } from "../conversations/voices";
+import { PlayingBars, VoicePicker, voiceTitle } from "./VoicePicker";
+import { type Voice, parseVoice, voiceKind } from "./voices";
 import { Button, IconButton, ListRow, errorText, useLive, useToast } from "../../ui";
 
 export function GhostVoice({ value, speed, onChange }: { value: string; speed: number; onChange: (id: string) => void }) {

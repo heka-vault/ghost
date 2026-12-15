@@ -91,25 +91,27 @@ async fn spoken_after(status: u16, body: &str) -> (Vec<String>, Vec<String>) {
 }
 
 #[tokio::test]
-async fn a_rate_limited_turn_says_so() {
-    let (said, errors) = spoken_after(
-        429,
-        r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
-    )
-    .await;
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("limiting how fast"), "{said:?}");
-    assert_eq!(errors.len(), 1);
-}
-
-#[tokio::test]
-async fn a_refused_key_is_said_without_the_key() {
-    let (said, _) = spoken_after(
-        401,
-        r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-test-0123456789"}}"#,
-    )
-    .await;
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("refused Ghost's key"), "{said:?}");
-    assert!(!said[0].contains("sk-ant"), "{said:?}");
+async fn failed_model_turns_are_spoken_without_leaking_keys() {
+    for (status, body, want, forbid) in [
+        (
+            429,
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
+            "limiting how fast",
+            None,
+        ),
+        (
+            401,
+            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-test-0123456789"}}"#,
+            "refused Ghost's key",
+            Some("sk-ant"),
+        ),
+    ] {
+        let (said, errors) = spoken_after(status, body).await;
+        assert_eq!(said.len(), 1, "{status}: {said:?}");
+        assert!(said[0].contains(want), "{status}: {said:?}");
+        if let Some(secret) = forbid {
+            assert!(!said[0].contains(secret), "{status}: {said:?}");
+        }
+        assert_eq!(errors.len(), 1, "{status}");
+    }
 }

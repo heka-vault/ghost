@@ -87,27 +87,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_arithmetic_matches_pipecat() {
-        assert_eq!(mix_sample(0, 1000, 0.12), 120);
-        assert_eq!(mix_sample(0, -1000, 0.12), -120);
-        assert_eq!(mix_sample(100, 1000, 0.5), 600);
-        // numpy's astype truncates toward zero: 0 + 999 * 0.12 = 119.88 -> 119
-        assert_eq!(mix_sample(0, 999, 0.12), 119);
-        assert_eq!(mix_sample(0, -999, 0.12), -119);
-        // volume 0 leaves the speech alone
-        assert_eq!(mix_sample(-5, 32767, 0.0), -5);
+    fn sample_arithmetic_matches_pipecat_and_clips_at_the_s16_bounds() {
+        for (speech, sound, volume, mixed) in [
+            (0, 1000, 0.12, 120),
+            (0, -1000, 0.12, -120),
+            (100, 1000, 0.5, 600),
+            // numpy's astype truncates toward zero: 0 + 999 * 0.12 = 119.88 -> 119
+            (0, 999, 0.12, 119),
+            (0, -999, 0.12, -119),
+            // volume 0 leaves the speech alone
+            (-5, 32767, 0.0, -5),
+            (32000, 32767, 1.0, 32767),
+            (-32000, -32767, 1.0, -32768),
+            (i16::MAX, 1, 1.0, i16::MAX),
+            (i16::MIN, -1, 1.0, i16::MIN),
+        ] {
+            assert_eq!(
+                mix_sample(speech, sound, volume),
+                mixed,
+                "{speech} + {sound} * {volume}"
+            );
+        }
     }
 
     #[test]
-    fn clips_at_the_s16_bounds() {
-        assert_eq!(mix_sample(32000, 32767, 1.0), 32767);
-        assert_eq!(mix_sample(-32000, -32767, 1.0), -32768);
-        assert_eq!(mix_sample(i16::MAX, 1, 1.0), i16::MAX);
-        assert_eq!(mix_sample(i16::MIN, -1, 1.0), i16::MIN);
-    }
-
-    #[test]
-    fn mixes_a_chunk_and_advances() {
+    fn mixes_a_chunk_and_advances_wrapping_a_short_sound_and_skipping_empties() {
         let sound = Arc::new(vec![100, 200, 300, 400, 500, 600]);
         let mut m = Mixer::new(sound);
         let mut audio = [10, 10, 10, 10];
@@ -121,19 +125,15 @@ mod tests {
         assert_eq!(m.position(), 4);
         m.reset();
         assert_eq!(m.position(), 0);
-    }
 
-    #[test]
-    fn a_sound_shorter_than_the_chunk_wraps_inside_it() {
+        // A sound shorter than the chunk wraps inside it.
         let mut m = Mixer::new(Arc::new(vec![1, 2]));
         let mut audio = [0; 5];
         m.mix_into(&mut audio, 1.0);
         assert_eq!(audio, [1, 2, 1, 2, 1]);
         assert_eq!(m.position(), 1);
-    }
 
-    #[test]
-    fn empty_sound_or_chunk_is_a_no_op() {
+        // An empty sound or chunk is a no-op.
         let mut m = Mixer::new(Arc::new(vec![]));
         let mut audio = [7, 7];
         m.mix_into(&mut audio, 1.0);

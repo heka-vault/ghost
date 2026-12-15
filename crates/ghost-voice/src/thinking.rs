@@ -186,58 +186,155 @@ impl Stage for ThinkingSoundCut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frames::Pushed;
     use crate::frames::drain;
-    use tokio::sync::mpsc::Receiver;
+    use Direction::{Down, Up};
+    use tokio::time::sleep;
 
-    fn processor(delay: f64) -> (ThinkingSoundProcessor, Out, Receiver<Pushed>) {
-        let (out, rx) = Out::capture();
-        (ThinkingSoundProcessor::new(delay, None), out, rx)
+    fn mixer(frames: &[Frame]) -> Vec<bool> {
+        frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::MixerEnable(on) => Some(*on),
+                _ => None,
+            })
+            .collect()
     }
 
-    async fn mixer_frames(rx: &mut Receiver<Pushed>, seen: &mut Vec<bool>) -> Vec<bool> {
-        for f in drain(rx).await {
-            if let Frame::MixerEnable(on) = f {
-                seen.push(on);
+    #[tokio::test(start_paused = true)]
+    async fn thinking_sound_waits_for_the_delay_and_yields_to_speech_or_silence() {
+        for (case, start, end, direction, held, fast) in [
+            (
+                "spoken",
+                Frame::UserStopped,
+                Frame::BotStarted,
+                Up,
+                false,
+                false,
+            ),
+            (
+                "fast",
+                Frame::UserStopped,
+                Frame::BotStarted,
+                Up,
+                false,
+                true,
+            ),
+            (
+                "silent",
+                Frame::UserStopped,
+                Frame::LlmEnd,
+                Down,
+                false,
+                false,
+            ),
+            (
+                "injected",
+                Frame::ThinkingStart,
+                Frame::BotStarted,
+                Up,
+                false,
+                false,
+            ),
+            (
+                "held",
+                Frame::UserStopped,
+                Frame::BotStarted,
+                Up,
+                true,
+                false,
+            ),
+        ] {
+            let (out, mut rx) = Out::capture();
+            let mut p = ThinkingSoundProcessor::new(0.05, Some(Arc::new(move || held)));
+            p.process(start, Down, &out).await;
+            let first = drain(&mut rx).await;
+            assert!(mixer(&first).is_empty(), "{case}");
+            assert!(
+                !first.iter().any(|f| matches!(f, Frame::ThinkingStart)),
+                "{case}"
+            );
+            if !fast {
+                sleep(Duration::from_millis(100)).await;
+                assert_eq!(p.playing(), !held, "{case}");
             }
+            p.process(end, direction, &out).await;
+            sleep(Duration::from_millis(100)).await;
+            let expected: &[bool] = if held || fast { &[] } else { &[true, false] };
+            assert_eq!(mixer(&drain(&mut rx).await), expected, "{case}");
         }
-        seen.clone()
-    }
-
-    async fn sleep(secs: f64) {
-        tokio::time::sleep(Duration::from_secs_f64(secs)).await;
     }
 
     #[tokio::test]
-    async fn test_sound_starts_after_delay_and_stops_when_bot_speaks() {
-        let (mut p, out, mut rx) = processor(0.05);
-        let mut seen = Vec::new();
-        p.process(Frame::UserStopped, Direction::Down, &out).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, Vec::<bool>::new());
-        sleep(0.1).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, vec![true]);
-        p.process(Frame::BotStarted, Direction::Up, &out).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, vec![true, false]);
+    async fn cut_switches_the_mixer_off_before_forwarding_speech() {
+        let (out, mut rx) = Out::capture();
+        let mut cut = ThinkingSoundCut;
+        cut.process(Frame::TtsStarted, Down, &out).await;
+        cut.process(Frame::TtsStopped, Down, &out).await;
+        let frames = drain(&mut rx).await;
+        assert!(
+            matches!(
+                frames.as_slice(),
+                [
+                    Frame::MixerEnable(false),
+                    Frame::TtsStarted,
+                    Frame::TtsStopped
+                ]
+            ),
+            "{frames:?}"
+        );
     }
 
-    #[tokio::test]
-    async fn test_fast_reply_never_starts_sound() {
-        let (mut p, out, mut rx) = processor(0.2);
-        let mut seen = Vec::new();
-        p.process(Frame::UserStopped, Direction::Down, &out).await;
-        p.process(Frame::BotStarted, Direction::Up, &out).await;
-        sleep(0.3).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, Vec::<bool>::new());
-    }
-
-    #[tokio::test]
-    async fn test_silent_llm_turn_stops_sound() {
-        let (mut p, out, mut rx) = processor(0.05);
-        let mut seen = Vec::new();
-        p.process(Frame::UserStopped, Direction::Down, &out).await;
-        sleep(0.1).await;
-        p.process(Frame::LlmEnd, Direction::Down, &out).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, vec![true, false]);
+    #[tokio::test(start_paused = true)]
+    async fn a_tool_keeps_the_sound_on_except_during_interim_speech_until_a_reply_or_hold() {
+        for (name, interim) in [("f", false), ("f", true), ("hold", false)] {
+            let (out, mut rx) = Out::capture();
+            let mut p = ThinkingSoundProcessor::new(0.05, None);
+            p.process(Frame::UserStopped, Down, &out).await;
+            if name != "hold" {
+                sleep(Duration::from_millis(100)).await;
+            }
+            p.process(
+                Frame::FunctionCallInProgress {
+                    name: name.into(),
+                    id: "t1".into(),
+                },
+                Down,
+                &out,
+            )
+            .await;
+            if name != "hold" {
+                p.process(Frame::LlmEnd, Down, &out).await;
+                assert_eq!(mixer(&drain(&mut rx).await), [true], "interim={interim}");
+            }
+            if interim {
+                p.process(Frame::BotStarted, Up, &out).await;
+                assert_eq!(mixer(&drain(&mut rx).await), [false]);
+                p.process(Frame::BotStopped, Up, &out).await;
+                sleep(Duration::from_millis(100)).await;
+                assert_eq!(mixer(&drain(&mut rx).await), [true]);
+            }
+            p.process(
+                Frame::FunctionCallResult {
+                    name: name.into(),
+                    id: "t1".into(),
+                },
+                Down,
+                &out,
+            )
+            .await;
+            if name == "hold" {
+                sleep(Duration::from_millis(80)).await;
+                assert!(p.playing());
+                assert_eq!(mixer(&drain(&mut rx).await), [true]);
+                p.process(Frame::ThinkingStop, Down, &out).await;
+            } else {
+                p.process(Frame::BotStarted, Up, &out).await;
+            }
+            assert!(!p.playing(), "{name} interim={interim}");
+            let end = drain(&mut rx).await;
+            assert_eq!(mixer(&end), [false], "{name} interim={interim}");
+            assert!(!end.iter().any(|f| matches!(f, Frame::ThinkingStop)));
+        }
     }
 
     #[test]
@@ -247,145 +344,5 @@ mod tests {
         assert!(a[0].abs() < 50 && a[a.len() - 1].abs() < 50); // starts and ends near silence
         let peak = a.iter().map(|s| s.unsigned_abs()).max().unwrap();
         assert!(2000 < peak && peak < 20000);
-    }
-
-    #[tokio::test]
-    async fn test_injected_turn_also_arms_sound_and_frame_is_swallowed() {
-        let (mut p, out, mut rx) = processor(0.05);
-        p.process(Frame::ThinkingStart, Direction::Down, &out).await;
-        sleep(0.1).await;
-        let pushed = drain(&mut rx).await;
-        let mixer: Vec<bool> = pushed
-            .iter()
-            .filter_map(|f| match f {
-                Frame::MixerEnable(on) => Some(*on),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(mixer, vec![true]);
-        assert!(!pushed.iter().any(|f| matches!(f, Frame::ThinkingStart)));
-    }
-
-    #[tokio::test]
-    async fn test_tool_call_keeps_sound_through_response_end() {
-        let (mut p, out, mut rx) = processor(0.05);
-        let mut seen = Vec::new();
-        p.process(Frame::UserStopped, Direction::Down, &out).await;
-        sleep(0.1).await;
-        p.process(
-            Frame::FunctionCallInProgress {
-                name: "f".into(),
-                id: "t1".into(),
-            },
-            Direction::Down,
-            &out,
-        )
-        .await;
-        p.process(Frame::LlmEnd, Direction::Down, &out).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, vec![true]); // still on: a tool is running
-        p.process(
-            Frame::FunctionCallResult {
-                name: "f".into(),
-                id: "t1".into(),
-            },
-            Direction::Down,
-            &out,
-        )
-        .await;
-        p.process(Frame::BotStarted, Direction::Up, &out).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, vec![true, false]);
-    }
-
-    #[tokio::test]
-    async fn test_sound_resumes_after_interim_sentence_while_tool_runs() {
-        // 'Let me check' is spoken while the tool runs; the tone pauses for it and resumes.
-        let (mut p, out, mut rx) = processor(0.05);
-        let mut seen = Vec::new();
-        p.process(Frame::UserStopped, Direction::Down, &out).await;
-        sleep(0.1).await;
-        p.process(
-            Frame::FunctionCallInProgress {
-                name: "f".into(),
-                id: "t1".into(),
-            },
-            Direction::Down,
-            &out,
-        )
-        .await;
-        p.process(Frame::BotStarted, Direction::Up, &out).await;
-        assert_eq!(mixer_frames(&mut rx, &mut seen).await, vec![true, false]);
-        p.process(Frame::BotStopped, Direction::Up, &out).await;
-        sleep(0.1).await;
-        assert_eq!(
-            mixer_frames(&mut rx, &mut seen).await,
-            vec![true, false, true]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_cut_switches_mixer_off_as_speech_starts() {
-        // The cut sits before the transport: TtsStarted is immediately preceded by a
-        // mixer-off, so no queued speech plays over the loop.
-        let mut cut = ThinkingSoundCut;
-        let (out, mut rx) = Out::capture();
-        cut.process(Frame::TtsStarted, Direction::Down, &out).await;
-        cut.process(Frame::TtsStopped, Direction::Down, &out).await;
-        let kinds: Vec<String> = drain(&mut rx)
-            .await
-            .iter()
-            .map(|f| match f {
-                Frame::MixerEnable(on) => format!("MixerEnable({on})"),
-                f => f.kind().to_string(),
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            vec!["MixerEnable(false)", "TtsStarted", "TtsStopped"]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_stop_frame_ends_the_wait_after_a_tool_call_with_no_reply() {
-        // hold (ADR 0021) runs no response after the result, so the session sends a stop;
-        // without it the loop would play on.
-        let (mut p, out, mut rx) = processor(0.05);
-        p.process(Frame::UserStopped, Direction::Down, &out).await;
-        p.process(
-            Frame::FunctionCallInProgress {
-                name: "hold".into(),
-                id: "t".into(),
-            },
-            Direction::Down,
-            &out,
-        )
-        .await;
-        p.process(
-            Frame::FunctionCallResult {
-                name: "hold".into(),
-                id: "t".into(),
-            },
-            Direction::Down,
-            &out,
-        )
-        .await;
-        sleep(0.08).await;
-        assert!(p.playing());
-        p.process(Frame::ThinkingStop, Direction::Down, &out).await;
-        assert!(!p.playing());
-        assert!(
-            !drain(&mut rx)
-                .await
-                .iter()
-                .any(|f| matches!(f, Frame::ThinkingStop))
-        ); // swallowed
-    }
-
-    #[tokio::test]
-    async fn test_no_sound_while_held() {
-        let mut p = ThinkingSoundProcessor::new(0.02, Some(Arc::new(|| true)));
-        let (out, _rx) = Out::capture();
-        p.process(Frame::UserStopped, Direction::Down, &out).await;
-        sleep(0.06).await;
-        assert!(!p.playing());
     }
 }

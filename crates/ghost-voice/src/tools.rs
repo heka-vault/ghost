@@ -170,7 +170,11 @@ impl ToolDispatcher {
 
     fn build(p: ToolsParams, alone: Option<String>, live: Option<LiveSources>) -> Arc<Self> {
         let session = SessionTools {
-            conversations: p.conversations.is_some(),
+            automatic: p.gate.is_automatic(),
+            conversations: p
+                .conversations
+                .as_ref()
+                .is_some_and(|c| !c.conversations().ghost_only()),
             hold: p.on_hold.is_some(),
             none: alone.is_some(),
         };
@@ -338,7 +342,7 @@ impl ToolDispatcher {
         match name {
             CHANGE_TOOL => self.change(args, call_id).await,
             SWITCH_TOOL if self.conversations.is_some() => self.switch(args).await,
-            BRING_UP_TOOL => self.bring_up(args).await,
+            BRING_UP_TOOL if !self.gate.is_automatic() => self.bring_up(args).await,
             HANG_UP_TOOL => {
                 // The model's goodbye in this same response is spoken (`narration` lets
                 // hang_up's text through); no follow-up completion runs, and the call ends

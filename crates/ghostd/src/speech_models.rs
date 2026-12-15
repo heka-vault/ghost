@@ -911,7 +911,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_lands_whole_after_its_pin_matches() {
+    async fn a_file_lands_whole_after_its_pin_matches_and_a_stopped_one_carries_on() {
         let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         let url = serve(body.clone()).await;
         let dir = tempfile::tempdir().unwrap();
@@ -927,26 +927,7 @@ mod tests {
         assert!(!part_path(&dest).exists());
         let seen = seen.into_inner().unwrap();
         assert_eq!(*seen.last().unwrap(), body.len() as u64);
-    }
-
-    #[tokio::test]
-    async fn a_file_that_is_not_the_pin_is_refused_and_nothing_is_kept() {
-        let body = b"the real model".to_vec();
-        let url = serve(b"something else!".to_vec()).await;
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("model.onnx");
-        let w = wanted(url, &body, dest.clone());
-        let e = fetch_all(&client(), &[w], &|_| {}).await.unwrap_err();
-        assert!(
-            e.contains("larger than it should be") || e.contains("SHA-256"),
-            "{e}"
-        );
-        assert!(!dest.exists());
-        assert!(!part_path(&dest).exists());
-    }
-
-    #[tokio::test]
-    async fn a_stopped_download_carries_on_where_it_stopped() {
+        // A stopped download carries on where it stopped.
         let body: Vec<u8> = (0..100_000u32).map(|i| (i % 7) as u8).collect();
         let url = serve(body.clone()).await;
         let dir = tempfile::tempdir().unwrap();
@@ -965,7 +946,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreachable_host_is_said_in_plain_words() {
+    async fn a_file_that_is_not_the_pin_or_cannot_be_reached_is_refused_and_nothing_is_kept() {
+        let body = b"the real model".to_vec();
+        let url = serve(b"something else!".to_vec()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.onnx");
+        let w = wanted(url, &body, dest.clone());
+        let e = fetch_all(&client(), &[w], &|_| {}).await.unwrap_err();
+        assert!(
+            e.contains("larger than it should be") || e.contains("SHA-256"),
+            "{e}"
+        );
+        assert!(!dest.exists());
+        assert!(!part_path(&dest).exists());
+        // An unreachable host is said in plain words.
         let dir = tempfile::tempdir().unwrap();
         // A port nothing listens on.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1261,12 +1255,8 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), body);
         assert!(seen.iter().all(|p| !p.following));
         assert!(!held_elsewhere(&dest));
-    }
-
-    /// Where the lock is held, `held_elsewhere` says so, and makes no lock file where
-    /// there is none.
-    #[test]
-    fn held_elsewhere_reads_the_lock_and_makes_nothing() {
+        // Where the lock is held, `held_elsewhere` says so, and makes no lock file
+        // where there is none.
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("m");
         assert!(!held_elsewhere(&dest));

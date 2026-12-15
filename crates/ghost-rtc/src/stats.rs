@@ -125,7 +125,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn counts_gaps_wraps_and_duplicates() {
+    fn counts_gaps_wraps_and_duplicates_and_jitter_grows_only_with_wobble() {
         let epoch = Instant::now();
         let mut c = RtpCounters::new(48_000);
         let t = |ms: u64| epoch + Duration::from_millis(ms);
@@ -164,10 +164,7 @@ mod tests {
         );
         assert_eq!(c.received(), 5);
         assert_eq!(c.bytes(), 250);
-    }
 
-    #[test]
-    fn jitter_is_zero_for_a_steady_stream_and_grows_with_wobble() {
         let epoch = Instant::now();
         let mut c = RtpCounters::new(48_000);
         for i in 0..50u64 {

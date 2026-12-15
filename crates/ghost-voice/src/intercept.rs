@@ -368,33 +368,6 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn test_early_words_an_interceptor_would_take_go_nowhere_and_do_nothing() {
-        // ADR 0054: "goodbye" read early is not an answer to start, and nothing is done
-        // for it here; the stop's transcript hangs up as ever.
-        let (mut p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
-        let (out, mut rx) = Out::capture();
-        p.process(
-            Frame::EarlyTranscript("okay goodbye".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        let pushed = drain(&mut rx).await;
-        assert!(pushed.is_empty(), "{pushed:?}");
-        assert!(slept.lock().unwrap().is_empty());
-        // Words no interceptor wants go on to the turn.
-        p.process(
-            Frame::EarlyTranscript("what's waiting for triage".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        let pushed = drain(&mut rx).await;
-        assert!(matches!(pushed.last(), Some(Frame::EarlyTranscript(_))));
-        assert!(spoken(&pushed).is_empty());
-    }
-
     fn has_transcript(frames: &[Frame]) -> bool {
         frames.iter().any(|f| matches!(f, Frame::Transcript(_)))
     }
@@ -421,40 +394,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_over_ghost_only_a_barge_in_is_offered_and_marked() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let speaking = Speaking::new();
-        let (p, _) = make(vec![Arc::new(Offered(seen.clone()))], FakeGate::new(false));
-        let mut p = p.with_speaking(speaking.clone()).with_barge_in_min_words(3);
-        let (out, mut rx) = Out::capture();
-        speaking.set(true);
-        p.process(said("that's all"), Direction::Down, &out).await; // a leak's size
-        p.process(said("hang on a sec"), Direction::Down, &out)
-            .await; // a barge-in
-        speaking.set(false);
-        p.process(said("that's all"), Direction::Down, &out).await;
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![
-                ("hang on a sec".to_string(), true),
-                ("that's all".to_string(), false),
-                // the piece joined with the earlier one of the turn, as always
-                ("hang on a sec that's all".to_string(), false),
-            ]
-        );
-        assert!(has_transcript(&drain(&mut rx).await));
-    }
-
-    #[tokio::test]
-    async fn test_pass_through_when_nobody_handles() {
+    async fn interceptor_dispatch_actions_and_panic_resilience() {
+        // Pass-through when nobody handles.
         let (mut p, _) = make(vec![Arc::new(Always(None))], FakeGate::new(false));
         let (out, mut rx) = Out::capture();
         p.process(said("hello"), Direction::Down, &out).await;
         assert!(has_transcript(&drain(&mut rx).await));
-    }
 
-    #[tokio::test]
-    async fn test_handled_turn_is_dropped_and_spoken() {
+        // Handled HangUp drops transcript, speaks reply, and invokes sleep action.
         let (mut p, slept) = make(
             vec![Arc::new(Always(Some(handled(
                 Some("Okay."),
@@ -468,64 +415,8 @@ mod tests {
         assert!(!has_transcript(&pushed));
         assert_eq!(spoken(&pushed), vec!["Okay.".to_string()]);
         assert_eq!(*slept.lock().unwrap(), vec![true]);
-    }
 
-    #[tokio::test]
-    async fn test_stop_listening_says_the_way_back_tells_the_daemon_and_ends_the_session() {
-        // ADR 0057: the operator's words close the microphone; no model runs on them.
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let mut events = Events::default();
-        events.add({
-            let heard = heard.clone();
-            Arc::new(move |e: ghost_core::Event| {
-                let heard = heard.clone();
-                Box::pin(async move { heard.lock().unwrap().push(e.kind) })
-            })
-        });
-        let (p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
-        let mut p = p.with_events(Arc::new(events));
-        let (out, mut rx) = Out::capture();
-        p.process(said("Ghost, stop listening."), Direction::Down, &out)
-            .await;
-        let pushed = drain(&mut rx).await;
-        assert!(!has_transcript(&pushed));
-        assert_eq!(
-            spoken(&pushed),
-            vec![crate::intents::STOPPED_LISTENING.to_string()]
-        );
-        assert_eq!(*heard.lock().unwrap(), vec![EventKind::StopListening]);
-        assert_eq!(*slept.lock().unwrap(), vec![true]);
-    }
-
-    #[tokio::test]
-    async fn test_open_the_app_tells_the_daemon_and_keeps_the_session() {
-        // ADR 0059: the desktop brings its window here; no model runs, the session goes on.
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let mut events = Events::default();
-        events.add({
-            let heard = heard.clone();
-            Arc::new(move |e: ghost_core::Event| {
-                let heard = heard.clone();
-                Box::pin(async move { heard.lock().unwrap().push(e.kind) })
-            })
-        });
-        let (p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
-        let mut p = p.with_events(Arc::new(events));
-        let (out, mut rx) = Out::capture();
-        p.process(said("Ghost, open the app."), Direction::Down, &out)
-            .await;
-        let pushed = drain(&mut rx).await;
-        assert!(!has_transcript(&pushed));
-        assert_eq!(
-            spoken(&pushed),
-            vec![crate::intents::SHOWING_APP.to_string()]
-        );
-        assert_eq!(*heard.lock().unwrap(), vec![EventKind::ShowApp]);
-        assert!(slept.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_cancel_action() {
+        // Cancel action cancels pending gate proposal and speaks reply.
         let gate = FakeGate::new(true);
         let (mut p, _) = make(
             vec![Arc::new(Always(Some(handled(
@@ -541,10 +432,8 @@ mod tests {
             vec!["operator cancelled".to_string()]
         );
         assert_eq!(spoken(&drain(&mut rx).await), vec!["Dropped.".to_string()]);
-    }
 
-    #[tokio::test]
-    async fn test_undo_that_reaches_the_model() {
+        // "Undo that." is not intercepted (no undo path, ADR 0015) and reaches the model.
         let gate = FakeGate::new(false);
         let (mut p, slept) = make(vec![Arc::new(QuickIntents)], gate.clone());
         let (out, mut rx) = Out::capture();
@@ -560,24 +449,8 @@ mod tests {
         assert_eq!(transcripts, vec!["Undo that.".to_string()]);
         assert!(spoken(&pushed).is_empty());
         assert!(gate.cancelled.lock().unwrap().is_empty() && slept.lock().unwrap().is_empty());
-    }
 
-    #[tokio::test]
-    async fn test_not_evidence_while_bot_speaks() {
-        let (mut p, slept) = make(
-            vec![Arc::new(Always(Some(handled(None, Some(Action::HangUp)))))],
-            FakeGate::new(false),
-        );
-        let (out, mut rx) = Out::capture();
-        p.process(Frame::BotStarted, Direction::Down, &out).await;
-        // Under the barge-in's size: most likely Ghost's own voice past the canceller.
-        p.process(said("sleep"), Direction::Down, &out).await;
-        assert!(slept.lock().unwrap().is_empty());
-        assert!(has_transcript(&drain(&mut rx).await));
-    }
-
-    #[tokio::test]
-    async fn test_broken_interceptor_is_skipped() {
+        // A panicking interceptor is skipped so later interceptors still run.
         struct Boom;
         #[async_trait]
         impl TurnInterceptor for Boom {
@@ -601,34 +474,147 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_goodbye_in_pieces_is_caught_and_the_earlier_pieces_are_taken_back() {
-        // STT hands "All right. Good." and then "I will talk to you later." as two frames.
-        // The first went down to the aggregator; the goodbye takes it back (ResetAggregation)
-        // so the model never runs on it, and the whole turn is judged together.
+    async fn quick_intents_stop_listening_and_open_app_events() {
+        for (utterance, expected_say, expected_event, ends_session) in [
+            (
+                "Ghost, stop listening.",
+                crate::intents::STOPPED_LISTENING,
+                EventKind::StopListening,
+                true,
+            ),
+            (
+                "Ghost, open the app.",
+                crate::intents::SHOWING_APP,
+                EventKind::ShowApp,
+                false,
+            ),
+        ] {
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let mut events = Events::default();
+            events.add({
+                let heard = heard.clone();
+                Arc::new(move |e: ghost_core::Event| {
+                    let heard = heard.clone();
+                    Box::pin(async move { heard.lock().unwrap().push(e.kind) })
+                })
+            });
+            let (p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
+            let mut p = p.with_events(Arc::new(events));
+            let (out, mut rx) = Out::capture();
+            p.process(said(utterance), Direction::Down, &out).await;
+            let pushed = drain(&mut rx).await;
+            assert!(!has_transcript(&pushed), "{utterance}");
+            assert_eq!(
+                spoken(&pushed),
+                vec![expected_say.to_string()],
+                "{utterance}"
+            );
+            assert_eq!(*heard.lock().unwrap(), vec![expected_event], "{utterance}");
+            assert_eq!(
+                !slept.lock().unwrap().is_empty(),
+                ends_session,
+                "{utterance}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn barge_in_early_words_and_bot_speaking_guards() {
+        // ADR 0054: EarlyTranscript that an interceptor would take is dropped without acting;
+        // ordinary early words continue downstream.
         let (mut p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
         let (out, mut rx) = Out::capture();
-        p.process(Frame::UserStarted, Direction::Down, &out).await;
-        p.process(said("All right. Good."), Direction::Down, &out)
-            .await;
+        p.process(
+            Frame::EarlyTranscript("okay goodbye".into()),
+            Direction::Down,
+            &out,
+        )
+        .await;
+        assert!(drain(&mut rx).await.is_empty());
+        assert!(slept.lock().unwrap().is_empty());
+        p.process(
+            Frame::EarlyTranscript("what's waiting for triage".into()),
+            Direction::Down,
+            &out,
+        )
+        .await;
         let pushed = drain(&mut rx).await;
-        assert!(has_transcript(&pushed) && slept.lock().unwrap().is_empty());
-        p.process(said("I will talk to you later."), Direction::Down, &out)
-            .await;
-        let pushed = drain(&mut rx).await;
-        assert_eq!(*slept.lock().unwrap(), vec![true]);
-        assert!(dropped(&pushed));
+        assert!(matches!(pushed.last(), Some(Frame::EarlyTranscript(_))));
+        assert!(spoken(&pushed).is_empty());
 
-        let (mut p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
+        // Over Ghost speaking, sub-threshold fragments are not offered; barge-ins are marked.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let speaking = Speaking::new();
+        let (p, _) = make(vec![Arc::new(Offered(seen.clone()))], FakeGate::new(false));
+        let mut p = p.with_speaking(speaking.clone()).with_barge_in_min_words(3);
         let (out, mut rx) = Out::capture();
-        p.process(Frame::UserStarted, Direction::Down, &out).await;
-        p.process(said("I will talk to you"), Direction::Down, &out)
+        speaking.set(true);
+        p.process(said("that's all"), Direction::Down, &out).await;
+        p.process(said("hang on a sec"), Direction::Down, &out)
             .await;
-        p.process(said("later."), Direction::Down, &out).await;
-        let pushed = drain(&mut rx).await;
-        assert_eq!(*slept.lock().unwrap(), vec![true]);
-        assert!(dropped(&pushed)); // neither piece alone is a goodbye
+        speaking.set(false);
+        p.process(said("that's all"), Direction::Down, &out).await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                ("hang on a sec".to_string(), true),
+                ("that's all".to_string(), false),
+                ("hang on a sec that's all".to_string(), false),
+            ]
+        );
+        assert!(has_transcript(&drain(&mut rx).await));
 
-        // a lone piece that is not a goodbye still passes, and nothing is taken back
+        // While BotStarted is active, a one-word transcript is not treated as interception evidence.
+        let (mut p, slept) = make(
+            vec![Arc::new(Always(Some(handled(None, Some(Action::HangUp)))))],
+            FakeGate::new(false),
+        );
+        let (out, mut rx) = Out::capture();
+        p.process(Frame::BotStarted, Direction::Down, &out).await;
+        p.process(said("sleep"), Direction::Down, &out).await;
+        assert!(slept.lock().unwrap().is_empty());
+        assert!(has_transcript(&drain(&mut rx).await));
+    }
+
+    #[tokio::test]
+    async fn multi_piece_goodbye_resets_aggregation_and_records_once_whole() {
+        // Two-piece goodbye emits ResetAggregation and triggers hang-up, whether the second
+        // piece is standalone or only forms a goodbye when joined with the first.
+        for (first, second, record_expected) in [
+            ("All right. Good.", "I will talk to you later.", None),
+            (
+                "I will talk to you",
+                "later.",
+                Some("I will talk to you later."),
+            ),
+        ] {
+            let records = Arc::new(Mutex::new(Vec::new()));
+            let r = records.clone();
+            let record: OnTurnRecord = Arc::new(move |rec| {
+                r.lock().unwrap().push(rec);
+                Box::pin(async {})
+            });
+            let (p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
+            let mut p = p.with_record(record);
+            let (out, mut rx) = Out::capture();
+            p.process(Frame::UserStarted, Direction::Down, &out).await;
+            p.process(said(first), Direction::Down, &out).await;
+            let pushed = drain(&mut rx).await;
+            assert!(has_transcript(&pushed) && slept.lock().unwrap().is_empty());
+            assert!(records.lock().unwrap().is_empty());
+            p.process(said(second), Direction::Down, &out).await;
+            let pushed = drain(&mut rx).await;
+            assert_eq!(*slept.lock().unwrap(), vec![true]);
+            assert!(dropped(&pushed));
+            if let Some(whole) = record_expected {
+                assert_eq!(
+                    *records.lock().unwrap(),
+                    vec![TurnRecord::Closed(whole.into())]
+                );
+            }
+        }
+
+        // Ordinary turn passes through with no ResetAggregation.
         let (mut p, slept) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
         let (out, mut rx) = Out::capture();
         p.process(said("what needs my sign off"), Direction::Down, &out)
@@ -636,29 +622,5 @@ mod tests {
         let pushed = drain(&mut rx).await;
         assert!(slept.lock().unwrap().is_empty() && !dropped(&pushed));
         assert!(matches!(pushed.last(), Some(Frame::Transcript(_))));
-    }
-
-    #[tokio::test]
-    async fn test_a_turn_an_interceptor_takes_is_recorded_once_whole() {
-        // The store keeps the turn it took, the pieces joined, not each piece (the pieces
-        // that go on to the model are the aggregator's to record when the turn closes).
-        let records = Arc::new(Mutex::new(Vec::new()));
-        let r = records.clone();
-        let record: OnTurnRecord = Arc::new(move |rec| {
-            r.lock().unwrap().push(rec);
-            Box::pin(async {})
-        });
-        let (p, _) = make(vec![Arc::new(QuickIntents)], FakeGate::new(false));
-        let mut p = p.with_record(record);
-        let (out, _rx) = Out::capture();
-        p.process(Frame::UserStarted, Direction::Down, &out).await;
-        p.process(said("I will talk to you"), Direction::Down, &out)
-            .await;
-        assert!(records.lock().unwrap().is_empty());
-        p.process(said("later."), Direction::Down, &out).await;
-        assert_eq!(
-            *records.lock().unwrap(),
-            vec![TurnRecord::Closed("I will talk to you later.".into())]
-        );
     }
 }

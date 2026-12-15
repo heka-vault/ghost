@@ -7,6 +7,7 @@
 
 mod autostart;
 mod bridge;
+mod draft;
 pub mod floating;
 mod ghostd_command;
 mod reports;
@@ -130,10 +131,18 @@ pub fn run() {
     }
     // ADR 0067: the shell's panics, the window's errors, the daemon's start and exits.
     reports::start(ghost_reports::Component::Shell);
+    // Construct the main webview hidden so even the first frame at login
+    // cannot steal the keyboard. The draft is the tray's (`draft.rs`), not the window's.
+    let mut ctx = context();
+    for window in &mut ctx.config_mut().app.windows {
+        window.visible = false;
+    }
     let app = tauri::Builder::default()
         // First, so a second launch hands off and exits before anything else starts.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == "--hidden") {
+                tray::show_window(app);
+            }
         }))
         .plugin(tauri_plugin_opener::init())
         // ADR 0066: the window's "Update and restart" (updater.rs); the endpoint and the
@@ -152,15 +161,20 @@ pub fn run() {
             handle: Mutex::new(None),
             last: Mutex::new(None),
         })
+        // The one unsent draft, held by the tray's process (`draft.rs`), in memory only.
+        .manage(draft::Drafts::default())
         .invoke_handler(tauri::generate_handler![
             bridge::api_request,
             bridge::events_start,
+            draft::draft_get,
+            draft::draft_set,
+            draft::draft_discard,
+            draft::draft_copy,
             daemon_state,
             daemon_start,
             floating::floating_status,
             floating::floating_set,
             floating::floating_first_meeting,
-            floating::stage::stage_open,
             updater::update_view,
             updater::update_check,
             updater::update_set_check,
@@ -175,15 +189,21 @@ pub fn run() {
         ])
         .setup(|app| {
             let floating = floating::setup(app.handle());
-            floating::stage::capability(app.handle())?;
             tray::build(app, &floating.status())?;
+            draft::capability(app.handle())?;
+            // The draft's notes arrive whether or not a window has loaded.
+            bridge::spawn_events(app.handle(), &app.state::<bridge::EventsRunning>());
             if let Some(w) = app.get_webview_window("main") {
                 floating.main_active(w.is_focused().unwrap_or(false));
             }
-            if std::env::args().any(|a| a == "--hidden")
-                && let Some(w) = app.get_webview_window("main")
+            let returning = app
+                .path()
+                .data_dir()
+                .is_ok_and(|dir| dir.join("ghost/ghost.db").is_file());
+            if !std::env::args().any(|a| a == "--hidden")
+                && (!returning || std::env::args().any(|a| a == "--show"))
             {
-                let _ = w.hide();
+                tray::show_window(app.handle());
             }
             autostart::apply(app.handle());
             // ADR 0067: which uploaded source map each page script belongs to.
@@ -215,14 +235,21 @@ pub fn run() {
                 .app_handle()
                 .try_state::<std::sync::Arc<floating::Host>>();
             match event {
-                // Closing the window keeps the tray alive; Quit in the tray exits. The stage
-                // closes for good.
+                // Closing the window keeps the tray alive; Quit in the tray exits.
                 tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                     let _ = window.hide();
                     api.prevent_close();
                     if let Some(h) = host {
                         h.main_active(false);
                     }
+                }
+                // The draft's editor hides too, so an edit on its way is still written and its
+                // page is there when the tray opens it again. The draft itself is the tray's.
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if window.label() == draft::EDITOR =>
+                {
+                    let _ = window.hide();
+                    api.prevent_close();
                 }
                 // The floating room leaves a session to the window the operator is using.
                 tauri::WindowEvent::Focused(focused) if window.label() == "main" => {
@@ -233,7 +260,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .build(context())
+        .build(ctx)
         .expect("error while building Ghost");
     app.run(|app, event| match event {
         // Quit: the daemon goes down with the shell, before the process ends.

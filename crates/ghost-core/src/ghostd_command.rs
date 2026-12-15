@@ -132,7 +132,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_script_runs_the_appimage_by_its_path_and_is_recognised_as_ghosts() {
+    fn the_script_runs_the_appimage_by_its_path_and_only_ghosts_is_touched_or_listed() {
         let t = tempfile::tempdir().unwrap();
         let home = t.path().join("home");
         let app = t.path().join("Ghost's Apps/heka ghost.AppImage");
@@ -174,10 +174,8 @@ mod tests {
         assert!(remove(&home).unwrap());
         assert_eq!(state(&home, None), State::Absent);
         assert!(!remove(&home).unwrap());
-    }
 
-    #[test]
-    fn a_ghostd_that_is_not_ghosts_script_is_left_alone() {
+        // A ghostd that is not Ghost's script is left alone.
         let t = tempfile::tempdir().unwrap();
         let home = t.path();
         let app = home.join("g.AppImage");
@@ -194,10 +192,8 @@ mod tests {
         assert!(!remove(home).unwrap());
         assert!(p.exists());
         assert!(install(home, Path::new("relative.AppImage")).is_err());
-    }
 
-    #[test]
-    fn ghostd_uninstall_lists_ghosts_script_and_only_ghosts() {
+        // ghostd uninstall lists Ghost's script, and only Ghost's.
         use crate::leftovers::{FilesOnly, Places, inventory};
         let t = tempfile::tempdir().unwrap();
         let home = t.path();

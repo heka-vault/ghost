@@ -274,7 +274,7 @@ mod tests {
     static COUNTING: Counting = Counting;
 
     #[test]
-    fn rust_heap_counts_what_is_held_and_given_back() {
+    fn the_heaps_count_what_is_held_and_given_back() {
         let before = rust_heap().expect("installed for these tests");
         let held = vec![0u64; 4 << 20]; // 32 MB
         let during = rust_heap().unwrap();
@@ -283,12 +283,18 @@ mod tests {
         // Other tests run beside this one: allow them a few MB either way.
         assert!(during >= before + (28 << 20), "{before} {during}");
         assert!(after + (28 << 20) <= during, "{during} {after}");
+
+        // glibc reports its heap.
+        let held = vec![7u8; 8 << 20];
+        let h = heap().unwrap();
+        assert!(h.in_use >= 8 << 20, "{h:?}");
+        drop(held);
     }
 
     const STATUS: &str = "Name:\tghostd\nVmPeak:\t 6858912 kB\nVmHWM:\t 3801344 kB\nVmRSS:\t 3793328 kB\nRssAnon:\t 3427424 kB\nRssFile:\t  365744 kB\nRssShmem:\t     160 kB\nVmSwap:\t       12 kB\nThreads:\t43\n";
 
     #[test]
-    fn the_status_file_reads_as_bytes() {
+    fn the_status_file_reads_as_bytes_and_missing_lines_as_zeros() {
         let p = parse_status(STATUS);
         assert_eq!(p.resident, 3_793_328 * 1024);
         assert_eq!(p.anonymous, 3_427_424 * 1024);
@@ -297,22 +303,18 @@ mod tests {
         assert_eq!(p.peak_resident, 3_801_344 * 1024);
         assert_eq!(p.threads, 43);
         assert_eq!(p.open_files, 0, "not in the status file");
-    }
 
-    #[test]
-    fn a_status_file_missing_lines_reads_as_zeros() {
+        // A status file missing lines reads as zeros.
         assert_eq!(parse_status(""), Process::default());
         assert_eq!(parse_status("VmRSS:\tlots kB\nnonsense").resident, 0);
-    }
 
-    #[test]
-    fn this_process_reads() {
+        // This process's own reads.
         let p = process();
         assert!(p.resident > 0 && p.anonymous > 0 && p.threads >= 1 && p.open_files >= 1);
     }
 
     #[test]
-    fn a_load_is_timed_and_its_memory_counted() {
+    fn a_load_is_timed_and_its_memory_counted_and_said_as_a_person_says_it() {
         let (v, load) = measure_load("test", || {
             let v = vec![1u8; 64 << 20];
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -322,22 +324,11 @@ mod tests {
         assert!(load.ms >= 5, "{load:?}");
         assert!(load.bytes >= 32 << 20, "{load:?}");
         drop(v);
-    }
 
-    #[test]
-    fn bytes_read_as_a_person_says_them() {
+        // Bytes read as a person says them.
         assert_eq!(human(512), "512 B");
         assert_eq!(human(3 * 1024 * 1024 + 400 * 1024), "3.4 MB");
         assert_eq!(human(2_254_857_830), "2.1 GB");
         assert_eq!(human(300 * 1024 * 1024), "300 MB");
-    }
-
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[test]
-    fn glibc_reports_its_heap() {
-        let held = vec![7u8; 8 << 20];
-        let h = heap().unwrap();
-        assert!(h.in_use >= 8 << 20, "{h:?}");
-        drop(held);
     }
 }

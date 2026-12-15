@@ -150,7 +150,7 @@ mod tests {
     use crate::realtime::settings::OPENAI;
 
     #[test]
-    fn a_minute_each_way_on_the_mini_model_costs_about_three_cents() {
+    fn a_minute_each_way_costs_about_three_cents_and_the_day_adds_up_and_starts_again() {
         // 600 audio tokens a minute heard, 1,200 a minute spoken (the provider's rates).
         let p = OPENAI.models[0].prices;
         let u = Usage {
@@ -166,10 +166,8 @@ mod tests {
             ..Usage::default()
         };
         assert!((cached.usd(&p) - 0.30).abs() < 1e-9);
-    }
 
-    #[test]
-    fn the_day_adds_up_and_starts_again_tomorrow() {
+        // The day adds up, and starts again tomorrow.
         let dir = tempfile::tempdir().unwrap();
         let l = Ledger::new(&dir.path().join("not-yet"));
         l.session_started("2026-11-12");

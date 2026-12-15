@@ -77,18 +77,62 @@ fn found<'a>(v: &'a Value, id: &str, name: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn with_no_other_tool_nothing_is_said_and_nothing_offered() {
-    let s = setup(false);
-    let r = s.w.client().get("/other-tools").await;
+async fn detecting_other_tools_lists_names_kinds_and_claude_code_sign_in_without_secrets() {
+    // Empty home: nothing is reported or offered.
+    let empty = setup(false);
+    let r = empty.w.client().get("/other-tools").await;
     assert_eq!(r.status, 200, "{}", r.text);
     assert_eq!(r["line"], Value::Null);
     assert_eq!(r["tools"], json!([]));
     assert_eq!(r["models"], json!([]));
     assert_eq!(r["own_sign_in"], json!([]));
-}
 
-#[tokio::test]
-async fn what_is_found_is_names_and_kinds_never_a_secret() {
+    // Claude Code sign-in states (plan, API key, signed out, unsupported switches).
+    use ghost_core::other_tools::program::{Found, SIGNED_OUT, SignIn};
+    let make_found = |sign_in: SignIn, missing: Vec<&'static str>, version: &str| Found {
+        binary: "/usr/bin/claude".into(),
+        version: Some(version.into()),
+        missing,
+        sign_in,
+    };
+    for (f, state, line) in [
+        (
+            make_found(SignIn::Plan(Some("Max".into())), vec![], "2.1.325"),
+            "plan",
+            "Signed in with a Claude Max plan. Replies count against its limits.",
+        ),
+        (
+            make_found(SignIn::ApiKey, vec![], "2.1.325"),
+            "api_key",
+            "Signed in with an API key. Replies are billed to that key, not to a plan.",
+        ),
+        (
+            make_found(SignIn::SignedOut, vec![], "2.1.325"),
+            "signed_out",
+            SIGNED_OUT,
+        ),
+    ] {
+        *empty.tools.claude.lock().unwrap() = Some(f);
+        let r = empty.w.client().get("/other-tools").await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        assert_eq!(r["claude_code"]["state"], state);
+        assert_eq!(r["claude_code"]["line"], line);
+        assert_eq!(r["claude_code"]["note"], Value::Null);
+        assert!(!r.text.to_lowercase().contains("sign in with claude"));
+    }
+    *empty.tools.claude.lock().unwrap() =
+        Some(make_found(SignIn::Plan(None), vec!["--tools"], "1.0.0"));
+    let r = empty.w.client().get("/other-tools").await;
+    assert_eq!(r["claude_code"]["state"], "unsupported");
+    assert!(
+        r["claude_code"]["line"]
+            .as_str()
+            .unwrap()
+            .contains("won't use it")
+    );
+    assert_eq!(r["claude_code"]["note"], Value::Null, "the problem says it");
+
+    // Populated tools: names, kinds, local models, and env key offers without leaking secrets.
     let s = setup(true);
     s.tools.local.lock().unwrap().insert(
         "http://127.0.0.1:11434/api/tags".into(),
@@ -115,7 +159,6 @@ async fn what_is_found_is_names_and_kinds_never_a_secret() {
         "claude-code"
     );
     assert_eq!(tool(&r.json, "cursor")["uses_ghost"], Value::Null);
-    // Cursor's file has comments: Ghost won't write it, and says so.
     assert_eq!(tool(&r.json, "cursor")["link"], Value::Null);
     assert!(
         tool(&r.json, "cursor")["link_problem"]
@@ -127,7 +170,6 @@ async fn what_is_found_is_names_and_kinds_never_a_secret() {
     assert_eq!(models[0]["provider"], "ollama");
     assert_eq!(models[0]["models"], json!(["llama3.2:latest", "qwen3:8b"]));
     assert_eq!(models[1]["provider"], "openrouter");
-    // #137: offered by its name, not used until chosen.
     assert!(
         models[1]["how"]
             .as_str()
@@ -138,7 +180,6 @@ async fn what_is_found_is_names_and_kinds_never_a_secret() {
     );
     assert_eq!(models[1]["variable"], "OPENROUTER_API_KEY");
     assert_eq!(models[1]["chosen"], false);
-    // Claude Code's sign-in is not one Ghost may not use: Ghost runs the program (ADR 0069).
     assert_eq!(r["own_sign_in"], json!(["Codex"]));
     assert_eq!(
         r["claude_code"],
@@ -148,55 +189,7 @@ async fn what_is_found_is_names_and_kinds_never_a_secret() {
 }
 
 #[tokio::test]
-async fn claude_code_is_offered_by_how_it_says_it_is_signed_in() {
-    use ghost_core::other_tools::program::{Found, SIGNED_OUT, SignIn};
-    let s = setup(false);
-    let found = |sign_in: SignIn, missing: Vec<&'static str>, version: &str| Found {
-        binary: "/usr/bin/claude".into(),
-        version: Some(version.into()),
-        missing,
-        sign_in,
-    };
-    let cases = [
-        (
-            found(SignIn::Plan(Some("Max".into())), vec![], "2.1.325"),
-            "plan",
-            "Signed in with a Claude Max plan. Replies count against its limits.",
-        ),
-        (
-            found(SignIn::ApiKey, vec![], "2.1.325"),
-            "api_key",
-            "Signed in with an API key. Replies are billed to that key, not to a plan.",
-        ),
-        (
-            found(SignIn::SignedOut, vec![], "2.1.325"),
-            "signed_out",
-            SIGNED_OUT,
-        ),
-    ];
-    for (f, state, line) in cases {
-        *s.tools.claude.lock().unwrap() = Some(f);
-        let r = s.w.client().get("/other-tools").await;
-        assert_eq!(r.status, 200, "{}", r.text);
-        assert_eq!(r["claude_code"]["state"], state);
-        assert_eq!(r["claude_code"]["line"], line);
-        assert_eq!(r["claude_code"]["note"], Value::Null);
-        assert!(!r.text.to_lowercase().contains("sign in with claude"));
-    }
-    *s.tools.claude.lock().unwrap() = Some(found(SignIn::Plan(None), vec!["--tools"], "1.0.0"));
-    let r = s.w.client().get("/other-tools").await;
-    assert_eq!(r["claude_code"]["state"], "unsupported");
-    assert!(
-        r["claude_code"]["line"]
-            .as_str()
-            .unwrap()
-            .contains("won't use it")
-    );
-    assert_eq!(r["claude_code"]["note"], Value::Null, "the problem says it");
-}
-
-#[tokio::test]
-async fn an_import_puts_the_token_in_the_vault_and_a_second_changes_nothing() {
+async fn importing_moves_tokens_to_vault_preserves_argv_and_is_idempotent() {
     let s = setup(true);
     let c = s.w.client();
     let listed = c.get("/other-tools").await;
@@ -227,7 +220,7 @@ async fn an_import_puts_the_token_in_the_vault_and_a_second_changes_nothing() {
             .as_str(),
         format!("Bearer {GITHUB_TOKEN}")
     );
-    // Found again it is connected, and importing it again changes nothing.
+    // Found again it is connected, and importing all a second time changes nothing.
     let again = c.get("/other-tools").await;
     assert_eq!(
         found(&again.json, "claude-code", "github")["skip"],
@@ -254,18 +247,12 @@ async fn an_import_puts_the_token_in_the_vault_and_a_second_changes_nothing() {
         assert!(!before.contains(secret), "{secret} in apps.json");
         assert!(!r.text.contains(secret) && !r2.text.contains(secret));
     }
-    // The other tool's file is not touched by an import.
     assert_eq!(
         std::fs::read_to_string(s.home.join(".claude.json")).unwrap(),
         CLAUDE.replace("@HOME@", &s.home.display().to_string())
     );
-}
 
-#[tokio::test]
-async fn a_command_is_stored_as_argv_exactly_as_given() {
-    let s = setup(true);
-    let c = s.w.client();
-    let listed = c.get("/other-tools").await;
+    // Commands are stored as argv verbatim without invoking a shell; unknown tools/apps are 404.
     let key = found(&listed.json, "cursor", "shell-tricks")["key"].clone();
     let r = c
         .post("/other-tools/cursor/import", Some(json!({"apps": [key]})))
@@ -283,20 +270,27 @@ async fn a_command_is_stored_as_argv_exactly_as_given() {
             "`id`"
         ]
     );
-    // Nothing ran: connecting is the apps' own (faked) start.
     assert!(s.tools.ran().is_empty());
-    // An app no longer there is refused.
-    let r = c
-        .post(
+    assert_eq!(
+        c.post(
             "/other-tools/cursor/import",
             Some(json!({"apps": ["nope"]})),
         )
-        .await;
-    assert_eq!(r.status, 404);
+        .await
+        .status,
+        404
+    );
+    assert_eq!(c.post("/other-tools/vim/link", None).await.status, 404);
+    assert_eq!(
+        c.post("/other-tools/vim/import", Some(json!({"all": true})))
+            .await
+            .status,
+        404
+    );
 }
 
 #[tokio::test]
-async fn letting_cursor_use_ghost_makes_a_client_and_writes_its_file_with_a_backup() {
+async fn linking_and_unlinking_tools_automates_or_returns_manual_commands() {
     let s = setup(false);
     std::fs::create_dir_all(s.home.join(".cursor")).unwrap();
     let path = s.home.join(".cursor/mcp.json");
@@ -344,26 +338,20 @@ async fn letting_cursor_use_ghost_makes_a_client_and_writes_its_file_with_a_back
         "cursor"
     );
     assert!(s.w.store.get_client("cursor").unwrap().is_some());
-    // A second time is refused: it uses Ghost already.
     assert_eq!(c.post("/other-tools/cursor/link", None).await.status, 409);
-    // Taken out again: the entry goes, the client stays until removed.
     let r = c.delete("/other-tools/cursor/link").await;
     assert_eq!(r.status, 200, "{}", r.text);
     let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert!(after["mcpServers"].get("ghost").is_none());
     assert!(s.w.store.get_client("cursor").unwrap().is_some());
-}
 
-#[tokio::test]
-async fn claude_code_is_set_up_by_its_own_command_and_a_failure_takes_the_client_back() {
-    let s = setup(false);
+    // Claude Code is linked via its own command; a failed run rolls back the created client.
     std::fs::write(s.home.join(".claude.json"), "{}").unwrap();
     s.tools
         .binaries
         .lock()
         .unwrap()
         .push((Tool::ClaudeCode, PathBuf::from("/usr/local/bin/claude")));
-    let c = s.w.client();
     *s.tools.fail_runs.lock().unwrap() = Some("claude said no".into());
     let r = c.post("/other-tools/claude-code/link", None).await;
     assert_eq!(r.status, 422, "{}", r.text);
@@ -386,24 +374,62 @@ async fn claude_code_is_set_up_by_its_own_command_and_a_failure_takes_the_client
         ]
     );
     assert_eq!(argv[argv.len() - 2..], ["--client", "claude-code"]);
-    // The file itself is Claude Code's to write.
     assert_eq!(
         std::fs::read_to_string(s.home.join(".claude.json")).unwrap(),
         "{}"
     );
-}
 
-#[tokio::test]
-async fn an_unknown_tool_is_not_found() {
-    let s = setup(true);
-    let c = s.w.client();
-    assert_eq!(c.post("/other-tools/vim/link", None).await.status, 404);
-    assert_eq!(
-        c.post("/other-tools/vim/import", Some(json!({"all": true})))
-            .await
-            .status,
-        404
+    // Without the `claude` binary, linking and unlinking return manual commands and touch nothing.
+    let manual = setup(false);
+    with_private_claude(&manual);
+    let before = std::fs::read_to_string(manual.home.join(".claude.json")).unwrap();
+    let mc = manual.w.client();
+    let shown = mc.get("/other-tools").await;
+    let link = &tool(&shown.json, "claude-code")["link"];
+    assert_eq!(link["by"], "yourself");
+    assert!(
+        link["shown"]
+            .as_str()
+            .unwrap()
+            .starts_with("claude mcp add --scope user ghost -- ")
     );
+    let r = mc.post("/other-tools/claude-code/link", None).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    let cmd = r["run_yourself"].as_str().unwrap();
+    assert!(
+        cmd.starts_with("claude mcp add --scope user ghost -- "),
+        "{cmd}"
+    );
+    assert!(cmd.ends_with("mcp serve --client claude-code"), "{cmd}");
+    assert_eq!(r["backup"], Value::Null);
+    assert!(manual.tools.ran().is_empty(), "Ghost ran nothing");
+    assert!(manual.w.store.get_client("claude-code").unwrap().is_some());
+    assert_eq!(
+        std::fs::read_to_string(manual.home.join(".claude.json")).unwrap(),
+        before
+    );
+    let backups = std::fs::read_dir(&manual.home)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("backup")
+        })
+        .count();
+    assert_eq!(backups, 0);
+
+    let text = r#"{"userID": "x", "mcpServers": {"ghost": {"command": "/usr/bin/ghostd", "args": ["mcp", "serve", "--client", "claude-code"]}}}"#.to_string();
+    std::fs::write(manual.home.join(".claude.json"), &text).unwrap();
+    let r = mc.delete("/other-tools/claude-code/link").await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r["run_yourself"], "claude mcp remove --scope user ghost");
+    assert_eq!(
+        std::fs::read_to_string(manual.home.join(".claude.json")).unwrap(),
+        text
+    );
+    assert!(manual.tools.ran().is_empty());
 }
 
 const CLAUDE_PRIVATE: &str =
@@ -468,64 +494,6 @@ async fn nothing_of_claude_codes_account_reaches_the_api_the_vault_or_apps_json(
     // Its password is in the vault, under a name of Ghost's.
     assert!(vault.contains("FIXTUREpgpasswordValue123"));
     assert!(!file.contains("FIXTUREpgpasswordValue123"));
-}
-
-#[tokio::test]
-async fn claude_code_without_claude_on_the_path_gets_the_command_and_its_file_is_untouched() {
-    let s = setup(false);
-    with_private_claude(&s);
-    let before = std::fs::read_to_string(s.home.join(".claude.json")).unwrap();
-    let c = s.w.client();
-    let shown = c.get("/other-tools").await;
-    let link = &tool(&shown.json, "claude-code")["link"];
-    assert_eq!(link["by"], "yourself");
-    assert!(
-        link["shown"]
-            .as_str()
-            .unwrap()
-            .starts_with("claude mcp add --scope user ghost -- ")
-    );
-    let r = c.post("/other-tools/claude-code/link", None).await;
-    assert_eq!(r.status, 200, "{}", r.text);
-    let cmd = r["run_yourself"].as_str().unwrap();
-    assert!(
-        cmd.starts_with("claude mcp add --scope user ghost -- "),
-        "{cmd}"
-    );
-    assert!(cmd.ends_with("mcp serve --client claude-code"), "{cmd}");
-    assert_eq!(r["backup"], Value::Null);
-    assert!(s.tools.ran().is_empty(), "Ghost ran nothing");
-    assert!(s.w.store.get_client("claude-code").unwrap().is_some());
-    assert_eq!(
-        std::fs::read_to_string(s.home.join(".claude.json")).unwrap(),
-        before
-    );
-    let backups = std::fs::read_dir(&s.home)
-        .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .contains("backup")
-        })
-        .count();
-    assert_eq!(backups, 0);
-}
-
-#[tokio::test]
-async fn taking_ghost_out_of_claude_code_without_claude_is_a_command_too() {
-    let s = setup(false);
-    let text = r#"{"userID": "x", "mcpServers": {"ghost": {"command": "/usr/bin/ghostd", "args": ["mcp", "serve", "--client", "claude-code"]}}}"#.to_string();
-    std::fs::write(s.home.join(".claude.json"), &text).unwrap();
-    let r = s.w.client().delete("/other-tools/claude-code/link").await;
-    assert_eq!(r.status, 200, "{}", r.text);
-    assert_eq!(r["run_yourself"], "claude mcp remove --scope user ghost");
-    assert_eq!(
-        std::fs::read_to_string(s.home.join(".claude.json")).unwrap(),
-        text
-    );
-    assert!(s.tools.ran().is_empty());
 }
 
 /// Log lines, at every level, into a buffer for this test's thread.

@@ -218,7 +218,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_list_counts_its_items_and_one_thing_counts_one() {
+    fn a_list_counts_its_items_one_thing_counts_one_and_the_size_is_compact_json() {
         assert_eq!(items_of(&json!([1, 2, 3])), Some(3));
         assert_eq!(
             items_of(&json!({"total_count": 2, "incomplete_results": false, "items": [{}, {}]})),
@@ -233,17 +233,15 @@ mod tests {
         assert_eq!(items_of(&json!({})), None);
         // Two lists side by side: one thing with two lists, not either.
         assert_eq!(items_of(&json!({"a": [1], "b": [1, 2]})), Some(1));
-    }
 
-    #[test]
-    fn the_size_is_compact_json_bytes() {
+        // The size is compact JSON bytes.
         let m = measure(&json!({"a": "é"}));
         assert_eq!(m.bytes, r#"{"a":"é"}"#.len() as u64);
         assert_eq!(m.items, Some(1));
     }
 
     #[tokio::test]
-    async fn a_note_inside_reaches_the_measure_and_outside_goes_nowhere() {
+    async fn a_note_inside_reaches_the_measure_and_a_summary_totals_it() {
         note(Measure {
             bytes: 1,
             items: None,
@@ -267,25 +265,8 @@ mod tests {
         );
         let (_, none) = measured(async {}).await;
         assert_eq!(none, None);
-    }
 
-    fn row(session: &str, agent: &str, app: &str, read: bool, items: u64, bytes: u64) -> ReachRow {
-        ReachRow {
-            at: Utc::now(),
-            session_id: session.into(),
-            agent: agent.into(),
-            app: app.into(),
-            tool: "t".into(),
-            read,
-            ok: true,
-            items: Some(items),
-            bytes,
-            ms: 5,
-        }
-    }
-
-    #[test]
-    fn a_summary_totals_by_app_agent_and_session() {
+        // A summary totals by app, agent and session.
         let rows = vec![
             row("s1", "ghost", "github", true, 30, 3000),
             row("s1", "ghost", "linear", true, 2, 200),
@@ -304,5 +285,20 @@ mod tests {
         let run = s.by_session.iter().find(|t| t.key == "run-1").unwrap();
         assert_eq!(run.agent.as_deref(), Some("ledger"));
         assert_eq!(run.apps, vec!["github"]);
+    }
+
+    fn row(session: &str, agent: &str, app: &str, read: bool, items: u64, bytes: u64) -> ReachRow {
+        ReachRow {
+            at: Utc::now(),
+            session_id: session.into(),
+            agent: agent.into(),
+            app: app.into(),
+            tool: "t".into(),
+            read,
+            ok: true,
+            items: Some(items),
+            bytes,
+            ms: 5,
+        }
     }
 }

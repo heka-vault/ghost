@@ -134,6 +134,26 @@ pub fn here(k: &Known) -> Option<usize> {
         .or_else(|| k.pointer.and_then(|p| monitor_of_point(&k.monitors, p)))
 }
 
+/// A dictation or reply belongs at its anchor, independent of the room's monitor
+/// preference. Without one, use the focused monitor or the primary display.
+pub fn bubble(k: &Known, anchor: Option<(i32, i32)>) -> Option<Choice> {
+    let monitor = anchor
+        .and_then(|p| monitor_of_point(&k.monitors, p))
+        .or_else(|| here(k))
+        .or_else(|| k.monitors.iter().position(|m| m.primary))
+        .unwrap_or(0);
+    k.monitors.get(monitor)?;
+    if k.focus_fullscreen && here(k) == Some(monitor) {
+        return choose(&MonitorPref::Here, k);
+    }
+    Some(Choice {
+        monitor,
+        side: Side::Centre,
+        why: Why::Here,
+        covered: false,
+    })
+}
+
 pub fn choose(pref: &MonitorPref, k: &Known) -> Option<Choice> {
     let n = k.monitors.len();
     if n == 0 {
@@ -236,7 +256,19 @@ mod tests {
     }
 
     #[test]
-    fn the_other_monitor_is_away_from_the_focused_window_before_the_pointer() {
+    fn a_bubble_follows_the_anchor_then_falls_back_to_the_primary() {
+        let mut k = at(two());
+        assert_eq!(bubble(&k, None).unwrap().monitor, 0);
+        k.pointer = Some((10, 10));
+        assert_eq!(bubble(&k, Some((2400, 410))).unwrap().monitor, 1);
+        assert_eq!(bubble(&k, k.pointer).unwrap().monitor, 0);
+        k.focus_fullscreen = true;
+        assert_eq!(bubble(&k, k.pointer).unwrap().monitor, 1);
+        assert_eq!(bubble(&Known::default(), None), None);
+    }
+
+    #[test]
+    fn the_other_monitor_is_away_from_the_focus_then_the_pointer_then_not_the_primary() {
         let mut k = at(two());
         k.pointer = Some((100, 100)); // on HDMI-1
         k.focus = Some(Rect {
@@ -247,19 +279,15 @@ mod tests {
         }); // on HDMI-3
         let c = choose(&MonitorPref::Other, &k).unwrap();
         assert_eq!((c.monitor, c.why), (0, Why::Other));
-    }
 
-    #[test]
-    fn the_other_monitor_is_away_from_the_pointer_when_the_focus_is_unknown() {
+        // The focus unknown: away from the pointer.
         let mut k = at(two());
         k.pointer = Some((2500, 400));
         assert_eq!(choose(&MonitorPref::Other, &k).unwrap().monitor, 0);
         k.pointer = Some((10, 10));
         assert_eq!(choose(&MonitorPref::Other, &k).unwrap().monitor, 1);
-    }
 
-    #[test]
-    fn with_nothing_known_it_is_the_monitor_that_is_not_primary() {
+        // With nothing known it is the monitor that is not primary.
         let c = choose(&MonitorPref::Other, &at(two())).unwrap();
         assert_eq!((c.monitor, c.why), (1, Why::NotPrimary));
         let c = choose(&MonitorPref::Here, &at(two())).unwrap();
@@ -267,19 +295,13 @@ mod tests {
     }
 
     #[test]
-    fn a_named_monitor_wins_and_a_missing_one_falls_back() {
+    fn a_named_monitor_wins_a_missing_one_falls_back_and_where_i_am_follows_the_work() {
         let mut k = at(two());
         k.pointer = Some((2500, 400));
         let c = choose(&MonitorPref::Named("HDMI-3".into()), &k).unwrap();
         assert_eq!((c.monitor, c.why), (1, Why::Named));
         let c = choose(&MonitorPref::Named("DP-2".into()), &k).unwrap();
         assert_eq!((c.monitor, c.why), (0, Why::NamedMissing));
-    }
-
-    #[test]
-    fn where_i_am_follows_the_work() {
-        let mut k = at(two());
-        k.pointer = Some((2500, 400));
         let c = choose(&MonitorPref::Here, &k).unwrap();
         assert_eq!((c.monitor, c.why), (1, Why::Here));
     }
@@ -304,7 +326,8 @@ mod tests {
     }
 
     #[test]
-    fn one_monitor_comes_forward_on_the_half_away_from_the_work() {
+    fn one_monitor_comes_forward_away_from_the_work_or_is_covered_and_none_is_no_choice() {
+        assert_eq!(choose(&MonitorPref::Other, &Known::default()), None);
         let one = vec![two().remove(0)];
         let mut k = at(one);
         assert_eq!(choose(&MonitorPref::Other, &k).unwrap().side, Side::Centre);
@@ -318,20 +341,12 @@ mod tests {
             height: 900,
         });
         assert_eq!(choose(&MonitorPref::Here, &k).unwrap().side, Side::Left);
-    }
-
-    #[test]
-    fn one_monitor_under_a_full_screen_app_is_covered() {
+        // Under a full-screen app it is covered.
         let one = vec![two().remove(0)];
         let mut k = at(one.clone());
         k.focus = Some(one[0].geometry);
         k.focus_fullscreen = true;
         assert!(choose(&MonitorPref::Other, &k).unwrap().covered);
-    }
-
-    #[test]
-    fn no_monitors_no_choice() {
-        assert_eq!(choose(&MonitorPref::Other, &Known::default()), None);
     }
 
     #[test]

@@ -57,13 +57,11 @@ def every_copy() -> dict[str, str]:
     for p in (
         "package.json",
         "apps/desktop/package.json",
-        "apps/mobile/package.json",
         "packages/client-ts/package.json",
         "packages/ui/package.json",
         "apps/desktop/src-tauri/tauri.conf.json",
     ):
         out[p] = _json(p)["version"]
-    out["apps/mobile/app.json"] = _json("apps/mobile/app.json")["expo"]["version"]
     out["Cargo.toml"] = _toml("Cargo.toml")["workspace"]["package"]["version"]
     out["apps/desktop/src-tauri/Cargo.toml"] = _toml("apps/desktop/src-tauri/Cargo.toml")[
         "package"
@@ -74,13 +72,6 @@ def every_copy() -> dict[str, str]:
     for p in cargo:
         if "source" not in p:
             out[f"Cargo.lock:{p['name']}"] = p["version"]
-    # Gradle has no parser here: every quoted value on a version line, however it is written.
-    gradle = (ROOT / version_script.GRADLE_MODULE).read_text()
-    for i, line in enumerate(gradle.splitlines()):
-        words = line.split()
-        if words and words[0] in {"version", "versionName"}:
-            out[f"build.gradle:{i + 1}"] = line.split("'")[1] if "'" in line else line.split('"')[1]
-    assert sum(k.startswith("build.gradle") for k in out) == 2
     return out
 
 
@@ -113,7 +104,8 @@ def test_no_manifest_is_left_out():
     manifests = {
         f
         for f in files
-        if Path(f).name in {"package.json", "pyproject.toml", "Cargo.toml", "build.gradle"}
+        if (ROOT / f).exists()
+        and Path(f).name in {"package.json", "pyproject.toml", "Cargo.toml", "build.gradle"}
         and (Path(f).parent == Path(".") or f.startswith(("apps/", "packages/", "tools/")))
     }
     known = {c.path for c in version_script.COPIES} | {version_script.SOURCE}

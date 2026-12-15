@@ -809,11 +809,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_turns_audio_never_reaches_the_speaker_and_a_barge_in_clears_within_a_frame()
-     {
+    async fn audio_output_cancellation_turn_settlement_and_speaking_flag() {
         let (media, _mouth, ear) = scripted_media();
-        let mut out_stage = AudioOutput::new(media.output);
+        let turns = TurnControl::new(CancellationToken::new());
+        let speaking = Speaking::new();
+        let mut out_stage = AudioOutput::new(media.output)
+            .with_turns(turns.clone())
+            .with_speaking(speaking.clone());
         let (out, mut rx) = Out::capture();
+
+        // Stale turn audio never reaches the speaker.
         let stale = CancellationToken::new();
         stale.cancel();
         out_stage
@@ -828,8 +833,48 @@ mod tests {
             .await;
         assert!(drain(&mut rx).await.is_empty());
         assert_eq!(ear.seconds_played(), 0.0);
+        assert!(!speaking.is_on());
 
-        // a live turn, cancelled mid-write: the write stops within a frame
+        // First sample settles the turn as heard and flips speaking on until TtsStopped/Interruption.
+        turns.answering("all right");
+        assert!(turns.reopen().is_some());
+        turns.answering("all right");
+        let turn = CancellationToken::new();
+        out_stage
+            .process(
+                Frame::TtsAudio {
+                    audio: Audio::new(vec![20000; OUT_RATE as usize / 10], OUT_RATE),
+                    turn: turn.clone(),
+                },
+                Direction::Down,
+                &out,
+            )
+            .await;
+        assert!(turns.reopen().is_none(), "settled on first sample");
+        assert!(speaking.is_on(), "on from the first sample written");
+        out_stage
+            .process(Frame::TtsStopped, Direction::Down, &out)
+            .await;
+        assert!(!speaking.is_on(), "off once drained");
+
+        out_stage
+            .process(
+                Frame::TtsAudio {
+                    audio: Audio::new(vec![20000; OUT_RATE as usize / 10], OUT_RATE),
+                    turn,
+                },
+                Direction::Down,
+                &out,
+            )
+            .await;
+        assert!(speaking.is_on());
+        out_stage
+            .process(Frame::Interruption, Direction::Down, &out)
+            .await;
+        assert!(!speaking.is_on(), "off on interruption");
+        let _ = drain(&mut rx).await;
+
+        // Live turn cancelled mid-write clears within a frame (<200 ms for 2 s audio).
         let live = CancellationToken::new();
         let cancel = live.clone();
         tokio::spawn(async move {
@@ -840,7 +885,7 @@ mod tests {
         out_stage
             .process(
                 Frame::TtsAudio {
-                    audio: Audio::new(vec![20000; OUT_RATE as usize * 2], OUT_RATE), // 2 s
+                    audio: Audio::new(vec![20000; OUT_RATE as usize * 2], OUT_RATE),
                     turn: live,
                 },
                 Direction::Down,
@@ -849,42 +894,28 @@ mod tests {
             .await;
         let took = began.elapsed();
         assert!(took < Duration::from_millis(200), "{took:?}");
-        let pushed = drain(&mut rx).await;
-        assert!(pushed.iter().any(|f| matches!(f, Frame::BotStarted)));
-    }
-
-    #[tokio::test]
-    async fn a_replys_first_sample_settles_its_turn_as_heard() {
-        // Live, 2026-10-30: "Okay." played whole, its BotStarted was still climbing the
-        // pipeline 1.3 s later, and the leak of it reopened the turn it answered.
-        let (media, _mouth, _ear) = scripted_media();
-        let turns = TurnControl::new(CancellationToken::new());
-        let mut out_stage = AudioOutput::new(media.output).with_turns(turns.clone());
-        let (out, _rx) = Out::capture();
-        turns.answering("all right");
         assert!(
-            turns.reopen().is_some(),
-            "nothing played yet: the turn is the operator's"
-        );
-        turns.answering("all right");
-        out_stage
-            .process(
-                Frame::TtsAudio {
-                    audio: Audio::new(vec![20000; OUT_RATE as usize / 10], OUT_RATE),
-                    turn: CancellationToken::new(),
-                },
-                Direction::Down,
-                &out,
-            )
-            .await;
-        assert!(
-            turns.reopen().is_none(),
-            "the answer reached the speaker: the turn stands"
+            drain(&mut rx)
+                .await
+                .iter()
+                .any(|f| matches!(f, Frame::BotStarted))
         );
     }
 
+    type Levels = Arc<Mutex<Vec<(Instant, f32)>>>;
+
+    fn levels() -> (crate::level::OnLevel, Levels) {
+        let heard: Levels = Arc::default();
+        let h = heard.clone();
+        (
+            Arc::new(move |l| h.lock().unwrap().push((Instant::now(), l))),
+            heard,
+        )
+    }
+
     #[tokio::test]
-    async fn an_acknowledgment_plays_without_the_replys_frames() {
+    async fn audio_output_acks_and_voice_level_envelope() {
+        // Acknowledgments play without BotStarted/BotStopped and respect cancellation.
         let (media, _mouth, ear) = scripted_media();
         let speaking = Speaking::new();
         let mut out_stage = AudioOutput::new(media.output).with_speaking(speaking.clone());
@@ -902,15 +933,13 @@ mod tests {
             )
             .await;
         assert!((ear.seconds_played() - 0.2).abs() < 1e-6);
-        assert!(!speaking.is_on(), "off once it has played");
+        assert!(!speaking.is_on());
         let up = drain(&mut rx).await;
         assert!(up.iter().any(|f| matches!(f, Frame::AckPlayed)));
         assert!(
             !up.iter()
-                .any(|f| matches!(f, Frame::BotStarted | Frame::BotStopped)),
-            "the reply's frames are the reply's"
+                .any(|f| matches!(f, Frame::BotStarted | Frame::BotStopped))
         );
-        // a cut-off turn's acknowledgment is never heard
         turn.cancel();
         out_stage
             .process(
@@ -924,27 +953,13 @@ mod tests {
             )
             .await;
         assert!((ear.seconds_played() - 0.2).abs() < 1e-6);
-    }
 
-    type Levels = Arc<Mutex<Vec<(Instant, f32)>>>;
-
-    fn levels() -> (crate::level::OnLevel, Levels) {
-        let heard: Levels = Arc::default();
-        let h = heard.clone();
-        (
-            Arc::new(move |l| h.lock().unwrap().push((Instant::now(), l))),
-            heard,
-        )
-    }
-
-    #[tokio::test]
-    async fn the_voice_level_follows_playback_then_ends_with_one_zero() {
+        // Voice level follows playback paced at 50 ms, emits 0 on drain and 0 on barge-in.
         let (media, _mouth, _ear) = scripted_media();
         let (on, heard) = levels();
         let mut out_stage = AudioOutput::new(media.output).with_level(on);
         let (out, _rx) = Out::capture();
         let turn = CancellationToken::new();
-        // nothing playing: nothing sent
         out_stage
             .process(Frame::MixerEnable(true), Direction::Down, &out)
             .await;
@@ -958,7 +973,7 @@ mod tests {
         out_stage
             .process(
                 Frame::TtsAudio {
-                    audio: Audio::new(vec![20000; OUT_RATE as usize * 3 / 10], OUT_RATE), // 0.3 s
+                    audio: Audio::new(vec![20000; OUT_RATE as usize * 3 / 10], OUT_RATE),
                     turn: turn.clone(),
                 },
                 Direction::Down,
@@ -972,13 +987,12 @@ mod tests {
         let got = heard.lock().unwrap().clone();
         let (last, rest) = got.split_last().unwrap();
         assert_eq!(last.1, 0.0, "{got:?}");
-        assert_eq!(rest.len(), 6, "one level per 50 ms: {got:?}");
+        assert_eq!(rest.len(), 6, "{got:?}");
         let want = crate::level::level_of(&[20000; 1200]);
         assert!(
             rest.iter().all(|(_, l)| (*l - want).abs() < 1e-6),
             "{got:?}"
         );
-        // paced at playback, not in one burst when the clause was written
         let span = rest[5].0.duration_since(rest[0].0);
         assert!(
             span >= Duration::from_millis(200) && span <= Duration::from_millis(300),
@@ -986,7 +1000,6 @@ mod tests {
         );
         assert!(last.0.duration_since(began) >= Duration::from_millis(280));
 
-        // a barge-in: one 0 at the cut, nothing after
         heard.lock().unwrap().clear();
         let live = CancellationToken::new();
         let cancel = live.clone();
@@ -997,7 +1010,7 @@ mod tests {
         out_stage
             .process(
                 Frame::TtsAudio {
-                    audio: Audio::new(vec![20000; OUT_RATE as usize * 2], OUT_RATE), // 2 s
+                    audio: Audio::new(vec![20000; OUT_RATE as usize * 2], OUT_RATE),
                     turn: live,
                 },
                 Direction::Down,
@@ -1012,32 +1025,6 @@ mod tests {
         let (last, rest) = got.split_last().unwrap();
         assert_eq!(*last, 0.0, "{got:?}");
         assert!((2..=4).contains(&rest.len()), "{got:?}");
-        assert!(rest.iter().all(|l| *l > 0.0), "one 0 only: {got:?}");
-    }
-
-    #[tokio::test]
-    async fn the_speaking_flag_follows_the_speaker_not_the_frames() {
-        let (media, _mouth, _ear) = scripted_media();
-        let speaking = Speaking::new();
-        let mut out_stage = AudioOutput::new(media.output).with_speaking(speaking.clone());
-        let (out, _rx) = Out::capture();
-        let turn = CancellationToken::new();
-        let clause = |secs: f64| Frame::TtsAudio {
-            audio: Audio::new(vec![20000; (f64::from(OUT_RATE) * secs) as usize], OUT_RATE),
-            turn: turn.clone(),
-        };
-        assert!(!speaking.is_on());
-        out_stage.process(clause(0.1), Direction::Down, &out).await;
-        assert!(speaking.is_on(), "on from the first sample written");
-        out_stage
-            .process(Frame::TtsStopped, Direction::Down, &out)
-            .await; // drains what was queued
-        assert!(!speaking.is_on(), "off once the last sample played");
-        out_stage.process(clause(0.1), Direction::Down, &out).await;
-        assert!(speaking.is_on());
-        out_stage
-            .process(Frame::Interruption, Direction::Down, &out)
-            .await;
-        assert!(!speaking.is_on(), "off when the operator cut in");
+        assert!(rest.iter().all(|l| *l > 0.0), "{got:?}");
     }
 }

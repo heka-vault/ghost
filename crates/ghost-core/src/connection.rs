@@ -1240,61 +1240,128 @@ mod tests {
     }
 
     #[test]
-    fn the_operators_setup_from_before_is_openrouter_unchanged() {
-        // Their env on 2026-10-28: GHOST_LLM_ENDPOINT=openrouter, no model set, and
-        // ANTHROPIC_BASE_URL pointing at a proxy (unused by the endpoint).
-        let env = env(&[
-            ("GHOST_LLM_ENDPOINT", "openrouter"),
-            ("OPENROUTER_API_KEY", OR_KEY),
-            ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317"),
-            ("CLIPROXY_BASE_URL", "http://proxy.lan:8317"),
-        ]);
-        let c = ModelConnection::from_env(&env);
-        let t = c.target(&env);
-        assert_eq!(
-            (c.provider.as_str(), t.protocol, t.base_url.as_str()),
-            (
-                "openrouter",
-                Protocol::Anthropic,
-                "https://openrouter.ai/api"
-            )
+    fn the_settings_from_before_resolve_to_the_same_route() {
+        type Want<'a> = (
+            &'a str,
+            Protocol,
+            &'a str,
+            &'a str,
+            &'a str,
+            Option<&'a str>,
         );
-        assert_eq!(t.model, "anthropic/claude-sonnet-5.5");
-        assert_eq!(*t.api_key, OR_KEY);
-        assert_eq!(c.legacy, "GHOST_LLM_ENDPOINT=openrouter");
-        assert!(c.problems(&env, false).is_empty());
-    }
-
-    #[test]
-    fn the_proxy_from_before_is_the_anthropic_base_url_with_its_token() {
-        let mut env = env(&[
-            ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317/"),
-            ("ANTHROPIC_AUTH_TOKEN", TOKEN),
-        ]);
-        let c = ModelConnection::from_env(&env);
-        let t = c.target(&env);
-        assert_eq!(
+        let cases: &[(&[(&str, &str)], Want)] = &[
+            // The operator's env on 2026-10-28: GHOST_LLM_ENDPOINT=openrouter, no model set,
+            // and ANTHROPIC_BASE_URL pointing at a proxy (unused by the endpoint).
             (
-                c.provider.as_str(),
-                t.base_url.as_str(),
-                t.model.as_str(),
-                t.api_key.as_str()
+                &[
+                    ("GHOST_LLM_ENDPOINT", "openrouter"),
+                    ("OPENROUTER_API_KEY", OR_KEY),
+                    ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317"),
+                    ("CLIPROXY_BASE_URL", "http://proxy.lan:8317"),
+                ],
+                (
+                    "openrouter",
+                    Protocol::Anthropic,
+                    "https://openrouter.ai/api",
+                    "anthropic/claude-sonnet-5.5",
+                    OR_KEY,
+                    Some("GHOST_LLM_ENDPOINT=openrouter"),
+                ),
+            ),
+            // The proxy from before is the Anthropic base URL with its token, with or without
+            // the older proxy address beside it.
+            (
+                &[
+                    ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317/"),
+                    ("ANTHROPIC_AUTH_TOKEN", TOKEN),
+                ],
+                (
+                    "custom",
+                    Protocol::Anthropic,
+                    "http://proxy.lan:8317",
+                    "claude-sonnet-5-5",
+                    TOKEN,
+                    Some(""),
+                ),
             ),
             (
-                "custom",
-                "http://proxy.lan:8317",
-                "claude-sonnet-5-5",
-                TOKEN
-            )
+                &[
+                    ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317"),
+                    ("CLIPROXY_BASE_URL", "http://proxy.lan:8317"),
+                    ("ANTHROPIC_AUTH_TOKEN", TOKEN),
+                ],
+                (
+                    "custom",
+                    Protocol::Anthropic,
+                    "http://proxy.lan:8317",
+                    "claude-sonnet-5-5",
+                    TOKEN,
+                    Some(""),
+                ),
+            ),
+            // A provider wins over the older settings; a local server needs no key.
+            (
+                &[
+                    ("GHOST_LLM_PROVIDER", "ollama"),
+                    ("GHOST_LLM_ENDPOINT", "openrouter"),
+                    ("GHOST_LLM_MODEL", "qwen3:8b"),
+                ],
+                (
+                    "ollama",
+                    Protocol::Openai,
+                    "http://localhost:11434/v1",
+                    "qwen3:8b",
+                    "",
+                    None,
+                ),
+            ),
+        ];
+        for (pairs, (provider, protocol, base, model, key, legacy)) in cases {
+            let e = env(pairs);
+            let c = ModelConnection::from_env(&e);
+            let t = c.target(&e);
+            assert_eq!(
+                (
+                    t.provider.as_str(),
+                    t.protocol,
+                    t.base_url.as_str(),
+                    t.model.as_str(),
+                    t.api_key.as_str(),
+                ),
+                (*provider, *protocol, *base, *model, *key),
+                "{pairs:?}"
+            );
+            if let Some(legacy) = legacy {
+                assert_eq!(c.legacy, *legacy, "{pairs:?}");
+            }
+            assert!(c.problems(&e, false).is_empty(), "{pairs:?}");
+        }
+        // No settings at all is Anthropic, and says what is missing.
+        let empty = env(&[]);
+        let c = ModelConnection::from_env(&empty);
+        assert_eq!(
+            (c.provider.as_str(), c.base_url.as_str()),
+            ("anthropic", "https://api.anthropic.com")
         );
-        assert_eq!(t.protocol, Protocol::Anthropic);
-        // With the older proxy address beside it, it is still your own address, the same route.
-        env.insert("CLIPROXY_BASE_URL".into(), "http://proxy.lan:8317".into());
-        env.insert("ANTHROPIC_BASE_URL".into(), "http://proxy.lan:8317".into());
-        let c = ModelConnection::from_env(&env);
-        assert_eq!(c.provider, "custom");
-        assert_eq!(c.target(&env).base_url, "http://proxy.lan:8317");
-        assert!(c.legacy.is_empty() && c.problems(&env, false).is_empty());
+        assert_eq!(
+            c.problems(&empty, false),
+            vec!["ANTHROPIC_API_KEY is not set"]
+        );
+        // A legacy token with no address is Anthropic itself, as the SDK default was.
+        let token = env(&[("ANTHROPIC_AUTH_TOKEN", TOKEN)]);
+        assert_eq!(
+            *ModelConnection::from_env(&token).target(&token).api_key,
+            TOKEN
+        );
+        // OpenRouter's own ids for a model.
+        for (ours, theirs) in [
+            ("claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"),
+            ("claude-haiku-4-5", "anthropic/claude-haiku-4.5"),
+            ("claude-sonnet-5", "anthropic/claude-sonnet-5"),
+            ("openai/gpt-5", "openai/gpt-5"),
+        ] {
+            assert_eq!(openrouter_model(ours), theirs);
+        }
     }
 
     /// The route as it was resolved when `cliproxy` was a named provider: its base URL
@@ -1400,21 +1467,6 @@ mod tests {
     }
 
     #[test]
-    fn no_settings_at_all_is_anthropic_and_says_what_is_missing() {
-        let empty = env(&[]);
-        let c = ModelConnection::from_env(&empty);
-        assert_eq!(c.provider, "anthropic");
-        assert_eq!(c.base_url, "https://api.anthropic.com");
-        assert_eq!(
-            c.problems(&empty, false),
-            vec!["ANTHROPIC_API_KEY is not set"]
-        );
-        // A legacy token with no address is Anthropic itself, as the SDK default was.
-        let env = env(&[("ANTHROPIC_AUTH_TOKEN", TOKEN)]);
-        assert_eq!(*ModelConnection::from_env(&env).target(&env).api_key, TOKEN);
-    }
-
-    #[test]
     fn a_fast_model_is_the_same_connection_with_another_model() {
         // ADR 0050: off unless one is named; the key, the address and the headers are the
         // connection's, and only the model differs.
@@ -1444,34 +1496,6 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_wins_over_the_older_settings() {
-        let env = env(&[
-            ("GHOST_LLM_PROVIDER", "ollama"),
-            ("GHOST_LLM_ENDPOINT", "openrouter"),
-            ("GHOST_LLM_MODEL", "qwen3:8b"),
-        ]);
-        let c = ModelConnection::from_env(&env);
-        let t = c.target(&env);
-        assert_eq!(
-            (
-                t.provider.as_str(),
-                t.protocol,
-                t.base_url.as_str(),
-                t.model.as_str(),
-                t.api_key.as_str()
-            ),
-            (
-                "ollama",
-                Protocol::Openai,
-                "http://localhost:11434/v1",
-                "qwen3:8b",
-                ""
-            )
-        );
-        assert!(c.problems(&env, false).is_empty()); // a local server needs no key
-    }
-
-    #[test]
     fn every_provider_has_a_protocol_and_an_address_or_says_so() {
         for p in PROVIDERS.iter() {
             let env = env(&[("GHOST_LLM_PROVIDER", p.id), ("GHOST_LLM_MODEL", "m")]);
@@ -1495,10 +1519,8 @@ mod tests {
                 assert!(c.base_url.starts_with("http"));
             }
         }
-    }
 
-    #[test]
-    fn claude_code_is_a_program_with_no_fast_model_beside_it() {
+        // Claude Code is a program with no fast model beside it.
         let env1 = env(&[
             ("GHOST_LLM_PROVIDER", CLAUDE_CODE),
             ("GHOST_LLM_FAST_MODEL", "haiku"),
@@ -1525,20 +1547,6 @@ mod tests {
         assert!(
             !provider(CLAUDE_CODE).unwrap().local,
             "it answers from Anthropic, not here"
-        );
-    }
-
-    #[test]
-    fn openai_uses_its_own_cap_field() {
-        let env1 = env(&[("GHOST_LLM_PROVIDER", "openai"), ("OPENAI_API_KEY", "sk-x")]);
-        assert_eq!(
-            ModelConnection::from_env(&env1).target(&env1).cap_param,
-            "max_completion_tokens"
-        );
-        let env2 = env(&[("GHOST_LLM_PROVIDER", "lmstudio"), ("GHOST_LLM_MODEL", "m")]);
-        assert_eq!(
-            ModelConnection::from_env(&env2).target(&env2).cap_param,
-            "max_tokens"
         );
     }
 
@@ -1576,68 +1584,61 @@ mod tests {
             assert_eq!(reasoning(model).reasons, *reasons, "{model}");
             assert_eq!(reasoning(model).effort, *effort, "{model}");
         }
-    }
 
-    #[test]
-    fn a_reasoning_model_gets_its_lowest_effort_and_room_to_reason() {
-        let env1 = env(&[
-            ("GHOST_LLM_PROVIDER", "openai"),
-            ("GHOST_LLM_MODEL", "gpt-5.5"),
-            ("OPENAI_API_KEY", "k"),
-        ]);
-        let t = ModelConnection::from_env(&env1).target(&env1);
-        assert_eq!(
-            Value::Object(t.chat_params(2000)),
-            json!({"max_completion_tokens": 2000 + REASONING_HEADROOM, "reasoning_effort": "none"})
-        );
-        // The model decides, not the provider: a gpt-5 behind your own address too ...
-        let env2 = env(&[
-            ("GHOST_LLM_PROVIDER", "custom"),
-            ("GHOST_LLM_PROTOCOL", "openai"),
-            ("GHOST_LLM_BASE_URL", "http://localhost:4000/v1"),
-            ("GHOST_LLM_MODEL", "gpt-5"),
-        ]);
-        let t = ModelConnection::from_env(&env2).target(&env2);
-        assert_eq!(
-            Value::Object(t.chat_params(2000)),
-            json!({"max_completion_tokens": 2000 + REASONING_HEADROOM, "reasoning_effort": "low"})
-        );
-        // ... and a model that doesn't reason, even at OpenAI, keeps the plain cap.
-        let env3 = env(&[
-            ("GHOST_LLM_PROVIDER", "openai"),
-            ("GHOST_LLM_MODEL", "gpt-4.1"),
-            ("OPENAI_API_KEY", "k"),
-        ]);
-        assert_eq!(
-            Value::Object(
-                ModelConnection::from_env(&env3)
-                    .target(&env3)
-                    .chat_params(2000)
+        // A reasoning model gets its lowest effort and room to reason. The model decides, not
+        // the provider: a gpt-5 behind your own address too; a model that doesn't reason, even
+        // at OpenAI, keeps the plain cap, in OpenAI's own field.
+        let params: &[(&[(&str, &str)], Value)] = &[
+            (
+                &[
+                    ("GHOST_LLM_PROVIDER", "openai"),
+                    ("GHOST_LLM_MODEL", "gpt-5.5"),
+                    ("OPENAI_API_KEY", "k"),
+                ],
+                json!({"max_completion_tokens": 2000 + REASONING_HEADROOM, "reasoning_effort": "none"}),
             ),
-            json!({"max_completion_tokens": 2000})
-        );
-        let env4 = env(&[
-            ("GHOST_LLM_PROVIDER", "ollama"),
-            ("GHOST_LLM_MODEL", "qwen3:8b"),
-        ]);
-        assert_eq!(
-            Value::Object(
-                ModelConnection::from_env(&env4)
-                    .target(&env4)
-                    .chat_params(2000)
+            (
+                &[
+                    ("GHOST_LLM_PROVIDER", "custom"),
+                    ("GHOST_LLM_PROTOCOL", "openai"),
+                    ("GHOST_LLM_BASE_URL", "http://localhost:4000/v1"),
+                    ("GHOST_LLM_MODEL", "gpt-5"),
+                ],
+                json!({"max_completion_tokens": 2000 + REASONING_HEADROOM, "reasoning_effort": "low"}),
             ),
-            json!({"max_tokens": 2000})
-        );
-    }
+            (
+                &[
+                    ("GHOST_LLM_PROVIDER", "openai"),
+                    ("GHOST_LLM_MODEL", "gpt-4.1"),
+                    ("OPENAI_API_KEY", "k"),
+                ],
+                json!({"max_completion_tokens": 2000}),
+            ),
+            (
+                &[
+                    ("GHOST_LLM_PROVIDER", "ollama"),
+                    ("GHOST_LLM_MODEL", "qwen3:8b"),
+                ],
+                json!({"max_tokens": 2000}),
+            ),
+            (
+                &[("GHOST_LLM_PROVIDER", "lmstudio"), ("GHOST_LLM_MODEL", "m")],
+                json!({"max_tokens": 2000}),
+            ),
+        ];
+        for (pairs, want) in params {
+            let e = env(pairs);
+            let t = ModelConnection::from_env(&e).target(&e);
+            assert_eq!(Value::Object(t.chat_params(2000)), *want, "{pairs:?}");
+        }
 
-    #[test]
-    fn the_messages_api_never_gets_a_reasoning_effort() {
-        // An OpenAI id named on an Anthropic-protocol provider (OpenRouter's Messages API).
-        let env = env(&[
+        // The Messages API never gets a reasoning effort: an OpenAI id named on an
+        // Anthropic-protocol provider (OpenRouter's Messages API).
+        let e = env(&[
             ("GHOST_LLM_PROVIDER", "openrouter"),
             ("GHOST_LLM_MODEL", "openai/gpt-5.5"),
         ]);
-        let t = ModelConnection::from_env(&env).target(&env);
+        let t = ModelConnection::from_env(&e).target(&e);
         assert!(!t.reasoning.reasons);
         assert_eq!(t.output_cap(2000), 2000);
     }
@@ -1683,96 +1684,8 @@ mod tests {
                 ),
             ]
         );
-    }
 
-    #[test]
-    fn bad_settings_are_problems_not_crashes() {
-        let env = env(&[
-            ("GHOST_LLM_PROVIDER", "skynet"),
-            ("GHOST_LLM_HEADERS", "X-Title Ghost"),
-            ("GHOST_LLM_TIMEOUT_SECS", "soon"),
-            ("GHOST_LLM_PASSWORD", "my key"),
-            ("GHOST_LLM_BASE_URL", "localhost:8080"),
-        ]);
-        let c = ModelConnection::from_env(&env);
-        let words = c.problems(&env, false).join(" ");
-        for bit in [
-            "GHOST_LLM_PROVIDER=skynet",
-            "Name: value",
-            "seconds",
-            "a name like",
-            "full URL",
-        ] {
-            assert!(words.contains(bit), "{bit} not in {words}");
-        }
-    }
-
-    #[test]
-    fn keys_never_show() {
-        let env = env(&[
-            ("GHOST_LLM_PROVIDER", "openrouter"),
-            ("OPENROUTER_API_KEY", OR_KEY),
-        ]);
-        let c = ModelConnection::from_env(&env);
-        let t = c.target(&env);
-        let mut shown = vec![
-            format!("{c:?}"),
-            format!("{t:?}"),
-            t.describe(),
-            c.describe(),
-        ];
-        shown.extend(c.problems(&env, false));
-        let shown = shown.join(" ");
-        assert!(!shown.contains(OR_KEY));
-        assert!(t.describe().contains("via openrouter"));
-        let p = new_pkce();
-        let shown = format!("{p:?}");
-        assert!(!shown.contains(p.verifier.as_str()) && !shown.contains(&p.state));
-    }
-
-    #[test]
-    fn problems_name_the_missing_password_not_a_value() {
-        let env1 = env(&[("GHOST_LLM_ENDPOINT", "openrouter")]);
-        assert_eq!(
-            ModelConnection::from_env(&env1).problems(&env1, false),
-            vec!["GHOST_LLM_ENDPOINT=openrouter but OPENROUTER_API_KEY is not set"]
-        );
-        let env2 = env(&[("GHOST_LLM_PROVIDER", "openrouter")]);
-        assert_eq!(
-            ModelConnection::from_env(&env2).problems(&env2, false),
-            vec!["sign in to OpenRouter (OPENROUTER_API_KEY is not set)"]
-        );
-        let env3 = env(&[
-            ("GHOST_LLM_PROVIDER", "custom"),
-            ("GHOST_LLM_BASE_URL", "http://x:1"),
-        ]);
-        // a URL of your own may take no key
-        assert!(
-            ModelConnection::from_env(&env3)
-                .problems(&env3, false)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn openrouter_model_ids() {
-        assert_eq!(
-            openrouter_model("claude-sonnet-5-5"),
-            "anthropic/claude-sonnet-5.5"
-        );
-        assert_eq!(
-            openrouter_model("claude-haiku-4-5"),
-            "anthropic/claude-haiku-4.5"
-        );
-        assert_eq!(
-            openrouter_model("claude-sonnet-5"),
-            "anthropic/claude-sonnet-5"
-        );
-        assert_eq!(openrouter_model("openai/gpt-5"), "openai/gpt-5");
-    }
-
-    #[test]
-    fn headers_parse() {
+        // The headers as written: empty parts skipped, and written back the same way.
         assert_eq!(parse_headers(Some("")).unwrap(), Headers::new());
         assert_eq!(
             parse_headers(Some("X-Title: Ghost; ;HTTP-Referer: https://a.b/c")).unwrap(),
@@ -1794,10 +1707,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bad_settings_are_problems_not_crashes_and_name_a_missing_password_not_a_value() {
+        let env0 = env(&[
+            ("GHOST_LLM_PROVIDER", "skynet"),
+            ("GHOST_LLM_HEADERS", "X-Title Ghost"),
+            ("GHOST_LLM_TIMEOUT_SECS", "soon"),
+            ("GHOST_LLM_PASSWORD", "my key"),
+            ("GHOST_LLM_BASE_URL", "localhost:8080"),
+        ]);
+        let words = ModelConnection::from_env(&env0)
+            .problems(&env0, false)
+            .join(" ");
+        for bit in [
+            "GHOST_LLM_PROVIDER=skynet",
+            "Name: value",
+            "seconds",
+            "a name like",
+            "full URL",
+        ] {
+            assert!(words.contains(bit), "{bit} not in {words}");
+        }
+        for (e, want) in [
+            (
+                env(&[("GHOST_LLM_ENDPOINT", "openrouter")]),
+                vec!["GHOST_LLM_ENDPOINT=openrouter but OPENROUTER_API_KEY is not set"],
+            ),
+            (
+                env(&[("GHOST_LLM_PROVIDER", "openrouter")]),
+                vec!["sign in to OpenRouter (OPENROUTER_API_KEY is not set)"],
+            ),
+            // A URL of your own may take no key.
+            (
+                env(&[
+                    ("GHOST_LLM_PROVIDER", "custom"),
+                    ("GHOST_LLM_BASE_URL", "http://x:1"),
+                ]),
+                vec![],
+            ),
+        ] {
+            assert_eq!(
+                ModelConnection::from_env(&e).problems(&e, false),
+                want,
+                "{e:?}"
+            );
+        }
+    }
+
     // --- the model list ----------------------------------------------------------------
 
     #[tokio::test]
-    async fn models_from_anthropic_send_the_key_to_its_own_address_only() {
+    async fn models_are_listed_with_the_key_sent_only_as_the_provider_takes_it() {
         let env1 = env(&[
             ("GHOST_LLM_PROVIDER", "anthropic"),
             ("ANTHROPIC_API_KEY", "sk-ant-1"),
@@ -1808,15 +1768,26 @@ mod tests {
         assert_eq!(req.header("x-api-key"), Some("sk-ant-1"));
         assert_eq!(req.header("authorization"), None);
         assert_eq!(req.query, vec![("limit".to_string(), "1000".to_string())]);
+        let plain = env(&[("GHOST_LLM_PROVIDER", "ollama")]);
+        assert_eq!(
+            models_url(&ModelConnection::from_env(&plain)),
+            "http://localhost:11434/v1/models"
+        );
 
         let server = MockServer::start().await;
-        let body = json!({"data": [
+        let anthropic = json!({"data": [
             {"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
             {"id": "claude-haiku-5-5"},
         ]});
+        let openai = json!({"object": "list", "data": [{"id": "qwen3:8b", "object": "model"}]});
         Mock::given(method("GET"))
             .and(path("/v1/models"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(anthropic))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/oai/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(openai))
             .mount(&server)
             .await;
         let env2 = env(&[
@@ -1832,33 +1803,12 @@ mod tests {
             ["claude-haiku-5-5", "claude-sonnet-5-5"]
         );
         assert_eq!(models[1].name, "Claude Sonnet 5.5");
-        let seen = server.received_requests().await.unwrap();
-        let r = &seen[0];
-        assert_eq!(r.url.path(), "/v1/models");
-        assert_eq!(r.url.query(), Some("limit=1000"));
-        assert_eq!(r.headers.get("x-api-key").unwrap(), "sk-ant-1");
-        assert!(r.headers.get("authorization").is_none());
-    }
-
-    #[tokio::test]
-    async fn models_from_an_openai_compatible_server() {
-        let server = MockServer::start().await;
-        let body = json!({"object": "list", "data": [{"id": "qwen3:8b", "object": "model"}]});
-        Mock::given(method("GET"))
-            .and(path("/v1/models"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body))
-            .mount(&server)
-            .await;
-        let plain = env(&[("GHOST_LLM_PROVIDER", "ollama")]);
-        assert_eq!(
-            models_url(&ModelConnection::from_env(&plain)),
-            "http://localhost:11434/v1/models"
-        );
-        let env = env(&[
+        // An OpenAI-compatible server on this computer: no key, no query.
+        let env3 = env(&[
             ("GHOST_LLM_PROVIDER", "ollama"),
-            ("GHOST_LLM_BASE_URL", &format!("{}/v1", server.uri())),
+            ("GHOST_LLM_BASE_URL", &format!("{}/oai/v1", server.uri())),
         ]);
-        let models = list_models(&ModelConnection::from_env(&env), &env, None)
+        let models = list_models(&ModelConnection::from_env(&env3), &env3, None)
             .await
             .unwrap();
         assert_eq!(
@@ -1866,9 +1816,15 @@ mod tests {
             ["qwen3:8b"]
         );
         let seen = server.received_requests().await.unwrap();
-        assert_eq!(seen[0].url.path(), "/v1/models");
-        assert!(seen[0].url.query().is_none());
-        assert!(seen[0].headers.get("authorization").is_none());
+        let r = &seen[0];
+        assert_eq!(r.url.path(), "/v1/models");
+        assert_eq!(r.url.query(), Some("limit=1000"));
+        assert_eq!(r.headers.get("x-api-key").unwrap(), "sk-ant-1");
+        assert!(r.headers.get("authorization").is_none());
+        let r = &seen[1];
+        assert_eq!(r.url.path(), "/oai/v1/models");
+        assert!(r.url.query().is_none());
+        assert!(r.headers.get("authorization").is_none());
     }
 
     #[tokio::test]
@@ -1878,12 +1834,12 @@ mod tests {
             .respond_with(ResponseTemplate::new(401))
             .mount(&server)
             .await;
-        let env = env(&[
+        let refusing = env(&[
             ("GHOST_LLM_PROVIDER", "openai"),
             ("GHOST_LLM_BASE_URL", &format!("{}/v1", server.uri())),
             ("OPENAI_API_KEY", "sk-secret-1"),
         ]);
-        let e = list_models(&ModelConnection::from_env(&env), &env, None)
+        let e = list_models(&ModelConnection::from_env(&refusing), &refusing, None)
             .await
             .unwrap_err();
         let said = e.to_string();
@@ -1892,12 +1848,33 @@ mod tests {
             "{said}"
         );
         assert_eq!(said, "OpenAI refused the key (HTTP 401)");
+
+        // Keys never show in what the connection says of itself either.
+        let env = env(&[
+            ("GHOST_LLM_PROVIDER", "openrouter"),
+            ("OPENROUTER_API_KEY", OR_KEY),
+        ]);
+        let c = ModelConnection::from_env(&env);
+        let t = c.target(&env);
+        let mut shown = vec![
+            format!("{c:?}"),
+            format!("{t:?}"),
+            t.describe(),
+            c.describe(),
+        ];
+        shown.extend(c.problems(&env, false));
+        let shown = shown.join(" ");
+        assert!(!shown.contains(OR_KEY));
+        assert!(t.describe().contains("via openrouter"));
+        let p = new_pkce();
+        let shown = format!("{p:?}");
+        assert!(!shown.contains(p.verifier.as_str()) && !shown.contains(&p.state));
     }
 
     // --- OpenRouter's sign-in ----------------------------------------------------------
 
-    #[test]
-    fn the_sign_in_address_carries_the_challenge_and_state() {
+    #[tokio::test]
+    async fn openrouters_sign_in_carries_the_challenge_and_trades_the_code_for_a_key() {
         let p = new_pkce();
         let u =
             url::Url::parse(&openrouter_auth_url("http://localhost:47823/callback", &p)).unwrap();
@@ -1919,10 +1896,8 @@ mod tests {
         assert!(!u.query().unwrap().contains(p.verifier.as_str()));
         let want = URL_SAFE_NO_PAD.encode(Sha256::digest(p.verifier.as_bytes()));
         assert_eq!(p.challenge, want);
-    }
 
-    #[tokio::test]
-    async fn the_code_is_traded_for_a_key() {
+        // The code is traded for a key, with the verifier.
         assert_eq!(
             OPENROUTER_KEYS_URL,
             "https://openrouter.ai/api/v1/auth/keys"
@@ -1934,7 +1909,6 @@ mod tests {
             .mount(&server)
             .await;
         let keys_url = format!("{}/api/v1/auth/keys", server.uri());
-        let p = new_pkce();
         let key = openrouter_exchange_at(&keys_url, "code-1", &p, None)
             .await
             .unwrap();

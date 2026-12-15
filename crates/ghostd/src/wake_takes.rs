@@ -322,6 +322,12 @@ impl WakeDetector for TapedWake {
         self.inner.wait().await
     }
 
+    async fn wait_passive(&self) -> crate::wake::PassiveWake {
+        self.tape.start();
+        let _stop = StopOnDrop(self.tape.clone());
+        self.inner.wait_passive().await
+    }
+
     async fn stop(&self) {
         self.tape.stop();
         self.inner.stop().await;
@@ -548,20 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tape_holds_a_whole_accepted_take_written_after_a_long_request() {
-        // 12 s before the hit and 1.5 s after, written when the operator finishes up to
-        // 12 s after the hit: the array's copy is as long as the detector's.
-        let tape = ArrayTape::new("n".into(), None);
-        tape.push(
-            &vec![3i16; 40 * 16_000 * 2],
-            Instant::now() + Duration::from_secs(5),
-        );
-        let (_, pcm) = tape.slice(13.5, 10.5).unwrap();
-        assert_eq!(pcm.len(), (13.5 * 16_000.0) as usize * 2);
-    }
-
-    #[test]
-    fn the_tape_slices_back_from_the_take_end() {
+    fn the_tape_slices_back_from_the_take_end_and_holds_a_whole_take_after_a_long_request() {
         let tape = ArrayTape::new("n".into(), None);
         let mut pcm = vec![0i16; 4 * 16_000 * 2];
         // the last second is 9s
@@ -579,6 +572,15 @@ mod tests {
         assert!(before.iter().all(|&s| s == 0));
         tape.stop();
         assert!(tape.slice(1.0, 0.0).is_none());
+        // 12 s before the hit and 1.5 s after, written when the operator finishes up to
+        // 12 s after the hit: the array's copy is as long as the detector's.
+        let tape = ArrayTape::new("n".into(), None);
+        tape.push(
+            &vec![3i16; 40 * 16_000 * 2],
+            Instant::now() + Duration::from_secs(5),
+        );
+        let (_, pcm) = tape.slice(13.5, 10.5).unwrap();
+        assert_eq!(pcm.len(), (13.5 * 16_000.0) as usize * 2);
     }
 
     /// A tape capture for tests: a frame of `value` every 5 ms, slow to close, saying when

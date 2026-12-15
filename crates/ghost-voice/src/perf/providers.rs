@@ -433,7 +433,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_provider_names_where_its_key_comes_from() {
+    fn provider_parsing_key_vars_connections_and_models() {
         let p = parse_named("custom").unwrap();
         assert!(p.key_optional);
         let at = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
@@ -448,65 +448,57 @@ mod tests {
         assert_eq!(key_var(&p, &older).as_deref(), Some("ANTHROPIC_AUTH_TOKEN"));
         let named = parse_named("custom:MY_KEY").unwrap();
         assert_eq!(key_var(&named, &older).as_deref(), Some("MY_KEY"));
-        assert!(parse_named("proxy").is_err(), "no named proxy");
         let a = parse_named("anthropic:MY_KEY").unwrap();
         assert_eq!(a.key_var.as_deref(), Some("MY_KEY"));
         assert!(!a.key_optional);
         assert!(parse_named("ollama").unwrap().key_var.is_none());
-        assert!(parse_named("bogus").is_err());
-        assert!(parse_named("anthropic:not a name").is_err());
+        for bad in ["proxy", "bogus", "anthropic:not a name"] {
+            assert!(parse_named(bad).is_err(), "{bad}");
+        }
+
+        let env = at(&[
+            ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-proxy-0123456789"),
+            ("GHOST_LLM_PROVIDER", "openai"),
+        ]);
+        let set = settings(&p, &env);
+        let conn = ModelConnection::from_env(&set);
+        assert_eq!(
+            (
+                conn.provider.as_str(),
+                conn.protocol,
+                conn.base_url.as_str()
+            ),
+            ("custom", Protocol::Anthropic, "http://proxy.lan:8317")
+        );
+        assert_eq!(&*conn.target(&set).api_key, "sk-proxy-0123456789");
+        let or = parse_named("openrouter-openai").unwrap();
+        let conn = ModelConnection::from_env(&settings(&or, &env));
+        assert_eq!(conn.protocol, Protocol::Openai);
+        assert_eq!(models(&or, &conn, &[])[0].0, "anthropic/claude-sonnet-5.5");
     }
 
     #[test]
-    fn a_provider_without_its_key_is_skipped_and_says_which_variable() {
+    fn provider_skips_missing_keys_and_report_names_variables_never_values() {
         let env: HashMap<String, String> = HashMap::new();
-        let named = [parse_named("openrouter").unwrap()];
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let mut log = Vec::new();
-        let (rows, skipped) = rt.block_on(run(&named, &[], 1, &env, &mut log));
-        assert!(rows.is_empty());
-        assert_eq!(
-            skipped,
-            vec!["openrouter: set OPENROUTER_API_KEY to measure it"]
-        );
-        let named = [parse_named("custom").unwrap()];
-        let (rows, skipped) = rt.block_on(run(&named, &[], 1, &env, &mut log));
-        assert!(rows.is_empty());
-        assert_eq!(
-            skipped,
-            vec!["custom: set GHOST_LLM_BASE_URL to measure it"]
-        );
-    }
+        for (spec, want) in [
+            (
+                "openrouter",
+                "openrouter: set OPENROUTER_API_KEY to measure it",
+            ),
+            ("custom", "custom: set GHOST_LLM_BASE_URL to measure it"),
+        ] {
+            let named = [parse_named(spec).unwrap()];
+            let (rows, skipped) = rt.block_on(run(&named, &[], 1, &env, &mut log));
+            assert!(rows.is_empty(), "{spec}");
+            assert_eq!(skipped, vec![want], "{spec}");
+        }
 
-    #[test]
-    fn the_connection_is_the_providers_own_and_the_key_only_by_name() {
-        let env: HashMap<String, String> = [
-            ("ANTHROPIC_BASE_URL", "http://proxy.lan:8317"),
-            ("ANTHROPIC_AUTH_TOKEN", "sk-proxy-0123456789"),
-            ("GHOST_LLM_PROVIDER", "openai"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-        let n = parse_named("custom").unwrap();
-        let set = settings(&n, &env);
-        let conn = ModelConnection::from_env(&set);
-        assert_eq!(conn.provider, "custom");
-        assert_eq!(conn.protocol, Protocol::Anthropic);
-        assert_eq!(conn.base_url, "http://proxy.lan:8317");
-        assert_eq!(&*conn.target(&set).api_key, "sk-proxy-0123456789");
-        let or = parse_named("openrouter-openai").unwrap();
-        let conn = ModelConnection::from_env(&settings(&or, &env));
-        assert_eq!(conn.protocol, Protocol::Openai);
-        let list = models(&or, &conn, &[]);
-        assert_eq!(list[0].0, "anthropic/claude-sonnet-5.5");
-    }
-
-    #[test]
-    fn the_report_names_variables_never_values() {
         let row = Row {
             provider: "custom".into(),
             key_var: Some("ANTHROPIC_AUTH_TOKEN".into()),

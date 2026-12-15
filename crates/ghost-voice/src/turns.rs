@@ -2280,29 +2280,45 @@ mod tests {
         Frame::VadStarted { start_secs: 0.2 }
     }
 
+    fn vad_stop() -> Frame {
+        Frame::VadStopped { stop_secs: 0.2 }
+    }
+
     fn said(text: &str) -> Frame {
         Frame::Transcript(text.into())
     }
 
-    #[test]
-    fn test_vad_starts_turn_while_bot_silent() {
-        let mut s = strategy(2);
-        assert_eq!(s.process_frame(&vad_start()), ProcessFrameResult::Stop);
-        assert_eq!(s.take_events(), vec![StartEvent::Started]);
+    fn interim(text: &str) -> Frame {
+        Frame::Interim(text.into())
+    }
+
+    fn room(secs: f64) -> Frame {
+        Frame::AudioIn(Audio::new(vec![7i16; (secs * 16_000.0) as usize], 16_000))
     }
 
     #[test]
-    fn test_vad_ignored_while_bot_speaking() {
+    fn barge_in_start_tracks_bot_speaking_and_speaker_flag() {
+        // Silent: VAD starts a turn immediately.
+        let mut s = strategy(2);
+        assert_eq!(s.process_frame(&vad_start()), ProcessFrameResult::Stop);
+        assert_eq!(s.take_events(), vec![StartEvent::Started]);
+
+        // BotStarted suppresses VAD; BotStopped restores single-word start; user turn start clears bot_speaking.
         let mut s = strategy(2);
         s.process_frame(&Frame::BotStarted);
         assert_eq!(s.process_frame(&vad_start()), ProcessFrameResult::Continue);
         assert!(s.take_events().is_empty());
-    }
+        s.process_frame(&Frame::BotStopped);
+        assert_eq!(s.process_frame(&said("yes")), ProcessFrameResult::Stop);
+        assert_eq!(s.take_events(), vec![StartEvent::Started]);
 
-    #[test]
-    fn test_vad_ignored_while_the_speaker_says_ghost_talks_before_any_frame() {
-        // The first clause is at the speaker; the BotStarted frame is still behind the
-        // TTS stage. Ghost's own voice is VAD activity and no more; words still cut in.
+        let mut s = strategy(2);
+        s.process_frame(&Frame::BotStarted);
+        s.handle_user_turn_started();
+        assert!(!s.bot_speaking());
+
+        // The first clause is at the speaker while BotStarted is still behind TTS:
+        // VAD alone is ignored, words still cut in, and clearing Speaking restores VAD.
         let speaking = Speaking::new();
         let mut s = strategy(2).with_speaking(speaking.clone());
         speaking.set(true);
@@ -2318,77 +2334,71 @@ mod tests {
     }
 
     #[test]
-    fn test_short_fragment_while_bot_speaking_is_dropped() {
-        let mut s = strategy(2);
-        s.process_frame(&Frame::BotStarted);
-        assert_eq!(s.process_frame(&said("the")), ProcessFrameResult::Continue);
-        assert_eq!(s.take_events(), vec![StartEvent::Reset]);
-    }
+    fn barge_in_word_thresholds_stop_words_interims_and_bursts() {
+        // Final transcripts while Ghost is speaking: enough words or one stop word cuts in;
+        // short fragments, backchannels, non-stop words and min_words=0 reset without cutting in.
+        for (min_words, text, cuts_in) in [
+            (2, "stop that", true),
+            (2, "Stop.", true),
+            (2, "stop", true),
+            (2, "Wait!", true),
+            (2, "Enough.", true),
+            (2, "Quiet.", true),
+            (2, "Pause.", true),
+            (2, "Okay.", false),
+            (2, "Yeah.", false),
+            (2, "Mm-hm.", false),
+            (2, "Yes.", false),
+            (2, "No.", false),
+            (2, "Stopwatch.", false),
+            (2, "the", false),
+            (0, "Stop.", false),
+            (0, "please stop talking now", false),
+        ] {
+            let mut s = strategy(min_words);
+            s.process_frame(&Frame::BotStarted);
+            let expected_res = if cuts_in {
+                ProcessFrameResult::Stop
+            } else {
+                ProcessFrameResult::Continue
+            };
+            let expected_ev = if cuts_in {
+                vec![StartEvent::Started]
+            } else {
+                vec![StartEvent::Reset]
+            };
+            assert_eq!(
+                s.process_frame(&said(text)),
+                expected_res,
+                "min_words={min_words} text={text:?}"
+            );
+            assert_eq!(
+                s.take_events(),
+                expected_ev,
+                "min_words={min_words} text={text:?}"
+            );
+        }
 
-    #[test]
-    fn test_enough_words_while_bot_speaking_interrupts() {
+        // Interims: a single non-stop word neither cuts in nor resets; two words or a stop word cuts in.
         let mut s = strategy(2);
         s.process_frame(&Frame::BotStarted);
         assert_eq!(
-            s.process_frame(&said("stop that")),
+            s.process_frame(&interim("hang")),
+            ProcessFrameResult::Continue
+        );
+        assert!(s.take_events().is_empty());
+        assert_eq!(
+            s.process_frame(&interim("hang on")),
             ProcessFrameResult::Stop
         );
         assert_eq!(s.take_events(), vec![StartEvent::Started]);
-    }
 
-    #[test]
-    fn test_one_stop_word_while_bot_speaking_interrupts() {
-        // 2026-11-13: "Stop." said twice over a story, heard both times, dropped both.
-        for word in ["Stop.", "stop", "Wait!", "Enough.", "Quiet.", "Pause."] {
-            let mut s = strategy(2);
-            s.process_frame(&Frame::BotStarted);
-            assert_eq!(
-                s.process_frame(&said(word)),
-                ProcessFrameResult::Stop,
-                "{word}"
-            );
-            assert_eq!(s.take_events(), vec![StartEvent::Started]);
-        }
-        // An interim is enough, so the cut doesn't wait for the segment to close.
         let mut s = strategy(2);
         s.process_frame(&Frame::BotStarted);
-        assert_eq!(
-            s.process_frame(&Frame::Interim("Stop.".into())),
-            ProcessFrameResult::Stop
-        );
-        // Listening along is not an interruption, and neither is a word that only
-        // contains one.
-        for word in [
-            "Okay.",
-            "Yeah.",
-            "Mm-hm.",
-            "Yes.",
-            "No.",
-            "Stopwatch.",
-            "the",
-        ] {
-            let mut s = strategy(2);
-            s.process_frame(&Frame::BotStarted);
-            assert_eq!(
-                s.process_frame(&said(word)),
-                ProcessFrameResult::Continue,
-                "{word}"
-            );
-            assert_eq!(s.take_events(), vec![StartEvent::Reset]);
-        }
-        // Barge-in turned off stays off.
-        let mut s = strategy(0);
-        s.process_frame(&Frame::BotStarted);
-        assert_eq!(
-            s.process_frame(&said("Stop.")),
-            ProcessFrameResult::Continue
-        );
-    }
+        assert_eq!(s.process_frame(&interim("Stop.")), ProcessFrameResult::Stop);
 
-    #[test]
-    fn test_short_bursts_over_ghost_add_up_to_a_barge_in() {
-        // 2026-10-30: the canceller chops the operator into one-word pieces under a
-        // reading; "stop" three times over had to cut the reply.
+        // 2026-10-30: short bursts chopped by the canceller add up across one reply,
+        // and do not carry over to the next reply.
         let mut s = strategy(3);
         s.process_frame(&Frame::BotStarted);
         assert_eq!(s.process_frame(&said("hey")), ProcessFrameResult::Continue);
@@ -2399,7 +2409,7 @@ mod tests {
             s.take_events(),
             vec![StartEvent::Reset, StartEvent::Started]
         );
-        // What was heard over one reply does not count toward the next.
+
         let mut s = strategy(3);
         s.process_frame(&Frame::BotStarted);
         s.process_frame(&said("hey"));
@@ -2408,50 +2418,6 @@ mod tests {
         s.process_frame(&Frame::BotStarted);
         assert_eq!(s.process_frame(&said("one")), ProcessFrameResult::Continue);
         assert!(!s.take_events().contains(&StartEvent::Started));
-    }
-
-    #[test]
-    fn test_two_word_interim_while_bot_speaking_interrupts() {
-        let mut s = strategy(2);
-        s.process_frame(&Frame::BotStarted);
-        assert_eq!(
-            s.process_frame(&Frame::Interim("hang".into())),
-            ProcessFrameResult::Continue
-        );
-        assert!(s.take_events().is_empty()); // nothing was aggregated to drop
-        assert_eq!(
-            s.process_frame(&Frame::Interim("hang on".into())),
-            ProcessFrameResult::Stop
-        );
-        assert_eq!(s.take_events(), vec![StartEvent::Started]);
-    }
-
-    #[test]
-    fn test_zero_min_words_disables_barge_in() {
-        let mut s = strategy(0);
-        s.process_frame(&Frame::BotStarted);
-        assert_eq!(
-            s.process_frame(&said("please stop talking now")),
-            ProcessFrameResult::Continue
-        );
-        assert_eq!(s.take_events(), vec![StartEvent::Reset]);
-    }
-
-    #[test]
-    fn test_single_word_starts_turn_once_bot_stopped() {
-        let mut s = strategy(2);
-        s.process_frame(&Frame::BotStarted);
-        s.process_frame(&Frame::BotStopped);
-        assert_eq!(s.process_frame(&said("yes")), ProcessFrameResult::Stop);
-        assert_eq!(s.take_events(), vec![StartEvent::Started]);
-    }
-
-    #[test]
-    fn test_turn_start_clears_bot_speaking() {
-        let mut s = strategy(2);
-        s.process_frame(&Frame::BotStarted);
-        s.handle_user_turn_started();
-        assert!(!s.bot_speaking());
     }
 
     // --- the stop ------------------------------------------------------------------
@@ -2504,24 +2470,6 @@ mod tests {
         tokio::time::sleep(Duration::from_secs_f64(secs)).await;
     }
 
-    #[tokio::test]
-    async fn test_end_of_turn_waits_out_the_grace() {
-        let (mut s, events) = patient(0.05);
-        s.trigger_user_turn_stopped().await;
-        assert!(stops(&events).is_empty());
-        sleep(0.1).await;
-        assert_eq!(stops(&events), vec!["stopped"]);
-    }
-
-    #[tokio::test]
-    async fn test_speaking_again_keeps_the_turn_open() {
-        let (mut s, events) = patient(0.05);
-        s.trigger_user_turn_stopped().await;
-        s.release_hold().await; // what VadStarted does
-        sleep(0.1).await;
-        assert!(stops(&events).is_empty());
-    }
-
     // --- speculative answer while the close waits --------------------------------
 
     struct Speculating {
@@ -2539,8 +2487,6 @@ mod tests {
         }
     }
 
-    /// A patient strategy that speculates, nothing heard yet, with each trigger recorded
-    /// instead of reaching an aggregator.
     fn speculating(grace: f64) -> Speculating {
         let events = Arc::new(Events(Mutex::new(Vec::new())));
         let s = PatientTurnStopStrategy::new(None, grace, true, events.clone());
@@ -2559,37 +2505,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_the_answer_starts_when_the_words_arrive_and_is_kept() {
-        let mut t = speculating(0.05);
-        t.s.trigger_user_turn_stopped().await;
-        assert!(seen(&t.events).is_empty()); // the words aren't here yet
-        t.hears("what needs my sign off").await;
-        assert_eq!(seen(&t.events), vec!["answer:what needs my sign off"]);
+    async fn grace_hold_waits_cancels_and_skips_unworded_speculation() {
+        // End-of-turn waits out the grace period before firing.
+        let (mut s, events) = patient(0.05);
+        s.trigger_user_turn_stopped().await;
+        assert!(stops(&events).is_empty());
         sleep(0.1).await;
-        // Confirmed without a second inference: the held answer is the answer.
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:what needs my sign off", "confirmed"]
-        );
-    }
+        assert_eq!(stops(&events), vec!["stopped"]);
 
-    #[tokio::test]
-    async fn test_the_verdict_alone_starts_no_answer() {
-        // The verdict comes before the segment's words; an answer started on what was
-        // heard before them is to the turn without its last words, and never the answer.
+        // Speaking again (release_hold / VadStarted) cancels the pending close.
+        let (mut s, events) = patient(0.05);
+        s.trigger_user_turn_stopped().await;
+        s.release_hold().await;
+        sleep(0.1).await;
+        assert!(stops(&events).is_empty());
+
+        // Verdict alone (earlier segment, no new words after stop) or whitespace starts no speculation.
         let mut t = speculating(0.05);
-        t.hears("what needs").await; // an earlier segment, no close waiting
+        t.hears("what needs").await;
         t.s.trigger_user_turn_stopped().await;
+        sleep(0.1).await;
+        assert_eq!(seen(&t.events), vec!["rerun"]);
+
+        let mut t = speculating(0.05);
+        t.s.trigger_user_turn_stopped().await;
+        t.hears("  ").await;
         sleep(0.1).await;
         assert_eq!(seen(&t.events), vec!["rerun"]);
     }
 
     #[tokio::test]
-    async fn test_later_words_start_the_answer_again() {
+    async fn speculation_confirms_restarts_and_withdraws() {
+        // Words arriving during grace start speculation and confirm without a second inference.
+        let mut t = speculating(0.05);
+        t.s.trigger_user_turn_stopped().await;
+        assert!(seen(&t.events).is_empty());
+        t.hears("what needs my sign off").await;
+        assert_eq!(seen(&t.events), vec!["answer:what needs my sign off"]);
+        sleep(0.1).await;
+        assert_eq!(
+            seen(&t.events),
+            vec!["answer:what needs my sign off", "confirmed"]
+        );
+
+        // Additional words withdraw and restart speculation on the combined turn.
         let mut t = speculating(0.1);
         t.s.trigger_user_turn_stopped().await;
         t.hears("what needs my sign off").await;
-        t.hears("and the comments").await; // the words changed
+        t.hears("and the comments").await;
         sleep(0.15).await;
         assert_eq!(
             seen(&t.events),
@@ -2600,25 +2563,29 @@ mod tests {
                 "confirmed",
             ]
         );
-    }
 
-    #[tokio::test]
-    async fn test_going_on_withdraws_the_answer_and_keeps_the_turn_open() {
+        // VAD start withdraws and keeps the turn open; a later pause answers the whole turn.
         let mut t = speculating(0.05);
         t.s.trigger_user_turn_stopped().await;
-        t.hears("what needs my sign off").await;
+        t.hears("What's waiting for triage?").await;
         t.s.process_frame(&vad_start()).await;
         sleep(0.1).await;
         assert_eq!(
             seen(&t.events),
-            vec!["answer:what needs my sign off", "withdrawn"]
+            vec!["answer:What's waiting for triage?", "withdrawn"]
         );
-    }
+        t.s.trigger_user_turn_stopped().await;
+        t.hears("In the app repo.").await;
+        assert_eq!(
+            seen(&t.events),
+            vec![
+                "answer:What's waiting for triage?",
+                "withdrawn",
+                "answer:What's waiting for triage? In the app repo.",
+            ]
+        );
 
-    #[tokio::test]
-    async fn test_an_answer_that_reached_a_tool_runs_again_once_confirmed() {
-        // The LLM stage withdraws a speculative answer that wants a tool, so no tool runs
-        // for a turn that hadn't ended; the confirmed turn makes the call.
+        // EagerCancel (tool call in speculation) reruns once confirmed; handle_user_turn_started withdraws immediately.
         let mut t = speculating(0.05);
         t.s.trigger_user_turn_stopped().await;
         t.hears("what needs my sign off").await;
@@ -2628,27 +2595,45 @@ mod tests {
             seen(&t.events),
             vec!["answer:what needs my sign off", "rerun"]
         );
-    }
 
-    #[tokio::test]
-    async fn test_changed_words_discard_the_answer() {
-        let mut t = speculating(0.05);
+        let mut t = speculating(10.0);
         t.s.trigger_user_turn_stopped().await;
         t.hears("what needs my sign off").await;
-        t.heard.lock().unwrap().push("and the comments".into()); // changed under it, no frame
-        sleep(0.1).await;
+        t.s.handle_user_turn_started().await;
         assert_eq!(
             seen(&t.events),
-            vec!["answer:what needs my sign off", "withdrawn", "rerun"]
+            vec!["answer:what needs my sign off", "withdrawn"]
         );
+
+        // Underlying aggregator text mutating or cleared by an interceptor discards the held answer and reruns.
+        for (initial, mutate) in [
+            ("what needs my sign off", Some("and the comments")),
+            ("all right good", None),
+        ] {
+            let mut t = speculating(0.05);
+            t.s.trigger_user_turn_stopped().await;
+            t.hears(initial).await;
+            match mutate {
+                Some(extra) => t.heard.lock().unwrap().push(extra.into()),
+                None => t.heard.lock().unwrap().clear(),
+            }
+            sleep(0.1).await;
+            assert_eq!(
+                seen(&t.events),
+                vec![
+                    format!("answer:{initial}"),
+                    "withdrawn".into(),
+                    "rerun".into()
+                ]
+            );
+        }
     }
 
     // --- early words (ADR 0054) -----------------------------------------------------
 
     #[tokio::test]
-    async fn test_early_words_start_the_answer_and_the_same_stop_words_keep_it() {
-        // The early words come before the verdict: the answer starts as the hold does, and
-        // the stop's words, the same, keep it. What the turn closes on is the stop's.
+    async fn early_words_speculation_lifecycle() {
+        // Early words before the hold wait for the hold, start once, and matching stop words keep it.
         let mut t = speculating(0.1);
         t.s.process_frame(&vad_start()).await;
         t.s.early_words("what needs my sign off".into()).await;
@@ -2662,14 +2647,12 @@ mod tests {
             vec!["answer:what needs my sign off", "confirmed"],
             "started once, kept"
         );
-    }
 
-    #[tokio::test]
-    async fn test_stop_words_that_differ_start_the_answer_again_on_themselves() {
+        // Differing stop words withdraw early speculation and restart on the stop words.
         let mut t = speculating(0.1);
         t.s.process_frame(&vad_start()).await;
         t.s.trigger_user_turn_stopped().await;
-        t.s.early_words("the latest book".into()).await; // arrives while the hold waits
+        t.s.early_words("the latest book".into()).await;
         t.hears("the latest bug").await;
         sleep(0.15).await;
         assert_eq!(
@@ -2678,89 +2661,33 @@ mod tests {
                 "answer:the latest book",
                 "withdrawn",
                 "answer:the latest bug",
-                "confirmed"
+                "confirmed",
             ]
         );
         assert_eq!(t.s.speculation(), None);
-    }
 
-    #[tokio::test]
-    async fn test_early_words_after_the_stop_words_or_speech_again_start_nothing() {
+        // Late early words after stop words are ignored.
         let mut t = speculating(0.1);
         t.s.process_frame(&vad_start()).await;
         t.s.trigger_user_turn_stopped().await;
         t.hears("close it").await;
-        t.s.early_words("close in".into()).await; // late: the stop's words are here
+        t.s.early_words("close in".into()).await;
         sleep(0.15).await;
         assert_eq!(seen(&t.events), vec!["answer:close it", "confirmed"]);
-        // Speech again: early words of the half segment are moot.
+
+        // Speech resuming or mid-thought early words start nothing.
         let mut t = speculating(0.1);
         t.s.process_frame(&vad_start()).await;
         t.s.early_words("remind me tomorrow".into()).await;
         t.s.process_frame(&vad_start()).await;
         t.s.trigger_user_turn_stopped().await;
         assert!(seen(&t.events).is_empty(), "{:?}", seen(&t.events));
-        // Words that stop mid-thought start no answer, early or not.
+
         let mut t = speculating(0.1);
         t.s.process_frame(&vad_start()).await;
         t.s.early_words("remind me to".into()).await;
         t.s.trigger_user_turn_stopped().await;
         assert!(seen(&t.events).is_empty(), "{:?}", seen(&t.events));
-    }
-
-    #[tokio::test]
-    async fn test_no_words_no_speculation() {
-        let mut t = speculating(0.05);
-        t.s.trigger_user_turn_stopped().await;
-        t.hears("  ").await;
-        sleep(0.1).await;
-        assert_eq!(seen(&t.events), vec!["rerun"]);
-    }
-
-    #[tokio::test]
-    async fn test_a_turn_that_ends_another_way_withdraws_the_answer() {
-        let mut t = speculating(10.0);
-        t.s.trigger_user_turn_stopped().await;
-        t.hears("what needs my sign off").await;
-        t.s.handle_user_turn_started().await; // a barge-in or a typed turn
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:what needs my sign off", "withdrawn"]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_a_turn_kept_open_is_answered_whole() {
-        // The analyzer keeps only the latest transcript; the answer must be to the whole
-        // turn the aggregator holds, or "what's waiting for triage ... in the app repo"
-        // is answered as "in the app repo".
-        let mut t = speculating(10.0);
-        t.s.trigger_user_turn_stopped().await;
-        t.hears("What's waiting for triage?").await;
-        t.s.process_frame(&vad_start()).await; // the pause ends
-        t.s.trigger_user_turn_stopped().await;
-        t.hears("In the app repo.").await; // what the analyzer keeps
-        assert_eq!(
-            seen(&t.events),
-            vec![
-                "answer:What's waiting for triage?",
-                "withdrawn",
-                "answer:What's waiting for triage? In the app repo.",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_words_an_interceptor_took_back_discard_the_answer() {
-        let mut t = speculating(0.05);
-        t.s.trigger_user_turn_stopped().await;
-        t.hears("all right good").await;
-        t.heard.lock().unwrap().clear(); // a quick intent handled the turn and reset the aggregator
-        sleep(0.1).await;
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:all right good", "withdrawn", "rerun"]
-        );
     }
 
     // --- how sure the end is (ADR 0049) ------------------------------------------
@@ -2792,58 +2719,127 @@ mod tests {
     }
 
     #[test]
-    fn test_the_wait_for_each_kind_of_end() {
-        let t = timing();
-        // Sure by the voice and a sentence by the words: the short grace.
-        for words in ["What time is it?", "Close it.", "Yes, go ahead."] {
-            assert_eq!(
-                t.close(done(0.97), words),
-                (Close::Confident, 0.35),
-                "{words}"
-            );
+    fn turn_end_word_classifiers() {
+        for (text, unfinished) in [
+            ("Can you count um", true),
+            ("Can you tell me about", true),
+            ("I think that", true),
+            ("You don't", true),
+            ("So,", true),
+            ("Let me think...", true),
+            ("and then I", true),
+            ("Can you count", false),
+            ("Thank you.", false),
+            ("Who is it for?", false),
+            ("Right, I did.", false),
+            ("Yes, I can.", false),
+            ("", false),
+            // 2026-10-30: a full stop or question mark on a word wanting a number or name.
+            ("Read me issue.", true),
+            ("Number", true),
+            ("Issue number.", true),
+            ("Tell me about", true),
+            ("Turn my music back on.", false),
+            ("Close the issue.", false),
+            ("What's the number?", false),
+            ("What's the issue number.", false),
+            ("In the app repo.", false),
+            ("Open the file.", false),
+            ("Can you pull up issue?", true),
+            ("Can you read issue?", true),
+            ("Which issue?", false),
+            ("Can you read issue? Four oh three.", false),
+        ] {
+            assert_eq!(sounds_unfinished(text), unfinished, "{text:?}");
         }
-        assert_eq!(t.close(done(0.9), "Close it."), (Close::Confident, 0.35));
-        // Middling by the voice: the grace, as before.
-        assert_eq!(t.close(done(0.7), "What time is it?"), (Close::Grace, 1.2));
-        assert_eq!(t.close(done(0.89), "Close it."), (Close::Grace, 1.2));
-        // Sure by the voice, but Parakeet wrote no stop: the grace.
-        assert_eq!(
-            t.close(done(0.99), "what needs my sign off"),
-            (Close::Grace, 1.2)
-        );
-        // A number: people pause after one and go on.
-        assert_eq!(
-            t.close(done(0.99), "Read me issue four one five."),
-            (Close::Number, 1.7)
-        );
-        // Words that stop mid-thought wait as long as they did, however sure the voice.
-        for words in [
-            "Can you count, um",
-            "Tell me about",
-            "Read me issue.",
-            "and then,",
-            "Can you pull up issue?",
+
+        for (text, number) in [
+            ("four one five", true),
+            ("issue 415.", true),
+            ("Read me issue four one five,", true),
+            ("four one five from", false),
+            ("one two three?", false),
+            ("", false),
+            ("about forty", true),
+        ] {
+            assert_eq!(ends_with_number(text), number, "{text:?}");
+        }
+
+        for (text, ends) in [
+            ("Thank you.", true),
+            ("Who is it for?", true),
+            ("Stop!", true),
+            ("I will talk to you later. ", true),
+            ("Can you", false),
+            ("Do you have", false),
+            ("Thank you", false),
+            ("", false),
+        ] {
+            assert_eq!(ends_a_sentence(text), ends, "{text:?}");
+        }
+
+        // 2026-11-12: a comma written by the whole-turn re-read at a sure end is not mid-thought.
+        for (whole, own, sure, unfinished) in [
+            ("Say good morning,", "Good morning.", true, false),
+            ("Close it, then label it,", "Label it.", true, false),
+            ("Say good morning,", "Good morning.", false, true),
+            ("Say good morning,", "Good morning,", true, true),
+            ("Can you count, um,", "Um.", true, true),
+            ("Tell me about the,", "The.", true, true),
+            ("Read me issue,", "Issue.", true, true),
+            ("Can you check...", "Check.", true, true),
         ] {
             assert_eq!(
-                t.close(done(0.99), words),
-                (Close::Unfinished, 3.0),
-                "{words}"
+                EndWords::of_turn(whole, own, sure).unfinished,
+                unfinished,
+                "{whole:?} / {own:?} / {sure}"
             );
         }
-        // Smart Turn's "not done" waits as it did.
-        assert_eq!(t.close(not_done(0.01), "Can you"), (Close::Incomplete, 3.0));
-        assert_eq!(
-            t.close(not_done(0.3), "I will talk to you later."),
-            (Close::Sentence, 1.6)
-        );
-        assert_eq!(
-            t.close(not_done(0.04), "Can you read me the issue."),
-            (Close::Incomplete, 3.0)
-        );
+        assert!(EndWords::of_turn("Say good morning,", "Good morning.", true).sure());
+        assert!(EndWords::of_turn("Read me issue four one,", "Four one.", true).number);
     }
 
     #[test]
-    fn test_one_grace_for_every_turn_is_a_setting_away() {
+    fn turn_timing_bands_and_smart_turn_fork() {
+        let t = timing();
+        for (verdict, words, expected) in [
+            (done(0.97), "What time is it?", (Close::Confident, 0.35)),
+            (done(0.97), "Close it.", (Close::Confident, 0.35)),
+            (done(0.97), "Yes, go ahead.", (Close::Confident, 0.35)),
+            (done(0.9), "Close it.", (Close::Confident, 0.35)),
+            (done(0.7), "What time is it?", (Close::Grace, 1.2)),
+            (done(0.89), "Close it.", (Close::Grace, 1.2)),
+            (done(0.99), "what needs my sign off", (Close::Grace, 1.2)),
+            (
+                done(0.99),
+                "Read me issue four one five.",
+                (Close::Number, 1.7),
+            ),
+            (done(0.99), "Can you count, um", (Close::Unfinished, 3.0)),
+            (done(0.99), "Tell me about", (Close::Unfinished, 3.0)),
+            (done(0.99), "Read me issue.", (Close::Unfinished, 3.0)),
+            (done(0.99), "and then,", (Close::Unfinished, 3.0)),
+            (
+                done(0.99),
+                "Can you pull up issue?",
+                (Close::Unfinished, 3.0),
+            ),
+            (not_done(0.01), "Can you", (Close::Incomplete, 3.0)),
+            (
+                not_done(0.3),
+                "I will talk to you later.",
+                (Close::Sentence, 1.6),
+            ),
+            (
+                not_done(0.04),
+                "Can you read me the issue.",
+                (Close::Incomplete, 3.0),
+            ),
+        ] {
+            assert_eq!(t.close(verdict, words), expected, "{words:?}");
+        }
+
+        // Settings overrides: flat grace or zero grace.
         for old in [
             TurnTiming {
                 confident_grace_secs: 1.2,
@@ -2863,7 +2859,6 @@ mod tests {
                 (Close::Number, 1.7)
             );
         }
-        // No grace at all is Smart Turn as is, as it was.
         let none = TurnTiming {
             grace_secs: 0.0,
             ..timing()
@@ -2872,6 +2867,16 @@ mod tests {
             none.close(done(0.99), "What time is it?"),
             (Close::Grace, 0.0)
         );
+
+        // SmartTurnAnalyzer::fork shares the underlying model without copying buffered audio.
+        let model: Arc<Mutex<dyn TurnModel>> = Arc::new(Mutex::new(Sure(0.99)));
+        let mut turn = SmartTurnAnalyzer::new(model, SmartTurnParams::default());
+        turn.append_audio(&[1; 320], true);
+        assert!(turn.speech_triggered());
+        let fork = turn.fork();
+        assert!(Arc::ptr_eq(fork.model(), turn.model()));
+        assert_eq!(fork.buffered(), 0);
+        assert!(!fork.speech_triggered());
     }
 
     /// Smart Turn with one answer: done at or over a half.
@@ -2937,17 +2942,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_the_strategy_waits_what_the_rule_says_for_each_end() {
-        // The strategy runs the rule over the frames; each end closes when the rule says,
-        // give or take the scheduler.
-        for (prob, words, band) in [
-            (0.97, "What time is it?", Close::Confident),
-            (0.7, "What time is it?", Close::Grace),
-            (0.99, "what needs my sign off", Close::Grace),
-            (0.99, "Read me issue four one five.", Close::Number),
-            (0.99, "Can you count, um", Close::Unfinished),
-            (0.3, "I will talk to you later.", Close::Sentence),
-            (0.01, "Can you", Close::Incomplete),
+    async fn strategy_close_bands_and_speculation_confirmation() {
+        // Each band waits what the rule says and speculates only on complete-sounding words.
+        for (prob, words, band, speculates) in [
+            (0.97, "What time is it?", Close::Confident, true),
+            (0.7, "What time is it?", Close::Grace, true),
+            (0.99, "what needs my sign off", Close::Grace, true),
+            (0.99, "Read me issue four one five.", Close::Number, true),
+            (0.99, "Can you count, um", Close::Unfinished, false),
+            (0.3, "I will talk to you later.", Close::Sentence, true),
+            (0.01, "Can you", Close::Incomplete, false),
+            // A full sentence can be speculative even when the low score delays closing.
+            (0.04, "Can you read me the issue.", Close::Incomplete, true),
         ] {
             let mut t = banded(prob);
             let (expected, wait) = t.s.timing().close(
@@ -2964,25 +2970,53 @@ mod tests {
                 took >= wait - 0.01 && took < wait + 0.12,
                 "{words:?} ({prob}): closed after {took:.2}s, the rule says {wait:.2}s"
             );
+            let expected_events = if speculates {
+                vec![format!("answer:{words}"), "confirmed".into()]
+            } else {
+                vec!["rerun".into()]
+            };
+            assert_eq!(seen(&t.events), expected_events, "{words:?} ({prob})");
+        }
+
+        // Whole-turn re-read comma vs segment full stop: sure end uses short grace, lower confidence waits unfinished.
+        for (prob, quick) in [(0.98, true), (0.6, false)] {
+            let mut t = banded(prob);
+            t.s.process_frame(&vad_start()).await;
+            t.s.process_frame(&room(0.2)).await;
+            t.s.process_frame(&vad_stop()).await;
+            let stopped = Instant::now();
+            t.heard.lock().unwrap().push("Say good morning,".into());
+            t.s.process_frame(&said("Good morning.")).await;
+            let secs = closed_after(&t, stopped).await;
+            if quick {
+                assert!(secs < 0.25, "closed after {secs:.2}s");
+                assert_eq!(
+                    seen(&t.events),
+                    vec!["answer:Say good morning,", "confirmed"]
+                );
+            } else {
+                assert!(secs >= 0.7, "closed after {secs:.2}s: the unfinished wait");
+            }
+        }
+
+        // Going on during the longer unfinished/incomplete wait keeps the turn open.
+        for (prob, words) in [(0.99, "Can you tell me about"), (0.01, "Can you")] {
+            let mut t = banded(prob);
+            one_segment(&mut t, words).await;
+            sleep(0.1).await;
+            t.s.process_frame(&vad_start()).await;
+            sleep(0.75).await;
+            assert!(
+                seen(&t.events).is_empty(),
+                "{words:?}: {:?}",
+                seen(&t.events)
+            );
         }
     }
 
     #[tokio::test]
-    async fn test_a_sure_end_keeps_the_answer_started_on_its_words() {
-        let mut t = banded(0.97);
-        let stopped = one_segment(&mut t, "What time is it?").await;
-        closed_after(&t, stopped).await;
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:What time is it?", "confirmed"],
-            "closed on the held answer, with no second inference"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_a_sure_end_whose_words_come_late_closes_when_they_come() {
-        // A long turn's read outlasts the short grace: the close waits for the words
-        // rather than taking the verdict alone.
+    async fn strategy_late_words_and_prior_segment_guards() {
+        // A long turn whose read outlasts the short grace waits for its words rather than closing on the verdict.
         let mut t = banded(0.97);
         t.s.process_frame(&vad_start()).await;
         t.s.process_frame(&room(0.2)).await;
@@ -2993,6 +3027,20 @@ mod tests {
         t.hears("What time is it?").await;
         let took = closed_after(&t, stopped).await;
         assert!((0.18..0.28).contains(&took), "closed after {took:.2}s");
+
+        // A second segment's sure verdict must not close on the previous segment's sentence-ending words.
+        let mut t = banded(0.97);
+        t.s.trigger_stopped_with(0.97).await;
+        t.hears("What's waiting for triage?").await;
+        t.s.process_frame(&vad_start()).await;
+        t.s.process_frame(&room(0.2)).await;
+        t.s.process_frame(&vad_stop()).await;
+        sleep(0.2).await;
+        assert_eq!(
+            seen(&t.events),
+            vec!["answer:What's waiting for triage?", "withdrawn"],
+            "held open: the second segment's words are not here"
+        );
     }
 
     /// A sink whose start of an answer takes a while to go out, as a frame does through a
@@ -3017,10 +3065,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_close_never_overtakes_the_start_of_the_answer_it_confirms() {
-        // The words arrive after the short grace has run, so the hold closes the moment
-        // it sees them. The answer's start must be out first, or the model's stage is
-        // told to speak an answer it has not been asked for and the turn gets nothing.
+    async fn strategy_slow_speculation_start_ordering_and_withdrawal() {
+        // Words arriving after the short grace must emit inference start before confirmation.
         let slow = Arc::new(SlowStart(Events(Mutex::new(Vec::new()))));
         let model: Arc<Mutex<dyn TurnModel>> = Arc::new(Mutex::new(Sure(0.97)));
         let analyzer = SmartTurnAnalyzer::new(model, SmartTurnParams::default());
@@ -3032,7 +3078,7 @@ mod tests {
         s.process_frame(&vad_start()).await;
         s.process_frame(&room(0.2)).await;
         s.process_frame(&vad_stop()).await;
-        sleep(0.12).await; // the short grace is over; the hold waits for the words
+        sleep(0.12).await;
         *heard.lock().unwrap() = "What time is it?".into();
         s.process_frame(&said("What time is it?")).await;
         sleep(0.2).await;
@@ -3041,12 +3087,8 @@ mod tests {
             vec!["answer:What time is it?", "confirmed"],
             "the start, then the confirmation"
         );
-    }
 
-    #[tokio::test]
-    async fn test_an_answer_started_as_the_hold_ran_out_is_not_left_behind() {
-        // The hold ends while the answer's start is still going out: the turn runs on
-        // its own, and the answer started for it is called off, not left for nobody.
+        // If the hold runs out while speculation start is still in flight, the rerun fires and speculation is withdrawn.
         let slow = Arc::new(SlowStart(Events(Mutex::new(Vec::new()))));
         let mut s = PatientTurnStopStrategy::new(None, 0.05, true, slow.clone());
         let heard = Arc::new(Mutex::new(String::new()));
@@ -3055,81 +3097,13 @@ mod tests {
         s.trigger_user_turn_stopped().await;
         sleep(0.02).await;
         *heard.lock().unwrap() = "what needs my sign off".into();
-        s.process_frame(&said("what needs my sign off")).await; // 60 ms to start: the hold ends in 30
+        s.process_frame(&said("what needs my sign off")).await;
         sleep(0.1).await;
         assert_eq!(
             seen(&slow.0),
             vec!["rerun", "answer:what needs my sign off", "withdrawn"]
         );
         assert_eq!(s.speculation(), None);
-    }
-
-    #[tokio::test]
-    async fn test_a_sure_end_is_never_read_off_the_segment_before() {
-        // "What's waiting for triage?" then a pause, then more: at the second segment's
-        // verdict the turn's words still end a sentence, the first segment's. The short
-        // grace must not close on them.
-        let mut t = banded(0.97);
-        t.s.trigger_stopped_with(0.97).await;
-        t.hears("What's waiting for triage?").await;
-        t.s.process_frame(&vad_start()).await; // the operator goes on inside the short grace
-        t.s.process_frame(&room(0.2)).await;
-        t.s.process_frame(&vad_stop()).await; // sure again, its words not read yet
-        sleep(0.2).await;
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:What's waiting for triage?", "withdrawn"],
-            "held open: the second segment's words are not here"
-        );
-    }
-
-    // --- the shared model ----------------------------------------------------------
-
-    struct FakeModel;
-
-    impl TurnModel for FakeModel {
-        fn predict(&mut self, _audio: &[f32]) -> ghost_infer::Result<TurnVerdict> {
-            Ok(TurnVerdict {
-                probability: 0.99,
-                complete: true,
-            })
-        }
-    }
-
-    /// Smart Turn hearing no end, as on "can you" and on some goodbyes.
-    struct NotDone;
-
-    impl TurnModel for NotDone {
-        fn predict(&mut self, _audio: &[f32]) -> ghost_infer::Result<TurnVerdict> {
-            Ok(TurnVerdict {
-                probability: 0.01,
-                complete: false,
-            })
-        }
-    }
-
-    /// Smart Turn leaning to "not done" without conviction, as on "Yeah." (0.15 live).
-    struct Unsure;
-
-    impl TurnModel for Unsure {
-        fn predict(&mut self, _audio: &[f32]) -> ghost_infer::Result<TurnVerdict> {
-            Ok(TurnVerdict {
-                probability: 0.15,
-                complete: false,
-            })
-        }
-    }
-
-    #[test]
-    fn test_smart_turn_fork_shares_the_model_but_not_the_audio() {
-        let model: Arc<Mutex<dyn TurnModel>> = Arc::new(Mutex::new(FakeModel));
-        let mut turn = SmartTurnAnalyzer::new(model.clone(), SmartTurnParams::default());
-        turn.append_audio(&[1; 320], true); // half a turn
-        assert!(turn.speech_triggered());
-        let fork = turn.fork();
-        assert!(Arc::ptr_eq(fork.model(), turn.model()));
-        assert_eq!(fork.buffered(), 0);
-        assert!(!fork.speech_triggered());
     }
 
     // --- the session's idle clock ------------------------------------------------------
@@ -3156,49 +3130,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn test_a_turn_that_closed_with_no_words_lets_the_session_end() {
-        // A noisy room, 2026-11-14: sound the VAD took for speech and Parakeet read as
-        // nothing opened a turn, which stopped the idle clock; the turn closed with nothing
-        // to answer, so no reply came to start the clock again, and the session never ended.
+    async fn idle_clock_resets_only_after_worded_reply() {
+        // Repeated no-word room triggers neither halt nor extend the 5 s idle timer from BotStopped.
         let (mut agg, fired) = idling(5.0);
         let (out, _rx) = Out::capture();
         agg.started(&out).await;
         agg.process(Frame::BotStarted, Direction::Down, &out).await;
         agg.process(Frame::BotStopped, Direction::Down, &out).await;
-        sleep(1.0).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(room(0.6), Direction::Down, &out).await;
-        agg.process(vad_stop(), Direction::Down, &out).await;
-        sleep(10.0).await;
-        assert_eq!(*fired.lock().unwrap(), 1, "the session ended");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn test_a_turn_that_closed_with_no_words_does_not_extend_the_session() {
-        let (mut agg, fired) = idling(5.0);
-        let (out, _rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(Frame::BotStarted, Direction::Down, &out).await;
-        agg.process(Frame::BotStopped, Direction::Down, &out).await;
-        // The room, again and again, never in words.
         for _ in 0..3 {
             sleep(1.0).await;
             agg.process(vad_start(), Direction::Down, &out).await;
             agg.process(room(0.4), Direction::Down, &out).await;
             agg.process(vad_stop(), Direction::Down, &out).await;
         }
-        // The last sound was 3 s after Ghost stopped; 5.5 s after it stopped the session
-        // has ended, where a clock started again by that sound would run to 8 s.
         sleep(2.5).await;
         assert_eq!(
             *fired.lock().unwrap(),
             1,
             "ended five seconds after Ghost stopped, not after the room's last sound"
         );
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn test_a_turn_with_words_restarts_the_clock_when_the_reply_ends() {
+        // A turn with words restarts the clock when Ghost's reply ends.
         let (mut agg, fired) = idling(5.0);
         let (out, _rx) = Out::capture();
         agg.started(&out).await;
@@ -3214,11 +3166,7 @@ mod tests {
         sleep(2.0).await;
         agg.process(Frame::BotStopped, Direction::Down, &out).await;
         sleep(4.0).await;
-        assert_eq!(
-            *fired.lock().unwrap(),
-            0,
-            "the person spoke: a fresh five seconds"
-        );
+        assert_eq!(*fired.lock().unwrap(), 0, "fresh five seconds after reply");
         sleep(1.5).await;
         assert_eq!(*fired.lock().unwrap(), 1);
     }
@@ -3248,134 +3196,6 @@ mod tests {
             self.reads.lock().unwrap().push(audio.len());
             Ok(self.text.to_string())
         }
-    }
-
-    fn room(secs: f64) -> Frame {
-        Frame::AudioIn(Audio::new(vec![7i16; (secs * 16_000.0) as usize], 16_000))
-    }
-
-    fn vad_stop() -> Frame {
-        Frame::VadStopped { stop_secs: 0.2 }
-    }
-
-    #[tokio::test]
-    async fn test_a_second_segment_replaces_the_pieces_with_the_whole_turn_read_once() {
-        let reads = Arc::new(Mutex::new(Vec::new()));
-        let model: SharedRecognizer = Arc::new(Mutex::new(WholeReader {
-            text: "read me issue four oh three",
-            reads: reads.clone(),
-        }));
-        // No Smart Turn: a VAD stop is the verdict, and the close waits half a second.
-        let mut agg = UserAggregator::new(
-            0,
-            None,
-            0.5,
-            false,
-            TurnControl::new(CancellationToken::new()),
-        )
-        .with_reader(Some(model));
-        let (out, _rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(room(2.0), Direction::Down, &out).await; // the room before: one second is kept
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(room(1.0), Direction::Down, &out).await;
-        agg.process(vad_stop(), Direction::Down, &out).await;
-        agg.process(
-            Frame::Transcript("Read me issue.".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        assert_eq!(agg.aggregation(), "Read me issue.");
-        assert!(
-            reads.lock().unwrap().is_empty(),
-            "one segment was read once already"
-        );
-        // the operator goes on inside the grace: the same turn
-        agg.process(room(0.3), Direction::Down, &out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(room(0.8), Direction::Down, &out).await;
-        agg.process(vad_stop(), Direction::Down, &out).await;
-        agg.process(
-            Frame::Transcript("Four oh three.".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        assert_eq!(agg.aggregation(), "read me issue four oh three");
-        let reads = reads.lock().unwrap().clone();
-        assert_eq!(reads.len(), 1);
-        // the pre-roll, both segments, the pause between them, the trailing silence
-        let expected = ((1.0 + 1.0 + 0.3 + 0.8 + 0.2) * 16_000.0) as usize;
-        assert_eq!(reads[0], expected);
-    }
-
-    #[tokio::test]
-    async fn test_a_reopened_turn_is_read_whole_and_the_next_turn_has_its_pre_roll() {
-        let reads = Arc::new(Mutex::new(Vec::new()));
-        let model: SharedRecognizer = Arc::new(Mutex::new(WholeReader {
-            text: "remind me tomorrow morning to review the notes",
-            reads: reads.clone(),
-        }));
-        let turns = TurnControl::new(CancellationToken::new());
-        let mut agg =
-            UserAggregator::new(0, None, 0.05, false, turns.clone()).with_reader(Some(model));
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(room(2.0), Direction::Down, &out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(room(1.0), Direction::Down, &out).await;
-        agg.process(vad_stop(), Direction::Down, &out).await;
-        agg.process(
-            Frame::Transcript("Remind me tomorrow morning.".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        sleep(0.1).await; // the close: the turn is handed over
-        assert!(!agg.turn_open());
-        // The operator goes on before any of the answer is heard: the same turn, and
-        // its tape runs on across the pause.
-        agg.process(room(0.4), Direction::Down, &out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(room(0.8), Direction::Down, &out).await;
-        agg.process(vad_stop(), Direction::Down, &out).await;
-        agg.process(
-            Frame::Transcript("To review the notes.".into()),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        assert_eq!(
-            agg.aggregation(),
-            "remind me tomorrow morning to review the notes"
-        );
-        let pushed = drain(&mut rx).await;
-        assert!(
-            pushed
-                .iter()
-                .any(|f| matches!(f, Frame::ReopenTurn(t) if t == "Remind me tomorrow morning.")),
-            "{pushed:?}"
-        );
-        // the pre-roll, both segments, the pause between them, the trailing silence
-        let whole = ((1.0 + 1.0 + 0.4 + 0.8 + 0.2) * 16_000.0) as usize;
-        assert_eq!(*reads.lock().unwrap(), vec![whole]);
-
-        // The answer is heard; the next turn is its own, and starts with the second
-        // before it (left open, the tape gave the next turn no pre-roll at all).
-        sleep(0.1).await;
-        turns.heard();
-        agg.process(room(2.0), Direction::Down, &out).await;
-        for secs in [0.5, 0.6] {
-            agg.process(vad_start(), Direction::Down, &out).await;
-            agg.process(room(secs), Direction::Down, &out).await;
-            agg.process(vad_stop(), Direction::Down, &out).await;
-            agg.process(Frame::Transcript("And.".into()), Direction::Down, &out)
-                .await;
-            agg.process(room(0.01), Direction::Down, &out).await;
-        }
-        let next = ((1.0 + 0.5 + 0.01 + 0.6 + 0.2) * 16_000.0) as usize;
-        assert_eq!(reads.lock().unwrap().last(), Some(&next));
     }
 
     /// The aggregator over a whole-turn reader that says `text`, closing half a tenth of a
@@ -3428,9 +3248,112 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_segment_read_as_nothing_inside_a_turn_reads_the_turn_whole() {
-        // 2026-11-12: a sentence split inside a word; the second piece, 3.6 s at -21 dBFS,
-        // read as nothing, and the turn closed on the first piece alone, never read whole.
+    async fn turn_tape_and_whole_turn_reread_across_segments_and_reopen() {
+        // TurnTape pre-roll, base preservation across reopened turns, and cap.
+        let mut tape = TurnTape::default();
+        tape.push(&[1; 16_000 * 3]);
+        tape.begin();
+        assert_eq!(tape.audio.len(), 16_000, "a pre-roll of one second");
+        tape.started(1);
+        tape.push(&[1; 8_000]);
+        tape.stopped();
+        assert!(tape.whole().is_none(), "first segment already read once");
+        tape.started(2);
+        tape.push(&[1; 8_000]);
+        tape.stopped();
+        assert_eq!(tape.base, 1);
+        assert_eq!(tape.whole().map(|a| a.len()), Some(16_000 + 16_000 + 3_200));
+        tape.push(&[1; (TAPE_MAX_SECS as usize + 1) * 16_000]);
+        tape.started(2);
+        tape.stopped();
+        assert!(tape.whole().is_none(), "over the cap the pieces stand");
+        tape.clear();
+        assert!(!tape.open);
+
+        // Two segments in one turn trigger a single whole-turn read covering pre-roll, both segments, pause, and tail.
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let model: SharedRecognizer = Arc::new(Mutex::new(WholeReader {
+            text: "read me issue four oh three",
+            reads: reads.clone(),
+        }));
+        let mut agg = UserAggregator::new(
+            0,
+            None,
+            0.5,
+            false,
+            TurnControl::new(CancellationToken::new()),
+        )
+        .with_reader(Some(model));
+        let (out, _rx) = Out::capture();
+        agg.started(&out).await;
+        agg.process(room(2.0), Direction::Down, &out).await;
+        segment_read(&mut agg, &out, 1.0, Some("Read me issue.")).await;
+        assert_eq!(agg.aggregation(), "Read me issue.");
+        assert!(reads.lock().unwrap().is_empty());
+        agg.process(room(0.3), Direction::Down, &out).await;
+        segment_read(&mut agg, &out, 0.8, Some("Four oh three.")).await;
+        assert_eq!(agg.aggregation(), "read me issue four oh three");
+        assert_eq!(
+            *reads.lock().unwrap(),
+            vec![((1.0 + 1.0 + 0.3 + 0.8 + 0.2) * 16_000.0) as usize]
+        );
+
+        // Reopened turn reads whole across the pause, and after heard(), the next turn keeps its pre-roll.
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let model: SharedRecognizer = Arc::new(Mutex::new(WholeReader {
+            text: "remind me tomorrow morning to review the notes",
+            reads: reads.clone(),
+        }));
+        let turns = TurnControl::new(CancellationToken::new());
+        let mut agg =
+            UserAggregator::new(0, None, 0.05, false, turns.clone()).with_reader(Some(model));
+        let (out, mut rx) = Out::capture();
+        agg.started(&out).await;
+        agg.process(room(2.0), Direction::Down, &out).await;
+        segment_read(&mut agg, &out, 1.0, Some("Remind me tomorrow morning.")).await;
+        sleep(0.1).await;
+        assert!(!agg.turn_open());
+        agg.process(room(0.4), Direction::Down, &out).await;
+        segment_read(&mut agg, &out, 0.8, Some("To review the notes.")).await;
+        assert_eq!(
+            agg.aggregation(),
+            "remind me tomorrow morning to review the notes"
+        );
+        let pushed = drain(&mut rx).await;
+        assert_eq!(reopened(&pushed), vec!["Remind me tomorrow morning."]);
+        assert_eq!(
+            *reads.lock().unwrap(),
+            vec![((1.0 + 1.0 + 0.4 + 0.8 + 0.2) * 16_000.0) as usize]
+        );
+        sleep(0.1).await;
+        turns.heard();
+        agg.process(room(2.0), Direction::Down, &out).await;
+        for secs in [0.5, 0.6] {
+            segment_read(&mut agg, &out, secs, Some("And.")).await;
+            agg.process(room(0.01), Direction::Down, &out).await;
+        }
+        let next = ((1.0 + 0.5 + 0.01 + 0.6 + 0.2) * 16_000.0) as usize;
+        assert_eq!(reads.lock().unwrap().last(), Some(&next));
+
+        // Without a reader, the separate pieces stand concatenated.
+        let mut agg = UserAggregator::new(
+            0,
+            None,
+            0.5,
+            false,
+            TurnControl::new(CancellationToken::new()),
+        );
+        let (out, _rx) = Out::capture();
+        agg.started(&out).await;
+        for text in ["Read me issue.", "Four oh three."] {
+            segment_read(&mut agg, &out, 0.5, Some(text)).await;
+        }
+        assert_eq!(agg.aggregation(), "Read me issue. Four oh three.");
+    }
+
+    #[tokio::test]
+    async fn whole_turn_reread_on_empty_segments() {
+        // 2026-11-12: loud HeardNothing inside a turn triggers a whole-turn read.
         let (mut agg, reads, records, out, mut rx) =
             reading("say this back to me I found three issues waiting today").await;
         segment_read(
@@ -3446,38 +3369,25 @@ mod tests {
             agg.aggregation(),
             "say this back to me I found three issues waiting today"
         );
-        assert_eq!(reads.lock().unwrap().len(), 1, "one read of the whole turn");
-        sleep(0.15).await; // the close
-        let pushed = drain(&mut rx).await;
-        assert_eq!(
-            user_turns(&pushed),
-            vec!["say this back to me I found three issues waiting today"]
-        );
-        assert_eq!(
-            *records.lock().unwrap(),
-            vec![TurnRecord::Closed(
-                "say this back to me I found three issues waiting today".into()
-            )]
-        );
-    }
+        assert_eq!(reads.lock().unwrap().len(), 1);
+        sleep(0.15).await;
+        let whole = "say this back to me I found three issues waiting today".to_string();
+        assert_eq!(user_turns(&drain(&mut rx).await), vec![whole.clone()]);
+        assert_eq!(*records.lock().unwrap(), vec![TurnRecord::Closed(whole)]);
 
-    #[tokio::test]
-    async fn test_a_whole_read_that_hears_nothing_too_closes_on_the_pieces() {
+        // If the whole read also returns empty, the turn closes on the earlier pieces.
         let (mut agg, reads, _, out, mut rx) = reading("").await;
         segment_read(&mut agg, &out, 2.0, Some("Read me the first.")).await;
         agg.process(room(0.1), Direction::Down, &out).await;
         segment_read(&mut agg, &out, 1.5, None).await;
-        assert_eq!(reads.lock().unwrap().len(), 1, "the whole read was tried");
+        assert_eq!(reads.lock().unwrap().len(), 1);
         sleep(0.15).await;
         assert_eq!(
             user_turns(&drain(&mut rx).await),
             vec!["Read me the first."]
         );
-    }
 
-    #[tokio::test]
-    async fn test_an_empty_read_of_a_quiet_segment_or_a_lone_one_is_not_read_again() {
-        // A breath or the room: nothing to read whole for.
+        // A quiet empty segment (-60 dBFS) or a lone empty segment does not trigger a whole read.
         let (mut agg, reads, _, out, _rx) = reading("anything").await;
         segment_read(&mut agg, &out, 2.0, Some("Read me the first.")).await;
         agg.process(room(0.1), Direction::Down, &out).await;
@@ -3494,16 +3404,15 @@ mod tests {
         )
         .await;
         assert!(reads.lock().unwrap().is_empty());
-        // A turn's only segment read as nothing: the same audio read again says the same.
+
         let (mut agg, reads, _, out, _rx) = reading("anything").await;
         segment_read(&mut agg, &out, 2.0, None).await;
         assert!(reads.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn test_a_turn_heard_in_pieces_is_recorded_once_with_its_final_words() {
-        // 2026-11-12: a wrong first read and three pieces were four user turns in the
-        // store. The record is the turn the model was given: the whole read's words.
+    async fn turn_records_emit_final_words_and_reopen_marker() {
+        // 2026-11-12: a multi-piece turn is recorded once with the final whole-read words.
         let (mut agg, _, records, out, mut rx) =
             reading("what's going on with app one forty two").await;
         segment_read(
@@ -3521,13 +3430,11 @@ mod tests {
         let whole = "what's going on with app one forty two".to_string();
         assert_eq!(user_turns(&drain(&mut rx).await), vec![whole.clone()]);
         assert_eq!(*records.lock().unwrap(), vec![TurnRecord::Closed(whole)]);
-    }
 
-    #[tokio::test]
-    async fn test_a_reopened_turn_takes_its_record_back() {
+        // Reopening an unheard closed turn emits Reopened before the replacement Closed record.
         let (mut agg, _, records, out, _rx) = reading("remind me tomorrow to review it").await;
         segment_read(&mut agg, &out, 1.0, Some("Remind me tomorrow.")).await;
-        sleep(0.1).await; // closed, its answer not heard
+        sleep(0.1).await;
         agg.process(room(0.3), Direction::Down, &out).await;
         segment_read(&mut agg, &out, 0.8, Some("To review it.")).await;
         sleep(0.1).await;
@@ -3543,8 +3450,6 @@ mod tests {
 
     // --- going on as Ghost's voice begins (ADR 0049) ---------------------------------
 
-    /// A turn handed over and closed, Ghost not yet heard: the aggregator, its control,
-    /// the output stage's flag, and what it pushes.
     async fn handed_over(
         window: f64,
     ) -> (
@@ -3575,99 +3480,135 @@ mod tests {
         (agg, turns, speaking, out, rx)
     }
 
-    /// Ghost's first sample is at the speaker, as the output stage says it.
     fn ghost_begins(turns: &TurnControl, speaking: &Speaking) {
         speaking.set(true);
         turns.heard();
     }
 
-    fn reopened_turn(pushed: &[Frame]) -> Option<String> {
-        pushed.iter().find_map(|f| match f {
-            Frame::ReopenTurn(t) => Some(t.clone()),
-            _ => None,
-        })
+    #[test]
+    fn turn_control_reopen_window_and_acting_guards() {
+        let turns = TurnControl::new(CancellationToken::new());
+        assert!(turns.reopen().is_none());
+        turns.answering("close infra 17");
+        assert_eq!(turns.reopen().as_deref(), Some("close infra 17"));
+        assert!(!turns.acting(), "reopened half-turn's calls don't run");
+        turns.settle_reopened();
+        assert!(turns.acting(), "typed/note turn settles and acts");
+        turns.answering("close infra 17");
+        assert!(turns.acting());
+        assert!(turns.reopen().is_none(), "acted turn stands");
+
+        let window = Duration::from_millis(600);
+        let turns = TurnControl::new(CancellationToken::new());
+        turns.answering("half a");
+        turns.heard();
+        let began = Instant::now();
+        assert_eq!(turns.reopen(), None, "heard closes plain reopen");
+        assert_eq!(
+            turns.reopen_started(began + Duration::from_secs(2), window),
+            None
+        );
+        assert_eq!(
+            turns.reopen_started(began + Duration::from_millis(300), window),
+            Some("half a".to_string())
+        );
+        assert!(!turns.acting());
+
+        // An answer that acted stands even inside the reopen_started window.
+        let turns = TurnControl::new(CancellationToken::new());
+        turns.answering("close it");
+        assert!(turns.acting());
+        turns.heard();
+        assert_eq!(turns.reopen_started(Instant::now(), window), None);
     }
 
     #[tokio::test]
-    async fn test_a_vad_start_as_ghosts_voice_begins_stops_nothing_without_words() {
-        // Ghost's own first words past the canceller start the VAD too. The VAD alone
-        // never stops Ghost, in the window or out of it; the words that follow decide.
+    async fn reopen_before_and_after_ghost_begins_speaking() {
+        // Continuing before any answer is heard reopens the turn; after BotStopped it starts a fresh turn.
+        let mut agg = aggregator(2);
+        let (out, mut rx) = Out::capture();
+        agg.started(&out).await;
+        segment(&mut agg, &out, "Can you count").await;
+        assert_eq!(user_turns(&drain(&mut rx).await), vec!["Can you count"]);
+        segment(&mut agg, &out, "to three").await;
+        let pushed = drain(&mut rx).await;
+        assert_eq!(reopened(&pushed), vec!["Can you count"]);
+        assert_eq!(user_turns(&pushed), vec!["Can you count to three"]);
+
+        let mut agg = aggregator(2);
+        let (out, mut rx) = Out::capture();
+        agg.started(&out).await;
+        segment(&mut agg, &out, "Can you count").await;
+        agg.process(Frame::BotStarted, Direction::Up, &out).await;
+        agg.process(Frame::BotStopped, Direction::Up, &out).await;
+        drain(&mut rx).await;
+        segment(&mut agg, &out, "to three").await;
+        let pushed = drain(&mut rx).await;
+        assert!(reopened(&pushed).is_empty());
+        assert_eq!(user_turns(&pushed), vec!["to three"]);
+
+        // VAD alone as Ghost begins never interrupts or reopens, in or out of the window.
         for after in [0.05, 0.3] {
             let (mut agg, turns, speaking, out, mut rx) = handed_over(0.6).await;
             ghost_begins(&turns, &speaking);
             sleep(after).await;
             agg.process(vad_start(), Direction::Down, &out).await;
             let pushed = drain(&mut rx).await;
-            assert!(reopened_turn(&pushed).is_none(), "{pushed:?}");
-            assert!(
-                !pushed.iter().any(|f| matches!(f, Frame::Interruption)),
-                "{pushed:?}"
-            );
+            assert!(reopened(&pushed).is_empty(), "{pushed:?}");
+            assert!(!pushed.iter().any(|f| matches!(f, Frame::Interruption)));
             assert!(!agg.turn_open());
         }
-    }
 
-    #[tokio::test]
-    async fn test_words_soon_after_ghost_began_reopen_the_turn_and_later_ones_cut_in() {
-        for (vad_after, reopens) in [(0.45, true), (1.1, false)] {
-            let (mut agg, turns, speaking, out, mut rx) = handed_over(0.6).await;
+        // Words inside the window reopen; later words or zero window barge in instead.
+        for (window, vad_after, should_reopen) in
+            [(0.6, 0.45, true), (0.6, 1.1, false), (0.0, 0.1, false)]
+        {
+            let (mut agg, turns, speaking, out, mut rx) = handed_over(window).await;
             ghost_begins(&turns, &speaking);
-            sleep(vad_after).await; // their speech began 0.2 s before this
+            sleep(vad_after).await;
             agg.process(vad_start(), Direction::Down, &out).await;
-            assert!(!agg.turn_open(), "the VAD alone starts nothing over Ghost");
+            assert!(!agg.turn_open());
             agg.process(interim("in the app repo"), Direction::Down, &out)
                 .await;
             let pushed = drain(&mut rx).await;
             assert!(agg.turn_open());
             assert_eq!(
-                reopened_turn(&pushed).is_some(),
-                reopens,
-                "the VAD's start {vad_after}s after Ghost began: {pushed:?}"
+                !reopened(&pushed).is_empty(),
+                should_reopen,
+                "window={window} vad_after={vad_after}: {pushed:?}"
             );
-            assert_eq!(turns.barged_in(), !reopens);
-            if reopens {
+            assert_eq!(turns.barged_in(), !should_reopen);
+            if should_reopen {
                 assert!(pushed.iter().any(|f| matches!(f, Frame::Interruption)));
                 assert_eq!(agg.aggregation(), "What's waiting for triage?");
-                assert!(!turns.acting(), "no call of the half answer runs");
+                assert!(!turns.acting());
             }
         }
     }
 
     #[tokio::test]
-    async fn test_words_over_an_acknowledgment_go_on_with_the_turn() {
-        // The fast model handed the turn over and Ghost said "Sure." while the operator
-        // was only pausing. Nothing of the answer was heard: their words over the
-        // acknowledgment are the rest of the turn, however long after it began, and
-        // whatever the window is.
+    async fn reopen_over_and_after_acknowledgment() {
+        // Words over an acknowledgment (answer still unheard) reopen regardless of window.
         for window in [0.25, 0.0] {
             let (mut agg, turns, speaking, out, mut rx) = handed_over(window).await;
-            speaking.set(true); // the acknowledgment plays; the answer is still unheard
+            speaking.set(true);
             sleep(0.4).await;
             agg.process(vad_start(), Direction::Down, &out).await;
-            assert!(!agg.turn_open(), "the VAD alone starts nothing over Ghost");
+            assert!(!agg.turn_open());
             agg.process(interim("in the app repo"), Direction::Down, &out)
                 .await;
             let pushed = drain(&mut rx).await;
-            assert_eq!(
-                reopened_turn(&pushed).as_deref(),
-                Some("What's waiting for triage?"),
-                "{pushed:?}"
-            );
+            assert_eq!(reopened(&pushed), vec!["What's waiting for triage?"]);
             assert!(!turns.barged_in());
         }
-    }
 
-    #[tokio::test]
-    async fn test_speech_still_going_after_an_acknowledgment_ended_takes_the_turn_back() {
-        // No words yet (the interim reads stop with Ghost's voice), but the speech that
-        // began under "Sure." is still going three quarters of a second after it ended.
-        // An echo of the acknowledgment would have stopped with it.
+        // Speech still going 0.75 s after an acknowledgment ended reopens; an echo that stops does not.
         for keeps_talking in [true, false] {
             let (mut agg, turns, speaking, out, mut rx) = handed_over(0.25).await;
             speaking.set(true);
-            speaking.audio(); // the acknowledgment's last chunk
+            speaking.audio();
             agg.process(vad_start(), Direction::Down, &out).await;
-            speaking.set(false); // it is over
+            speaking.set(false);
             sleep(0.4).await;
             agg.process(room(0.02), Direction::Down, &out).await;
             assert!(!agg.turn_open(), "too soon to tell from its echo");
@@ -3677,588 +3618,13 @@ mod tests {
             sleep(0.45).await;
             agg.process(room(0.02), Direction::Down, &out).await;
             let pushed = drain(&mut rx).await;
-            assert_eq!(
-                reopened_turn(&pushed).is_some(),
-                keeps_talking,
-                "{pushed:?}"
-            );
+            assert_eq!(!reopened(&pushed).is_empty(), keeps_talking, "{pushed:?}");
             assert_eq!(agg.turn_open(), keeps_talking);
             assert!(!turns.barged_in());
         }
     }
 
-    #[tokio::test]
-    async fn test_with_no_window_a_turn_whose_answer_began_stands() {
-        // GHOST_TURN_REOPEN_STARTED_SECS=0: as before ADR 0049.
-        let (mut agg, turns, speaking, out, mut rx) = handed_over(0.0).await;
-        ghost_begins(&turns, &speaking);
-        sleep(0.1).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(interim("in the app repo"), Direction::Down, &out)
-            .await;
-        let pushed = drain(&mut rx).await;
-        assert!(reopened_turn(&pushed).is_none(), "{pushed:?}");
-        assert!(turns.barged_in());
-    }
-
-    #[test]
-    fn test_a_turn_whose_answer_began_is_reopened_only_for_a_moment_and_never_after_it_acted() {
-        let window = Duration::from_millis(600);
-        let turns = TurnControl::new(CancellationToken::new());
-        turns.answering("half a");
-        turns.heard();
-        let began = Instant::now();
-        assert_eq!(turns.reopen(), None, "heard: the plain reopen is over");
-        assert_eq!(
-            turns.reopen_started(began + Duration::from_secs(2), window),
-            None
-        );
-        assert_eq!(
-            turns.reopen_started(began + Duration::from_millis(300), window),
-            Some("half a".to_string())
-        );
-        assert!(!turns.acting(), "the reopened turn's calls don't run");
-        // An answer that acted stands, voice or no voice.
-        let turns = TurnControl::new(CancellationToken::new());
-        turns.answering("close it");
-        assert!(turns.acting());
-        turns.heard();
-        assert_eq!(turns.reopen_started(Instant::now(), window), None);
-    }
-
-    #[tokio::test]
-    async fn test_without_a_reader_the_pieces_stand() {
-        let mut agg = UserAggregator::new(
-            0,
-            None,
-            0.5,
-            false,
-            TurnControl::new(CancellationToken::new()),
-        );
-        let (out, _rx) = Out::capture();
-        agg.started(&out).await;
-        for text in ["Read me issue.", "Four oh three."] {
-            agg.process(vad_start(), Direction::Down, &out).await;
-            agg.process(room(0.5), Direction::Down, &out).await;
-            agg.process(vad_stop(), Direction::Down, &out).await;
-            agg.process(Frame::Transcript(text.into()), Direction::Down, &out)
-                .await;
-        }
-        assert_eq!(agg.aggregation(), "Read me issue. Four oh three.");
-    }
-
-    #[test]
-    fn test_the_tape_keeps_earlier_words_in_front_and_stops_at_the_cap() {
-        let mut tape = TurnTape::default();
-        tape.push(&[1; 16_000 * 3]);
-        tape.begin();
-        assert_eq!(tape.audio.len(), 16_000, "a pre-roll of one second");
-        tape.started(1); // a reopened turn's words stand in front
-        tape.push(&[1; 8_000]);
-        tape.stopped();
-        assert!(
-            tape.whole().is_none(),
-            "the first segment was read once already"
-        );
-        tape.started(2);
-        tape.push(&[1; 8_000]);
-        tape.stopped();
-        assert_eq!(tape.base, 1);
-        assert_eq!(tape.whole().map(|a| a.len()), Some(16_000 + 16_000 + 3_200));
-        tape.push(&[1; (TAPE_MAX_SECS as usize + 1) * 16_000]);
-        tape.started(2);
-        tape.stopped();
-        assert!(tape.whole().is_none(), "over the cap the pieces stand");
-        tape.clear();
-        assert!(!tape.open);
-    }
-
-    fn interim(text: &str) -> Frame {
-        Frame::Interim(text.into())
-    }
-
-    #[tokio::test]
-    async fn test_a_two_word_interim_while_ghost_speaks_cuts_it_off() {
-        for (heard, cuts_in) in [(vec!["hang"], false), (vec!["hang", "hang on"], true)] {
-            let mut agg = aggregator(2);
-            let (out, mut rx) = Out::capture();
-            agg.started(&out).await;
-            agg.process(Frame::BotStarted, Direction::Up, &out).await;
-            agg.process(vad_start(), Direction::Down, &out).await;
-            for text in &heard {
-                agg.process(interim(text), Direction::Down, &out).await;
-            }
-            let pushed = drain(&mut rx).await;
-            let started = pushed.iter().any(|f| matches!(f, Frame::UserStarted));
-            assert_eq!(started, cuts_in, "{heard:?}");
-            assert!(!pushed.iter().any(|f| matches!(f, Frame::Interim(_))));
-            assert!(
-                !pushed
-                    .iter()
-                    .any(|f| matches!(f, Frame::ContextAppend { .. }))
-            ); // no final yet
-        }
-    }
-
-    #[tokio::test]
-    async fn test_a_turn_with_no_words_stops_the_thinking_sound_it_started() {
-        // 2026-10-30: a 0.7 s answer Parakeet wrote nothing for closed the turn, the
-        // thinking sound came on, and nothing answered for 20 s.
-        let mut agg = aggregator(3);
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        let pushed = drain(&mut rx).await;
-        let stopped = pushed
-            .iter()
-            .position(|f| matches!(f, Frame::UserStopped))
-            .expect("the turn closed");
-        let quiet = pushed
-            .iter()
-            .position(|f| matches!(f, Frame::ThinkingStop))
-            .expect("the thinking sound is told to stop");
-        assert!(quiet > stopped, "{pushed:?}");
-        assert!(
-            !pushed
-                .iter()
-                .any(|f| matches!(f, Frame::ContextAppend { .. })),
-            "no model run for nothing: {pushed:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_a_barge_in_on_a_final_closes_without_another_vad_stop() {
-        // 2026-10-30: the VAD had stopped before the final "Go with that." opened the
-        // turn; nothing judged its end, and the turn hung until the idle timer hung up.
-        let mut agg = aggregator(3);
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(Frame::BotStarted, Direction::Up, &out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
-            .await; // no turn open yet: the stop strategy is not consulted
-        agg.process(said("hang on a sec now"), Direction::Down, &out)
-            .await;
-        let pushed = drain(&mut rx).await;
-        assert!(pushed.iter().any(|f| matches!(f, Frame::UserStarted)));
-        assert!(
-            pushed.iter().any(|f| matches!(f, Frame::UserStopped)),
-            "the turn closed on its own: {pushed:?}"
-        );
-
-        // A short final after Ghost stopped, with no VAD of its own (a leak of its last
-        // words), still waits for the next segment's end.
-        let mut agg = aggregator(3);
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(Frame::BotStarted, Direction::Up, &out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        agg.process(Frame::BotStopped, Direction::Up, &out).await;
-        agg.process(said("what's up"), Direction::Down, &out).await;
-        let pushed = drain(&mut rx).await;
-        assert!(pushed.iter().any(|f| matches!(f, Frame::UserStarted)));
-        assert!(!pushed.iter().any(|f| matches!(f, Frame::UserStopped)));
-
-        // An utterance that began over the greeting and ended after it (2026-10-30 18:12:
-        // "Read me issue four one five from acme", 16 s of silence) closes on its own.
-        let mut agg = aggregator(3);
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(Frame::BotStarted, Direction::Up, &out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(Frame::BotStopped, Direction::Up, &out).await;
-        agg.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        agg.process(
-            said("read me issue four one five from acme"),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        let pushed = drain(&mut rx).await;
-        assert!(
-            pushed.iter().any(|f| matches!(f, Frame::UserStopped)),
-            "{pushed:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_words_that_arrive_after_their_turn_closed_are_answered_with_it() {
-        // The read of the last segment took longer than the grace. The turn closed
-        // without its words; they arrive with no turn open and no VAD stop to come. The
-        // turn is reopened whole and must close again, or Ghost sits silent.
-        struct Done;
-        impl TurnModel for Done {
-            fn predict(&mut self, _audio: &[f32]) -> ghost_infer::Result<TurnVerdict> {
-                Ok(TurnVerdict {
-                    probability: 0.99,
-                    complete: true,
-                })
-            }
-        }
-        let model: Arc<Mutex<dyn TurnModel>> = Arc::new(Mutex::new(Done));
-        let analyzer = SmartTurnAnalyzer::new(model, SmartTurnParams::default());
-        let mut agg = UserAggregator::new(
-            2,
-            Some(analyzer),
-            0.05,
-            false,
-            TurnControl::new(CancellationToken::new()),
-        );
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        for text in ["What's going on with the app", ""] {
-            agg.process(vad_start(), Direction::Down, &out).await;
-            agg.process(room(0.3), Direction::Down, &out).await;
-            agg.process(vad_stop(), Direction::Down, &out).await;
-            if !text.is_empty() {
-                agg.process(said(text), Direction::Down, &out).await;
-            }
-        }
-        sleep(0.1).await; // the grace runs out before the second segment is read
-        assert!(!agg.turn_open());
-        agg.process(
-            said("and what have people said about it?"),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        sleep(0.15).await;
-        let pushed = drain(&mut rx).await;
-        let turns: Vec<String> = pushed
-            .iter()
-            .filter_map(|f| match f {
-                Frame::ContextAppend { messages, .. } => match messages.first() {
-                    Some(ghost_llm::Message::User(t)) => Some(t.clone()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            turns.last().map(String::as_str),
-            Some("What's going on with the app and what have people said about it?"),
-            "{pushed:?}"
-        );
-        assert!(!agg.turn_open(), "closed again");
-    }
-
-    #[tokio::test]
-    async fn test_only_the_final_becomes_context() {
-        let mut agg = aggregator(2);
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        agg.process(Frame::BotStarted, Direction::Up, &out).await;
-        agg.process(vad_start(), Direction::Down, &out).await;
-        agg.process(interim("wait stop"), Direction::Down, &out)
-            .await;
-        agg.process(interim("wait stop that's"), Direction::Down, &out)
-            .await;
-        agg.process(Frame::BotStopped, Direction::Up, &out).await;
-        agg.process(
-            said("wait stop that's the wrong one"),
-            Direction::Down,
-            &out,
-        )
-        .await;
-        agg.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, &out)
-            .await;
-        let pushed = drain(&mut rx).await;
-        let context: Vec<String> = pushed
-            .iter()
-            .filter_map(|f| match f {
-                Frame::ContextAppend {
-                    messages,
-                    run_llm: true,
-                } => Some(
-                    messages
-                        .iter()
-                        .map(|m| match m {
-                            ghost_llm::Message::User(text) => text.clone(),
-                            _ => String::new(),
-                        })
-                        .collect::<String>(),
-                ),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(context, vec!["wait stop that's the wrong one".to_string()]);
-    }
-
-    // --- words that stop mid-thought ------------------------------------------------
-
-    #[test]
-    fn test_words_that_stop_mid_thought_sound_unfinished() {
-        for (text, unfinished) in [
-            ("Can you count um", true),
-            ("Can you tell me about", true),
-            ("I think that", true),
-            ("You don't", true),
-            ("So,", true),
-            ("Let me think...", true),
-            ("and then I", true),
-            ("Can you count", false),
-            ("Thank you.", false),
-            ("Who is it for?", false),
-            ("Right, I did.", false),
-            ("Yes, I can.", false),
-            ("", false),
-            // 2026-10-30: a full stop is Parakeet's at nearly every segment's end, and a
-            // word that wants a number or a name got none.
-            ("Read me issue.", true),
-            ("Number", true),
-            ("Issue number.", true),
-            ("Tell me about", true),
-            ("Turn my music back on.", false),
-            ("Can you tell me about", true),
-            ("Close the issue.", false),
-            ("What's the number?", false),
-            ("What's the issue number.", false),
-            ("In the app repo.", false),
-            ("Open the file.", false),
-        ] {
-            assert_eq!(sounds_unfinished(text), unfinished, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn test_words_that_end_on_a_number() {
-        for (text, number) in [
-            ("four one five", true),
-            ("issue 415.", true),
-            ("Read me issue four one five,", true),
-            ("four one five from", false),
-            ("one two three?", false),
-            ("", false),
-            ("about forty", true),
-        ] {
-            assert_eq!(ends_with_number(text), number, "{text:?}");
-        }
-    }
-
-    /// A patient strategy over `model`, with the silences of an incomplete turn.
-    fn with_model(
-        model: impl TurnModel + 'static,
-        grace: f64,
-        stop: f64,
-        unfinished: f64,
-    ) -> Speculating {
-        let events = Arc::new(Events(Mutex::new(Vec::new())));
-        let model: Arc<Mutex<dyn TurnModel>> = Arc::new(Mutex::new(model));
-        let analyzer = SmartTurnAnalyzer::new(
-            model,
-            SmartTurnParams {
-                stop_secs: stop,
-                unfinished_secs: unfinished,
-                ..SmartTurnParams::default()
-            },
-        );
-        let s = PatientTurnStopStrategy::new(Some(analyzer), grace, true, events.clone());
-        wired(s, events)
-    }
-
-    /// One segment of speech reaches the strategy, with the model's verdict at its end.
-    async fn segment_ends(s: &mut PatientTurnStopStrategy) {
-        s.process_frame(&vad_start()).await;
-        s.process_frame(&Frame::AudioIn(Audio::new(vec![500; 320], 16000)))
-            .await;
-        s.process_frame(&Frame::VadStopped { stop_secs: 0.2 }).await;
-    }
-
-    #[tokio::test]
-    async fn test_an_unfinished_end_waits_as_long_as_words_that_dont_end_a_sentence() {
-        let mut t = with_model(FakeModel, 0.05, 0.1, 0.3);
-        segment_ends(&mut t.s).await;
-        t.hears("Can you count um").await;
-        sleep(0.15).await; // the grace is over, the unfinished silence isn't
-        assert!(seen(&t.events).is_empty()); // and no answer was started on "um"
-        sleep(0.25).await;
-        assert_eq!(seen(&t.events), vec!["rerun"]);
-    }
-
-    #[tokio::test]
-    async fn test_going_on_after_an_unfinished_end_keeps_the_turn_open() {
-        let mut t = with_model(FakeModel, 0.05, 0.1, 0.3);
-        segment_ends(&mut t.s).await;
-        t.hears("Can you tell me about").await;
-        sleep(0.1).await;
-        t.s.process_frame(&vad_start()).await;
-        sleep(0.3).await;
-        assert!(stops(&t.events).is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_a_finished_end_is_not_held_past_the_grace() {
-        let mut t = with_model(FakeModel, 0.05, 5.0, 5.0);
-        segment_ends(&mut t.s).await;
-        t.hears("Can you count to three?").await;
-        sleep(0.15).await;
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:Can you count to three?", "confirmed"]
-        );
-    }
-
-    #[test]
-    fn test_a_comma_the_whole_read_wrote_at_a_sure_end_is_not_mid_thought() {
-        // (the turn read whole, the last segment's own read, Smart Turn sure) -> unfinished
-        for (whole, own, sure, unfinished) in [
-            // 2026-11-12: "Say" + "Good morning." read whole with a comma, held 3 s
-            ("Say good morning,", "Good morning.", true, false),
-            ("Close it, then label it,", "Label it.", true, false),
-            // Smart Turn not sure of the end: the comma holds as before
-            ("Say good morning,", "Good morning.", false, true),
-            // the segment's own read stopped mid-thought too
-            ("Say good morning,", "Good morning,", true, true),
-            ("Can you count, um,", "Um.", true, true),
-            ("Tell me about the,", "The.", true, true),
-            // a word that wants its argument still wants it
-            ("Read me issue,", "Issue.", true, true),
-            // an ellipsis is not a comma
-            ("Can you check...", "Check.", true, true),
-        ] {
-            assert_eq!(
-                EndWords::of_turn(whole, own, sure).unfinished,
-                unfinished,
-                "{whole:?} / {own:?} / {sure}"
-            );
-        }
-        let ends = EndWords::of_turn("Say good morning,", "Good morning.", true);
-        assert!(ends.sure(), "the short grace");
-        assert!(EndWords::of_turn("Read me issue four one,", "Four one.", true).number);
-    }
-
-    #[tokio::test]
-    async fn test_a_sure_end_closes_on_the_short_grace_though_the_whole_read_ends_on_a_comma() {
-        // The strategy's own wait: the turn's words end on the re-read's comma, the last
-        // segment's own words on a full stop.
-        for (prob, quick) in [(0.98, true), (0.6, false)] {
-            let mut t = banded(prob);
-            t.s.process_frame(&vad_start()).await;
-            t.s.process_frame(&room(0.2)).await;
-            t.s.process_frame(&vad_stop()).await;
-            let stopped = Instant::now();
-            t.heard.lock().unwrap().push("Say good morning,".into());
-            t.s.process_frame(&said("Good morning.")).await;
-            let secs = closed_after(&t, stopped).await;
-            if quick {
-                assert!(secs < 0.25, "closed after {secs:.2}s");
-                assert_eq!(
-                    seen(&t.events),
-                    vec!["answer:Say good morning,", "confirmed"]
-                );
-            } else {
-                assert!(secs >= 0.7, "closed after {secs:.2}s: the unfinished wait");
-            }
-        }
-    }
-
-    // --- Smart Turn says not done ---------------------------------------------------
-
-    #[test]
-    fn test_words_that_end_a_sentence() {
-        for (text, ends) in [
-            ("Thank you.", true),
-            ("Who is it for?", true),
-            ("Stop!", true),
-            ("I will talk to you later. ", true),
-            ("Can you", false),
-            ("Do you have", false),
-            ("Thank you", false),
-            ("", false),
-        ] {
-            assert_eq!(ends_a_sentence(text), ends, "{text:?}");
-        }
-        // a question mark on a word that wants an argument is not an end
-        for (text, unfinished) in [
-            ("Can you pull up issue?", true),
-            ("Can you read issue?", true),
-            ("Which issue?", false),
-            ("Can you read issue? Four oh three.", false),
-        ] {
-            assert_eq!(sounds_unfinished(text), unfinished, "{text:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_not_done_on_words_that_dont_end_a_sentence_waits_the_longer_silence() {
-        let mut t = with_model(NotDone, 0.05, 0.1, 0.4);
-        segment_ends(&mut t.s).await;
-        t.hears("Can you").await;
-        sleep(0.25).await; // past stop_secs
-        assert!(seen(&t.events).is_empty()); // still open, and no answer to "Can you"
-        sleep(0.3).await;
-        assert_eq!(seen(&t.events), vec!["rerun"]);
-    }
-
-    #[tokio::test]
-    async fn test_not_done_on_a_full_stop_closes_after_stop_secs_with_the_answer_started() {
-        // "I will talk to you later." judged incomplete used to wait the whole fallback
-        // and only then start the model.
-        let mut t = with_model(Unsure, 0.05, 0.1, 1.0);
-        segment_ends(&mut t.s).await;
-        t.hears("I will talk to you later.").await;
-        assert_eq!(seen(&t.events), vec!["answer:I will talk to you later."]);
-        sleep(0.2).await;
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:I will talk to you later.", "confirmed"]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_words_that_end_on_a_number_wait_a_little_longer() {
-        // "four one five [pause] from acme": people pause after reading a number out.
-        let mut t = with_model(FakeModel, 0.05, 0.1, 0.4); // number_secs stays 0.5
-        segment_ends(&mut t.s).await;
-        t.hears("Read me issue four one five").await;
-        sleep(0.3).await; // past the grace, inside the number's extra half second
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:Read me issue four one five"],
-            "the answer started, the close waits"
-        );
-        sleep(0.4).await;
-        assert_eq!(
-            seen(&t.events),
-            vec!["answer:Read me issue four one five", "confirmed"]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_a_full_stop_does_not_override_a_sure_not_done() {
-        // 2026-10-30: "Can you read me issue." (Parakeet's full stop, Smart Turn 0.04) closed
-        // after the short silence while the operator was saying the number.
-        let mut t = with_model(NotDone, 0.05, 0.1, 0.4);
-        segment_ends(&mut t.s).await;
-        t.hears("Can you read me issue.").await;
-        let closed = |t: &Speculating| {
-            seen(&t.events)
-                .iter()
-                .any(|e| e == "rerun" || e == "confirmed")
-        };
-        sleep(0.25).await; // past stop_secs: still open (the answer may have started)
-        assert!(!closed(&t), "{:?}", seen(&t.events));
-        sleep(0.3).await; // the longer silence
-        assert!(closed(&t), "{:?}", seen(&t.events));
-    }
-
-    #[tokio::test]
-    async fn test_going_on_during_the_longer_silence_keeps_the_turn_open() {
-        let mut t = with_model(NotDone, 0.05, 0.1, 0.4);
-        segment_ends(&mut t.s).await;
-        t.hears("Can you").await;
-        sleep(0.1).await;
-        t.s.process_frame(&vad_start()).await;
-        sleep(0.5).await;
-        assert!(seen(&t.events).is_empty());
-    }
-
-    // --- going on before Ghost answered ---------------------------------------------
+    // --- aggregator framing and barge-in edge cases ---------------------------------
 
     fn user_turns(pushed: &[Frame]) -> Vec<String> {
         pushed
@@ -4291,56 +3657,145 @@ mod tests {
             .collect()
     }
 
-    /// One VAD segment with its transcript, as the aggregator sees it.
     async fn segment(agg: &mut UserAggregator, out: &Out, text: &str) {
         agg.process(vad_start(), Direction::Down, out).await;
         agg.process(said(text), Direction::Down, out).await;
-        agg.process(Frame::VadStopped { stop_secs: 0.2 }, Direction::Down, out)
-            .await;
+        agg.process(vad_stop(), Direction::Down, out).await;
     }
 
     #[tokio::test]
-    async fn test_going_on_before_any_answer_is_heard_reopens_the_turn() {
-        let mut agg = aggregator(2);
-        let (out, mut rx) = Out::capture();
-        agg.started(&out).await;
-        segment(&mut agg, &out, "Can you count").await;
-        assert_eq!(user_turns(&drain(&mut rx).await), vec!["Can you count"]);
-        segment(&mut agg, &out, "to three").await; // the model is still on it
-        let pushed = drain(&mut rx).await;
-        assert_eq!(reopened(&pushed), vec!["Can you count"]);
-        assert_eq!(user_turns(&pushed), vec!["Can you count to three"]);
-    }
+    async fn aggregator_barge_in_interims_and_final_context() {
+        // Two-word interim interrupts without forwarding Interim or appending context prematurely.
+        for (heard, cuts_in) in [(vec!["hang"], false), (vec!["hang", "hang on"], true)] {
+            let mut agg = aggregator(2);
+            let (out, mut rx) = Out::capture();
+            agg.started(&out).await;
+            agg.process(Frame::BotStarted, Direction::Up, &out).await;
+            agg.process(vad_start(), Direction::Down, &out).await;
+            for text in &heard {
+                agg.process(interim(text), Direction::Down, &out).await;
+            }
+            let pushed = drain(&mut rx).await;
+            assert_eq!(
+                pushed.iter().any(|f| matches!(f, Frame::UserStarted)),
+                cuts_in,
+                "{heard:?}"
+            );
+            assert!(!pushed.iter().any(|f| matches!(f, Frame::Interim(_))));
+            assert!(user_turns(&pushed).is_empty());
+        }
 
-    #[tokio::test]
-    async fn test_a_turn_whose_answer_was_heard_stands() {
+        // Only the final transcript becomes ContextAppend, never the earlier interims.
         let mut agg = aggregator(2);
         let (out, mut rx) = Out::capture();
         agg.started(&out).await;
-        segment(&mut agg, &out, "Can you count").await;
         agg.process(Frame::BotStarted, Direction::Up, &out).await;
+        agg.process(vad_start(), Direction::Down, &out).await;
+        agg.process(interim("wait stop"), Direction::Down, &out)
+            .await;
+        agg.process(interim("wait stop that's"), Direction::Down, &out)
+            .await;
         agg.process(Frame::BotStopped, Direction::Up, &out).await;
-        drain(&mut rx).await;
-        segment(&mut agg, &out, "to three").await;
-        let pushed = drain(&mut rx).await;
-        assert!(reopened(&pushed).is_empty());
-        assert_eq!(user_turns(&pushed), vec!["to three"]);
+        agg.process(
+            said("wait stop that's the wrong one"),
+            Direction::Down,
+            &out,
+        )
+        .await;
+        agg.process(vad_stop(), Direction::Down, &out).await;
+        assert_eq!(
+            user_turns(&drain(&mut rx).await),
+            vec!["wait stop that's the wrong one"]
+        );
+
+        // 2026-10-30: barge-in on a final closes without another VAD stop; short post-bot final
+        // waits; utterance spanning BotStopped closes on its own.
+        for (bot_stops_before_vad_stop, bot_stops_before_final, text, closes) in [
+            (false, false, "hang on a sec now", true),
+            (false, true, "what's up", false),
+            (true, true, "read me issue four one five from acme", true),
+        ] {
+            let mut agg = aggregator(3);
+            let (out, mut rx) = Out::capture();
+            agg.started(&out).await;
+            agg.process(Frame::BotStarted, Direction::Up, &out).await;
+            agg.process(vad_start(), Direction::Down, &out).await;
+            if bot_stops_before_vad_stop {
+                agg.process(Frame::BotStopped, Direction::Up, &out).await;
+            }
+            agg.process(vad_stop(), Direction::Down, &out).await;
+            if bot_stops_before_final && !bot_stops_before_vad_stop {
+                agg.process(Frame::BotStopped, Direction::Up, &out).await;
+            }
+            agg.process(said(text), Direction::Down, &out).await;
+            let pushed = drain(&mut rx).await;
+            assert!(
+                pushed.iter().any(|f| matches!(f, Frame::UserStarted)),
+                "{text}"
+            );
+            assert_eq!(
+                pushed.iter().any(|f| matches!(f, Frame::UserStopped)),
+                closes,
+                "{text}: {pushed:?}"
+            );
+        }
     }
 
-    #[test]
-    fn test_a_reopened_turn_runs_no_call_and_an_acted_one_is_not_reopened() {
-        let turns = TurnControl::new(CancellationToken::new());
-        assert!(turns.reopen().is_none()); // nothing handed over yet
-        turns.answering("close infra 17");
-        assert_eq!(turns.reopen().as_deref(), Some("close infra 17"));
-        assert!(!turns.acting()); // the half turn's call doesn't run
-        turns.settle_reopened();
-        assert!(turns.acting()); // a typed turn's or a note's does
-        turns.answering("close infra 17");
-        assert!(turns.acting());
-        assert!(turns.reopen().is_none()); // the call ran: the turn stands
-        turns.answering("what's waiting");
-        turns.heard();
-        assert!(turns.reopen().is_none());
+    #[tokio::test]
+    async fn aggregator_empty_turn_and_late_transcript_recovery() {
+        // 2026-10-30: a turn with no words stops ThinkingStop after UserStopped and runs no model.
+        let mut agg = aggregator(3);
+        let (out, mut rx) = Out::capture();
+        agg.started(&out).await;
+        agg.process(vad_start(), Direction::Down, &out).await;
+        agg.process(vad_stop(), Direction::Down, &out).await;
+        let pushed = drain(&mut rx).await;
+        let stopped = pushed
+            .iter()
+            .position(|f| matches!(f, Frame::UserStopped))
+            .expect("the turn closed");
+        let quiet = pushed
+            .iter()
+            .position(|f| matches!(f, Frame::ThinkingStop))
+            .expect("the thinking sound is told to stop");
+        assert!(quiet > stopped, "{pushed:?}");
+        assert!(user_turns(&pushed).is_empty());
+
+        // Words arriving after the grace closed a turn reopen it whole and close again.
+        let model: Arc<Mutex<dyn TurnModel>> = Arc::new(Mutex::new(Sure(0.99)));
+        let analyzer = SmartTurnAnalyzer::new(model, SmartTurnParams::default());
+        let mut agg = UserAggregator::new(
+            2,
+            Some(analyzer),
+            0.05,
+            false,
+            TurnControl::new(CancellationToken::new()),
+        );
+        let (out, mut rx) = Out::capture();
+        agg.started(&out).await;
+        for text in ["What's going on with the app", ""] {
+            agg.process(vad_start(), Direction::Down, &out).await;
+            agg.process(room(0.3), Direction::Down, &out).await;
+            agg.process(vad_stop(), Direction::Down, &out).await;
+            if !text.is_empty() {
+                agg.process(said(text), Direction::Down, &out).await;
+            }
+        }
+        sleep(0.1).await;
+        assert!(!agg.turn_open());
+        agg.process(
+            said("and what have people said about it?"),
+            Direction::Down,
+            &out,
+        )
+        .await;
+        sleep(0.15).await;
+        let pushed = drain(&mut rx).await;
+        assert_eq!(
+            user_turns(&pushed).last().map(String::as_str),
+            Some("What's going on with the app and what have people said about it?"),
+            "{pushed:?}"
+        );
+        assert!(!agg.turn_open(), "closed again");
     }
 }

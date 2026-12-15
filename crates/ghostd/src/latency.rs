@@ -1028,10 +1028,7 @@ mod tests {
             .filter(ghost_core::timing::is_turn)
             .collect();
         assert_eq!(summarize(&turns_read), summarize(&turns));
-    }
-
-    #[test]
-    fn the_summary_ends_with_a_line_per_other_kind() {
+        // The summary ends with a line per other kind.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("latency.jsonl");
         let mut all: Vec<Value> = (0..3).flat_map(others).collect();
@@ -1148,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tail_holds_the_last_records_whole() {
+    fn the_tail_holds_the_last_records_whole_and_reaches_back_a_rotation_while_short() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("latency.jsonl");
         let lines: Vec<String> = (0..200)
@@ -1163,10 +1160,7 @@ mod tests {
         assert!(tail.iter().all(|r| r["kind"] == "voice"), "no cut line");
         assert_eq!(tail_records(&path, 1 << 20).len(), 200);
         assert!(tail_records(&dir.path().join("none"), 1024).is_empty());
-    }
-
-    #[test]
-    fn the_recent_records_reach_into_the_rotated_generation_only_while_the_file_is_short() {
+        // The recent records reach into the rotated generation only while the file is short.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("latency.jsonl");
         let write = |p: &Path, turns: std::ops::Range<i32>| {

@@ -358,17 +358,15 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_folder_reads_as_nothing_wrong() {
+    fn an_empty_folder_reads_as_nothing_wrong_and_the_files_load() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = GhostFolder::<TestParsers>::new(tmp.path());
         assert!(folder.watches.is_empty() && folder.hooks.is_empty() && folder.problems.is_empty());
         assert_eq!(folder.rules(), "");
         folder.ensure_layout().unwrap();
         assert!(tmp.path().join("agents").is_dir());
-    }
 
-    #[test]
-    fn the_rules_are_agents_md_capped() {
+        // The rules are AGENTS.md, capped.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("AGENTS.md"),
@@ -378,10 +376,8 @@ mod tests {
         let text = read_rules(tmp.path());
         assert!(text.starts_with("# Ghost") && text.ends_with('…') && text.chars().count() < 8100);
         assert_eq!(GhostFolder::<TestParsers>::new(tmp.path()).rules(), text);
-    }
 
-    #[test]
-    fn watches_and_hooks_load_from_their_files() {
+        // Watches and hooks load from their files.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("watches.json"),
@@ -458,10 +454,8 @@ mod tests {
         let folder = GhostFolder::<TestParsers>::new(root);
         assert!(folder.watches.is_empty()); // department.json's watches are not read
         assert_eq!(folder.problems, lines);
-    }
 
-    #[test]
-    fn an_empty_departments_folder_is_not_named() {
+        // An empty departments folder is not named.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("departments")).unwrap();
         assert!(stale(tmp.path()).is_empty());

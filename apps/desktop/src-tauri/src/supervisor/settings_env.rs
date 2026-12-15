@@ -108,7 +108,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_settings_the_way_the_daemon_does() {
+    fn reads_settings_from_ghosts_folder_the_way_the_daemon_does_and_a_missing_file_is_none() {
+        let p = settings_env_path();
+        assert!(p.ends_with("ghost/settings.env"), "{}", p.display());
+
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join(FILE_NAME);
         std::fs::write(
@@ -126,19 +129,12 @@ mod tests {
             ])
         );
         assert!(s.left_out.is_empty());
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(load(&p).unwrap(), Settings::default());
     }
 
     #[test]
-    fn a_missing_file_is_no_settings() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            load(&dir.path().join(FILE_NAME)).unwrap(),
-            Settings::default()
-        );
-    }
-
-    #[test]
-    fn never_loads_a_file_that_is_not_settings_env() {
+    fn no_password_gets_in_neither_from_another_file_nor_from_settings_env() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["env", "apps.env", ".env", "ghost.env", "settings.env.bak"] {
             let p = dir.path().join(name);
@@ -147,10 +143,7 @@ mod tests {
             assert!(err.contains("only settings.env is loaded"), "{name}: {err}");
             assert!(!err.contains("sk-live"), "no value in the error");
         }
-    }
 
-    #[test]
-    fn a_password_in_settings_env_is_left_out_by_name() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join(FILE_NAME);
         std::fs::write(
@@ -176,11 +169,5 @@ mod tests {
             !format!("{s:?}").contains("sk-live"),
             "a left-out value is nowhere"
         );
-    }
-
-    #[test]
-    fn the_path_is_ghosts_folder() {
-        let p = settings_env_path();
-        assert!(p.ends_with("ghost/settings.env"), "{}", p.display());
     }
 }

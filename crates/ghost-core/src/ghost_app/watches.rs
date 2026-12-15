@@ -299,7 +299,7 @@ impl GhostServer {
     }
 
     #[tool(
-        description = "Create, change, pause, resume or remove a watch: a connected app's read-only tool that Ghost polls with no model and checks by fixed rules, then tells the operator, records, or has an agent act. Making or changing one waits for the operator's yes unless their permissions say otherwise. See ghost_docs_search 'watches' for the declaration."
+        description = "Create, change, pause, resume or remove a watch: a connected app's read-only tool that Ghost polls with no model and checks by fixed rules, then tells the operator, records, or acts on the result. Use ghost for act.agent. See ghost_docs_search 'watches' for the declaration."
     )]
     fn watch_manage(&self, Parameters(p): Parameters<WatchManage>) -> CallToolResult {
         reply(self.do_watch_manage(p))

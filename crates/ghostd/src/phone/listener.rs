@@ -1166,9 +1166,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn error_responses_are_signed() {
+    async fn error_responses_are_signed_and_a_body_past_the_limit_is_never_read() {
         let p = phone();
         let (creds, _) = pair(&p, "Pixel 9").await;
+        // A body past the limit is refused before it is read.
+
+        let big = vec![b'x'; MAX_BODY + 1];
+        let h = signed_headers(
+            &creds.secret,
+            &creds.device_id,
+            "POST",
+            "/offer",
+            &big,
+            None,
+            None,
+        );
+        let mut req = Request::builder().method("POST").uri("/offer");
+        for (k, v) in h.pairs() {
+            req = req.header(k, v);
+        }
+        let r = send(&p.app, req.body(Body::from(big)).unwrap()).await;
+        assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(r.json(), json!({"error": "too_large"}));
+        assert!(p.listener.store.device().unwrap().last_seen.is_none());
+
         let (r, nonce) = signed(
             &p.app,
             &creds,
@@ -1199,34 +1220,10 @@ mod tests {
         assert!(response_ok(&r, &creds, &nonce));
     }
 
-    #[tokio::test]
-    async fn a_body_past_the_limit_is_refused_before_it_is_read() {
-        let p = phone();
-        let (creds, _) = pair(&p, "p").await;
-        let big = vec![b'x'; MAX_BODY + 1];
-        let h = signed_headers(
-            &creds.secret,
-            &creds.device_id,
-            "POST",
-            "/offer",
-            &big,
-            None,
-            None,
-        );
-        let mut req = Request::builder().method("POST").uri("/offer");
-        for (k, v) in h.pairs() {
-            req = req.header(k, v);
-        }
-        let r = send(&p.app, req.body(Body::from(big)).unwrap()).await;
-        assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(r.json(), json!({"error": "too_large"}));
-        assert!(p.listener.store.device().unwrap().last_seen.is_none());
-    }
-
     // --- pairing ------------------------------------------------------------------------------
 
     #[tokio::test]
-    async fn code_expires_after_two_minutes() {
+    async fn a_code_is_good_once_for_two_minutes_and_five_tries() {
         let p = phone();
         let pairing = p.listener.new_pairing();
         *p.clock.lock().unwrap() += 121.0;
@@ -1239,10 +1236,8 @@ mod tests {
         assert_eq!(r.status, StatusCode::FORBIDDEN);
         assert_eq!(r.json(), json!({"error": "bad_code"}));
         assert!(p.listener.store.device().is_none());
-    }
+        // Five wrong tries spend the code.
 
-    #[tokio::test]
-    async fn five_wrong_tries_spend_the_code() {
         let p = phone();
         let pairing = p.listener.new_pairing();
         let wrong = format!(
@@ -1260,10 +1255,9 @@ mod tests {
         )
         .await;
         assert_eq!(r.status, StatusCode::FORBIDDEN); // spent, even though it is right
-    }
 
-    #[tokio::test]
-    async fn code_is_single_use_and_a_new_one_replaces_the_old() {
+        // A code is single use, and a new one replaces the old.
+
         let p = phone();
         let first = p.listener.new_pairing();
         let second = p.listener.new_pairing();
@@ -1288,10 +1282,9 @@ mod tests {
         )
         .await;
         assert_eq!(r.status, StatusCode::FORBIDDEN);
-    }
 
-    #[tokio::test]
-    async fn a_pair_body_outside_its_bounds_is_a_bad_request() {
+        // A pair body outside its bounds is a bad request, and spends nothing.
+
         let p = phone();
         let pairing = p.listener.new_pairing();
         let r = post_json(
@@ -1308,7 +1301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pairing_again_replaces_the_device() {
+    async fn pairing_again_replaces_the_device_and_forget_revokes_it_at_once() {
         let p = phone();
         let (old, _) = pair(&p, "old phone").await;
         let (new, _) = pair(&p, "new phone").await;
@@ -1338,10 +1331,8 @@ mod tests {
             PhoneStore::new(&path).secret_for(&new.device_id).unwrap(),
             new.secret
         );
-    }
+        // Forget revokes at once and ends a phone session.
 
-    #[tokio::test]
-    async fn forget_revokes_at_once_and_ends_a_phone_session() {
         let p = phone();
         let (creds, _) = pair(&p, "Pixel 9").await;
         assert!(p.listener.forget().await);
@@ -1388,8 +1379,8 @@ mod tests {
 
     // --- how the phone reached Ghost (ADR 0020, #36) -------------------------------------------
 
-    #[test]
-    fn the_pairing_link_carries_the_code_and_every_address() {
+    #[tokio::test]
+    async fn the_pairing_link_carries_the_code_and_every_address() {
         let link = pair_link(
             "482913",
             &[
@@ -1429,10 +1420,8 @@ mod tests {
             addresses,
             ["192.168.1.20:8765", "10.8.0.4:8765", "[fd00::4]:8765"]
         );
-    }
+        // A pairing has the link for its QR code.
 
-    #[tokio::test]
-    async fn a_pairing_has_the_link_for_its_qr_code() {
         let p = phone();
         let pairing = p.listener.new_pairing();
         assert_eq!(
@@ -1537,10 +1526,8 @@ mod tests {
         listener.store.flush();
         let again = PhoneStore::new(&path).device().unwrap();
         assert_eq!(again.last_network, Some(Network::Tunnel));
-    }
+        // A wildcard listen address is told apart by the local address.
 
-    #[tokio::test]
-    async fn a_wildcard_listen_address_is_told_apart_by_the_local_ip() {
         let networks = Networks::with(
             || {
                 Ok([("192.168.1.20", "enp3s0"), ("10.8.0.4", "wg0")]

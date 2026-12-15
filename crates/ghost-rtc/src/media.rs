@@ -288,7 +288,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn sink_queues_pulls_and_pads() {
+    async fn sink_queues_pulls_pads_waits_for_room_and_errors_when_closed() {
         let sink = Sink::new(1000);
         sink.send(&[1, 2, 3]).await.unwrap();
         assert_eq!(sink.queued(), 3);
@@ -299,10 +299,7 @@ mod tests {
         sink.clear();
         assert_eq!(sink.queued(), 0);
         assert_eq!(sink.pull_frame().len(), 480);
-    }
 
-    #[tokio::test]
-    async fn sink_send_waits_for_room_and_errors_when_closed() {
         let sink = Sink::new(4);
         sink.send(&[1, 2, 3, 4]).await.unwrap();
         let writer = {

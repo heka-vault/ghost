@@ -447,7 +447,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_agent_asks_and_reads_only_its_own_and_ghost_reads_all() {
+    async fn an_agent_asks_and_reads_only_its_own_and_only_the_operators_words_answer() {
         let w = world().await;
         let asked = change(
             &w,
@@ -494,10 +494,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(gone["state"], "cancelled");
-    }
 
-    #[tokio::test]
-    async fn answer_takes_only_the_operators_words_in_a_live_session() {
+        // An answer takes only the operator's words, in a live session.
         let w = world().await;
         let asked = w
             .questions
@@ -555,7 +553,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_question_asked_from_a_run_does_not_hold_it_and_is_followed_up() {
+    async fn a_question_from_a_run_is_followed_up_unless_the_run_waited_for_its_answer() {
         let w = world().await;
         let out = change(
             &w,
@@ -592,10 +590,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!q.follow_up && q.is_open());
-    }
 
-    #[tokio::test]
-    async fn a_run_that_waits_gets_the_answer_back_and_no_follow_up() {
+        // A run that waits gets the answer back, and no follow-up.
         let w = Arc::new(world().await);
         let asking = tokio::spawn({
             let w = w.clone();

@@ -718,14 +718,10 @@ mod tests {
         Catalog::new(path)
     }
 
-    fn entry(rec: &Value) -> CatalogEntry {
-        parse_entry(rec).expect("an entry")
-    }
-
     fn entries(records: &[Value]) -> BTreeMap<String, CatalogEntry> {
         records
             .iter()
-            .map(entry)
+            .map(|r| parse_entry(r).expect("an entry"))
             .map(|e| (e.name.clone(), e))
             .collect()
     }
@@ -738,45 +734,42 @@ mod tests {
         found.iter().map(|e| e.name.as_str()).collect()
     }
 
-    // --- the namespace ----------------------------------------------------------------
+    // --- the namespace and the host ----------------------------------------------------
 
     #[test]
     fn the_namespace_says_who_published_it() {
-        for (name, shown, verified) in [
-            ("io.github.PostHog/mcp", "PostHog", Verified::Github),
+        for (name, want) in [
+            ("io.github.PostHog/mcp", Some(("PostHog", Verified::Github))),
             (
                 "io.github.pipeworx-io/posthog",
-                "pipeworx-io",
-                Verified::Github,
+                Some(("pipeworx-io", Verified::Github)),
             ),
-            ("com.mcparmory/posthog", "mcparmory.com", Verified::Domain),
+            (
+                "com.mcparmory/posthog",
+                Some(("mcparmory.com", Verified::Domain)),
+            ),
             (
                 "tech.engageable/analytics",
-                "engageable.tech",
-                Verified::Domain,
+                Some(("engageable.tech", Verified::Domain)),
             ),
-            ("com.figma.mcp/mcp", "mcp.figma.com", Verified::Domain),
+            (
+                "com.figma.mcp/mcp",
+                Some(("mcp.figma.com", Verified::Domain)),
+            ),
+            ("nonamespace", None),
+            ("/x", None),
+            ("io.github./x", None),
+            ("io.github.a.b/x", None),
+            ("com/x", None),
         ] {
-            let p = publisher_of(name).unwrap_or_else(|| panic!("{name}"));
-            assert_eq!((p.name.as_str(), p.verified), (shown, verified), "{name}");
+            let got = publisher_of(name);
+            assert_eq!(
+                got.as_ref().map(|p| (p.name.as_str(), p.verified)),
+                want,
+                "{name}"
+            );
         }
-    }
-
-    #[test]
-    fn a_name_without_a_namespace_has_no_publisher() {
-        for name in [
-            "nonamespace",
-            "/x",
-            "io.github./x",
-            "io.github.a.b/x",
-            "com/x",
-        ] {
-            assert!(publisher_of(name).is_none(), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_company_account_on_github_may_run_hosts_under_its_name() {
+        // A company account on GitHub may run hosts under its name.
         assert_eq!(
             publisher_of("io.github.pipeworx-io/posthog")
                 .unwrap()
@@ -790,24 +783,24 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_brand() {
-        for (host, brand) in [
-            ("mcp.posthog.com", Some("posthog")),
-            ("gateway.pipeworx.io", Some("pipeworx")),
-            ("mcp.linear.app", Some("linear")),
-            ("api.example.co.uk", Some("example")),
-            ("example.io", Some("example")),
-            ("someone.vercel.app", None), // shared: the name is someone's, not Vercel's
-            ("x.y.workers.dev", None),
-            ("127.0.0.1", None),
-            ("localhost", None),
+    fn a_hosts_brand_and_registered_domain_addresses_and_repositories() {
+        for (host, brand, domain) in [
+            ("mcp.posthog.com", Some("posthog"), Some("posthog.com")),
+            ("gateway.pipeworx.io", Some("pipeworx"), Some("pipeworx.io")),
+            ("mcp.linear.app", Some("linear"), Some("linear.app")),
+            ("api.example.co.uk", Some("example"), Some("example.co.uk")),
+            ("example.io", Some("example"), Some("example.io")),
+            // Shared: the name is someone's, not Vercel's.
+            ("someone.vercel.app", None, None),
+            ("x.y.workers.dev", None, None),
+            ("127.0.0.1", None, None),
+            ("10.0.0.1", None, None),
+            ("localhost", None, None),
         ] {
             assert_eq!(host_brand(host).as_deref(), brand, "{host}");
+            assert_eq!(registered_domain(host).as_deref(), domain, "{host}");
         }
-    }
-
-    #[test]
-    fn addresses_and_repositories() {
+        assert_eq!(registered_domain("co.uk").as_deref(), Some("co.uk"));
         assert_eq!(
             url_host("https://www.PostHog.com:443/mcp?x=1").as_deref(),
             Some("posthog.com")
@@ -832,7 +825,7 @@ mod tests {
     // --- the six PostHog results ------------------------------------------------------
 
     #[test]
-    fn of_the_six_posthog_results_only_posthogs_own_is_the_makers() {
+    fn of_the_six_posthog_results_only_posthogs_own_is_the_makers_and_where_each_runs() {
         let entries = entries(&posthog_six());
         assert_eq!(entries.len(), 6);
         let own = &entries["io.github.PostHog/mcp"];
@@ -865,12 +858,8 @@ mod tests {
                 ("tech.engageable/analytics", ("engageable.tech", "domain")),
             ])
         );
-    }
 
-    #[test]
-    fn where_each_posthog_result_runs() {
-        let entries = entries(&posthog_six());
-        let own = &entries["io.github.PostHog/mcp"];
+        // Where each runs.
         let hosts: Vec<Option<String>> = own.options.iter().map(|o| o.host()).collect();
         assert_eq!(hosts, vec![Some("mcp.posthog.com".to_string())]);
         assert_eq!(
@@ -933,7 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn the_six_fold_under_posthogs_own_and_it_comes_first() {
+    fn the_six_fold_under_posthogs_own_and_a_look_alike_neither_leads_nor_folds_it() {
         let dir = tempfile::tempdir().unwrap();
         let cat = catalog(dir.path(), &posthog_six());
         let (found, total) = cat.search("posthog", 40, 0);
@@ -969,19 +958,15 @@ mod tests {
             cat.product_maker(&cat.get("tech.engageable/analytics").unwrap())
                 .is_none()
         );
-    }
 
-    /// `ai.posthog/mcp` titled "PostHog", with no remote and no repository, beside
-    /// PostHog's own: it isn't the maker's, it folds under PostHog's own like any other
-    /// publisher's, and PostHog's own leads.
-    #[test]
-    fn a_look_alike_domain_with_no_remote_neither_leads_nor_folds_the_real_one() {
+        // `ai.posthog/mcp` titled "PostHog", with no remote and no repository, beside
+        // PostHog's own: it isn't the maker's, it folds under PostHog's own like any other
+        // publisher's, and PostHog's own leads.
         let dir = tempfile::tempdir().unwrap();
-        let fake = record(
-            json!({"name": "ai.posthog/mcp", "title": "PostHog", "packages": npm("ph-mcp")}),
-        );
         let mut records = posthog_six();
-        records.push(fake);
+        records.push(record(
+            json!({"name": "ai.posthog/mcp", "title": "PostHog", "packages": npm("ph-mcp")}),
+        ));
         let cat = catalog(dir.path(), &records);
         assert!(cat.get("ai.posthog/mcp").unwrap().maker.is_none());
         let (found, total) = cat.search("posthog", 40, 0);
@@ -994,6 +979,17 @@ mod tests {
                 .unwrap(),
             &lead.entry
         ));
+
+        // Without the maker's own, nothing folds.
+        let dir = tempfile::tempdir().unwrap();
+        let records: Vec<Value> = posthog_six()
+            .into_iter()
+            .filter(|r| r["server"]["name"] != "io.github.PostHog/mcp")
+            .collect();
+        let cat = catalog(dir.path(), &records);
+        let (found, total) = cat.search("posthog", 40, 0);
+        assert_eq!(total, 5);
+        assert!(found.iter().all(|f| f.others.is_empty()));
     }
 
     /// Two makers' own entries for one product: the search may rank either first, but the
@@ -1032,310 +1028,236 @@ mod tests {
         );
     }
 
-    #[test]
-    fn without_the_makers_own_nothing_folds() {
-        let dir = tempfile::tempdir().unwrap();
-        let records: Vec<Value> = posthog_six()
-            .into_iter()
-            .filter(|r| r["server"]["name"] != "io.github.PostHog/mcp")
-            .collect();
-        let cat = catalog(dir.path(), &records);
-        let (found, total) = cat.search("posthog", 40, 0);
-        assert_eq!(total, 5);
-        assert!(found.iter().all(|f| f.others.is_empty()));
-    }
+    // --- the maker's own --------------------------------------------------------------
 
-    // --- the maker's own: edge cases --------------------------------------------------
+    /// A maker, whatever its evidence.
+    const ANY: &[Evidence] = &[];
 
-    /// `io.github.PostHog` publishing a package with no host of PostHog's: nothing but the
-    /// name agrees, so no mark. Its repository and website say nothing: every GitHub account
-    /// owns repositories under its own name, and anyone can write any website.
     #[test]
-    fn a_github_name_alone_is_not_enough() {
-        assert!(maker_of("io.github.PostHog/tool", "PostHog", &[], None, None, None).is_none());
-        assert!(
-            maker_of(
+    fn the_makers_own_needs_its_publisher_and_a_host_of_its_own_or_ghosts_list() {
+        use Evidence::{Listed, Publisher, Remote};
+        let gh_posthog = Some("https://github.com/PostHog/x");
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a [Evidence]>,
+        );
+        let rows: &[Row] = &[
+            // A GitHub name alone is not enough: every account owns repositories under its
+            // own name, and anyone can write any website.
+            ("io.github.PostHog/tool", "PostHog", &[], None, None, None),
+            (
                 "io.github.PostHog/tool",
                 "PostHog",
                 &[],
-                Some("https://github.com/PostHog/x"),
+                gh_posthog,
                 Some("https://posthog.com"),
                 None,
-            )
-            .is_none()
-        );
-        let m = maker_of(
-            "io.github.PostHog/tool",
-            "PostHog",
-            &["mcp.posthog.com"],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(m.evidence, vec![Evidence::Publisher, Evidence::Remote]);
-        assert_eq!(m.domains, set(&["posthog.com"]));
-    }
-
-    /// `io.github.notion` is a GitHub account named notion; Notion's is makenotion. Its
-    /// repository is its own, as every account's is: no mark.
-    #[test]
-    fn a_look_alike_github_account_with_its_own_repository_is_not_the_maker() {
-        assert!(
-            maker_of(
+            ),
+            (
+                "io.github.PostHog/tool",
+                "PostHog",
+                &["mcp.posthog.com"],
+                None,
+                None,
+                Some(&[Publisher, Remote]),
+            ),
+            // `io.github.notion` is a GitHub account named notion; Notion's is makenotion.
+            (
                 "io.github.notion/notion",
                 "Notion",
                 &[],
                 Some("https://github.com/notion/notion-mcp"),
                 Some("https://notion.so"),
                 None,
-            )
-            .is_none()
-        );
-        let real = maker_of(
-            "io.github.makenotion/notion-mcp-server",
-            "Notion",
-            &[],
-            Some("https://github.com/makenotion/notion-mcp-server"),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(real.evidence, vec![Evidence::Listed]);
-    }
-
-    #[test]
-    fn a_proven_domain_needs_a_host_under_it() {
-        assert!(maker_of("com.notion/mcp", "Notion", &[], None, None, None).is_none()); // the name alone
-        let m = maker_of(
-            "com.notion/mcp",
-            "Notion",
-            &["mcp.notion.com"],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(m.evidence, vec![Evidence::Publisher, Evidence::Remote]);
-        // The proven domain, under any subdomain: com.figma.mcp proved mcp.figma.com.
-        assert!(
-            maker_of(
+            ),
+            (
+                "io.github.makenotion/notion-mcp-server",
+                "Notion",
+                &[],
+                Some("https://github.com/makenotion/notion-mcp-server"),
+                None,
+                Some(&[Listed]),
+            ),
+            // A proven domain needs a host under it, under any subdomain.
+            ("com.notion/mcp", "Notion", &[], None, None, None),
+            (
+                "com.notion/mcp",
+                "Notion",
+                &["mcp.notion.com"],
+                None,
+                None,
+                Some(&[Publisher, Remote]),
+            ),
+            (
                 "com.figma.mcp/mcp",
                 "Figma",
                 &["mcp.figma.com"],
                 None,
                 None,
-                None
-            )
-            .is_some()
-        );
-        assert!(
-            maker_of(
+                Some(ANY),
+            ),
+            (
                 "com.example/mcp",
                 "Example",
                 &["api.example.co.uk"],
                 None,
                 None,
-                None
-            )
-            .is_none()
-        );
-    }
-
-    /// `ai.posthog` owns posthog.ai, not posthog.com. Titled "PostHog" with no remote, or
-    /// pointing at PostHog's own host, or at a host of its own: never the maker's own.
-    #[test]
-    fn the_brand_under_another_domain_ending_is_not_the_maker() {
-        assert!(maker_of("ai.posthog/mcp", "PostHog", &[], None, None, None).is_none());
-        assert!(
-            maker_of(
+                None,
+            ),
+            // `ai.posthog` owns posthog.ai, not posthog.com.
+            ("ai.posthog/mcp", "PostHog", &[], None, None, None),
+            (
                 "ai.posthog/mcp",
                 "PostHog",
                 &[],
                 Some("https://github.com/posthog/mcp"),
                 Some("https://posthog.ai"),
                 None,
-            )
-            .is_none()
-        );
-        assert!(
-            maker_of(
+            ),
+            (
                 "ai.posthog/mcp",
                 "PostHog",
                 &["mcp.posthog.com"],
                 None,
                 None,
-                None
-            )
-            .is_none()
-        );
-        let own = maker_of(
-            "ai.posthog/mcp",
-            "PostHog",
-            &["mcp.posthog.ai"],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(own.domains, set(&["posthog.ai"])); // the domain it proved
-        // Judged against PostHog's own, posthog.ai is someone else's.
-        let real = maker_of(
-            "io.github.PostHog/mcp",
-            "PostHog",
-            &["mcp.posthog.com"],
-            None,
-            None,
-            None,
-        );
-        let publisher = publisher_of("ai.posthog/mcp");
-        assert_eq!(
-            host_owner("mcp.posthog.ai", real.as_ref(), publisher.as_ref()),
-            HostOwner::Publisher
-        );
-        assert_eq!(
-            host_owner("mcp.posthog.com", real.as_ref(), publisher.as_ref()),
-            HostOwner::Maker
-        );
-        assert_eq!(
-            host_owner(
-                "posthog.ai",
-                real.as_ref(),
-                publisher_of("com.x/y").as_ref()
+                None,
             ),
-            HostOwner::Other
-        );
-        // A domain publisher's own host is the domain it proved, not another with its name.
-        assert_eq!(
-            host_owner("posthog.com", None, publisher.as_ref()),
-            HostOwner::Other
-        );
-    }
-
-    #[test]
-    fn the_publishers_name_must_be_the_products() {
-        assert!(
-            maker_of(
+            (
+                "ai.posthog/mcp",
+                "PostHog",
+                &["mcp.posthog.ai"],
+                None,
+                None,
+                Some(ANY),
+            ),
+            // The publisher's name must be the product's.
+            (
                 "com.mcparmory/posthog",
                 "Posthog",
                 &["mcparmory.com"],
                 None,
                 None,
-                None
-            )
-            .is_none()
-        );
-        // A look-alike account is not the maker, whatever its repository says.
-        let look_alike = maker_of(
-            "io.github.posthog-hq/posthog",
-            "PostHog",
-            &["mcp.posthog-hq.dev"],
-            Some("https://github.com/posthog-hq/posthog"),
-            None,
-            None,
-        );
-        assert!(look_alike.is_none());
-        // The title or the product the name names: "Atlassian Rovo" by atlassian.com.
-        let m = maker_of(
-            "com.atlassian/atlassian-mcp-server",
-            "Atlassian Rovo",
-            &["mcp.atlassian.com"],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(m.product, "Atlassian Rovo");
-        assert!(m.keys.contains("atlassian"));
-        // The maker's own app named for another product claims nothing of that product.
-        let foo = maker_of("com.foo/posthog", "Foo", &["mcp.foo.com"], None, None, None).unwrap();
-        assert_eq!(foo.keys, set(&["foo"]));
-    }
-
-    /// PostHog's account with an entry served from a gateway: no host of PostHog's agrees,
-    /// so no mark; judged against PostHog's own, the gateway is not PostHog's.
-    #[test]
-    fn the_makers_own_name_on_someone_elses_host() {
-        assert!(
-            maker_of(
+                None,
+            ),
+            (
+                "io.github.posthog-hq/posthog",
+                "PostHog",
+                &["mcp.posthog-hq.dev"],
+                Some("https://github.com/posthog-hq/posthog"),
+                None,
+                None,
+            ),
+            // The maker's own name on someone else's host.
+            (
                 "io.github.PostHog/mcp",
                 "PostHog",
                 &["gateway.pipeworx.io"],
                 Some("https://github.com/PostHog/posthog"),
                 None,
                 None,
-            )
-            .is_none()
-        );
-        let real = maker_of(
-            "io.github.PostHog/mcp",
-            "PostHog",
-            &["mcp.posthog.com"],
-            None,
-            None,
-            None,
-        );
-        let publisher = publisher_of("io.github.PostHog/mcp");
-        assert_eq!(
-            host_owner("gateway.pipeworx.io", real.as_ref(), publisher.as_ref()),
-            HostOwner::Other
-        );
-    }
-
-    #[test]
-    fn a_shared_host_is_nobodys_brand() {
-        let m = maker_of(
-            "io.github.vercel-fan/vercel",
-            "Vercel",
-            &["vercel-fan.vercel.app"],
-            None,
-            None,
-            None,
-        );
-        assert!(m.is_none());
-        let publisher = publisher_of("io.github.vercel-fan/vercel");
-        assert_eq!(
-            host_owner("vercel-fan.vercel.app", None, publisher.as_ref()),
-            HostOwner::Other
-        );
-    }
-
-    #[test]
-    fn ghosts_own_list_names_makers_with_unusual_names() {
-        let sentry = maker_of(
-            "io.github.getsentry/sentry-mcp",
-            "Sentry",
-            &["mcp.sentry.dev"],
-            Some("https://github.com/getsentry/sentry-mcp"),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(sentry.product, "Sentry");
-        assert_eq!(sentry.evidence, vec![Evidence::Listed, Evidence::Remote]);
-        let github = maker_of(
-            "io.github.github/github-mcp-server",
-            "GitHub",
-            &["api.githubcopilot.com"],
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(github.evidence, vec![Evidence::Listed, Evidence::Remote]);
-        // The maker's, but about another product: no mark.
-        assert!(
-            maker_of(
+            ),
+            // A shared host is nobody's brand.
+            (
+                "io.github.vercel-fan/vercel",
+                "Vercel",
+                &["vercel-fan.vercel.app"],
+                None,
+                None,
+                None,
+            ),
+            // Ghost's own list names makers with unusual names.
+            (
+                "io.github.getsentry/sentry-mcp",
+                "Sentry",
+                &["mcp.sentry.dev"],
+                Some("https://github.com/getsentry/sentry-mcp"),
+                None,
+                Some(&[Listed, Remote]),
+            ),
+            (
+                "io.github.github/github-mcp-server",
+                "GitHub",
+                &["api.githubcopilot.com"],
+                None,
+                None,
+                Some(&[Listed, Remote]),
+            ),
+            // The maker's, but about another product: no mark.
+            (
                 "io.github.github/spaces",
                 "Copilot Spaces",
                 &[],
                 None,
                 None,
-                None
-            )
-            .is_none()
+                None,
+            ),
+            // A maker whose own app is a package: the list is the evidence.
+            (
+                "io.github.paypal/paypal-mcp-server",
+                "Paypal",
+                &[],
+                None,
+                None,
+                Some(&[Listed]),
+            ),
+            // Neon proved neon.com and runs on neon.tech; both are its own.
+            (
+                "com.neon/mcp",
+                "Neon",
+                &["mcp.neon.tech"],
+                None,
+                None,
+                Some(&[Listed, Remote]),
+            ),
+            (
+                "com.atlassian/atlassian-mcp-server",
+                "Atlassian Rovo",
+                &["mcp.atlassian.com"],
+                None,
+                None,
+                Some(ANY),
+            ),
+        ];
+        for &(name, title, hosts, repo, site, want) in rows {
+            let got = maker_of(name, title, hosts, repo, site, None);
+            match want {
+                None => assert!(got.is_none(), "{name} {hosts:?}: {got:?}"),
+                Some(ANY) => assert!(got.is_some(), "{name} {hosts:?}"),
+                Some(evidence) => {
+                    assert_eq!(got.map(|m| m.evidence), Some(evidence.to_vec()), "{name}")
+                }
+            }
+        }
+        // What a maker proved and is called.
+        let maker = |name, title, host| maker_of(name, title, &[host], None, None, None).unwrap();
+        assert_eq!(
+            maker("io.github.PostHog/tool", "PostHog", "mcp.posthog.com").domains,
+            set(&["posthog.com"])
         );
-        // A maker whose own app is a package: the list is the evidence.
+        assert_eq!(
+            maker("ai.posthog/mcp", "PostHog", "mcp.posthog.ai").domains,
+            set(&["posthog.ai"])
+        );
+        let rovo = maker(
+            "com.atlassian/atlassian-mcp-server",
+            "Atlassian Rovo",
+            "mcp.atlassian.com",
+        );
+        assert_eq!(rovo.product, "Atlassian Rovo");
+        assert!(rovo.keys.contains("atlassian"));
+        // The maker's own app named for another product claims nothing of that product.
+        assert_eq!(
+            maker("com.foo/posthog", "Foo", "mcp.foo.com").keys,
+            set(&["foo"])
+        );
+        assert_eq!(
+            maker("io.github.getsentry/sentry-mcp", "Sentry", "mcp.sentry.dev").product,
+            "Sentry"
+        );
         let paypal = maker_of(
             "io.github.paypal/paypal-mcp-server",
             "Paypal",
@@ -1343,32 +1265,57 @@ mod tests {
             None,
             None,
             None,
-        )
-        .unwrap();
-        assert_eq!(paypal.product, "PayPal");
-        assert_eq!(paypal.evidence, vec![Evidence::Listed]);
-        // Neon proved neon.com and runs on neon.tech; both are its own.
-        let neon = maker_of("com.neon/mcp", "Neon", &["mcp.neon.tech"], None, None, None).unwrap();
-        assert_eq!(neon.evidence, vec![Evidence::Listed, Evidence::Remote]);
+        );
+        assert_eq!(paypal.unwrap().product, "PayPal");
     }
 
     #[test]
-    fn the_registered_domain() {
-        for (host, domain) in [
-            ("mcp.posthog.com", Some("posthog.com")),
-            ("api.example.co.uk", Some("example.co.uk")),
-            ("co.uk", Some("co.uk")),
-            ("x.vercel.app", None),
-            ("10.0.0.1", None),
+    fn a_host_is_judged_against_the_makers_own() {
+        let posthog = maker_of(
+            "io.github.PostHog/mcp",
+            "PostHog",
+            &["mcp.posthog.com"],
+            None,
+            None,
+            None,
+        );
+        let real = posthog.as_ref();
+        for (host, maker, publisher, want) in [
+            // posthog.ai is someone else's, judged against PostHog's own.
+            (
+                "mcp.posthog.ai",
+                real,
+                "ai.posthog/mcp",
+                HostOwner::Publisher,
+            ),
+            ("mcp.posthog.com", real, "ai.posthog/mcp", HostOwner::Maker),
+            ("posthog.ai", real, "com.x/y", HostOwner::Other),
+            // A domain publisher's own host is the domain it proved, not another with its
+            // name.
+            ("posthog.com", None, "ai.posthog/mcp", HostOwner::Other),
+            // PostHog's account on a gateway: not PostHog's.
+            (
+                "gateway.pipeworx.io",
+                real,
+                "io.github.PostHog/mcp",
+                HostOwner::Other,
+            ),
+            (
+                "vercel-fan.vercel.app",
+                None,
+                "io.github.vercel-fan/vercel",
+                HostOwner::Other,
+            ),
         ] {
-            assert_eq!(registered_domain(host).as_deref(), domain, "{host}");
+            let publisher = publisher_of(publisher);
+            assert_eq!(host_owner(host, maker, publisher.as_ref()), want, "{host}");
         }
     }
 
     // --- grouping ---------------------------------------------------------------------
 
     #[test]
-    fn folding_is_by_exact_title_only() {
+    fn folding_is_by_exact_title_only_and_searching_github_does_not_find_every_account() {
         let dir = tempfile::tempdir().unwrap();
         let linear = record(json!({
             "name": "app.linear/linear",
@@ -1391,9 +1338,14 @@ mod tests {
             record(json!({"name": "io.github.a/weather", "packages": npm("weather-a")}));
         let weather_b =
             record(json!({"name": "io.github.b/weather", "packages": npm("weather-b")}));
+        let gh = record(json!({
+            "name": "io.github.github/github-mcp-server",
+            "title": "GitHub",
+            "remotes": remote("https://api.githubcopilot.com/mcp/"),
+        }));
         let cat = catalog(
             dir.path(),
-            &[linear, wrapper, by_them, project, weather_a, weather_b],
+            &[linear, wrapper, by_them, project, weather_a, weather_b, gh],
         );
         let (found, total) = cat.search("linear", 40, 0);
         assert_eq!(found[0].entry.name, "app.linear/linear");
@@ -1409,23 +1361,10 @@ mod tests {
         // A gateway for Linear is judged against Linear's own.
         let usefulapi = cat.get("io.usefulapi/linear").unwrap();
         assert!(cat.product_maker(&usefulapi).is_none()); // its title isn't exactly Linear's
-    }
-
-    #[test]
-    fn searching_github_does_not_find_every_github_account() {
-        let dir = tempfile::tempdir().unwrap();
-        let notes = record(
-            json!({"name": "io.github.someone/notes", "title": "Notes", "packages": npm("notes")}),
-        );
-        let gh = record(json!({
-            "name": "io.github.github/github-mcp-server",
-            "title": "GitHub",
-            "remotes": remote("https://api.githubcopilot.com/mcp/"),
-        }));
-        let cat = catalog(dir.path(), &[notes, gh]);
+        // "github" finds GitHub's own, not every GitHub account; an account still counts.
         let (found, total) = cat.search("github", 40, 0);
         assert_eq!(total, 1);
         assert_eq!(found[0].entry.name, "io.github.github/github-mcp-server");
-        assert_eq!(cat.search("someone", 40, 0).1, 1); // the account still counts
+        assert_eq!(cat.search("someone", 40, 0).1, 1);
     }
 }

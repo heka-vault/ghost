@@ -362,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_turn_reads_as_its_stages() {
+    fn timing_of_reads_voice_tool_and_typed_turns() {
         let t = timing_of(&a_tool_turn(), Some("openrouter"), Some("claude-haiku-5-5")).unwrap();
         assert_eq!(t.turn, 3);
         assert_eq!(t.closed, Some(0.62));
@@ -376,6 +376,18 @@ mod tests {
         assert!(t.fast && t.handover);
         assert_eq!((t.calls, t.tools), (2, 1));
         assert_eq!(t.provider.as_deref(), Some("openrouter"));
+
+        // Typed turn without tools has no hearing or tool stage timings.
+        let rec = json!({"turn": 1, "kind": "text", "model": "claude-opus-5-5", "reply": 1.1,
+            "llm": {"calls": [{"at": 0.0, "ttfb": 0.5, "first_text": 0.6}]}});
+        let t = timing_of(&rec, Some("anthropic"), Some("claude-haiku-5-5")).unwrap();
+        assert_eq!(
+            (t.closed, t.stt, t.first_tool, t.tool_result),
+            (None, None, None, None)
+        );
+        assert_eq!(t.first_word, Some(0.6));
+        assert!(!t.fast && !t.handover);
+        assert_eq!(t.reply_end, None);
     }
 
     #[test]
@@ -397,32 +409,14 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_turn_with_no_tools_has_no_hearing_or_tool_times() {
-        let rec = json!({"turn": 1, "kind": "text", "model": "claude-opus-5-5", "reply": 1.1,
-            "llm": {"calls": [{"at": 0.0, "ttfb": 0.5, "first_text": 0.6}]}});
-        let t = timing_of(&rec, Some("anthropic"), Some("claude-haiku-5-5")).unwrap();
-        assert_eq!(
-            (t.closed, t.stt, t.first_tool, t.tool_result),
-            (None, None, None, None)
-        );
-        assert_eq!(t.first_word, Some(0.6));
-        assert!(!t.fast && !t.handover);
-        assert_eq!(t.reply_end, None);
-    }
-
-    #[test]
-    fn a_record_beside_the_turns_is_not_a_turn() {
-        // #197: shaped like a turn or not, the other kinds never reach the overlay.
+    fn non_turn_and_realtime_records_are_ignored() {
+        // #197: shaped like a turn or not, non-turn and realtime records never reach the overlay.
         for kind in ghost_core::timing::OTHER_KINDS {
             let mut rec = a_tool_turn();
             rec["kind"] = json!(kind);
             assert!(timing_of(&rec, Some("anthropic"), None).is_none(), "{kind}");
         }
         assert!(timing_of(&a_tool_turn(), Some("anthropic"), None).is_some());
-    }
-
-    #[test]
-    fn a_realtime_exchange_is_not_a_turn() {
         assert!(timing_of(&json!({"realtime": "talk", "secs": 0.4}), None, None).is_none());
         let rt = json!({"kind": "realtime", "turn": 2, "what": "talk"});
         assert!(timing_of(&rt, None, None).is_none());

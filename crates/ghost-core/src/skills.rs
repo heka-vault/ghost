@@ -1433,7 +1433,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_reads_ghosts_then_the_operators() {
+    fn discovery_reads_ghosts_then_the_operators_and_a_skill_with_a_problem_is_not_offered() {
         // Ghost's own, then the operator's ~/.agents/skills; the first folder with a name wins,
         // as a session in Ghost read them before ADR 0035. Every agent reads the same two.
         let tmp = tempfile::tempdir().unwrap();
@@ -1509,10 +1509,8 @@ mod tests {
         )
         .unwrap();
         assert!(skills.get("launch").unwrap().files().is_empty());
-    }
 
-    #[test]
-    fn a_skill_with_a_problem_is_listed_but_not_offered() {
+        // A skill with a problem is listed, but not offered.
         let tmp = tempfile::tempdir().unwrap();
         let ghost = tmp.path().join("skills");
         let folder = ghost.join("Weird Name");
@@ -1732,10 +1730,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(out.status == OutcomeStatus::Success && !ghost.join("invoicing").exists());
-    }
 
-    #[tokio::test]
-    async fn only_ghosts_own_skills_can_be_removed() {
+        // Only Ghost's own skills can be removed.
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         make_skill(
@@ -1757,10 +1753,8 @@ mod tests {
             Some(&SkillsError::NotFound("nope".into()))
         );
         assert_eq!(e.to_string(), "no skill named 'nope'");
-    }
 
-    #[tokio::test]
-    async fn add_rejects_what_is_not_a_skill() {
+        // Add rejects what is not a skill.
         let tmp = tempfile::tempdir().unwrap();
         let skills = Arc::new(Skills::new(&tmp.path().join("skills"), None));
         let add = op(&skills, "add");

@@ -484,7 +484,8 @@ mod tests {
     }
 
     #[test]
-    fn scripts_server_declares_the_shape_the_policy_expects() {
+    fn scripts_server_declares_the_shape_the_policy_expects_and_shows_a_command_as_a_shell_reads_it()
+     {
         let srv = ScriptsServer::new(PathBuf::from("/nonexistent"), vec![]);
         let tools: std::collections::BTreeMap<String, rmcp::model::Tool> = srv
             .tools()
@@ -510,10 +511,8 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(properties, BTreeSet::from(["skill", "script", "args"]));
-    }
 
-    #[test]
-    fn a_command_is_joined_as_a_shell_reads_it() {
+        // A command is joined as a shell reads it.
         assert_eq!(
             shell_join(["/tmp/a b/x.py", "a", "", "it's", ";x", "ok-_.:/@%+=,"]),
             "'/tmp/a b/x.py' a '' 'it'\"'\"'s' ';x' ok-_.:/@%+=,"

@@ -720,61 +720,76 @@ in app, and the Redis versus Postgres call for the session cache.";
     }
 
     #[test]
-    fn test_a_list_answer_starts_at_its_first_clause() {
-        assert_eq!(
-            chunks(LIST, Some(4)),
-            vec![
-                "Three need your sign-off:",
-                "rotating the Discord webhook in infra,",
-                "the dark mode toggle in app,",
-                "and the Redis versus Postgres call for the session cache.",
-            ]
-        );
-    }
-
-    #[test]
-    fn test_short_openers_numbers_and_times_are_not_split() {
-        assert_eq!(
-            chunks("Sure, approved it.", Some(4)),
-            vec!["Sure, approved it."]
-        );
-        assert_eq!(
-            chunks(
-                "We have 3,000 users and the 10:30 build failed, so hold off.",
-                Some(4)
+    fn clause_aggregator_splits_clauses_preserves_numbers_and_resets_on_interrupt() {
+        for (input, expected) in [
+            (
+                LIST,
+                vec![
+                    "Three need your sign-off:",
+                    "rotating the Discord webhook in infra,",
+                    "the dark mode toggle in app,",
+                    "and the Redis versus Postgres call for the session cache.",
+                ],
             ),
-            vec![
-                "We have 3,000 users and the 10:30 build failed,",
-                "so hold off."
-            ]
-        );
-        assert_eq!(
-            chunks("Done - closed infra seventeen, as you asked.", Some(4)),
-            vec!["Done - closed infra seventeen,", "as you asked."]
-        );
-    }
+            ("Sure, approved it.", vec!["Sure, approved it."]),
+            (
+                "We have 3,000 users and the 10:30 build failed, so hold off.",
+                vec![
+                    "We have 3,000 users and the 10:30 build failed,",
+                    "so hold off.",
+                ],
+            ),
+            (
+                "Done - closed infra seventeen, as you asked.",
+                vec!["Done - closed infra seventeen,", "as you asked."],
+            ),
+            (
+                "Closed it. Issue one forty two is next, and it blocks two others.",
+                vec![
+                    "Closed it.",
+                    "Issue one forty two is next,",
+                    "and it blocks two others.",
+                ],
+            ),
+        ] {
+            let out = chunks(input, Some(4));
+            assert_eq!(out, expected, "{input}");
+            assert_eq!(out.join(" "), input);
+        }
 
-    #[test]
-    fn test_sentences_still_end_chunks_and_clauses_concatenate_back() {
-        let text = "Closed it. Issue one forty two is next, and it blocks two others.";
-        let out = chunks(text, Some(4));
-        assert_eq!(
-            out,
-            vec![
-                "Closed it.",
-                "Issue one forty two is next,",
-                "and it blocks two others."
-            ]
-        );
-        assert_eq!(out.join(" "), text);
-    }
-
-    #[test]
-    fn test_interruption_drops_the_pending_clause() {
         let mut agg = ClauseAggregator::new(Some(4));
         let _ = agg.push("Three need your sign");
         agg.reset();
         assert_eq!(agg.flush(), None);
+    }
+
+    #[test]
+    fn kokoro_settings_fork_and_voice_validation() {
+        let template = KokoroTts::new(
+            FakeKokoro::shared(),
+            TtsSettings {
+                voice: "am_adam".into(),
+                speed: 1.2,
+            },
+            Some(4),
+        )
+        .unwrap();
+        let fork = template.fork();
+        assert_eq!(fork.settings().voice, "am_adam");
+        assert_eq!(fork.settings().speed, 1.2);
+        assert_eq!(fork.clause_min_words(), Some(4));
+        assert_eq!(template.fork_with(None).clause_min_words(), None);
+
+        let err = KokoroTts::new(
+            FakeKokoro::shared(),
+            TtsSettings {
+                voice: "nope".into(),
+                speed: 1.0,
+            },
+            None,
+        )
+        .err();
+        assert_eq!(err, Some(TtsError::UnknownVoice("nope".into())));
     }
 
     /// Stands in for the loaded model: records what it was asked to say.
@@ -880,7 +895,7 @@ in app, and the Redis versus Postgres call for the session cache.";
                 _ => None,
             })
             .collect();
-        assert_eq!(held, LIST); // the whole reply, released at its end
+        assert_eq!(held, LIST);
         let mut tts =
             KokoroTts::new(synth.clone(), TtsSettings::default(), clause_min_words).unwrap();
         let (out, _rx) = Out::capture();
@@ -888,42 +903,6 @@ in app, and the Redis versus Postgres call for the session cache.";
             tts.process(f, Direction::Down, &out).await;
         }
         said(&synth)
-    }
-
-    #[tokio::test]
-    async fn test_narration_cut_then_kokoro_clause_by_clause() {
-        assert_eq!(
-            say_through_tts(Some(4)).await,
-            vec![
-                "Three need your sign-off:",
-                "rotating the Discord webhook in infra,",
-                "the dark mode toggle in app,",
-                "and the Redis versus Postgres call for the session cache.",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_whole_sentences_when_clauses_are_off() {
-        assert_eq!(say_through_tts(None).await, vec![LIST]);
-    }
-
-    #[tokio::test]
-    async fn test_each_clause_is_announced_before_it_is_rendered() {
-        let synth = recording();
-        let announced = Arc::new(Mutex::new(Vec::new()));
-        let a = announced.clone();
-        let mut tts = KokoroTts::new(synth.clone(), TtsSettings::default(), Some(4))
-            .unwrap()
-            .with_on_say(Arc::new(move |t: &str| {
-                a.lock().unwrap().push(t.to_string())
-            }));
-        let (out, _rx) = Out::capture();
-        tts.process(Frame::Speak(LIST.into()), Direction::Down, &out)
-            .await;
-        let said = said(&synth);
-        assert!(said.len() > 1, "{said:?}");
-        assert_eq!(*announced.lock().unwrap(), said);
     }
 
     /// The words each `TtsAudio` frame says, in order, once per piece.
@@ -940,11 +919,43 @@ in app, and the Redis versus Postgres call for the session cache.";
         out
     }
 
+    async fn speak(tts: &mut KokoroTts, then_cancel: bool) -> usize {
+        let (out, mut rx) = Out::capture();
+        tts.process(Frame::Speak("hello".into()), Direction::Down, &out)
+            .await;
+        if then_cancel {
+            tts.process(Frame::Cancel, Direction::Down, &out).await;
+        }
+        drain(&mut rx)
+            .await
+            .iter()
+            .filter(|f| matches!(f, Frame::TtsAudio { .. }))
+            .count()
+    }
+
     #[tokio::test]
-    async fn test_each_piece_of_a_reply_says_which_of_its_words_it_is() {
-        // ADR 0058: the screen marks the words being heard from these, exactly.
-        let mut tts =
-            KokoroTts::new(FakeKokoro::shared(), TtsSettings::default(), Some(4)).unwrap();
+    async fn narration_cut_clauses_on_say_spoken_spans_and_session_reuse() {
+        // Clause splitting vs whole-sentence mode after NarrationCut.
+        assert_eq!(
+            say_through_tts(Some(4)).await,
+            vec![
+                "Three need your sign-off:",
+                "rotating the Discord webhook in infra,",
+                "the dark mode toggle in app,",
+                "and the Redis versus Postgres call for the session cache.",
+            ]
+        );
+        assert_eq!(say_through_tts(None).await, vec![LIST]);
+
+        // Each clause is announced via on_say before rendering, and stamped with ADR 0058 Spoken spans.
+        let synth = recording();
+        let announced = Arc::new(Mutex::new(Vec::new()));
+        let a = announced.clone();
+        let mut tts = KokoroTts::new(synth.clone(), TtsSettings::default(), Some(4))
+            .unwrap()
+            .with_on_say(Arc::new(move |t: &str| {
+                a.lock().unwrap().push(t.to_string())
+            }));
         let (out, mut rx) = Out::capture();
         tts.process(Frame::LlmStart, Direction::Down, &out).await;
         for tok in tokens(LIST) {
@@ -954,6 +965,8 @@ in app, and the Redis versus Postgres call for the session cache.";
         tts.process(Frame::LlmEnd, Direction::Down, &out).await;
         let first = spans(&drain(&mut rx).await);
         let clauses = chunks(LIST, Some(4));
+        assert_eq!(said(&synth), clauses);
+        assert_eq!(*announced.lock().unwrap(), clauses);
         assert_eq!(first.len(), clauses.len());
         let mut at = 0;
         for (s, clause) in first.iter().zip(&clauses) {
@@ -968,12 +981,9 @@ in app, and the Redis versus Postgres call for the session cache.";
             );
             at += n;
         }
-        assert_eq!(
-            at,
-            crate::spoken::word_count(LIST),
-            "the whole reply, counted as the screen counts it"
-        );
-        // The next reply, and a line spoken directly, count from 0 again.
+        assert_eq!(at, crate::spoken::word_count(LIST));
+
+        // Subsequent reply and direct Speak each start their word spans at 0.
         tts.process(Frame::LlmStart, Direction::Down, &out).await;
         tts.process(Frame::LlmText("Done.".into()), Direction::Down, &out)
             .await;
@@ -992,17 +1002,22 @@ in app, and the Redis versus Postgres call for the session cache.";
                     reply: 2,
                     from: 0,
                     to: 2
-                }
+                },
             ]
         );
-    }
 
-    #[test]
-    fn test_fork_keeps_or_overrides_the_clause_setting() {
-        let template =
-            KokoroTts::new(FakeKokoro::shared(), TtsSettings::default(), Some(4)).unwrap();
-        assert_eq!(template.fork().clause_min_words(), Some(4));
-        assert_eq!(template.fork_with(None).clause_min_words(), None);
+        // A forked session after a cancelled one still speaks over the shared model.
+        let synth = recording();
+        let template = KokoroTts::new(synth.clone(), TtsSettings::default(), None).unwrap();
+        let mut first = template.fork();
+        assert!(speak(&mut first, true).await > 0);
+        let mut second = template.fork();
+        assert!(Arc::ptr_eq(second.synth(), &synth));
+        assert!(speak(&mut second, false).await > 0);
+        assert_eq!(
+            spoken_texts(&synth),
+            vec!["hello|af_heart".to_string(), "hello|af_heart".to_string()]
+        );
     }
 
     // --- the first clause, rendered ahead (ADR 0049) -------------------------------
@@ -1031,7 +1046,6 @@ in app, and the Redis versus Postgres call for the session cache.";
         (pre, counted, tts)
     }
 
-    /// The model writes `text`, as the model's stage hears it.
     fn writes(pre: &Prerender, text: &str) {
         pre.begin();
         for t in tokens(text) {
@@ -1063,15 +1077,14 @@ in app, and the Redis versus Postgres call for the session cache.";
     }
 
     #[tokio::test]
-    async fn test_a_clause_rendered_ahead_plays_when_the_reply_is_released() {
+    async fn prerender_plays_normal_early_and_short_clauses_without_rerendering() {
+        // Multi-clause reply: first clause renders ahead and is reused on release.
         let synth = recording();
         let (pre, counted, mut tts) = ahead(&synth);
         writes(&pre, LIST);
         rendered(&synth, 1).await;
-        // Rendered while the reply is held: the first clause, and only it.
         assert_eq!(said(&synth), vec!["Three need your sign-off:"]);
         assert!(pre.holding());
-        // Released: every clause plays, and the first is not rendered a second time.
         assert_eq!(speaks(&mut tts, LIST).await, 4);
         assert_eq!(
             said(&synth),
@@ -1084,12 +1097,8 @@ in app, and the Redis versus Postgres call for the session cache.";
         );
         assert!(!pre.holding());
         assert_eq!(*counted.0.lock().unwrap(), vec!["rendered", "used"]);
-    }
 
-    #[tokio::test]
-    async fn test_the_first_piece_cut_early_is_what_is_rendered_ahead() {
-        // The handle and the stage cut by one rule: the early first piece rendered ahead
-        // is the one the stage asks for, and it is not rendered again.
+        // Early first-piece cut matches between Prerender and KokoroTts and repeats on next reply.
         let synth = recording();
         let counted = Arc::new(Counted::default());
         let pre = Prerender::new(
@@ -1116,31 +1125,9 @@ in app, and the Redis versus Postgres call for the session cache.";
             ]
         );
         assert_eq!(*counted.0.lock().unwrap(), vec!["rendered", "used"]);
-        // The next reply's first piece is cut early too.
         assert_eq!(speaks(&mut tts, "Done. Three are left.").await, 2);
-    }
 
-    #[tokio::test]
-    async fn test_a_withdrawn_reply_drops_what_was_rendered_for_it() {
-        let synth = recording();
-        let (pre, counted, mut tts) = ahead(&synth);
-        writes(&pre, "What's waiting, you ask: three issues.");
-        rendered(&synth, 1).await;
-        pre.cancel(); // the operator went on: the reply is not the answer
-        assert!(!pre.holding());
-        pre.text("more of the same reply, which nobody will hear,");
-        assert_eq!(said(&synth).len(), 1, "nothing more is rendered for it");
-        // The answer to the whole turn is rendered as usual, clause by clause.
-        assert_eq!(
-            speaks(&mut tts, "Two of them are open, and one is closed.").await,
-            2
-        );
-        assert_eq!(said(&synth).len(), 3);
-        assert_eq!(*counted.0.lock().unwrap(), vec!["rendered", "dropped"]);
-    }
-
-    #[tokio::test]
-    async fn test_a_reply_shorter_than_a_clause_is_rendered_at_its_end() {
+        // Reply shorter than one clause renders at pre.end() and is reused on release.
         let synth = recording();
         let (pre, counted, mut tts) = ahead(&synth);
         writes(&pre, "Done");
@@ -1153,9 +1140,24 @@ in app, and the Redis versus Postgres call for the session cache.";
     }
 
     #[tokio::test]
-    async fn test_other_words_than_were_rendered_are_rendered_themselves() {
-        // What the stage is asked to say first is not what was rendered ahead (a line of
-        // Ghost's own, another reply): the audio is for other words, and is dropped.
+    async fn prerender_drops_withdrawn_mismatched_and_direct_speech_audio() {
+        // Cancelled speculation drops the held clause and ignores trailing text.
+        let synth = recording();
+        let (pre, counted, mut tts) = ahead(&synth);
+        writes(&pre, "What's waiting, you ask: three issues.");
+        rendered(&synth, 1).await;
+        pre.cancel();
+        assert!(!pre.holding());
+        pre.text("more of the same reply, which nobody will hear,");
+        assert_eq!(said(&synth).len(), 1);
+        assert_eq!(
+            speaks(&mut tts, "Two of them are open, and one is closed.").await,
+            2
+        );
+        assert_eq!(said(&synth).len(), 3);
+        assert_eq!(*counted.0.lock().unwrap(), vec!["rendered", "dropped"]);
+
+        // Mismatched reply text drops the held audio; Frame::Speak never consumes a reply's held audio.
         let synth = recording();
         let (pre, counted, mut tts) = ahead(&synth);
         writes(&pre, "Three need your sign-off: and so on.");
@@ -1166,7 +1168,7 @@ in app, and the Redis versus Postgres call for the session cache.";
             vec!["Three need your sign-off:", "Closed it."]
         );
         assert_eq!(*counted.0.lock().unwrap(), vec!["rendered", "dropped"]);
-        // A line spoken directly never takes a reply's audio.
+
         writes(&pre, "Hello there.");
         pre.end();
         rendered(&synth, 3).await;
@@ -1227,7 +1229,8 @@ in app, and the Redis versus Postgres call for the session cache.";
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn test_each_window_is_its_own_frame_and_the_first_comes_before_the_last_is_made() {
+    async fn windowed_render_streams_frames_and_stops_on_cancel() {
+        // First window arrives before remaining windows finish, after on_say announced the text.
         let (synth, made) = windowed(5, 30);
         let announced = Arc::new(Mutex::new(Vec::new()));
         let a = announced.clone();
@@ -1241,18 +1244,13 @@ in app, and the Redis versus Postgres call for the session cache.";
             tts.process(Frame::Speak("Closed it.".into()), Direction::Down, &out)
                 .await;
         });
-        // The first window's frame is out while the render is still going.
         let first = loop {
             if let Frame::TtsAudio { audio, .. } = rx.recv().await.expect("a frame").frame {
                 break audio;
             }
         };
         assert_eq!(first.samples.len(), 100);
-        assert!(
-            made.lock().unwrap().1 < 5,
-            "all windows made before the first frame"
-        );
-        // The echo filter heard the words before any audio existed.
+        assert!(made.lock().unwrap().1 < 5);
         assert_eq!(*announced.lock().unwrap(), vec!["Closed it."]);
         speaking.await.unwrap();
         let rest = drain(&mut rx)
@@ -1261,10 +1259,8 @@ in app, and the Redis versus Postgres call for the session cache.";
             .filter(|f| matches!(f, Frame::TtsAudio { .. }))
             .count();
         assert_eq!(rest, 4);
-    }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn test_a_cancelled_turn_stops_the_render_at_its_next_window() {
+        // Cancelling the turn stops rendering at the next window boundary.
         let (synth, made) = windowed(10, 20);
         let turns = TurnControl::new(tokio_util::sync::CancellationToken::new());
         let mut tts = KokoroTts::new(synth, TtsSettings::default(), Some(4))
@@ -1274,7 +1270,7 @@ in app, and the Redis versus Postgres call for the session cache.";
         let t = turns.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(70)).await;
-            t.current().cancel(); // the barge-in
+            t.current().cancel();
         });
         tts.process(Frame::Speak("Closed it.".into()), Direction::Down, &out)
             .await;
@@ -1300,11 +1296,10 @@ in app, and the Redis versus Postgres call for the session cache.";
         pre.text("Closed it.");
         pre.end();
         assert!(pre.holding());
-        // Released while it is still being made: every window plays, none made twice.
         assert_eq!(speaks(&mut tts, "Closed it.").await, 4);
         assert_eq!(made.lock().unwrap().0, vec!["Closed it."]);
         assert_eq!(*counted.0.lock().unwrap(), vec!["rendered", "used"]);
-        // Withdrawn while it is being made: the render stops at its next window.
+
         pre.begin();
         pre.text("Withdrawn, as it happens.");
         pre.end();
@@ -1318,67 +1313,6 @@ in app, and the Redis versus Postgres call for the session cache.";
             );
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-    }
-
-    // --- each session's TTS over the one loaded model ------------------------------
-
-    async fn speak(tts: &mut KokoroTts, then_cancel: bool) -> usize {
-        let (out, mut rx) = Out::capture();
-        tts.process(Frame::Speak("hello".into()), Direction::Down, &out)
-            .await;
-        if then_cancel {
-            tts.process(Frame::Cancel, Direction::Down, &out).await;
-        }
-        drain(&mut rx)
-            .await
-            .iter()
-            .filter(|f| matches!(f, Frame::TtsAudio { .. }))
-            .count()
-    }
-
-    #[tokio::test]
-    async fn test_session_after_a_cancelled_one_still_speaks() {
-        let synth = recording();
-        let template = KokoroTts::new(synth.clone(), TtsSettings::default(), None).unwrap();
-        let mut first = template.fork();
-        assert!(speak(&mut first, true).await > 0);
-        let mut second = template.fork();
-        assert!(Arc::ptr_eq(second.synth(), &synth)); // the loaded model is reused, not reloaded
-        assert!(speak(&mut second, false).await > 0);
-        assert_eq!(
-            spoken_texts(&synth),
-            vec!["hello|af_heart".to_string(), "hello|af_heart".to_string()]
-        );
-    }
-
-    #[test]
-    fn test_fork_keeps_the_template_settings() {
-        let tts = KokoroTts::new(
-            FakeKokoro::shared(),
-            TtsSettings {
-                voice: "am_adam".into(),
-                speed: 1.2,
-            },
-            None,
-        )
-        .unwrap();
-        let fork = tts.fork();
-        assert_eq!(fork.settings().voice, "am_adam");
-        assert_eq!(fork.settings().speed, 1.2);
-    }
-
-    #[test]
-    fn test_unknown_voice_is_rejected() {
-        let err = KokoroTts::new(
-            FakeKokoro::shared(),
-            TtsSettings {
-                voice: "nope".into(),
-                speed: 1.0,
-            },
-            None,
-        )
-        .err();
-        assert_eq!(err, Some(TtsError::UnknownVoice("nope".into())));
     }
 }
 

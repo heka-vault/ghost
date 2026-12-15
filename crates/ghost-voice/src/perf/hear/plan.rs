@@ -417,7 +417,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_committed_plan_parses_with_unique_ids() {
+    fn committed_plan_integrity_coverage_and_renderable() {
         let p = plan().unwrap();
         assert_eq!(p.version, 1);
         let mut ids: Vec<&str> = p
@@ -452,11 +452,8 @@ mod tests {
                 }
             }
         }
-    }
 
-    #[test]
-    fn the_plan_covers_what_issue_60_measures() {
-        let p = plan().unwrap();
+        // Issue #60 measurement coverage.
         let takes: Vec<&PlanTake> = p.blocks.iter().flat_map(|b| &b.takes).collect();
         let tagged = |tag: &str| {
             takes
@@ -464,36 +461,21 @@ mod tests {
                 .filter(|t| t.tags.iter().any(|x| x == tag))
                 .count()
         };
-        assert!(tagged("pause") >= 8, "pauses mid-sentence (#52 item 1)");
+        assert!(tagged("pause") >= 8);
         assert!(tagged("numbers") >= 8);
-        assert!(
-            takes.iter().filter(|t| t.kind == Kind::Reply).count() >= 8,
-            "short replies"
-        );
-        assert!(
-            takes.iter().filter(|t| t.kind == Kind::Silence).count() >= 10,
-            "silence"
-        );
-        assert!(tagged("fillers") >= 3, "fillers (#55)");
-    }
+        assert!(takes.iter().filter(|t| t.kind == Kind::Reply).count() >= 8);
+        assert!(takes.iter().filter(|t| t.kind == Kind::Silence).count() >= 10);
+        assert!(tagged("fillers") >= 3);
 
-    #[test]
-    fn the_manifest_keeps_the_last_line_per_take_and_skips_torn_ones() {
-        let text = concat!(
-            r#"{"id":"A01","file":"A01.aec.wav","block":"A","condition":"desk","kind":"speech","text":"old"}"#,
-            "\n",
-            r#"{"id":"A02","file":null,"block":"A","condition":"desk","kind":"speech","text":"x","skipped":true}"#,
-            "\n{\"id\":\"A0",
-            "\n",
-            r#"{"id":"A01","file":"A01.aec.wav","raw":"A01.raw.wav","block":"A","condition":"desk","kind":"speech","text":"new","terms":["GitHub"]}"#,
-            "\n"
+        // Renderable takes exclude distance/music and honor block filter.
+        let r = renderable(&p, &[]);
+        assert!(r.iter().all(|(b, _)| !b.away && !b.music));
+        assert!(r.iter().any(|(b, _)| b.block == "B"));
+        assert!(
+            renderable(&p, &["D".to_string()])
+                .iter()
+                .all(|(b, _)| b.block == "D")
         );
-        let e = read_manifest(text);
-        assert_eq!(e.len(), 2);
-        assert_eq!(e[0].id, "A01");
-        assert_eq!(e[0].text, "new");
-        assert_eq!(e[0].raw.as_deref(), Some("A01.raw.wav"));
-        assert!(e[1].skipped);
     }
 
     fn wav(path: &Path, channels: u16, frames: &[i16]) {
@@ -513,7 +495,24 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_session_reads_either_channel_and_names_what_is_missing() {
+    fn manifest_recorded_channels_and_latest_session() {
+        let text = concat!(
+            r#"{"id":"A01","file":"A01.aec.wav","block":"A","condition":"desk","kind":"speech","text":"old"}"#,
+            "\n",
+            r#"{"id":"A02","file":null,"block":"A","condition":"desk","kind":"speech","text":"x","skipped":true}"#,
+            "\n{\"id\":\"A0",
+            "\n",
+            r#"{"id":"A01","file":"A01.aec.wav","raw":"A01.raw.wav","block":"A","condition":"desk","kind":"speech","text":"new","terms":["GitHub"]}"#,
+            "\n"
+        );
+        let e = read_manifest(text);
+        assert_eq!(e.len(), 2);
+        assert_eq!(
+            (e[0].id.as_str(), e[0].text.as_str(), e[0].raw.as_deref()),
+            ("A01", "new", Some("A01.raw.wav"))
+        );
+        assert!(e[1].skipped);
+
         let dir = tempfile::tempdir().unwrap();
         let tone: Vec<i16> = (0..1600).map(|i| (i % 100) as i16).collect();
         wav(&dir.path().join("A01-speech.aec.wav"), 1, &tone);
@@ -540,7 +539,7 @@ mod tests {
 
         let (items, missing) = recorded(dir.path(), Channel::Raw, &[]).unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].pcm, tone, "the raw file's first channel");
+        assert_eq!(items[0].pcm, tone);
         assert_eq!(missing, ["D01"]);
 
         let (items, _) = recorded(dir.path(), Channel::Aec, &["D".to_string()]).unwrap();
@@ -548,19 +547,16 @@ mod tests {
             items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             ["D01"]
         );
-    }
 
-    #[test]
-    fn the_latest_session_is_the_newest_with_a_manifest() {
         let root = tempfile::tempdir().unwrap();
-        for (day, manifest) in [
+        for (day, has_manifest) in [
             ("2026-11-05", true),
             ("2026-11-06", true),
             ("2026-11-07", false),
         ] {
             let d = root.path().join(day);
             std::fs::create_dir_all(&d).unwrap();
-            if manifest {
+            if has_manifest {
                 std::fs::write(d.join(MANIFEST), "").unwrap();
             }
         }
@@ -569,16 +565,6 @@ mod tests {
             Some(root.path().join("2026-11-06"))
         );
         assert_eq!(latest_session(&root.path().join("nowhere")), None);
-    }
-
-    #[test]
-    fn rendered_takes_leave_out_distance_and_music() {
-        let p = plan().unwrap();
-        let r = renderable(&p, &[]);
-        assert!(r.iter().all(|(b, _)| !b.away && !b.music));
-        assert!(r.iter().any(|(b, _)| b.block == "B"));
-        let only_d = renderable(&p, &["D".to_string()]);
-        assert!(only_d.iter().all(|(b, _)| b.block == "D"));
     }
 
     #[test]

@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use common::{FakeModelNet, FakeSignIns, World, by};
 use ghost_api::controller::ModelCheckRun;
-use ghost_core::apps::AppError;
 use ghost_core::connection::{ConnectionError, ModelOption};
 use ghost_core::passwords::{MemoryKeyring, Passwords};
 use ghost_llm::check::{ModelCheck, State, Timing, Verdict};
@@ -28,12 +27,12 @@ fn option(id: &str, name: &str) -> ModelOption {
 }
 
 #[tokio::test]
-async fn the_setup_from_before_shows_as_openrouter_without_its_key() {
+async fn legacy_and_vault_model_views_hide_keys() {
+    // Legacy GHOST_LLM_ENDPOINT=openrouter reports openrouter without exposing the key.
     let w = World::new();
     w.set_env("GHOST_LLM_ENDPOINT", "openrouter");
     w.set_env("OPENROUTER_API_KEY", OR_KEY);
-    let c = w.client();
-    let r = c.get("/model").await;
+    let r = w.client().get("/model").await;
     assert_eq!(r.status, 200);
     let v = &r.json;
     assert_eq!(
@@ -59,12 +58,8 @@ async fn the_setup_from_before_shows_as_openrouter_without_its_key() {
         assert!(ids.contains(id), "{id}");
     }
     assert!(!r.text.contains(OR_KEY));
-}
 
-#[tokio::test]
-async fn a_saved_cliproxy_provider_is_reported_and_saved_as_your_own_address() {
-    // A settings.env from before the named provider was removed (ADR 0037, amended
-    // 2026-11-14): it keeps working, read as the custom connection it always was.
+    // Retired cliproxy provider reads and saves cleanly as custom without mentioning cliproxy.
     let w = World::new();
     w.set_env("GHOST_LLM_PROVIDER", "cliproxy");
     w.set_env("CLIPROXY_BASE_URL", "http://proxy.lan:8317");
@@ -81,10 +76,7 @@ async fn a_saved_cliproxy_provider_is_reported_and_saved_as_your_own_address() {
     assert_eq!(v["legacy"], Value::Null, "silent");
     assert_eq!(v["ready"], true, "{}", v.text);
     let ids = common::strings(&v["providers"], "id");
-    assert!(
-        !ids.iter().any(|id| id == "cliproxy"),
-        "never offered: {ids:?}"
-    );
+    assert!(!ids.iter().any(|id| id == "cliproxy"), "{ids:?}");
     assert!(!v.text.to_lowercase().contains("cliproxy"), "{}", v.text);
     let values = json!({
         "GHOST_LLM_PROVIDER": "custom",
@@ -93,7 +85,6 @@ async fn a_saved_cliproxy_provider_is_reported_and_saved_as_your_own_address() {
         "GHOST_LLM_PASSWORD": "ANTHROPIC_AUTH_TOKEN",
     });
     assert_eq!(v["values"], values);
-    // What the page saves is those values: the same route, without the retired name.
     let r = c.put("/settings", json!({ "values": values })).await;
     assert_eq!(r.status, 200, "{}", r.text);
     let saved = std::fs::read_to_string(&w.settings_path).unwrap();
@@ -111,19 +102,15 @@ async fn a_saved_cliproxy_provider_is_reported_and_saved_as_your_own_address() {
         assert_eq!(after[k], v[k], "{k}");
     }
     assert!(!after.text.contains(OPENAI_KEY));
-}
 
-#[tokio::test]
-async fn a_key_in_the_vault_counts_without_coming_out() {
+    // A key stored in the vault makes the model ready without exposing it or bumping last_used.
     let w = World::new();
     w.set_env("GHOST_LLM_PROVIDER", "openrouter");
     w.vault.set("OPENROUTER_API_KEY", OR_KEY).unwrap();
-    let c = w.client();
-    let r = c.get("/model").await;
+    let r = w.client().get("/model").await;
     assert_eq!(r["password_set"], true);
     assert_eq!(r["ready"], true);
     assert!(!r.text.contains(OR_KEY));
-    // Read for a view, it isn't a use: "last used" stays empty.
     let meta = w.vault.info();
     let m = meta
         .iter()
@@ -133,9 +120,30 @@ async fn a_key_in_the_vault_counts_without_coming_out() {
 }
 
 #[tokio::test]
-async fn saving_a_connection_and_its_password_is_live() {
+async fn saving_connection_passwords_and_restart_rules() {
     let w = World::new();
     let c = w.client();
+    // Initial passwords list includes active provider + Jev's key, not inactive providers.
+    let names = common::strings(&c.get("/passwords").await["passwords"], "name");
+    assert!(names.contains(&"ANTHROPIC_API_KEY".to_string()));
+    assert!(!names.contains(&"OPENAI_API_KEY".to_string()));
+    assert!(!names.contains(&"LLM_API_KEY".to_string()));
+    assert!(names.contains(&"OPENROUTER_API_KEY".to_string()));
+
+    // Jev still requires a restart for OPENROUTER_API_KEY; unnamed secrets on PUT /settings 422.
+    assert_eq!(
+        c.put("/passwords/OPENROUTER_API_KEY", json!({"value": OR_KEY}))
+            .await["restart_required"],
+        true
+    );
+    assert_eq!(
+        c.put("/settings", json!({"secrets": {"SOMEBODY_ELSES_KEY": "x"}}))
+            .await
+            .status,
+        422
+    );
+
+    // Saving OpenAI settings + password goes live immediately into the vault.
     let r = c
         .put(
             "/settings",
@@ -143,12 +151,11 @@ async fn saving_a_connection_and_its_password_is_live() {
         )
         .await;
     assert_eq!(r.status, 200, "{}", r.text);
-    // The key is a password like any other, saved on its own into the vault (ADR 0036).
     let r = c
         .put("/passwords/OPENAI_API_KEY", json!({"value": OPENAI_KEY}))
         .await;
     assert_eq!(r.status, 200, "{}", r.text);
-    assert_eq!(r["restart_required"], false); // the next session reads it by name
+    assert_eq!(r["restart_required"], false);
     assert!(!r.text.contains(OPENAI_KEY));
     assert_eq!(
         w.vault.value("OPENAI_API_KEY").unwrap().as_str(),
@@ -173,44 +180,8 @@ async fn saving_a_connection_and_its_password_is_live() {
         rows["OPENAI_API_KEY"]["used_by"],
         json!(["The model connection"])
     );
-}
 
-#[tokio::test]
-async fn the_passwords_page_lists_only_the_model_keys_in_play() {
-    let w = World::new();
-    let c = w.client();
-    let names = common::strings(&c.get("/passwords").await["passwords"], "name");
-    // Nothing set up: Anthropic is the provider, so its key is listed; the others wait.
-    assert!(names.contains(&"ANTHROPIC_API_KEY".to_string()));
-    assert!(!names.contains(&"OPENAI_API_KEY".to_string()));
-    assert!(!names.contains(&"LLM_API_KEY".to_string()));
-    assert!(names.contains(&"OPENROUTER_API_KEY".to_string())); // Jev's too
-}
-
-#[tokio::test]
-async fn jev_still_wants_a_restart_for_openrouters_key() {
-    let w = World::new();
-    let c = w.client();
-    let r = c
-        .put("/passwords/OPENROUTER_API_KEY", json!({"value": OR_KEY}))
-        .await;
-    assert_eq!(r["restart_required"], true);
-}
-
-#[tokio::test]
-async fn a_password_the_connection_doesnt_name_is_refused() {
-    let w = World::new();
-    let c = w.client();
-    let r = c
-        .put("/settings", json!({"secrets": {"SOMEBODY_ELSES_KEY": "x"}}))
-        .await;
-    assert_eq!(r.status, 422);
-}
-
-#[tokio::test]
-async fn a_custom_password_name_is_the_models_once_named() {
-    let w = World::new();
-    let c = w.client();
+    // Custom password name becomes the model connection's password once named.
     let values = json!({
         "GHOST_LLM_PROVIDER": "custom",
         "GHOST_LLM_BASE_URL": "http://gpu-box:8000/v1",
@@ -235,52 +206,30 @@ async fn a_custom_password_name_is_the_models_once_named() {
 }
 
 #[tokio::test]
-async fn the_model_list_reads_the_saved_key_from_the_vault() {
+async fn model_listing_uses_vault_or_draft_key_and_reports_errors() {
     let mut w = World::new();
-    w.vault.set("OPENAI_API_KEY", OPENAI_KEY).unwrap();
-    w.model_net = Some(Arc::new(FakeModelNet::listing(Arc::new(|conn, env| {
-        assert_eq!(
-            env.get(&conn.password).map(String::as_str),
-            Some(OPENAI_KEY)
-        ); // from the vault, by name
-        Ok(vec![option("gpt-5", "")])
-    }))));
+    w.model_net = Some(Arc::new(FakeModelNet::listing(Arc::new(
+        |conn, env| match conn.provider.as_str() {
+            "openai" => match env.get(&conn.password).map(String::as_str) {
+                Some(TYPED_KEY) => Ok(vec![
+                    option("gpt-5", ""),
+                    option("gpt-5-mini", "GPT-5 mini"),
+                ]),
+                Some(OPENAI_KEY) => Ok(vec![option("gpt-5", "")]),
+                _ => panic!("unexpected OpenAI credential"),
+            },
+            "ollama" => Err(ConnectionError::Unreachable {
+                host: "http://localhost:11434".into(),
+                kind: "ConnectError".into(),
+            }),
+            _ => panic!("asked without a key"),
+        },
+    ))));
     let c = w.client();
-    let r = c
-        .post(
-            "/model/models",
-            Some(json!({"values": {"GHOST_LLM_PROVIDER": "openai"}})),
-        )
-        .await;
-    assert_eq!(
-        r["models"],
-        json!([{"id": "gpt-5", "name": null}]),
-        "{}",
-        r.text
-    );
-    assert!(!r.text.contains(OPENAI_KEY));
-    let meta = w.vault.info();
-    let m = meta.iter().find(|m| m.name == "OPENAI_API_KEY").unwrap();
-    assert!(m.last_used.is_some()); // a list is a use
-}
-
-#[tokio::test]
-async fn the_model_list_for_a_draft() {
-    let mut w = World::new();
-    w.model_net = Some(Arc::new(FakeModelNet::listing(Arc::new(|conn, env| {
-        assert_eq!(env.get(&conn.password).map(String::as_str), Some(TYPED_KEY)); // the typed key, for this request only
-        Ok(vec![
-            option("gpt-5", ""),
-            option("gpt-5-mini", "GPT-5 mini"),
-        ])
-    }))));
-    let c = w.client();
-    let r = c
-        .post(
-            "/model/models",
-            Some(json!({"values": {"GHOST_LLM_PROVIDER": "openai"}, "password_value": TYPED_KEY})),
-        )
-        .await;
+    let listing = |provider: &str| json!({"values": {"GHOST_LLM_PROVIDER": provider}});
+    let mut draft = listing("openai");
+    draft["password_value"] = TYPED_KEY.into();
+    let r = c.post("/model/models", Some(draft)).await;
     assert_eq!(r.status, 200);
     assert_eq!(
         r.json,
@@ -291,40 +240,34 @@ async fn the_model_list_for_a_draft() {
         })
     );
     assert!(!r.text.contains(TYPED_KEY));
-}
+    assert!(!w.vault.contains("OPENAI_API_KEY"), "draft key persisted");
 
-#[tokio::test]
-async fn a_model_list_that_cant_be_read_says_why() {
-    let mut w = World::new();
-    w.model_net = Some(Arc::new(FakeModelNet::listing(Arc::new(|_conn, _env| {
-        Err(ConnectionError::Unreachable {
-            host: "http://localhost:11434".into(),
-            kind: "ConnectError".into(),
-        })
-    }))));
-    let c = w.client();
-    let r = c
-        .post(
-            "/model/models",
-            Some(json!({"values": {"GHOST_LLM_PROVIDER": "ollama"}})),
-        )
-        .await;
+    // The next request reads the saved key and records its use.
+    w.vault.set("OPENAI_API_KEY", OPENAI_KEY).unwrap();
+    let r = c.post("/model/models", Some(listing("openai"))).await;
+    assert_eq!(
+        r["models"],
+        json!([{"id": "gpt-5", "name": null}]),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains(OPENAI_KEY));
+    assert!(
+        w.vault
+            .info()
+            .iter()
+            .any(|m| m.name == "OPENAI_API_KEY" && m.last_used.is_some())
+    );
+
+    let invalid = json!({"values": {"GHOST_WAKE_PHRASES": "x"}});
+    assert_eq!(c.post("/model/models", Some(invalid)).await.status, 422);
+    let r = c.post("/model/models", Some(listing("ollama"))).await;
     assert_eq!(r.status, 200);
     assert_eq!(r["models"], json!([]));
     assert!(r["error"].as_str().unwrap().contains("couldn’t reach"));
-}
 
-#[tokio::test]
-async fn a_draft_takes_only_connection_settings() {
-    let w = World::new();
-    let c = w.client();
-    let r = c
-        .post(
-            "/model/models",
-            Some(json!({"values": {"GHOST_WAKE_PHRASES": "x"}})),
-        )
-        .await;
-    assert_eq!(r.status, 422);
+    let r = c.post("/model/models", Some(listing("anthropic"))).await;
+    assert_eq!(r["error"], "Save its password to see the models it offers.");
 }
 
 fn found(role: &str, model: &str, first_word: &[f64]) -> ModelCheck {
@@ -356,8 +299,13 @@ fn found(role: &str, model: &str, first_word: &[f64]) -> ModelCheck {
 }
 
 #[tokio::test]
-async fn the_check_reports_each_model_with_the_key_used_and_never_shown() {
+async fn model_check_reports_timings_failures_and_absent_initial_state() {
     let w = World::new();
+    let c = w.client();
+    let initial = c.get("/model/check").await;
+    assert_eq!(initial.status, 200);
+    assert_eq!(initial.json["check"], Value::Null);
+
     type Seen = Option<HashMap<String, String>>;
     let seen: Arc<std::sync::Mutex<Seen>> = Arc::new(std::sync::Mutex::new(None));
     let seen2 = seen.clone();
@@ -372,7 +320,6 @@ async fn the_check_reports_each_model_with_the_key_used_and_never_shown() {
             advice: None,
         }
     }));
-    let c = w.client();
     let r = c
         .post(
             "/model/check",
@@ -402,15 +349,14 @@ async fn the_check_reports_each_model_with_the_key_used_and_never_shown() {
             .unwrap()
             .starts_with("openai (openai, https://api.openai.com")
     );
-    let env = seen.lock().unwrap().clone().unwrap();
-    assert_eq!(env["OPENAI_API_KEY"], TYPED_KEY);
+    assert_eq!(
+        seen.lock().unwrap().as_ref().unwrap()["OPENAI_API_KEY"],
+        TYPED_KEY
+    );
     assert!(!r.text.contains(TYPED_KEY));
-    assert!(!w.env().contains_key("OPENAI_API_KEY")); // tried, not kept
-}
+    assert!(!w.env().contains_key("OPENAI_API_KEY"));
 
-#[tokio::test]
-async fn a_failed_check_says_why_in_plain_words() {
-    let w = World::new();
+    // Failed check reports the plain-language reason.
     w.control.set_check(Arc::new(|_env| {
         let mut m = found("main", "claude-sonnet-5-5", &[]);
         m.reachable = false;
@@ -421,7 +367,6 @@ async fn a_failed_check_says_why_in_plain_words() {
             advice: None,
         }
     }));
-    let c = w.client();
     let v = c
         .post(
             "/model/check",
@@ -437,14 +382,6 @@ async fn a_failed_check_says_why_in_plain_words() {
     );
 }
 
-#[tokio::test]
-async fn no_check_yet_is_none() {
-    let w = World::new();
-    let v = w.client().get("/model/check").await;
-    assert_eq!(v.status, 200);
-    assert_eq!(v.json["check"], Value::Null);
-}
-
 /// `GET /model` until the sign-in is no longer pending.
 async fn settled(c: &common::TestClient) -> Value {
     for _ in 0..100 {
@@ -458,11 +395,11 @@ async fn settled(c: &common::TestClient) -> Value {
 }
 
 #[tokio::test]
-async fn signing_in_to_openrouter_keeps_the_key_as_a_password() {
+async fn openrouter_sign_in_stores_key_and_refuses_mismatched_state() {
     let mut w = World::new();
     w.set_env("GHOST_LLM_PROVIDER", "openrouter");
     let signins = Arc::new(FakeSignIns::new());
-    w.signins = Some(signins.clone());
+    w.signins = Some(signins);
     let net = Arc::new(FakeModelNet::new());
     w.model_net = Some(net.clone());
     let c = w.client();
@@ -477,76 +414,41 @@ async fn signing_in_to_openrouter_keeps_the_key_as_a_password() {
     assert_eq!(
         w.vault.value("OPENROUTER_API_KEY").unwrap().as_str(),
         OR_KEY
-    ); // in the vault (ADR 0036)
+    );
     assert!(!w.env_path.exists());
     assert_eq!(v["sign_in_error"], Value::Null);
     assert_eq!(v["password_set"], true);
     assert!(!r.text.contains(OR_KEY));
-}
 
-#[tokio::test]
-async fn a_sign_in_that_comes_back_for_another_request_is_refused() {
-    let mut w = World::new();
-    w.signins = Some(Arc::new(FakeSignIns::answering(Arc::new(|| {
+    // Mismatched OAuth state is refused and stores nothing.
+    let mut w2 = World::new();
+    w2.signins = Some(Arc::new(FakeSignIns::answering(Arc::new(|| {
         let mut q = HashMap::new();
         q.insert("code".to_string(), "c".to_string());
         q.insert("state".to_string(), "not-ours".to_string());
         Ok(q)
     }))));
-    w.model_net = Some(Arc::new(FakeModelNet::new()));
-    let c = w.client();
-    c.post("/model/sign-in", None).await;
-    let v = settled(&c).await;
+    w2.model_net = Some(Arc::new(FakeModelNet::new()));
+    let c2 = w2.client();
+    c2.post("/model/sign-in", None).await;
+    let v = settled(&c2).await;
     assert!(
         v["sign_in_error"]
             .as_str()
             .unwrap_or("")
             .contains("another request")
     );
-    assert!(!w.vault.contains("OPENROUTER_API_KEY"));
+    assert!(!w2.vault.contains("OPENROUTER_API_KEY"));
 }
 
 #[tokio::test]
-async fn no_sign_in_while_the_vault_is_locked() {
-    let mut w = World::new();
-    let signins = Arc::new(FakeSignIns::new());
-    w.signins = Some(signins.clone());
-    w.vault.set("GITHUB_TOKEN", "ghp_0123456789").unwrap(); // a vault on disk to open
-    let locked = Passwords::new(w.vault.path(), Arc::new(MemoryKeyring::locked()));
-    locked.open();
-    w.passwords = Some(Arc::new(locked));
-    let c = w.client();
-    let r = c.post("/model/sign-in", None).await;
-    assert_eq!(r.status, 423);
-    assert!(r.detail().contains("Unlock"));
-    assert!(signins.urls().is_empty()); // nobody was sent to sign in
-}
-
-#[tokio::test]
-async fn no_list_is_asked_for_without_the_key() {
-    let mut w = World::new();
-    w.model_net = Some(Arc::new(FakeModelNet::listing(Arc::new(|_c, _e| {
-        panic!("asked without a key")
-    }))));
-    let c = w.client();
-    let r = c
-        .post(
-            "/model/models",
-            Some(json!({"values": {"GHOST_LLM_PROVIDER": "anthropic"}})),
-        )
-        .await;
-    assert_eq!(r["error"], "Save its password to see the models it offers.");
-}
-
-#[tokio::test]
-async fn a_locked_keyring_is_said_not_a_missing_key() {
-    // While the vault can't be read the environment has no key; that is not "not set".
+async fn locked_keyring_blocks_sign_in_and_reports_locked_state() {
     let mut w = World::new();
     w.set_env("GHOST_LLM_PROVIDER", "openrouter");
     w.vault.set("OPENROUTER_API_KEY", OR_KEY).unwrap();
-    // The vault put the key in the daemon's environment; a daemon whose keyring was
-    // locked at start never had it.
     w.environ.lock().unwrap().remove("OPENROUTER_API_KEY");
+    let signins = Arc::new(FakeSignIns::new());
+    w.signins = Some(signins.clone());
     let locked = Passwords::new(w.vault.path(), Arc::new(MemoryKeyring::locked()));
     locked.open();
     w.passwords = Some(Arc::new(locked));
@@ -554,12 +456,19 @@ async fn a_locked_keyring_is_said_not_a_missing_key() {
         panic!("asked without a key")
     }))));
     let c = w.client();
+
+    let r = c.post("/model/sign-in", None).await;
+    assert_eq!(r.status, 423);
+    assert!(r.detail().contains("Unlock"));
+    assert!(signins.urls().is_empty());
+
     let v = c.get("/model").await;
     assert_eq!(v["ready"], false);
     assert_eq!(v["password_set"], false);
     assert_eq!(v["problems"].as_array().unwrap().len(), 1, "{}", v.text);
     let problem = v["problems"][0].as_str().unwrap();
     assert!(problem.contains("keyring is locked") && !problem.contains("not set"));
+
     let r = c
         .post(
             "/model/models",
@@ -574,46 +483,28 @@ async fn a_locked_keyring_is_said_not_a_missing_key() {
     );
 }
 
-/// The sign-in's refusal, as a `FakeSignIns` may answer it.
-#[allow(dead_code)]
-fn refused() -> Result<HashMap<String, String>, AppError> {
-    Err(AppError::NeedsSignIn("the sign-in was replaced".into()))
-}
-
 // --- what Ghost really uses (ADR 0037): the environment it was started in counts ---------
 
 const SHELL_TOKEN: &str = "sk-shell-0123456789abcdef";
 
 #[tokio::test]
-async fn a_providers_key_from_the_environment_is_offered_and_not_used() {
-    // #137: started from a shell (a coding agent's, a terminal) with a provider's address and
-    // key exported and no model chosen in Ghost: Ghost does not run on them. It says it has
-    // no model, as with no key at all, and names what it found without using it.
+async fn started_environment_keys_are_offered_chosen_or_kept_without_leaking() {
+    // 1. Offered without being used until chosen, then chosen via GHOST_LLM_FROM_ENV.
     let w = World::new();
     w.set_started("ANTHROPIC_BASE_URL", "http://proxy.lan:8317");
     w.set_started("ANTHROPIC_AUTH_TOKEN", SHELL_TOKEN);
-    let v = w.client().get("/model").await;
+    let c = w.client();
+    let v = c.get("/model").await;
     assert_eq!(v["ready"], false, "{}", v.text);
     assert_eq!(v["password_set"], false);
-    assert_eq!(
-        v["provider"], "anthropic",
-        "the shell's address is not the connection"
-    );
+    assert_eq!(v["provider"], "anthropic");
     assert_eq!(v["from_environment"], json!([]));
     assert_eq!(
         v["offered"],
         json!(["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"])
     );
     assert!(!v.text.contains(SHELL_TOKEN));
-}
 
-#[tokio::test]
-async fn a_key_from_the_environment_is_used_once_chosen_and_said() {
-    let w = World::new();
-    w.set_started("ANTHROPIC_BASE_URL", "http://proxy.lan:8317");
-    w.set_started("ANTHROPIC_AUTH_TOKEN", SHELL_TOKEN);
-    let c = w.client();
-    // Settings › Model's Use them: the names into settings.env, never a value.
     let r = c
         .put(
             "/settings",
@@ -627,7 +518,6 @@ async fn a_key_from_the_environment_is_used_once_chosen_and_said() {
     let v = c.get("/model").await;
     assert_eq!(v["ready"], true, "{}", v.text);
     assert_eq!(v["base_url"], "http://proxy.lan:8317");
-    // Said wherever it is true: named, never shown.
     assert_eq!(
         v["from_environment"],
         json!(["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"])
@@ -638,44 +528,39 @@ async fn a_key_from_the_environment_is_used_once_chosen_and_said() {
         json!(["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"])
     );
     assert!(!v.text.contains(SHELL_TOKEN));
-}
 
-#[tokio::test]
-async fn the_developers_switch_takes_every_key_from_the_environment() {
-    let w = World::new();
-    w.set_started("GHOST_LLM_FROM_ENV", "1");
-    w.set_started("ANTHROPIC_BASE_URL", "http://proxy.lan:8317");
-    w.set_started("ANTHROPIC_AUTH_TOKEN", SHELL_TOKEN);
-    let v = w.client().get("/model").await;
+    // 2. Developer switch GHOST_LLM_FROM_ENV=1 takes every offered key from env.
+    let dev = World::new();
+    dev.set_started("GHOST_LLM_FROM_ENV", "1");
+    dev.set_started("ANTHROPIC_BASE_URL", "http://proxy.lan:8317");
+    dev.set_started("ANTHROPIC_AUTH_TOKEN", SHELL_TOKEN);
+    let v = dev.client().get("/model").await;
     assert_eq!(v["ready"], true, "{}", v.text);
     assert_eq!(
         v["from_environment"],
         json!(["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"])
     );
-}
 
-#[tokio::test]
-async fn what_an_update_kept_is_used_and_named_until_the_person_chooses() {
-    let w = World::new();
-    w.set_started("ANTHROPIC_BASE_URL", "http://proxy.lan:8317");
-    w.set_started("ANTHROPIC_AUTH_TOKEN", SHELL_TOKEN);
-    w.kept_from_before.lock().unwrap().extend([
+    // 3. Keys kept from before an update stay active until the operator chooses GHOST_LLM_FROM_ENV=0.
+    let kept = World::new();
+    kept.set_started("ANTHROPIC_BASE_URL", "http://proxy.lan:8317");
+    kept.set_started("ANTHROPIC_AUTH_TOKEN", SHELL_TOKEN);
+    kept.kept_from_before.lock().unwrap().extend([
         "ANTHROPIC_AUTH_TOKEN".to_string(),
         "ANTHROPIC_BASE_URL".to_string(),
     ]);
-    let c = w.client();
-    let v = c.get("/model").await;
+    let kc = kept.client();
+    let v = kc.get("/model").await;
     assert_eq!(v["ready"], true, "{}", v.text);
     assert_eq!(
         v["kept_from_before"],
         json!(["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"])
     );
-    // Don't use them: the person's no ends what the update kept.
-    let r = c
+    let r = kc
         .put("/settings", json!({"values": {"GHOST_LLM_FROM_ENV": "0"}}))
         .await;
     assert_eq!(r.status, 200, "{}", r.text);
-    let v = c.get("/model").await;
+    let v = kc.get("/model").await;
     assert_eq!(v["ready"], false, "{}", v.text);
     assert_eq!(v["kept_from_before"], json!([]));
     assert_eq!(
@@ -685,9 +570,9 @@ async fn what_an_update_kept_is_used_and_named_until_the_person_chooses() {
 }
 
 #[tokio::test]
-async fn what_settings_env_or_the_vault_holds_is_not_from_the_environment() {
+async fn settings_env_vault_clearing_and_unused_vars_resolve_precedence() {
+    // 1. Values already in settings.env or the vault are not reported as from_environment.
     let w = World::new();
-    // The launcher loads settings.env into the environment Ghost starts in.
     std::fs::write(
         &w.settings_path,
         "ANTHROPIC_BASE_URL=http://proxy.lan:8317\n",
@@ -701,20 +586,13 @@ async fn what_settings_env_or_the_vault_holds_is_not_from_the_environment() {
     let v = w.client().get("/model").await;
     assert_eq!(v["ready"], true, "{}", v.text);
     assert_eq!(v["from_environment"], json!([]));
-}
 
-#[tokio::test]
-async fn a_setting_in_settings_env_that_ghost_is_not_using_is_not_reported() {
-    // settings.env edited by hand after the start: the daemon reads it at its next start,
-    // so the page says what Ghost uses now.
+    // 2. Hand-edited settings.env not loaded at start is not reported as currently active.
     let w = World::new();
     std::fs::write(&w.settings_path, "GHOST_LLM_PROVIDER=openai\n").unwrap();
-    let v = w.client().get("/model").await;
-    assert_eq!(v["provider"], "anthropic", "{}", v.text);
-}
+    assert_eq!(w.client().get("/model").await["provider"], "anthropic");
 
-#[tokio::test]
-async fn a_setting_cleared_on_the_page_is_cleared_even_when_ghost_started_with_it() {
+    // 3. Clearing a setting via PUT /settings clears it even when Ghost started with it.
     let w = World::new();
     w.set_started("GHOST_LLM_PROVIDER", "openai");
     w.set_started("GHOST_LLM_MODEL", "gpt-5-mini");
@@ -727,11 +605,8 @@ async fn a_setting_cleared_on_the_page_is_cleared_even_when_ghost_started_with_i
     let v = c.get("/model").await;
     assert_eq!(v["model"], "", "{}", v.text);
     assert_eq!(v["from_environment"], json!(["GHOST_LLM_PROVIDER"]));
-}
 
-#[tokio::test]
-async fn an_older_setting_the_connection_does_not_read_is_not_named() {
-    // ANTHROPIC_BASE_URL is read only when no provider is named.
+    // 4. An older variable the active provider doesn't read is not listed in from_environment.
     let w = World::new();
     w.set_started("ANTHROPIC_BASE_URL", "http://proxy.lan:8317");
     w.set_env("GHOST_LLM_PROVIDER", "openai");

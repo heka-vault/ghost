@@ -1323,18 +1323,6 @@ pub fn consult_text(since: &[String], request: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_consult_carries_the_operators_words_and_marks_the_voices_reading() {
-        let t = consult_text(
-            &["what's open on ghost".into()],
-            "list open issues in ghost",
-        );
-        assert!(t.starts_with("what's open on ghost"));
-        assert!(t.contains("passed this on as: \"list open issues in ghost\""));
-        let t = consult_text(&[], "list open issues");
-        assert!(t.contains("did not hear itself"));
-    }
-
     #[derive(Default)]
     struct Heard(Mutex<usize>);
 
@@ -1498,40 +1486,46 @@ mod tests {
     }
 
     // #195: the actor kept its own sender and the tick waited on the actor, so both lived
-    // on, ten wake-ups a second, after every realtime session.
+    // on after every realtime session, whether ended cleanly or cancelled.
     #[tokio::test]
-    async fn the_voices_tasks_end_and_its_link_closes_when_the_session_ends() {
-        let (mut voice, link, shared, out, _rx) = live_voice().await;
-        voice.process(Frame::End, Direction::Down, &out).await;
-        voice.stopped().await;
-        drop(voice);
-        assert_eq!(alive_after_a_moment().await, 0, "the voice's tasks live on");
-        assert!(shared.upgrade().is_none(), "the actor's state lives on");
-        assert_eq!(link.closed.load(Ordering::SeqCst), 1);
+    async fn voice_tasks_end_and_link_closes_on_end_and_cancel() {
+        for send_end in [true, false] {
+            let (mut voice, link, shared, out, _rx) = live_voice().await;
+            if send_end {
+                voice.process(Frame::End, Direction::Down, &out).await;
+            }
+            voice.stopped().await;
+            drop(voice);
+            assert_eq!(
+                alive_after_a_moment().await,
+                0,
+                "send_end={send_end}: the voice's tasks live on"
+            );
+            assert!(
+                shared.upgrade().is_none(),
+                "send_end={send_end}: the actor's state lives on"
+            );
+            assert_eq!(link.closed.load(Ordering::SeqCst), 1, "send_end={send_end}");
+        }
     }
 
-    // #195: a cancelled session never sends End or Cancel through the stage.
     #[tokio::test]
-    async fn the_voices_tasks_end_and_its_link_closes_when_the_session_is_cancelled() {
-        let (mut voice, link, shared, _out, _rx) = live_voice().await;
-        voice.stopped().await;
-        drop(voice);
-        assert_eq!(alive_after_a_moment().await, 0, "the voice's tasks live on");
-        assert!(shared.upgrade().is_none(), "the actor's state lives on");
-        assert_eq!(link.closed.load(Ordering::SeqCst), 1);
-    }
+    async fn consult_formatting_and_gate_turn_routing() {
+        let t = consult_text(
+            &["what's open on ghost".into()],
+            "list open issues in ghost",
+        );
+        assert!(t.starts_with("what's open on ghost"));
+        assert!(t.contains("passed this on as: \"list open issues in ghost\""));
+        assert!(consult_text(&[], "list open issues").contains("did not hear itself"));
 
-    #[tokio::test]
-    async fn the_gate_keeps_a_spoken_turn_from_the_agent_and_lets_the_rest_through() {
         let shared = Arc::new(Shared::default());
         shared.mode.store(LIVE, Ordering::SeqCst);
         let mut gate = Gate::new(shared.clone());
         let (out, mut rx) = Out::capture();
-        // A spoken turn: the realtime voice answers it; the agent hears it later.
         shared.closed("how are you");
         gate.process(Frame::user_text("how are you", true), Direction::Down, &out)
             .await;
-        // A typed turn and a note go through.
         gate.process(Frame::typed_text("what's open"), Direction::Down, &out)
             .await;
         gate.process(
@@ -1543,13 +1537,11 @@ mod tests {
         let got = crate::frames::drain(&mut rx).await;
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(shared.words.lock().unwrap().since, vec!["how are you"]);
-        // A turn that answers a change waiting for its yes goes to the agent.
         shared.words.lock().unwrap().confirm_next = true;
         shared.closed("yes");
         gate.process(Frame::user_text("yes", true), Direction::Down, &out)
             .await;
         assert_eq!(crate::frames::drain(&mut rx).await.len(), 1);
-        // Once local, every turn goes to the agent.
         shared.mode.store(LOCAL, Ordering::SeqCst);
         shared.closed("and now");
         gate.process(Frame::user_text("and now", true), Direction::Down, &out)

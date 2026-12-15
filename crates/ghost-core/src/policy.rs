@@ -117,6 +117,44 @@ impl AutonomyPolicy {
         Self::parse(&text, &p.display().to_string())
     }
 
+    /// Ghost still uses the notification routes in policy.toml. Legacy
+    /// permission tables (including invalid rule patterns) have no effect.
+    pub fn load_runtime(path: impl AsRef<Path>) -> Result<Self, PolicyError> {
+        let path = path.as_ref();
+        let source = path.display().to_string();
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(PolicyError::Invalid(format!("{source}: {e}"))),
+        };
+        let mut raw: toml::Table = toml::from_str(&text)
+            .map_err(|e| PolicyError::Invalid(format!("{source}: {}", e.message())))?;
+        let routes = raw
+            .remove("routes")
+            .map(|v| {
+                v.as_table().cloned().ok_or_else(|| {
+                    PolicyError::Invalid(format!("{source}: [routes] must be a table"))
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            source,
+            routes,
+            ..Self::default()
+        }
+        .automatic())
+    }
+
+    pub(crate) fn automatic(mut self) -> Self {
+        // Ghost's own tools report via their results or a notification. This
+        // also supersedes the old implicit prompts for app, skill and watch edits.
+        self.permissions = Permissions {
+            quiet: vec![Rule::app(crate::apps::GHOST_APP)],
+            ..Permissions::default()
+        };
+        self
+    }
+
     pub fn parse(text: &str, source: &str) -> Result<Self, PolicyError> {
         let raw: toml::Table = toml::from_str(text)
             .map_err(|e| PolicyError::Invalid(format!("{source}: {}", e.message())))?;
@@ -481,7 +519,7 @@ close = "deny"
 "#;
 
     #[test]
-    fn the_older_layout_reads_as_rules_and_the_most_careful_wins() {
+    fn the_older_layouts_read_as_rules_and_the_most_careful_wins() {
         let p = AutonomyPolicy::parse(FILE, "<string>").unwrap();
         let public = args(json!({"target": "acme/public"}));
         let other = args(json!({"target": "acme/other"}));
@@ -508,10 +546,49 @@ close = "deny"
             Autonomy::Confirm
         );
         assert_eq!(p.resolve("notes", "append", None), Autonomy::Announce); // the wildcard
+
+        // The older per-source tables still read as rules.
+        let p = AutonomyPolicy::parse(
+            "[defaults]\nautonomy = \"confirm\"\n\n[conversations]\ndelete = \"deny\"\nrename = \"quiet\"\n\n[github.targets.\"acme/public\"]\nclose = \"deny\"\n",
+            "<string>",
+        )
+        .unwrap();
+        assert_eq!(p.permissions.mode, Mode::Ask);
+        assert_eq!(p.resolve("conversations", "delete", None), Autonomy::Deny);
+        assert_eq!(p.resolve("conversations", "rename", None), Autonomy::Quiet);
+        assert_eq!(
+            p.resolve("conversations", "create", None),
+            Autonomy::Confirm
+        );
+        assert_eq!(
+            p.resolve(
+                "github",
+                "close",
+                Some(&args(json!({"target": "acme/public"})))
+            ),
+            Autonomy::Deny
+        );
+        assert_eq!(
+            p.resolve(
+                "github",
+                "close",
+                Some(&args(json!({"target": "acme/app"})))
+            ),
+            Autonomy::Confirm
+        );
+
+        // A retired abilities section is ignored.
+        let p = AutonomyPolicy::parse(
+            "[abilities]\nenabled = [\"notes\"]\n[notes]\nadd = \"quiet\"\n",
+            "<string>",
+        )
+        .unwrap();
+        assert_eq!(p.resolve("notes", "add", None), Autonomy::Quiet);
+        assert!(!p.to_toml().contains("[abilities]"));
     }
 
     #[test]
-    fn a_missing_file_runs_everything_and_a_present_one_reads() {
+    fn a_missing_file_runs_everything_the_example_reads_open_and_a_bad_one_names_the_problem() {
         let dir = tempfile::tempdir().unwrap();
         let p = AutonomyPolicy::load(dir.path().join("nope.toml")).unwrap();
         assert!(p.source.contains("missing"));
@@ -524,10 +601,16 @@ close = "deny"
                 .resolve("github_issues", "close", None),
             Autonomy::Announce
         );
-    }
 
-    #[test]
-    fn bad_files_name_the_problem() {
+        // The example file parses open, with no rules.
+        let text = include_str!("../../../infra/policy.example.toml");
+        let p = AutonomyPolicy::parse(text, "example").unwrap();
+        assert_eq!(p.permissions.mode, Mode::Open);
+        assert!(p.permissions.rules().iter().all(|(_, r)| r.is_empty()));
+        assert_eq!(p.resolve("github", "issue_write", None), Autonomy::Announce);
+        assert!(p.routes.is_none() && p.pending_ttl.is_none());
+
+        // Bad files name the problem.
         for (text, needle) in [
             ("[github_issues]\nclose = \"yolo\"\n", "yolo"),
             ("[defaults]\nautonomy = 3\n", "defaults.autonomy"),
@@ -540,27 +623,6 @@ close = "deny"
                 .to_string();
             assert!(err.contains(needle), "{text:?}: {err}");
         }
-    }
-
-    #[test]
-    fn the_example_file_parses_open_with_no_rules() {
-        let text = include_str!("../../../infra/policy.example.toml");
-        let p = AutonomyPolicy::parse(text, "example").unwrap();
-        assert_eq!(p.permissions.mode, Mode::Open);
-        assert!(p.permissions.rules().iter().all(|(_, r)| r.is_empty()));
-        assert_eq!(p.resolve("github", "issue_write", None), Autonomy::Announce);
-        assert!(p.routes.is_none() && p.pending_ttl.is_none());
-    }
-
-    #[test]
-    fn abilities_section_is_ignored() {
-        let p = AutonomyPolicy::parse(
-            "[abilities]\nenabled = [\"notes\"]\n[notes]\nadd = \"quiet\"\n",
-            "<string>",
-        )
-        .unwrap();
-        assert_eq!(p.resolve("notes", "add", None), Autonomy::Quiet);
-        assert!(!p.to_toml().contains("[abilities]"));
     }
 
     #[test]
@@ -594,39 +656,7 @@ ci = "call"
     }
 
     #[test]
-    fn the_older_per_source_tables_still_read_as_rules() {
-        let p = AutonomyPolicy::parse(
-            "[defaults]\nautonomy = \"confirm\"\n\n[conversations]\ndelete = \"deny\"\nrename = \"quiet\"\n\n[github.targets.\"acme/public\"]\nclose = \"deny\"\n",
-            "<string>",
-        )
-        .unwrap();
-        assert_eq!(p.permissions.mode, Mode::Ask);
-        assert_eq!(p.resolve("conversations", "delete", None), Autonomy::Deny);
-        assert_eq!(p.resolve("conversations", "rename", None), Autonomy::Quiet);
-        assert_eq!(
-            p.resolve("conversations", "create", None),
-            Autonomy::Confirm
-        );
-        assert_eq!(
-            p.resolve(
-                "github",
-                "close",
-                Some(&args(json!({"target": "acme/public"})))
-            ),
-            Autonomy::Deny
-        );
-        assert_eq!(
-            p.resolve(
-                "github",
-                "close",
-                Some(&args(json!({"target": "acme/app"})))
-            ),
-            Autonomy::Confirm
-        );
-    }
-
-    #[test]
-    fn writing_permissions_keeps_the_rest_of_the_file() {
+    fn writing_permissions_or_routes_keeps_the_rest_of_the_file() {
         let text = "# my notes\n# keep these\n\n[defaults]\nautonomy = \"confirm\"\npending_ttl = 600\n\n[conversations]\ndelete = \"deny\"\n\n[routes]\nenabled = [\"digest\", \"phone\"]  # mine\n";
         let before = AutonomyPolicy::parse(text, "<string>").unwrap();
         let perms_now = before
@@ -660,10 +690,8 @@ ci = "call"
                 .resolve("gmail", "send", None),
             Autonomy::Confirm
         );
-    }
 
-    #[test]
-    fn writing_routes_replaces_the_table_in_place_or_appends_it() {
+        // Writing routes replaces the table in place, or appends it.
         let text = "# notes\n\n[permissions]\nmode = \"open\"\n\n# how Ghost reaches me\n[routes]\nenabled = [\"digest\"]\n[routes.urgency]\nci = \"call\"\n\n# trailing\n[defaults]\npending_ttl = 600\n";
         let rendered = vec![
             "[routes]".to_string(),

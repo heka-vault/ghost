@@ -287,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_the_three_names_case_insensitively() {
+    fn the_three_names_match_case_insensitively_and_targets_cap_at_the_level() {
         let d = Ducker::new(["Spotify"], 0.25, PathBuf::from("/nonexistent"));
         assert!(d.matches(&props(&[("application.name", "spotify")])));
         assert!(d.matches(&props(&[(
@@ -305,10 +305,7 @@ mod tests {
         assert!(two.matches(&props(&[("application.name", "Rhythmbox")])));
         let none = Ducker::new(Vec::<String>::new(), 0.25, PathBuf::from("/nonexistent"));
         assert!(!none.matches(&props(&[("application.name", "spotify")])));
-    }
 
-    #[test]
-    fn targets_cap_at_the_level_and_leave_quieter_channels() {
         assert_eq!(duck_target(&[0.8, 0.1], 0.25), vec![0.25, 0.1]);
         assert_eq!(duck_target(&[], 0.25), Vec::<f64>::new());
         assert_eq!(duck_target(&[0.25], 0.25), vec![0.25]);
@@ -351,7 +348,15 @@ mod tests {
     }
 
     #[test]
-    fn state_file_round_trips_in_the_pythons_shape() {
+    fn the_state_file_round_trips_under_the_runtime_dir_and_an_unreadable_one_is_removed() {
+        let d = Ducker::new(
+            ["spotify"],
+            0.25,
+            PathBuf::from("/run/user/1000/ghost/duck.json"),
+        );
+        assert_eq!(d.state_file(), Path::new("/run/user/1000/ghost/duck.json"));
+        assert!(default_state_file().ends_with("ghost/duck.json"));
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(DUCK_STATE);
         assert_eq!(read_state(&path).unwrap(), None);
@@ -366,12 +371,8 @@ mod tests {
         let read = read_state(&path).unwrap().unwrap();
         assert_eq!(read["981"], vec![0.34400001, 0.34400001]);
         assert_eq!(read["12"], vec![1.0]);
-    }
 
-    #[test]
-    fn an_unreadable_state_file_is_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(DUCK_STATE);
+        // An unreadable one is removed.
         std::fs::write(&path, "{not json").unwrap();
         assert_eq!(read_state(&path).unwrap(), None);
         assert!(!path.exists());
@@ -382,16 +383,5 @@ mod tests {
             "the wrong shape is unreadable too"
         );
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn state_file_lives_under_the_runtime_dir() {
-        let d = Ducker::new(
-            ["spotify"],
-            0.25,
-            PathBuf::from("/run/user/1000/ghost/duck.json"),
-        );
-        assert_eq!(d.state_file(), Path::new("/run/user/1000/ghost/duck.json"));
-        assert!(default_state_file().ends_with("ghost/duck.json"));
     }
 }

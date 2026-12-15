@@ -103,7 +103,8 @@ mod tests {
     }
 
     #[test]
-    fn events_arrive_in_any_chunking() {
+    fn sse_parser_handles_chunking_crlf_utf8_and_trailing_blocks() {
+        // Whole vs byte-by-byte chunking.
         let text = "event: a\ndata: {\"n\": 1}\n\nevent: b\ndata: {\"n\": 2}\n\n";
         let whole = Sse::default().push(text.as_bytes());
         assert_eq!(whole, vec![ev("a", "{\"n\": 1}"), ev("b", "{\"n\": 2}")]);
@@ -114,34 +115,27 @@ mod tests {
         }
         assert_eq!(split, whole);
         assert_eq!(sse.finish(), None);
-    }
 
-    #[test]
-    fn crlf_comments_and_multiline_data() {
-        let text = ": keepalive\r\nid: 7\r\ndata: one\r\ndata: two\r\n\r\n";
+        // CRLF, comments, and multiline data across 5-byte chunks.
+        let crlf = ": keepalive\r\nid: 7\r\ndata: one\r\ndata: two\r\n\r\n";
         let mut sse = Sse::default();
         let mut out = Vec::new();
-        for chunk in text.as_bytes().chunks(5) {
+        for chunk in crlf.as_bytes().chunks(5) {
             out.extend(sse.push(chunk));
         }
         assert_eq!(out, vec![ev("", "one\ntwo")]);
-    }
 
-    #[test]
-    fn a_last_block_without_its_blank_line_is_read_at_the_end() {
+        // Unterminated final block flushes on finish(); empty parser yields None.
         let mut sse = Sse::default();
         assert_eq!(sse.push(b"data: [DONE]"), vec![]);
         assert_eq!(sse.finish(), Some(ev("", "[DONE]")));
         assert_eq!(Sse::default().finish(), None);
-    }
 
-    #[test]
-    fn a_split_multibyte_character_survives() {
-        let text = "data: caf\u{e9}\n\n";
-        let bytes = text.as_bytes();
+        // Multibyte UTF-8 character split across chunks survives intact.
+        let utf8 = "data: caf\u{e9}\n\n".as_bytes();
         let mut sse = Sse::default();
-        let mut out = sse.push(&bytes[..9]);
-        out.extend(sse.push(&bytes[9..]));
+        let mut out = sse.push(&utf8[..9]);
+        out.extend(sse.push(&utf8[9..]));
         assert_eq!(out, vec![ev("", "caf\u{e9}")]);
     }
 }
