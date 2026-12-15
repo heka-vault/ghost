@@ -1,0 +1,254 @@
+# Ghost seat for disposable sessions
+
+This is a source build of Sway 1.11 and wlroots 0.19.2 for the pixman
+headless and Wayland backends. It has no DRM, logind or physical input
+backend. Keep it off the login screen. The patches and the local C
+files form one ABI. Never load a distribution wlroots into this Sway.
+
+## Run the paired lab
+
+On the Ubuntu 26.04 amd64 development host use the prerequisites of the
+[earlier lab](../tools/desktop-access/stack/README.md), Xwayland, IBus GI,
+ibus-daemon, the GTK IBus modules, GLib, Cairo, Pango and XCB development
+headers, Meson, Ninja, libdrm, libevdev, json-c and PCRE2. The native
+fixture driver needs system Python Pillow and Tesseract with English data. X11 verification also needs xprop. The following
+adds the missing tools to a temporary prefix on that host. It assumes a
+trusted, already cached Electron archive. All commands start at the repo
+root. The build downloads the two source archives, checks SHA-256 before
+unpacking, applies both patches without fuzz, then removes the source trees.
+
+```bash
+set -eu
+p=$(mktemp -d)
+trap 'rm -rf "$p"' EXIT
+(
+    cd "$p"
+    apt download meson ninja-build libinput-dev python3-gi-cairo python3-cairo \
+        libdrm-dev libjson-c-dev libpcre2-dev libevdev-dev \
+        libxcb-icccm4-dev libxcb-ewmh-dev libxcb-ewmh2 libxcb-composite0-dev \
+        libxcb-res0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
+        libxcb-res0 libxcb-composite0 grim xterm libutempter0 foot libfcft4t64 libutf8proc3
+    for a in *.deb; do dpkg-deb -x "$a" .; done
+    sed -i "s|^prefix=/usr$|prefix=$p/usr|" usr/lib/x86_64-linux-gnu/pkgconfig/*.pc
+    unzip -q ~/.cache/electron/*/electron-v44.4.2-linux-x64.zip -d electron
+)
+(
+    export PATH="$p/usr/bin:$PATH" PYTHONPATH="$p/usr/lib/python3/dist-packages"
+    export LD_LIBRARY_PATH="$p/usr/lib/x86_64-linux-gnu" LIBRARY_PATH="$p/usr/lib/x86_64-linux-gnu"
+    export PKG_CONFIG_PATH="$p/usr/lib/x86_64-linux-gnu/pkgconfig"
+    export C_INCLUDE_PATH="$p/usr/include/json-c:/usr/include/xcb:$p/usr/include"
+    compositor/build "$p" --lab
+)
+compositor/session --x-ime "$p" /usr/bin/python3 -IBu \
+    "$PWD/tools/desktop-access/stack/seat.py" "$p" --lab
+compositor/session "$p" /usr/bin/python3 -IBu "$PWD/tools/desktop-access/stack/recovery.py"
+/usr/bin/python3 -IB tools/desktop-access/day/native/run.py "$p"
+```
+
+Only the **lab build** exposes screencopy and xdg-output for the independent
+grim oracle. It also enables four fixed output mutations for recovery.py.
+Skip recovery.py and omit both `--lab` arguments for normal isolation. The launcher
+creates its own HOME, runtime directory, displays and application profiles.
+The Electron fixture disables its sandbox on generated local content only.
+The optional X input method runs on a private disposable IBus daemon.
+The separate ibus-x11 process alone loads xim-locale.so to initialize
+LC_CTYPE before Xlib starts. It exports no hooks and clears LD_PRELOAD. Set
+`GTK_IM_MODULE=ibus GDK_BACKEND=x11 XMODIFIERS=@im=ibus` only for those
+X clients. For native Ozone use `--enable-wayland-ime --wayland-text-input-version=3`.
+The field must be focused and actually enable text input. The IM has no
+application plugin, clipboard access, paste chord or hex fallback.
+
+To run a different owner, use `compositor/session PREFIX /absolute/owner args...`.
+Use `--nested` before PREFIX only from a disposable Wayland parent. The owner
+gets the new WAYLAND_DISPLAY and DISPLAY. Mark all four owner descriptors
+close-on-exec before launching any app. An ordinary owner exit ends the fixture.
+On a fatal signal the launcher waits for revocation and restarts the same
+owner executable once with GHOST_REPLACEMENT=1. The launcher alone holds
+the peer of compositor FD 85. It passes four new endpoints via SCM_RIGHTS.
+The replacement must discard old work, attach, reconcile HEARTBEAT and
+inspect a fresh committed scene. After a new local voice grant only, call
+Client::reauthorize(&image) and acquire a new image. AUTHORIZE (16) changes
+epoch. The session ends on a second crash. No action is replayed by Sway.
+
+For latency alone pass --speed after the seat.py prefix argument. For
+an unpaced headless ceiling add --immediate before the session prefix.
+That mode omits simulated scanout waits and can consume a full core during
+animation. Normal runs keep output pacing. Use --x-only with --x-ime for
+just the X11 GTK and xterm clients. No speed or X11 trial needs lab globals.
+
+## Private protocol v1
+
+[protocol.h](protocol.h) defines the little-endian Linux records. The owner
+inherits four private FDs per process. There is no listening socket or
+public Ghost global.
+Sway IPC is disabled and privileged Wayland globals are filtered. The
+launcher consumes a 128-byte display-name greeting before passing control
+to the owner. There is one outstanding request and one reply at a time.
+
+| FD | Owner endpoint | Semantics |
+|---|---|---|
+| 80 | Unix seqpacket | Eight 64-bit request words followed by up to 4,000 bytes for TEXT or DRAW. Reply has 12 words and up to 128 surface records in scene traversal order, bottom to top. |
+| 81 | Unix seqpacket | Nonblocking producer. FRAME, PRESENT and REMOVED are 32 words each. Join feedback by output and commit, including failed presentation. |
+| 82 | nonblocking eventfd | Write a native u64 one for Stop independently of control or frame queues. HEARTBEAT returns cancellation generation, last submitted serial and uncertain release status. |
+| 83 | read-only memfd | Four sparse 36 MiB slots. Each begins with an 8-byte sequence, then XRGB8888 or ARGB8888 rows, then a separate ARGB cursor at SPRITE. |
+| 84 | compositor and optional X bridge only | Private seqpacket carrying XID, monotonic deadline and literal. Never passed to Ghost or apps. |
+| 85 | compositor and launcher only | Revocation acknowledgment and replacement descriptors. |
+
+A FRAME with commit zero is an early clean sample while display submission
+is pending. It has no matching PRESENT. The compositor accepts only unheld
+absolute motion from this image among input operations. Wait for a new
+nonzero commit for presses, typing, drags and reauthorization. FRAME words
+26–28 (zero based) contain the most recent scene damage, composition start
+and export completion in monotonic ns. Damage can predate a requested sample.
+These words keep their original feedback meanings on PRESENT.
+
+A frame records global sequence, monotonic ns, output identity, logical
+origin, buffer dimensions, scale in thousandths, Wayland transform, stride,
+DRM format, buffer damage extents, pointer in thousandths of a logical unit,
+hotspot and sprite dimensions. Read the same nonzero sequence before and
+after copying pixels and sprite. Discard overwritten slots. Every successful
+export is a full baseline. Reset incremental evidence on sequence gaps,
+changed skip count, removal or generation change. Only pixman CPU access is
+synchronized here. No DMA-BUF fence semantics are implied.
+
+SAMPLE schedules new frames. INSPECT checks an exact frame and returns
+opaque surface identities, commit serials, logical bounds, visible region
+extents, actual hit, pointer focus and keyboard destination. Extents may
+contain holes. Sway hit testing is authoritative. MARK takes buffer x,y and
+replaces one red square. DRAW (15) replaces the entire list for one output
+in one request. CLEAR removes all drawings. Each of 1–64 strokes starts
+with four bytes (brush, point count, number, label byte length), then
+1–128 little-endian u16 x,y pairs in buffer pixels and literal UTF-8.
+Unused fields are zero. Brush 1 draws a badge (one point, number 1–255),
+2 a rectangle between corners, 3 a circle from center to rim, 4 an arrow
+from tail to tip, 5 ink through at least two points, 6 a label (one point,
+1–255 bytes), 7 the Ghost cursor and its recent path oldest first.
+The owner supplies the trail from observed positions. No interpolation
+or pointer injection follows from a drawing. Use
+`Client::draw(&image, &[Drawing::Number([100, 100], 1)])` or `Client::hide()`.
+The green dot indicates observation.
+Presentation copies the clean swapchain into a separate buffer on every
+repaint and damages the whole presented output. Cursor-only movement can
+therefore be observed even when no client repaints.
+
+For input, echo the observed output, sequence, epoch and generation. Send
+a strictly increasing permit, consumed even on refusal. The age limit is
+100 ms. MOVE takes buffer pixels, RELATIVE logical deltas, BUTTON and KEY
+Linux codes and a down bit, CLICK and TAP a single code, WHEEL and AXIS
+an orientation (0 vertical, 1 horizontal) and signed steps or continuous
+delta. Zero ends a continuous axis. TEXT appends literal bytes to the header.
+The seat checks again on its event loop. Send a new permit after hover.
+HEARTBEAT at least every 200 ms while active. Expiry is 500 ms.
+
+Status 0 means submitted, 1 changed, 2 unavailable, 3 uncertain. Inspect
+the application after submission. A lost reply retires the connection.
+Never replay on timeout, on uncertain release or after reconnect. A release
+can finish a drop. Already queued events cannot be withdrawn. The X bridge
+checks X focus and a 50 ms deadline, but cannot prove IM context ownership.
+All accepted X submissions return uncertain. Restrict them to synthetic
+fields. No protected-content policy or production confinement is claimed.
+
+The Rust client consumes the four FDs with `desktop::compositor::attach`.
+Run its synchronous channel on the dedicated supervisor thread. Keep
+`Stop` on the independent local cancellation path. Read `Observer::receive`
+on the capture thread. Inspect and verify a fresh image before giving
+`Permit::arm` to the sole action owner. The adapter implements
+`pointer::Seat` and `textinput::Keyboard`. The in-memory capture and overlay
+implementations in this branch are concrete GNOME types. The private client
+exposes `Image`, `Client::draw`, `Client::mark` and `Client::hide` directly.
+Integrating them requires a worker backend selection and a shared frame/overlay interface.
+
+## Worker integration contract
+
+The coordinator adds `pub mod compositor;` in the desktop module. No new
+Rust dependency is needed. Select the backend in worker/server.rs at the
+existing portal branch, before dropping the screen publisher. Keep the
+same request routing, Stop and single action owner. Never forward the
+four FDs through the worker command protocol. At process initialization
+consume the inherited descriptors with
+`compositor::attach([OwnedFd; 4]) -> io::Result<Connection>`. The capture
+thread calls `Observer::receive(&self) -> io::Result<Update>`. Retire
+observations on Removed, Superseded, disconnect or discontinuity.
+
+The following are proposed extraction points in shared files.
+
+* In capture/mod.rs keep the existing Observation and Frame accessors.
+  Move the GNOME Scene/Screen internals behind backend-specific evidence.
+  Provide `observe(&self, node: u32) -> Option<Observation>`,
+  `nodes(&self) -> Vec<u32>`, `closed(&self) -> bool`,
+  `wait(&self, seen: u64, limit: Duration) -> u64`, `refresh(&self)`,
+  `async latest(&self, node: u32) -> Option<Arc<Frame>>` and
+  `async project(&self, frame: &Arc<Frame>, pixel: [u32; 2]) -> Option<Point>`.
+  Keep the exact image stamp privately alongside a tightly packed BGRx
+  or BGRA crop, cursor, damage, generation and producer time. The output
+  id must fit u32. Stamp::region rejects unsupported mappings. Keep
+  presentation feedback separate and invalidate cached OCR with the
+  same identity checks used by screen.rs.
+* In overlay.rs keep grouping, numbering and pin state. Replace the final
+  Shell call with a renderer accepting the visible choices, page and
+  current image identity. The seat adapter maps those to
+  `Client::draw(&mut self, image: &Image, list: &[Drawing<'_>]) -> Result<(), pointer::Failure>`
+  and `Client::hide(&mut self) -> Result<(), pointer::Failure>`.
+  Hide on stop and observation replacement. Never silently truncate
+  choice numbers above 255 or claim an unsupported label size.
+* The supervisor calls `Client::inspect(&mut self, image: &Image) -> Result<Receipt, pointer::Failure>`
+  and verifies the destination, epoch and observed pixels before
+  `Permit::arm(&self, image: &Image)` for each input. Recheck after hover.
+  Keep the channel off the async voice loop. Use `Stop::signal(&self) -> io::Result<()>`
+  independently, and `Client::heartbeat(&mut self) -> io::Result<Receipt>`
+  for reconciliation. On replacement, `Client::reauthorize(&mut self, image: &Image) -> Result<(), pointer::Failure>`
+  belongs only to the local supervisor after a fresh grant. No classifier
+  or page content can supply that grant.
+
+## Floating desktop and private requests 17–24
+
+With the lab prefix above, run the five desktop scenarios together.
+
+```bash
+/usr/bin/python3 -IB tools/desktop-access/day/native/run.py "$p" desktop
+```
+
+The normal session starts floating. The panel shows the voice launcher,
+window counts and output name. Placement reserves the top 28 logical
+pixels. The older, short tiled test canvas is explicit with `--fixtures`.
+The new driver uses `--demo` to restrict GIO to a disposable desktop
+catalog with a synthetic URL handler and text viewer. It requires the lab
+grim oracle. No browser profile or network service is used. The build
+also requires gio-unix-2.0 development files for the small launcher.
+
+All eight operations use the original request header. WINDOWS and
+LIST_MARKS use the INSPECT guard. Their successful replies have a normal
+96-byte header with zero stack count and a variable tail ending at the
+seqpacket boundary. Every other new operation consumes exactly one fresh
+permit, including each drag step and scroll. Keep observers and Stop
+independent. A submitted operation still needs new evidence.
+
+| Op | Header arguments a, b | Payload and result |
+|---|---|---|
+| 17 WINDOWS | 0, 0 | Up to 64 window_info records of 320 bytes. ID zero describes an output. Active floating windows follow in bottom-to-top order. Hidden windows have output zero. Names are NUL-terminated UTF-8 prefixes. |
+| 18 WINDOW | placement enum, surface ID or zero for keyboard focus | One u64 containing the second surface for SWAP or PAIR, output ID for SEND_TO (zero requires a unique other output), otherwise zero. PAIR puts the first window left. RESTORE uses the current workspace. |
+| 19 LAUNCH | launch enum, 0 | Literal desktop ID, HTTP(S) URL or absolute regular file path. GIO opens desktop entries and resolves defaults in a helper. Firefox and Chromium-family browser flags select window or tab. |
+| 20 ANCHOR | surface ID, style 0 coral or 1 blue | Replace the anchored display list in surface-local logical pixels. Brushes 8 and 9 are underline and outline. Brush 10 takes the subject rectangle and a multiline literal. It places the panel right or left and omits it if neither fits. |
+| 21 LIST_MARKS | surface ID, 0 | Header word 11 carries style and the tail contains the original strokes. Empty if absent. Edit and resubmit with ANCHOR. CLEAR removes all layers. |
+| 22 FIND | first number 1–255, 0 | Replace one output's highlights with up to 32 match_box records (u16 x, y, width, height in clean buffer pixels). Empty clears that output. |
+| 23 DRAG | press 1, glide 2 or release 3, surface ID | Only glide carries a u16 x,y pair. Check hit, keyboard and pointer focus on every step. Glide checks the destination hit too. |
+| 24 SCAN | surface ID, signed steps | Vertical wheel guarded by the current pointer hit and focus. Use negative steps to return and verify each previous viewport. |
+
+The Rust adapter reuses the existing perception index. On the capture
+side project the clean buffer into the full, unrotated Frame, run
+`Index::update` and pass its verified lines to `Search::page` in reading
+order. Keep one Search per output. Compare pixels again before arming
+`show_matches`. The search retains text, rectangles, output and page
+locally and removes only a matching suffix/prefix of adjacent pages.
+Missing overlap, changed generation and overflow fail closed. Stop
+scrolling at an unchanged viewport. On return to the first matching
+page check the saved pixels before showing its numbers. Keep the owner
+heartbeat going during OCR. The native driver supplies its own Tesseract
+reader and independently checks presented marks using grim.
+
+For a drag, first move to the source, then recheck pixels, surface and
+pointer. Arm each step separately. On abandonment signal Stop, reconcile
+the heartbeat and verify the destination. The compositor tries to return
+the pointer to the source if the same surface still owns it. Release can
+still commit a drop. Never infer cancellation from button-up or retry an
+uncertain result.

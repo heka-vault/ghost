@@ -53,6 +53,14 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct History(Option<Confirmed>);
 
+impl History {
+    /// True until an edit is confirmed. Undo and read back follow the
+    /// writer that holds the last confirmed edit.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 struct Confirmed {
     target: Target,
     epoch: u64,

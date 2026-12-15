@@ -1,0 +1,68 @@
+name = "canvas"
+activity = "canvas"
+title = "Point, click, drag and annotate on a canvas with no accessible controls"
+note = "A fixture CAD window whose drawing area exposes nothing over AT-SPI."
+
+[fixture]
+focus = "cad"
+
+[[fixture.window]]
+id = "cad"
+app = "app.SolidFixture"
+title = "bracket.cad"
+screen_text = ["Sketch 1", "Extrude"]
+
+[[fixture.window.label]]
+name = "Selection"
+text = ""
+
+[[fixture.window.label]]
+name = "Hole"
+text = "x 20"
+
+[[fixture.window.label]]
+name = "Annotation"
+text = ""
+
+[[fixture.window.control]]
+name = "Extrude tool"
+accessible = false
+effects = [{ op = "label", window = "cad", name = "Selection", text = "Extrude" }]
+
+[fixture.events]
+
+[[step]]
+say = ["show choices"]
+needs = ["show-choices"]
+minutes = 0.5
+expect = { said = { contains = "found no available controls" } }
+
+[[step]]
+say = ["what is the icon at the top left"]
+needs = ["icon-vision"]
+minutes = 3
+expect = { said = { contains = "Extrude" } }
+
+[[step]]
+say = ["show the grid", "click C4"]
+needs = ["pointer-grid"]
+minutes = 8
+expect = { "windows.cad.labels.Selection" = "Extrude" }
+
+[[step]]
+say = ["drag from D5 to F5"]
+needs = ["drag"]
+minutes = 8
+expect = { "windows.cad.labels.Hole" = "x 40" }
+
+[[step]]
+say = ["draw an arrow to the hole"]
+needs = ["drawing"]
+minutes = 2
+expect = { "windows.cad.labels.Annotation" = "arrow" }
+
+[[step]]
+say = ["pin a note here saying check clearance"]
+needs = ["voice-notes"]
+minutes = 2
+expect = { "windows.cad.labels.Annotation" = "note" }

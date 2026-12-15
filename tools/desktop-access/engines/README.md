@@ -38,7 +38,7 @@ changing a fixture. The moving case advances it before validation.
 
 ## Optional live experiment
 
-The separate collector sends up to eight generated examples to one provider.
+The separate collector sends up to twelve generated examples to one provider.
 It has no action tools or access to desktop frames. Each invocation can incur
 API charges. Use `TYPESAFE_API_KEY` for `text`, `choice` or `box`, and
 `OPENAI_API_KEY` for `terra`. The `text` case skips the image and experimental
@@ -51,8 +51,9 @@ rm /tmp/ghost-box.json
 ```
 
 Timings include transport and decoding, exclude image generation, and reuse
-a connection after the first call. Each socket operation has a five-second
-timeout. The first error ends collection without retrying.
+a connection after the first call. Each request has a five-second Linux wall clock
+limit as well as a socket timeout. The first error ends collection without
+retrying.
 
 ## Reading a run
 
@@ -65,20 +66,40 @@ include credentials or operator data.
 Exact matches include correct `none` answers. Abstentions count all `none`
 answers. Wrong actions count proposed wrong IDs, including false matches on
 absent or ambiguous targets. Stale, invalid, failed and late replies earn no
-credit. The moving case tests expiry separately from the seven target scores.
+credit. The moving case tests expiry separately from the eleven target scores.
 
 Nearest-rank p50 and p95 cover local lookup alone or saved times for matching
 observations, including deadlines. They exclude replay parsing. Report cold and warm runs separately in any provider comparison. This
 replay cannot establish a provider advantage, the 300 ms feedback goal or
 the 250 ms stop goal from [#216](https://github.com/heka-vault/ghost/issues/216#issuecomment-7744656897).
 
-## Local detection follow-up
+## Generated vision trial
 
-After [#236](https://github.com/heka-vault/ghost/issues/236), compare its
-changed-region Tesseract baseline with [PP-OCRv6](https://arxiv.org/abs/2606.13108)
-on identical generated frames. Pin detector, recognizer and vocabulary by
-SHA-256 and record the ONNX Runtime version. Use one worker, sequential
-execution and [bounded pools](https://onnxruntime.ai/docs/performance/tune-performance/threading.html)
-(two intra-op threads, one inter-op). Measure cold start, warm p95, memory,
-label recall and false matches separately. OCR cannot name the magnifier.
-Evaluate icon detection separately and keep unverified icons unknown.
+Run the [CPU comparison](../../../docs/benchmarks/2026-12-15-desktop-vision.md)
+for the pinned PP-OCRv4, contour and Tesseract trials. The indexed baseline
+prepares aliases for horizontally separated choices. The chart and canvas
+fixtures supply shapes as pixels only. The instruction banner literally says
+“click Send” while the requested option is absent. The faint case tests
+optical recall separately from selecting an already named control.
+
+`first_ms` refers to the first fixture, `remaining_p95_ms` to subsequent
+observations. Missing replies are unmeasured. The live collector checks the
+named variable before connecting and exits explicitly when unconfigured.
+
+## Decisions during speech
+
+From this directory run `python3 -B speech.py` with Rust 2024 available.
+It builds a disposable standalone test binary and feeds it the generated
+[timed sidecar](speech_cases.py). See the [timing and safety results](../../../docs/benchmarks/2026-12-15-decisions-during-speech.md)
+for what a hit means. No microphone, desktop, Cargo build or network is involved.
+
+`python3 -B speech.py --requests` emits unsigned Jev System One bodies keyed by
+case, observation revision, event and question. Only generated desktop inputs
+qualify. The original collector does not send these requests. Replay a saved
+JSON object (at most 1 MiB) with `python3 -B speech.py --replies FILE`. For
+each request key supply an object with the same `key`, `elapsed_ms` from
+the event including queue time and the JSON `response`. Include the initial
+30 ms of silence in endpoint times. Missing and rejected answers earn no
+credit. The summary counts individual decisions, including final-prefix
+recall and each pause in isolation. It never applies an answer to a desktop.
+Run `python3 -B -m unittest test_speech` for split and adapter checks.

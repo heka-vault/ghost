@@ -1,0 +1,107 @@
+name = "documents"
+activity = "documents"
+title = "Edit a note, use Files, take a screenshot, open Settings, arrange windows and workspaces"
+note = "Fixture GNOME Text Editor, Files and Settings windows."
+
+[fixture]
+focus = "terminal"
+
+[[fixture.window]]
+id = "terminal"
+app = "org.gnome.Terminal"
+title = "Terminal"
+
+[[fixture.window]]
+id = "editor"
+app = "org.gnome.TextEditor"
+title = "notes.md"
+open = false
+
+[[fixture.window.field]]
+name = "Document"
+text = "Notes for Tuesday."
+focused = true
+
+[[fixture.window]]
+id = "files"
+app = "org.gnome.Nautilus"
+title = "Home"
+open = false
+
+[[fixture.window.label]]
+name = "Folder"
+text = "Home"
+
+[[fixture.window.control]]
+name = "Documents"
+role = "list item"
+verbs = ["activate"]
+effects = [{ op = "label", window = "files", name = "Folder", text = "Documents" }]
+
+[[fixture.window]]
+id = "settings"
+app = "org.gnome.Settings"
+title = "Settings"
+open = false
+
+[fixture.events]
+
+[[step]]
+say = ["open the editor"]
+needs = ["open-app"]
+minutes = 0.5
+expect = { focused_window = "editor" }
+
+[[step]]
+say = ["change Tuesday to Thursday", "write this  Bring the draft."]
+needs = ["edit-text"]
+minutes = 6
+expect = { "windows.editor.fields.Document" = "Notes for Thursday. Bring the draft." }
+
+[[step]]
+say = ["scratch that", "read text"]
+needs = ["edit-text", "read-text"]
+minutes = 1
+expect = { "windows.editor.fields.Document" = "Notes for Thursday.", said = { contains = "Notes for Thursday." } }
+
+[[step]]
+say = ["tile left"]
+needs = ["window-move"]
+minutes = 0.5
+expect = { "windows.editor.tile" = "left" }
+
+[[step]]
+say = ["open files", "click Documents"]
+needs = ["open-app", "activate-named"]
+minutes = 2
+expect = { "windows.files.labels.Folder" = "Documents" }
+
+[[step]]
+say = ["move to monitor two"]
+needs = ["window-move"]
+minutes = 0.5
+expect = { "windows.files.monitor" = 1 }
+
+[[step]]
+say = ["take a screenshot of this window"]
+needs = ["screenshot"]
+minutes = 1
+expect = { "counters.screenshots" = 1 }
+
+[[step]]
+say = ["open settings"]
+needs = ["open-any-app"]
+minutes = 1
+expect = { focused_window = "settings" }
+
+[[step]]
+say = ["move to workspace two"]
+needs = ["workspaces"]
+minutes = 1
+expect = { said = { contains = "workspace 2" } }
+
+[[step]]
+say = ["where was I"]
+needs = ["windows"]
+minutes = 0.5
+expect = { said = { contains = "You were in" } }

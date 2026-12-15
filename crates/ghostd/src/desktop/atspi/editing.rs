@@ -144,6 +144,24 @@ impl Atspi {
         history.run(self, command).await
     }
 
+    /// Whether the keyboard focus is an editable accessible text field, so a
+    /// literal edit can use EditableText. None when the tree can't be read.
+    /// The worker sends every other edit to the screen-only writer.
+    pub async fn has_editable_focus(&mut self) -> Option<bool> {
+        let scope = tree::scan(&self.bus, &self.identity, Budget::default())
+            .await
+            .ok()?;
+        let Some(object) = scope.field() else {
+            return Some(false);
+        };
+        Some(
+            scope
+                .entries
+                .iter()
+                .any(|e| e.node == *object && e.states.has(EDITABLE)),
+        )
+    }
+
     // A visible candidate window can belong to a separate input method
     // process, outside the active application's foreground subtree.
     async fn check_input_method(&self) -> Result<(), Outcome> {

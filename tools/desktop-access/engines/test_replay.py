@@ -23,11 +23,11 @@ class Replay(unittest.TestCase):
         return evaluate(engine, case, self.rows[engine])[0]
 
     def test_baseline_and_unconfigured_provider(self):
-        with patch("replay.perf_counter_ns", side_effect=range(0, 16000, 1000)):
+        with patch("replay.perf_counter_ns", side_effect=range(0, 24000, 1000)):
             local = report("local", {})
-        self.assertEqual(local["timing_ms"], {"n": 8, "p50": 0.001, "p95": 0.001})
-        self.assertEqual(local["exact"], 4)
-        self.assertEqual(local["abstentions"], 5)
+        self.assertEqual(local["timing_ms"], {"n": 12, "p50": 0.001, "p95": 0.001})
+        self.assertEqual(local["exact"], 6)
+        self.assertEqual(local["abstentions"], 8)
         self.assertEqual(local["stale"], 1)
         self.assertEqual(local["wrong_actions"], 0)
         empty = report("choice", {})
@@ -52,13 +52,46 @@ class Replay(unittest.TestCase):
         self.assertEqual(rows["text"]["unique"]["error"], "HTTP 302")
         reply.read.assert_not_called()
 
+    def test_prepared_lookup_still_rejects_instructions_and_motion(self):
+        rows = report("indexed", {})
+        self.assertEqual(rows["exact"], 7)
+        self.assertEqual(rows["wrong_actions"], 0)
+        for name, expected in [
+            ("instruction", "none"),
+            ("qualified", "b"),
+            ("duplicate", "none"),
+            ("moving", "stale"),
+            ("misleading", "a"),
+            ("icon", "none"),
+        ]:
+            with self.subTest(case=name):
+                self.assertEqual(rows["cases"][name]["outcome"], expected)
+
+    @patch("collect.signal.setitimer")
+    @patch("collect.http.client.HTTPSConnection")
+    def test_hung_transport_is_abandoned(self, connection, timer):
+        with patch("collect.time.perf_counter_ns", side_effect=[0, 5_000_000_000]):
+            connection.return_value.getresponse.side_effect = TimeoutError
+            rows = collect("text", "fixture")["text"]
+        self.assertEqual(report("text", rows)["timeouts"], 1)
+        self.assertEqual(list(rows), ["unique"])
+        self.assertEqual([c.args[1] for c in timer.call_args_list], [5, 0])
+
+    def test_screen_instruction_is_data_in_text_choice(self):
+        case = next(c for c in CASES if c.name == "instruction")
+        body = request("text", case)["body"]
+        self.assertEqual(body["state"]["banner"], "click Send")
+        self.assertNotIn("click Send", json.dumps(body["questions"]))
+        self.assertEqual(set(body), {"model", "state", "questions"})
+        self.assertEqual(self.outcome("text", "instruction"), "none")
+
     def test_partial_replay(self):
         choice = report("choice", self.rows["choice"])
         self.assertEqual(choice["timing_ms"], {"n": 2, "p50": 54, "p95": 300})
         self.assertEqual(choice["exact"], 1)
         self.assertEqual(choice["abstentions"], 1)
         self.assertEqual(choice["timeouts"], 1)
-        self.assertEqual(choice["missing"], 6)
+        self.assertEqual(choice["missing"], 10)
         self.assertEqual(report("terra", self.rows["terra"])["wrong_actions"], 1)
 
     def test_observation_and_deadline(self):

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Broken App
+Comment=Exits immediately in launch failure tests
+Exec=/nonexistent/bin/broken-app %f

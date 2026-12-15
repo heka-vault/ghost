@@ -1,0 +1,286 @@
+#include "ghost.h"
+#include "protocol.h"
+#include <drm_fourcc.h>
+#include <math.h>
+#include <pango/pangocairo.h>
+#include <string.h>
+#include <wlr/types/wlr_buffer.h>
+
+#include "sway/output.h"
+#include "sway/tree/root.h"
+#include "sway/tree/workspace.h"
+#include "sway/tree/view.h"
+
+struct layer {
+	uint64_t output;
+	size_t len;
+	char data[4000];
+	uint64_t anchor, style;
+} drawing, notes, found[OUTPUTS];
+
+void ghost_clear(void) {
+	memset(&drawing, 0, sizeof(drawing));
+	memset(&notes, 0, sizeof(notes));
+	memset(found, 0, sizeof(found));
+}
+
+static void caption(cairo_t *cr, struct point p, const char *text, int len, bool badge) {
+	PangoLayout *layout = pango_cairo_create_layout(cr);
+	PangoFontDescription *font = pango_font_description_from_string("Sans Bold 16px");
+	pango_layout_set_font_description(layout, font);
+	pango_font_description_free(font);
+	pango_layout_set_text(layout, text, len);
+	pango_layout_set_single_paragraph_mode(layout, false);
+	int w, h;
+	pango_layout_get_pixel_size(layout, &w, &h);
+	double x = badge ? p.x - w / 2.0 : p.x;
+	double y = badge ? p.y - h / 2.0 : p.y;
+	if (badge) cairo_arc(cr, p.x, p.y, 20, 0, 2 * G_PI);
+	else cairo_rectangle(cr, x - 6, y - 4, w + 12, h + 8);
+	cairo_set_source_rgb(cr, 0.08, 0.12, 0.32);
+	cairo_fill_preserve(cr);
+	cairo_set_source_rgb(cr, 0.3, 1, 0.85);
+	cairo_set_line_width(cr, 2);
+	cairo_stroke(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_move_to(cr, x, y);
+	pango_cairo_show_layout(cr, layout);
+	g_object_unref(layout);
+}
+
+static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *text, bool cool) {
+	double x = p[0].x, y = p[0].y;
+	double dx = p[1].x - x, dy = p[1].y - y;
+	if (cool) cairo_set_source_rgb(cr, .05, .75, 1);
+	else cairo_set_source_rgb(cr, 0.98, 0.22, 0.38);
+	cairo_set_line_width(cr, 4);
+	switch (s.brush) {
+	case NUMBER: {
+		char number[4];
+		g_snprintf(number, sizeof(number), "%u", s.number);
+		caption(cr, p[0], number, -1, true);
+		break;
+	}
+	case UNDERLINE:
+		cairo_move_to(cr, x, y);
+		cairo_line_to(cr, p[1].x, y);
+		cairo_stroke(cr);
+		break;
+	case OUTLINE:
+		cairo_rectangle(cr, x, y, dx, dy);
+		cairo_stroke(cr);
+		break;
+	case FACTS: {
+		PangoLayout *layout = pango_cairo_create_layout(cr);
+		PangoFontDescription *font = pango_font_description_from_string("Sans Bold 16px");
+		pango_layout_set_font_description(layout, font);
+		pango_font_description_free(font);
+		pango_layout_set_text(layout, text, s.bytes);
+		int w, h;
+		pango_layout_get_pixel_size(layout, &w, &h);
+		g_object_unref(layout);
+		double x1, y1, x2, y2;
+		cairo_clip_extents(cr, &x1, &y1, &x2, &y2);
+		double left = p[1].x + 16;
+		if (left + w + 8 > x2) left = x - w - 16;
+		if (left >= x1 + 8 && y + h + 10 <= y2)
+			caption(cr, (struct point){left, y + 5}, text, s.bytes, false);
+		break;
+	}
+	case LABEL:
+		caption(cr, p[0], text, s.bytes, false);
+		break;
+	case HIGHLIGHT:
+		cairo_rectangle(cr, x, y, dx, dy);
+		cairo_set_source_rgba(cr, 1, 0.8, 0.1, 0.35);
+		cairo_fill_preserve(cr);
+		cairo_set_source_rgb(cr, 1, 0.8, 0.1);
+		cairo_stroke(cr);
+		break;
+	case CIRCLE:
+		cairo_arc(cr, x, y, hypot(dx, dy), 0, 2 * G_PI);
+		cairo_stroke(cr);
+		break;
+	case ARROW: {
+		double a = atan2(dy, dx);
+		cairo_move_to(cr, x, y);
+		cairo_line_to(cr, p[1].x, p[1].y);
+		for (int sign = -1; sign <= 1; sign += 2) {
+			cairo_move_to(cr, p[1].x, p[1].y);
+			cairo_rel_line_to(cr, -16 * cos(a + sign * .5), -16 * sin(a + sign * .5));
+		}
+		cairo_stroke(cr);
+		break;
+	}
+	case INK:
+		for (int i = 0; i < s.count; i++) cairo_line_to(cr, p[i].x, p[i].y);
+		cairo_stroke(cr);
+		break;
+	case TRAIL:
+		for (int i = 0; i < s.count; i++) {
+			double t = (i + 1.0) / s.count;
+			cairo_set_source_rgba(cr, .1, .96, .83, t);
+			cairo_arc(cr, p[i].x, p[i].y, 3 + 6 * t, 0, 2 * G_PI);
+			cairo_fill(cr);
+		}
+		cairo_arc(cr, p[s.count-1].x, p[s.count-1].y, 11, 0, 2 * G_PI);
+		cairo_set_source_rgb(cr, .05, .09, .22);
+		cairo_stroke(cr);
+		break;
+	}
+}
+
+// Validate the whole list before replacing the old one. Never parse markup.
+static bool walk(cairo_t *cr, const char *data, size_t len, int width, int height, bool cool) {
+	int count = 0;
+	while (len) {
+		struct stroke s;
+		struct point p[128] = {0};
+		if (++count > 64 || len < sizeof(s)) return false;
+		memcpy(&s, data, sizeof(s));
+		size_t points = s.count * sizeof(*p);
+		size_t size = sizeof(s) + points + s.bytes;
+		if (!s.count || s.count > 128 || size > len || s.brush < NUMBER ||
+				s.brush > FACTS || (s.brush == NUMBER) != (s.number != 0) ||
+				(s.brush == LABEL || s.brush == FACTS) != (s.bytes != 0)) return false;
+		if (s.brush == INK ? s.count < 2 : s.brush != TRAIL &&
+				s.count != (s.brush == NUMBER || s.brush == LABEL ? 1 : 2)) return false;
+		memcpy(p, data + sizeof(s), points);
+		for (int i = 0; i < s.count; i++) {
+			if (p[i].x >= width || p[i].y >= height) return false;
+		}
+		const char *text = data + sizeof(s) + points;
+		if (s.bytes && !g_utf8_validate(text, s.bytes, NULL)) return false;
+		if (s.brush == FACTS && (p[1].x <= p[0].x || p[1].y <= p[0].y)) return false;
+		if (cr) paint(cr, s, p, text, cool);
+		data += size;
+		len -= size;
+	}
+	return count > 0;
+}
+
+bool ghost_draw(uint64_t output, const char *data, size_t len, int width, int height) {
+	if (len > sizeof(drawing.data) || !walk(NULL, data, len, width, height, false)) return false;
+	drawing.output = output;
+	drawing.len = len;
+	memcpy(drawing.data, data, len);
+	return true;
+}
+
+bool ghost_anchor(uint64_t id, int style, const char *data, size_t len, int w, int h) {
+	if (len > sizeof(notes.data) || !walk(NULL, data, len, w, h, style)) return false;
+	notes = (struct layer){.anchor=id, .style=style, .len=len};
+	memcpy(notes.data, data, len);
+	return true;
+}
+
+void *ghost_list(uint64_t id, size_t *len, uint64_t *style) {
+	*style = 0;
+	if (!id || notes.anchor != id) return NULL;
+	*len = notes.len;
+	*style = notes.style;
+	return notes.data;
+}
+
+bool ghost_find(uint64_t output, const char *data, size_t len, int64_t first, int w, int h) {
+	if (len % sizeof(struct match_box) || len > 32 * sizeof(struct match_box) ||
+			first < 1 || first > 255) return false;
+	struct layer list = {.output = output};
+	while (len) {
+		struct match_box b;
+		memcpy(&b, data, sizeof(b));
+		if (!b.width || !b.height || b.x+b.width > w || b.y+b.height > h || first > 255) return false;
+		struct { struct stroke s; struct point p[2]; struct stroke n; struct point badge; } item = {
+			{HIGHLIGHT, 2, 0, 0}, {{b.x,b.y},{MIN(w-1,b.x+b.width),MIN(h-1,b.y+b.height)}},
+			{NUMBER, 1, first++, 0}, {b.x >= 46 ? b.x-24 : MIN(w-1,b.x+b.width+24), b.y+b.height/2}};
+		memcpy(list.data + list.len, &item, sizeof(item));
+		list.len += sizeof(item);
+		data += sizeof(b);
+		len -= sizeof(b);
+	}
+	for (int i = 0; i < OUTPUTS; i++) {
+		if (!found[i].output || found[i].output == output) {
+			found[i] = list;
+			return true;
+		}
+	}
+	return false;
+}
+
+struct context { cairo_t *cr; struct sway_output *o; };
+
+static void anchored(struct wlr_scene_buffer *buf, int x, int y, void *data) {
+	struct wlr_scene_surface *s = wlr_scene_surface_try_from_buffer(buf);
+	if (!s || s->surface->ghost_id != notes.anchor) return;
+	struct context *ctx = data;
+	cairo_t *cr = ctx->cr;
+	cairo_save(cr);
+	cairo_scale(cr, ctx->o->wlr_output->scale, ctx->o->wlr_output->scale);
+	cairo_translate(cr, -ctx->o->lx, -ctx->o->ly);
+	int count;
+	pixman_box32_t *boxes = pixman_region32_rectangles(&buf->node.WLR_PRIVATE.visible, &count);
+	for (int i = 0; i < count; i++) {
+		pixman_box32_t b = boxes[i];
+		cairo_rectangle(cr, b.x1, b.y1, b.x2-b.x1, b.y2-b.y1);
+	}
+	cairo_clip(cr);
+	cairo_translate(cr, x, y);
+	walk(cr, notes.data, notes.len, 65536, 65536, notes.style);
+	cairo_restore(cr);
+}
+
+static void panel(cairo_t *cr, struct sway_output *o) {
+	struct sway_workspace *ws = o->current.active_workspace;
+	if (!getenv("GHOST_PANEL") || !ws || ws->current.fullscreen) return;
+	cairo_save(cr);
+	cairo_scale(cr, o->wlr_output->scale, o->wlr_output->scale);
+	cairo_set_source_rgb(cr, .06, .09, .16);
+	cairo_rectangle(cr, 0, 0, o->width, PANEL);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 0, 1, 0);
+	cairo_rectangle(cr, 2, 2, 8, 8);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, .35, 1, .83);
+	cairo_set_font_size(cr, 14);
+	cairo_move_to(cr, 16, 19);
+	cairo_show_text(cr, "Ghost     ·     Open an app by voice");
+	cairo_set_source_rgb(cr, .92, .94, 1);
+	char label[96];
+	snprintf(label, sizeof(label), "%d windows     %d minimized     %s",
+		ws->current.floating ? ws->current.floating->length : 0, root->scratchpad->length,
+		o->wlr_output->name);
+	cairo_move_to(cr, MAX(280, o->width-315), 19);
+	cairo_show_text(cr, label);
+	cairo_restore(cr);
+}
+
+bool ghost_paint(struct sway_output *o, struct wlr_buffer *buf) {
+	uint64_t output = o->node.id;
+	void *pixels;
+	uint32_t fmt;
+	size_t stride;
+	if (!wlr_buffer_begin_data_ptr_access(buf, WLR_BUFFER_DATA_PTR_ACCESS_READ |
+			WLR_BUFFER_DATA_PTR_ACCESS_WRITE, &pixels, &fmt, &stride)) return false;
+	bool ok = false;
+	if (fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_ARGB8888) {
+		cairo_surface_t *surface = cairo_image_surface_create_for_data(pixels,
+			fmt == DRM_FORMAT_XRGB8888 ? CAIRO_FORMAT_RGB24 : CAIRO_FORMAT_ARGB32,
+			buf->width, buf->height, stride);
+		cairo_t *cr = cairo_create(surface);
+		cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+		cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+		if (!o->wlr_output->transform) panel(cr, o);
+		if (drawing.output == output) walk(cr, drawing.data, drawing.len, buf->width, buf->height, false);
+		for (int i = 0; i < OUTPUTS; i++) {
+			if (found[i].output == output && found[i].len)
+				walk(cr, found[i].data, found[i].len, buf->width, buf->height, false);
+		}
+		if (notes.anchor && !o->wlr_output->transform)
+			wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, anchored, &(struct context){cr, o});
+		ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+		cairo_destroy(cr);
+		cairo_surface_destroy(surface);
+	}
+	wlr_buffer_end_data_ptr_access(buf);
+	return ok;
+}

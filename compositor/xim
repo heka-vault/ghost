@@ -1,0 +1,79 @@
+#!/usr/bin/python3 -I
+"""Optional Xwayland lab bridge. Commands come exclusively from Sway on fd 84."""
+
+import ctypes as c
+import os
+import socket
+import struct
+import time
+
+import gi
+
+gi.require_version("IBus", "1.0")
+from gi.repository import GLib, IBus  # noqa: E402
+
+channel = socket.socket(fileno=84)
+os.set_inheritable(84, False)
+x = c.CDLL("libX11.so.6")
+x.XOpenDisplay.restype = c.c_void_p
+display = c.c_void_p(x.XOpenDisplay(None))
+assert display.value
+
+
+class Engine(IBus.Engine):
+    current = None
+    private = False
+
+    def do_focus_in(self):
+        Engine.current = self
+
+    def do_focus_out(self):
+        if Engine.current is self:
+            Engine.current = None
+
+    def do_set_content_type(self, purpose, hints):
+        self.private = int(purpose) in (8, 9) or bool(int(hints) & 0x800)
+
+    def do_process_key_event(self, *args):
+        return False
+
+
+def commit(*_):
+    packet = channel.recv(4096)
+    if not packet:
+        loop.quit()
+        return False
+    xid, deadline = struct.unpack("QQ", packet[:16])
+    focus = c.c_ulong()
+    x.XGetInputFocus(display, c.byref(focus), c.byref(c.c_int()))
+    engine = Engine.current
+    if engine and not engine.private and focus.value == xid and time.monotonic_ns() < deadline:
+        engine.commit_text(IBus.Text.new_from_string(packet[16:].decode()))
+    return True
+
+
+IBus.init()
+bus = IBus.Bus()
+assert bus.is_connected()
+factory = IBus.Factory.new(bus.get_connection())
+factory.add_engine("ghostseat", Engine.__gtype__)
+component = IBus.Component.new(
+    "org.freedesktop.IBus.GhostSeat", "Ghost", "1", "MIT", "", "", "", ""
+)
+component.add_engine(
+    IBus.EngineDesc.new("ghostseat", "Ghost", "en", "Ghost", "MIT", "", "", "default")
+)
+assert bus.register_component(component)
+loop = GLib.MainLoop()
+
+
+def switched(bus, result, *_):
+    if bus.set_global_engine_async_finish(result):
+        GLib.io_add_watch(channel.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, commit)
+        channel.send(b"ready")
+    else:
+        loop.quit()
+
+
+bus.set_global_engine_async("ghostseat", 3000, None, switched)
+loop.run()

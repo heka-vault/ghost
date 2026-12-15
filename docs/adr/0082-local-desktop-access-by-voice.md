@@ -1,6 +1,7 @@
 # 0082. Local desktop access by voice
 
 - **Status** Accepted 2026-12-15. This decision sets the direction for implementation.
+- **Amended** 2026-12-15, the same day, by the operator. The preferred action path in §§2–3 changes: Ghost sees the screen as pixels, acts with the real pointer and keys, and verifies by looking; accessibility interfaces are optional evidence and no capability depends on them; the hooks live in a compositor Ghost controls; judgments go to Jev by default; control is by voice alone with no other hardware; the target is functional parity with Skydive on Linux. See [the north star](../design/ghost-north-star.md) and [the action contract](../design/ghost-see-decide-act.md). Where the sections below disagree, those documents win until this record is rewritten.
 - **Scope** One operator’s Ubuntu GNOME Wayland workstation, after login.
 - **Builds on** [ADR 0001](0001-personal-self-hosted-on-one-workstation.md), [ADR 0038](0038-the-daemon-ships-inside-the-desktop-app.md), [ADR 0057](0057-not-listening.md), [ADR 0059](0059-the-room-floats-over-the-desktop.md) and [ADR 0081 §10](0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md).
 - [Architecture review and milestones](../design/ghost-desktop-access.md) · [Workstation evidence](../benchmarks/2026-12-15-desktop-access.md)

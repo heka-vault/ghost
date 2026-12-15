@@ -1,0 +1,112 @@
+# Operator demonstration activities and capabilities to merge into
+# tools/desktop-access/day/profile.toml (owned by the coordinator).
+#
+# Depends on tools/desktop-access/day/profile.toml and the pixel-only
+# capabilities already defined in
+# tools/desktop-access/day/scenarios/skydive/profile-additions.toml on
+# feat/desktop-hands-free-batch-5. Defines zero colliding keys with either file.
+#
+# Merge instructions:
+# 1. Merge scenarios/skydive/profile-additions.toml into profile.toml (if not already merged).
+# 2. Append the six [[activity]] blocks and twelve [capability.*] blocks below to profile.toml.
+# 3. Update tools/desktop-access/day/test_day.py to discover scenarios/demos/*.toml,
+#    or run the demo suite via tools/desktop-access/day/scenarios/demos/run.py.
+
+[[activity]]
+key = "demo-windows"
+name = "Demo 1: Managing windows across monitors and scales"
+share = 5
+scenarios = ["demos/demo-01-managing-windows"]
+
+[[activity]]
+key = "demo-drawing"
+name = "Demo 2: Drawing anchored marks beside a live debate"
+share = 5
+scenarios = ["demos/demo-02-drawing-on-screen"]
+
+[[activity]]
+key = "demo-launching"
+name = "Demo 3: Opening web pages, apps, tabs and folders"
+share = 5
+scenarios = ["demos/demo-03-opening-pages-and-apps"]
+
+[[activity]]
+key = "demo-files"
+name = "Demo 4: Working with files safely (open, move, rename)"
+share = 5
+scenarios = ["demos/demo-04-working-with-files"]
+
+[[activity]]
+key = "demo-board"
+name = "Demo 5: Moving and reordering cards on a board"
+share = 5
+scenarios = ["demos/demo-05-moving-board-cards"]
+
+[[activity]]
+key = "demo-unsearchable"
+name = "Demo 6: Finding and numbering unsearchable chat mentions"
+share = 5
+scenarios = ["demos/demo-06-finding-unsearchable-chat"]
+
+# New capabilities specific to the six operator demonstrations.
+# Every entry has exists = false against main's fake coordinator at 6b7dd12b.
+
+[capability.natural-window-layout]
+issue = 0
+exists = false
+what = "Tile the active or a named window and pair two windows side by side from natural phrasing with external geometry proof"
+
+[capability.multi-monitor-scale-layout]
+issue = 0
+exists = false
+what = "Move and tile windows across monitors with different DPI scales ('move this over to my other monitor') with verified geometry"
+
+[capability.window-focus-by-name]
+issue = 0
+exists = false
+what = "Raise and focus a named open window directly ('bring the terminal forward') without walking a numbered list"
+
+[capability.window-fullscreen-close]
+issue = 0
+exists = false
+what = "Toggle fullscreen ('make this full screen') and close only the named or referenced window ('close that one')"
+
+[capability.anchored-screen-draw]
+issue = 0
+exists = false
+what = "Place non-obscuring text notes, circles and arrows anchored to a moving window, clear them cleanly, and pass zero input to the window"
+
+[capability.browser-open-url-or-bookmark]
+issue = 0
+exists = false
+what = "Open a named web page or bookmark by natural phrase ('open the pull requests page') and verify the active tab URL"
+
+[capability.browser-open-link-new-tab]
+issue = 0
+exists = false
+what = "Open a visible or referenced link in a new browser tab ('open that link in a new tab') without closing existing tabs"
+
+[capability.open-named-folder]
+issue = 0
+exists = false
+what = "Open a named user folder ('open my downloads folder') directly in the file manager and verify the active path"
+
+[capability.file-manager-ops]
+issue = 0
+exists = false
+what = "Open folders and files, move a named file to another folder and rename it with external proof that nothing else moved or was deleted"
+
+[capability.board-card-move]
+issue = 0
+exists = false
+what = "Move one named card across columns on a visual board ('move the login bug card to Done') with post-redraw verification"
+
+[capability.board-card-reorder]
+issue = 0
+exists = false
+what = "Reorder a card relative to another within a board column ('put this one above that one') with exact post-redraw order proof"
+
+[capability.visual-search-annotate]
+issue = 0
+exists = false
+what = "Visually find all occurrences of a term in non-selectable rendered text, circle and number every visible match with zero false positives, and speak the count"

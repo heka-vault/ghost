@@ -7,8 +7,8 @@ mod native;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use pipewire::spa::param::video::VideoFormat;
@@ -71,6 +71,51 @@ impl Image {
     }
 }
 
+/// Facts about one accepted image buffer, kept apart from its pixels. A
+/// buffer with identical pixels keeps the earlier Frame but gets its own
+/// Arrival, so a genuinely fresh frame can renew evidence without stamping
+/// a cached image with a new time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arrival {
+    /// Changes with every new Shell scene; never reused within a Capture.
+    pub generation: u64,
+    /// Image buffers accepted on this monitor in this generation, from 1.
+    pub sequence: u64,
+    /// Producer time (SPA header PTS), CLOCK_MONOTONIC nanoseconds.
+    pub pts: i64,
+    /// CLOCK_MONOTONIC nanoseconds when the PipeWire callback ran.
+    pub received: i64,
+    /// The producer's sequence skipped, a discontinuity was flagged, a
+    /// buffer was rejected, or this thread dropped queued buffers to reach
+    /// this one. Damage is then incomplete.
+    pub gap: bool,
+    /// Producer damage relative to the crop, at most 16 rectangles. Only a
+    /// scheduling hint: it never replaces a pixel comparison.
+    pub damage: Option<Vec<[u32; 4]>>,
+}
+
+/// The pointer as cursor metadata reports it. Never inferred from pixels:
+/// with the cursor hidden, two pointer positions give identical images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub generation: u64,
+    /// Pointer position in buffer pixels as Mutter reports it, or None when
+    /// the metadata says the pointer is not on this monitor.
+    pub position: Option<[i32; 2]>,
+    /// Hotspot inside the cursor bitmap; the sprite is drawn at
+    /// position minus hotspot.
+    pub hotspot: [i32; 2],
+    pub pts: i64,
+    pub received: i64,
+}
+
+/// The newest accepted buffer of one monitor, for the evidence recorder.
+pub struct Observation {
+    pub frame: Arc<Frame>,
+    pub arrival: Arrival,
+    pub cursor: Option<Cursor>,
+}
+
 /// One immutable, tightly packed crop. No stride padding or pixels outside
 /// the crop survive the PipeWire callback. Never log or serialize this.
 pub struct Frame {
@@ -81,6 +126,20 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The PipeWire node of the monitor this crop came from.
+    pub fn node(&self) -> u32 {
+        self.screen.node
+    }
+    /// The monitor's logical rectangle on the stage.
+    pub fn stage(&self) -> [i32; 4] {
+        self.screen.rect
+    }
+    /// Width and height of the crop in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        let [_, _, w, h] = self.image.crop;
+        [w, h]
+    }
+
     pub(super) fn focused_monitor(&self) -> bool {
         self.scene.focused_monitor(self.screen)
     }
@@ -142,6 +201,18 @@ struct State {
     since: i64,
     bus: Option<zbus::Connection>,
     latest: HashMap<u32, Arc<Frame>>,
+    /// Bumped with every new scene.
+    generation: u64,
+    sequences: HashMap<u32, u64>,
+    arrivals: HashMap<u32, Arrival>,
+    /// Monitors whose next accepted buffer follows a rejected or lost one.
+    gaps: HashSet<u32>,
+    cursors: HashMap<u32, Cursor>,
+    /// Counts every arrival, cursor update, scene change and close, behind
+    /// its own lock so a waiter never holds this one.
+    signal: Arc<(Mutex<u64>, Condvar)>,
+    /// Requests for a fresh buffer on a quiet screen.
+    refresh: u64,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -152,6 +223,37 @@ impl State {
         self.scene = None;
         self.bus = None;
         self.latest.clear();
+        self.arrivals.clear();
+        self.cursors.clear();
+        self.changed();
+    }
+
+    fn changed(&mut self) {
+        let (count, wake) = &*self.signal;
+        *count.lock().unwrap() += 1;
+        wake.notify_all();
+    }
+
+    /// Retire a monitor's image after a rejected or lost buffer.
+    fn lose(&mut self, node: u32) {
+        self.latest.remove(&node);
+        self.arrivals.remove(&node);
+        self.gaps.insert(node);
+    }
+
+    fn cursor(&mut self, node: u32, mut cursor: Cursor) {
+        if self.closed || self.scene.is_none() {
+            return;
+        }
+        cursor.generation = self.generation;
+        if self
+            .cursors
+            .get(&node)
+            .is_none_or(|old| old.generation != cursor.generation || old.pts < cursor.pts)
+        {
+            self.cursors.insert(node, cursor);
+            self.changed();
+        }
     }
 
     fn observe(&mut self, scene: Scene, at: i64) {
@@ -170,6 +272,12 @@ impl State {
         self.latest.clear();
         self.scene = Some(Arc::new(scene));
         self.since = at;
+        self.generation += 1;
+        self.sequences.clear();
+        self.arrivals.clear();
+        self.cursors.clear();
+        self.gaps.clear();
+        self.changed();
     }
 
     fn current(&self, frame: &Arc<Frame>) -> bool {
@@ -179,8 +287,17 @@ impl State {
     }
 }
 
+/// What the PipeWire callback knew about a buffer besides its pixels.
+struct Facts {
+    pts: i64,
+    received: i64,
+    gap: bool,
+    damage: Option<Vec<[u32; 4]>>,
+}
+
 /// Only a single producer writes each slot. No image copy, comparison, or
 /// PipeWire call holds the lock shared with cancellation and Shell updates.
+#[cfg(test)]
 fn publish(
     state: &Shared,
     screen: Screen,
@@ -189,10 +306,44 @@ fn publish(
     data: &[u8],
     stride: usize,
 ) -> Option<()> {
+    let facts = Facts {
+        pts,
+        received: pts,
+        gap: false,
+        damage: None,
+    };
+    publish_buffer(state, screen, image, facts, data, stride)
+}
+
+fn publish_buffer(
+    state: &Shared,
+    screen: Screen,
+    image: Image,
+    facts: Facts,
+    data: &[u8],
+    stride: usize,
+) -> Option<()> {
+    let result = accept(state, screen, image, facts, data, stride);
+    if result.is_none() {
+        state.lock().unwrap().lose(screen.node);
+    }
+    result
+}
+
+fn accept(
+    state: &Shared,
+    screen: Screen,
+    image: Image,
+    facts: Facts,
+    data: &[u8],
+    stride: usize,
+) -> Option<()> {
+    let pts = facts.pts;
     let (scene, previous) = {
         let mut state = state.lock().unwrap();
         // Retire the old target before inspecting a newly arrived image.
         let previous = state.latest.remove(&screen.node);
+        state.arrivals.remove(&screen.node);
         let scene = state.scene.as_ref()?;
         if scene.overlay_visible
             || pts <= state.since
@@ -214,9 +365,29 @@ fn publish(
         }),
     };
     let mut state = state.lock().unwrap();
-    if Arc::ptr_eq(state.scene.as_ref()?, &frame.scene) {
-        state.latest.insert(screen.node, frame);
+    if !Arc::ptr_eq(state.scene.as_ref()?, &frame.scene) {
+        return None;
     }
+    let generation = state.generation;
+    let sequence = {
+        let s = state.sequences.entry(screen.node).or_default();
+        *s += 1;
+        *s
+    };
+    let gap = state.gaps.remove(&screen.node) || facts.gap;
+    state.arrivals.insert(
+        screen.node,
+        Arrival {
+            generation,
+            sequence,
+            pts,
+            received: facts.received,
+            gap,
+            damage: facts.damage,
+        },
+    );
+    state.latest.insert(screen.node, frame);
+    state.changed();
     Some(())
 }
 
@@ -249,8 +420,14 @@ pub struct Capture {
 
 impl Capture {
     pub fn start(session: &Session) -> Option<Self> {
-        let fd = session.take_pipewire()?;
-        let screens = geometry::screens(&session.sources())?;
+        Self::from_parts(session.take_pipewire()?, &session.sources())
+    }
+
+    /// The same capture over a PipeWire remote the caller already opened.
+    /// Production takes it from the portal session; the disposable native
+    /// check connects to its own private PipeWire daemon.
+    pub fn from_parts(fd: std::os::fd::OwnedFd, sources: &[super::portal::Source]) -> Option<Self> {
+        let screens = geometry::screens(sources)?;
         let state = Shared::default();
         let shared = state.clone();
         let task = tokio::spawn(async move {
@@ -314,6 +491,73 @@ impl Capture {
             None => state.close(),
         }
         state.current(frame)
+    }
+
+    /// The newest accepted buffer of one monitor with its arrival facts and
+    /// the latest cursor metadata, without the Shell recheck. For building
+    /// evidence only: anything that acts goes through project().
+    pub fn observe(&self, node: u32) -> Option<Observation> {
+        let state = self.state.lock().unwrap();
+        if state.closed {
+            return None;
+        }
+        let frame = state.latest.get(&node)?.clone();
+        let arrival = state.arrivals.get(&node)?.clone();
+        Some(Observation {
+            frame,
+            arrival,
+            cursor: state.cursors.get(&node).copied(),
+        })
+    }
+
+    /// The facts of the newest accepted buffer, cheap enough for every
+    /// staleness check.
+    pub fn arrival(&self, node: u32) -> Option<Arrival> {
+        let state = self.state.lock().unwrap();
+        if state.closed {
+            return None;
+        }
+        state.arrivals.get(&node).cloned()
+    }
+
+    /// Latest cursor metadata for one monitor, if Mutter sends any.
+    pub fn cursor(&self, node: u32) -> Option<Cursor> {
+        let state = self.state.lock().unwrap();
+        if state.closed {
+            return None;
+        }
+        state.cursors.get(&node).copied()
+    }
+
+    /// Monitors with an accepted image now.
+    pub fn nodes(&self) -> Vec<u32> {
+        let mut nodes: Vec<u32> = self.state.lock().unwrap().latest.keys().copied().collect();
+        nodes.sort_unstable();
+        nodes
+    }
+
+    pub fn closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+
+    /// Block the calling thread until something changed after `seen` (an
+    /// arrival, cursor update, scene change or close) or the limit passes.
+    /// Returns the current change count. For a worker thread, never a task.
+    pub fn wait(&self, seen: u64, limit: Duration) -> u64 {
+        let signal = self.state.lock().unwrap().signal.clone();
+        let (count, wake) = &*signal;
+        let guard = count.lock().unwrap();
+        let (guard, _) = wake
+            .wait_timeout_while(guard, limit, |now| *now == seen)
+            .unwrap();
+        *guard
+    }
+
+    /// Ask for a fresh buffer when the screen has gone quiet. The capture
+    /// thread reactivates its streams once per request, at most every 50 ms.
+    /// A fresh buffer of identical pixels renews evidence; nothing else does.
+    pub fn refresh(&self) {
+        self.state.lock().unwrap().refresh += 1;
     }
 
     /// Obtain at most the latest useful image. Recheck after any inference.

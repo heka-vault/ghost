@@ -1,0 +1,172 @@
+// Included by ghost.c on Sway's event loop. No command parser, IPC or shell.
+#include "sway/tree/arrange.h"
+#include "sway/tree/view.h"
+#include "sway/desktop/transaction.h"
+#include <sys/mman.h>
+
+_Static_assert(sizeof(struct window_info) == 320, "window ABI");
+static struct window_info windows[MAX_WINDOWS];
+static size_t window_count;
+
+static void copy_name(char *dst, size_t size, const char *src) {
+	if (!src) return;
+	g_strlcpy(dst, src, size);
+	const char *end;
+	if (!g_utf8_validate(dst, -1, &end)) dst[end - dst] = 0;
+}
+
+// Output records (id 0) include empty monitors. Current floating order is
+// bottom to top. Never retain a view pointer across an event loop turn.
+static bool snapshot(uint64_t focus) {
+	struct window_info next[MAX_WINDOWS] = {0};
+	size_t n = 0;
+	for (int i = 0; i <= OUTPUTS; i++) {
+		struct sway_output *o = i == OUTPUTS ? NULL : slots[i];
+		list_t *list = root->scratchpad;
+		if (i < OUTPUTS) {
+			if (!o || !o->enabled || !o->current.active_workspace) continue;
+			if (n == MAX_WINDOWS) return false;
+			next[n] = (struct window_info){.output=o->node.id, .x=o->lx, .y=o->ly,
+				.width=o->width, .height=o->height};
+			copy_name(next[n++].name, 64, o->wlr_output->name);
+			list = o->current.active_workspace->current.floating;
+		}
+		for (int j = 0; list && j < list->length; j++) {
+			struct sway_container *c = list->items[j];
+			if (!c->view || !c->view->surface || c->node.destroying ||
+					(!o && !container_is_scratchpad_hidden(c))) continue;
+			if (n == MAX_WINDOWS) return false;
+			uint64_t id = identity(c->view->surface);
+			struct window_info *w = &next[n++];
+			*w = (struct window_info){id, o ? o->node.id : 0, id == focus, !o,
+				c->current.x, c->current.y, c->current.width, c->current.height, .name={0}};
+			if (o) copy_name(w->name, sizeof(w->name), o->wlr_output->name);
+			copy_name(w->app, sizeof(w->app), view_get_app_id(c->view) ?: view_get_class(c->view));
+			copy_name(w->title, sizeof(w->title), view_get_title(c->view));
+		}
+	}
+	if (n != window_count || memcmp(next, windows, n * sizeof(*next))) {
+		epoch++;
+		memcpy(windows, next, n * sizeof(*next));
+		window_count = n;
+	}
+	return true;
+}
+
+static bool by_id(struct sway_container *c, void *data) {
+	return !c->node.destroying && c->view && c->view->surface &&
+		identity(c->view->surface) == *(uint64_t *)data;
+}
+
+static struct sway_container *lookup(uint64_t id) {
+	for (size_t i = 0; id && i < window_count; i++) {
+		if (windows[i].id == id) return root_find_container(by_id, &id);
+	}
+	return NULL;
+}
+
+static struct wlr_box bounds(struct sway_container *c) {
+	return (struct wlr_box){c->current.x, c->current.y, c->current.width, c->current.height};
+}
+
+static void place(struct sway_container *c, struct wlr_box b) {
+	c->pending.width = b.width;
+	c->pending.height = b.height;
+	container_floating_move_to(c, b.x, b.y);
+	arrange_container(c);
+}
+
+static struct wlr_box tile(struct sway_output *o, int mode) {
+	struct wlr_box b = {o->lx, o->ly + PANEL, o->width, o->height - PANEL};
+	if (mode == FILL) return b;
+	int dx = mode % 2 ? 0 : b.width / 2;
+	b.x += dx;
+	b.width = dx ? b.width - dx : b.width / 2;
+	if (mode >= TOP_LEFT) {
+		int dy = mode >= BOTTOM_LEFT ? b.height / 2 : 0;
+		b.y += dy;
+		b.height = dy ? b.height - dy : b.height / 2;
+	}
+	return b;
+}
+
+static bool ready(struct sway_container *c) {
+	return c && c->pending.workspace && c->current.workspace == c->pending.workspace &&
+		!c->pending.fullscreen_mode && container_is_floating(c);
+}
+
+static int manage(struct request *r, uint64_t other) {
+	struct sway_container *c = lookup((uint64_t)r->b ?: view.keyboard);
+	if (!c) return CHANGED;
+	if (r->a == RESTORE) {
+		if (!seat_get_focused_workspace(seat) || !container_is_scratchpad_hidden(c)) return CHANGED;
+		root_scratchpad_show(c);
+		root_scratchpad_remove_container(c);
+	} else {
+		if (!ready(c)) return CHANGED;
+		struct sway_output *o = c->pending.workspace->output;
+		switch (r->a) {
+		case LEFT_HALF ... FILL:
+			place(c, tile(o, r->a));
+			break;
+		case SEND_TO: {
+			struct sway_output *dest = NULL;
+			for (int i = 0; i < OUTPUTS; i++) {
+				struct sway_output *d = slots[i];
+				if (!d || !d->enabled || d == o || (other && d->node.id != other)) continue;
+				if (dest) return CHANGED;
+				dest = d;
+			}
+			if (!dest) return CHANGED;
+			struct wlr_box b = bounds(c), area = tile(dest, FILL);
+			b.width = MIN(b.width, area.width);
+			b.height = MIN(b.height, area.height);
+			b.x = CLAMP(b.x - o->lx + dest->lx, area.x, area.x + area.width - b.width);
+			b.y = CLAMP(b.y - o->ly + dest->ly, area.y, area.y + area.height - b.height);
+			place(c, b);
+			break;
+		}
+		case PAIR:
+		case SWAP: {
+			struct sway_container *d = lookup(other);
+			if (c == d || !ready(d)) return CHANGED;
+			struct wlr_box a = bounds(c), b = bounds(d);
+			place(c, r->a == PAIR ? tile(o, LEFT_HALF) : b);
+			place(d, r->a == PAIR ? tile(o, RIGHT_HALF) : a);
+			container_raise_floating(d);
+			break;
+		}
+		case FRONT: break;
+		case MINIMIZE:
+			if (c->scratchpad) return CHANGED;
+			root_scratchpad_add_container(c, NULL);
+			break;
+		case CLOSE_VIEW: view_close(c->view); break;
+		default: return UNAVAILABLE;
+		}
+	}
+	if (r->a != MINIMIZE && r->a != CLOSE_VIEW) {
+		container_raise_floating(c);
+		seat_set_focus_container(seat, c);
+	}
+	transaction_commit_dirty();
+	epoch++;
+	repaint();
+	return SUBMITTED;
+}
+
+// Keep desktop-file lookup, MIME sniffing and application startup off the
+// compositor thread. Only the helper inherits the private literal on stdin.
+static int launch(struct request *r, size_t len) {
+	if (r->a < APPLICATION || r->a > LOCAL_FILE || !len ||
+			!g_utf8_validate(r->literal, len, NULL)) return UNAVAILABLE;
+	int fd = memfd_create("open", MFD_CLOEXEC);
+	if (fd < 0) return UNAVAILABLE;
+	char kind[] = {(char)('0' + r->a), 0};
+	char *argv[] = {"ghost-open", kind, NULL};
+	bool ok = write(fd, r->literal, len) == (ssize_t)len && lseek(fd, 0, SEEK_SET) == 0 &&
+		g_spawn_async_with_fds(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+			NULL, fd, -1, -1, NULL);
+	close(fd);
+	return ok ? SUBMITTED : UNAVAILABLE;
+}

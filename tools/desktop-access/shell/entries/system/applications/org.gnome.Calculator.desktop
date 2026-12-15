@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Perform arithmetic
+Exec=gnome-calculator --title %c %i --ratio=100%% %f
+Icon=org.gnome.Calculator

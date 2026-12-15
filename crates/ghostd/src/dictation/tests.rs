@@ -64,6 +64,8 @@ struct Reader {
     text: String,
     gate: Option<Arc<AtomicBool>>,
     reads: Arc<AtomicUsize>,
+    /// Snapshots of the open piece, for its partial words in the live view.
+    snapshots: Arc<AtomicUsize>,
     /// The longest read asked for, in samples (the trailing silence included).
     longest: Arc<Mutex<usize>>,
 }
@@ -81,6 +83,28 @@ impl Recognizer for Reader {
         }
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(self.text.clone())
+    }
+
+    /// A snapshot of the open piece (`ghost_voice::partial`) is not a piece's read: what it
+    /// shows is the live view's only, and the reads counted here are the pieces'.
+    fn transcribe_words(
+        &mut self,
+        _audio: &[f32],
+        preempt: &ghost_infer::parakeet::Preempt,
+    ) -> ghost_infer::Result<Option<Vec<ghost_voice::partial::HeardWord>>> {
+        if preempt.is_set() {
+            return Ok(None);
+        }
+        self.snapshots.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(
+            self.text
+                .split_whitespace()
+                .map(|w| ghost_voice::partial::HeardWord {
+                    text: w.to_string(),
+                    span: None,
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -236,6 +260,7 @@ struct World {
     notes: Arc<Notes>,
     gate: Arc<AtomicBool>,
     reads: Arc<AtomicUsize>,
+    snapshots: Arc<AtomicUsize>,
     longest: Arc<Mutex<usize>>,
 }
 
@@ -243,10 +268,12 @@ fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, composer: Co
     let gate = Arc::new(AtomicBool::new(!gated));
     let reads = Arc::new(AtomicUsize::new(0));
     let longest = Arc::new(Mutex::new(0));
+    let snapshots = Arc::new(AtomicUsize::new(0));
     let model: SharedRecognizer = Arc::new(Mutex::new(Reader {
         text: text.into(),
         gate: Some(gate.clone()),
         reads: reads.clone(),
+        snapshots: snapshots.clone(),
         longest: longest.clone(),
     }));
     let host = Arc::new(Fake {
@@ -272,6 +299,7 @@ fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, composer: Co
         notes,
         gate,
         reads,
+        snapshots,
         longest,
     }
 }
@@ -573,6 +601,20 @@ async fn speech_with_no_pause_is_read_a_piece_at_a_time_and_never_held_whole() {
     let drafts = w.composer.drafts();
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].matches("A long thought.").count(), reads);
+    // While a piece runs on, its partial words reach the live view, and only it.
+    assert!(w.snapshots.load(Ordering::SeqCst) > 0);
+    let first = w
+        .composer
+        .views
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|v| v.text.clone());
+    assert_eq!(
+        first.as_deref(),
+        Some("A long thought."),
+        "the first words shown"
+    );
 }
 
 /// The trailing silence every read is given (`read` adds it).

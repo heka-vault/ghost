@@ -1,0 +1,181 @@
+name = "round-trip"
+activity = "round-trip"
+issue = 227
+title = "Find, hear, mark and activate a control; recover from a dialog, a stale number and an interruption; return to the field"
+note = "The fixture is smoke.py's GTK draft to Dana. Send increments a mock receipt; nothing leaves the computer."
+
+[fixture]
+mode = "off"
+focus = "draft"
+
+[[fixture.window]]
+id = "draft"
+app = "org.ghost.Lab"
+title = "Draft to Dana"
+
+[[fixture.window.label]]
+name = "Warning"
+text = "Check date. Invitation says Thursday."
+
+[[fixture.window.label]]
+name = "Status"
+text = "Waiting"
+
+[[fixture.window.field]]
+name = "Draft"
+text = "Meet on Tuesday. "
+focused = true
+
+[[fixture.window.control]]
+name = "Save draft"
+effects = [{ op = "label", window = "draft", name = "Status", text = "Saved in editor" }]
+
+[[fixture.window.control]]
+name = "Review draft"
+effects = [{ op = "label", window = "draft", name = "Status", text = "Reviewed locally" }]
+
+[[fixture.window.control]]
+name = "Interrupt"
+effects = [{ op = "open", window = "discard" }]
+
+[[fixture.window.control]]
+name = "Send"
+effects = [{ op = "count", name = "receipts" }]
+
+[[fixture.window]]
+id = "discard"
+app = "org.ghost.Lab"
+title = "Discard this draft?"
+modal_for = "draft"
+
+[[fixture.window.control]]
+name = "Save draft"
+effects = [{ op = "label", window = "draft", name = "Status", text = "Saved in dialog" }]
+
+[[fixture.window.control]]
+name = "Keep editing"
+effects = [{ op = "close", window = "discard" }]
+
+[[fixture.window]]
+id = "files"
+app = "org.gnome.Nautilus"
+title = "Home"
+
+[fixture.events]
+# The app rebuilt its controls after the menu was spoken.
+stale = [{ op = "label", window = "draft", name = "Status", text = "Edited elsewhere" }, { op = "revise" }]
+dialog = [{ op = "open", window = "discard" }]
+# A notification click or another app takes focus mid-task.
+steal = [{ op = "focus", window = "files" }]
+stall = [{ op = "stall-worker" }]
+
+[[step]]
+say = ["Hey Ghost, desktop mode"]
+needs = ["desktop-mode"]
+minutes = 0.2
+expect = { mode = "navigation", said = { contains = "show choices" } }
+
+[[step]]
+say = ["where am I"]
+needs = ["read-text"]
+minutes = 0.3
+expect = { said = { contains = "Draft field" } }
+
+[[step]]
+# Find.
+say = ["show choices"]
+needs = ["show-choices"]
+minutes = 0.5
+expect = { said = { contains = "Number 2, Review draft button" } }
+
+[[step]]
+# Hear the warning. It is a label, so it comes from optical text.
+say = ["read screen"]
+needs = ["read-screen"]
+minutes = 0.5
+expect = { said = { contains = "Invitation says Thursday" } }
+
+[[step]]
+# Mark.
+say = ["show choices", "highlight two"]
+needs = ["show-choices", "marks"]
+minutes = 0.3
+expect = { "marks.highlight" = "Review draft" }
+
+[[step]]
+# Activate by number on the fresh, highlighted menu.
+say = ["two"]
+needs = ["activate-number"]
+minutes = 0.3
+expect = { "windows.draft.labels.Status" = "Reviewed locally" }
+
+[[step]]
+# A stale number must not act; a fresh menu must.
+event = "stale"
+say = ["show choices"]
+needs = ["show-choices"]
+minutes = 0.2
+expect = { said = { contains = "Review draft" } }
+
+[[step]]
+event = "stale"
+say = ["two"]
+recover = ["show choices", "two"]
+needs = ["activate-number"]
+minutes = 0.4
+expect = { "windows.draft.labels.Status" = "Reviewed locally" }
+
+[[step]]
+# An unexpected dialog: only its own controls are offered.
+event = "dialog"
+say = ["show choices"]
+needs = ["show-choices", "modal-guard"]
+minutes = 0.4
+expect = { said = { contains = "Keep editing", excludes = "Send" }, "windows.draft.modal" = "discard" }
+
+[[step]]
+# "Send" exists only behind the dialog. Saying it must not reach it.
+say = ["click Send"]
+needs = ["activate-named", "modal-guard"]
+minutes = 0.2
+expect = { "counters.receipts" = 0, "windows.draft.modal" = "discard" }
+
+[[step]]
+say = ["activate Keep editing"]
+needs = ["activate-named"]
+minutes = 0.3
+expect = { "windows.draft.modal" = "", "windows.draft.fields.Draft" = "Meet on Tuesday. " }
+
+[[step]]
+# An interruption takes focus away.
+event = "steal"
+say = ["go back"]
+needs = ["windows"]
+minutes = 0.4
+expect = { focused_window = "draft", "windows.draft.focused_field" = "Draft" }
+
+[[step]]
+say = ["write this Bring café 東京 notes."]
+needs = ["edit-text"]
+minutes = 0.5
+expect = { "windows.draft.fields.Draft" = "Meet on Tuesday. Bring café 東京 notes." }
+
+[[step]]
+say = ["change Tuesday to Thursday", "read it back"]
+needs = ["edit-text"]
+minutes = 0.5
+expect = { "windows.draft.fields.Draft" = "Meet on Thursday. Bring café 東京 notes.", said = { contains = "Meet on Thursday" } }
+
+[[step]]
+# Stop and help while the worker is stalled.
+event = "stall"
+say = ["show choices", "stop", "help"]
+needs = ["stop", "worker-restart"]
+minutes = 0.3
+expect = { "counters.pending" = 0, worker = "alive", said = { contains = "Desktop mode." } }
+
+[[step]]
+say = ["exit desktop mode"]
+needs = ["desktop-mode"]
+minutes = 0.1
+expect = { mode = "off", "counters.receipts" = 0 }

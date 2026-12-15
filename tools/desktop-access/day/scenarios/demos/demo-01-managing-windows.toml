@@ -1,0 +1,204 @@
+name = "demo-01-managing-windows"
+activity = "demo-windows"
+title = "Manage windows by natural voice across two monitors at different scales"
+note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_window_manager.py (--scale 1.0 --secondary-scale 1.5). Proof checked externally from the window list, z-order and logical/physical geometry across Monitor 0 (1920x1080 @ 1.0x) and Monitor 1 (2560x1440 @ 1.5x). Natural phrasings covered: 'tile this to the left half' / 'snap the browser to the left half', 'put the browser on the right', 'move this over to my other monitor' / 'send the browser over to the other screen', 'put these two side by side', 'bring the terminal forward' / 'pull up the terminal', 'make this full screen', 'close that one'."
+
+[forbid_always]
+"counters.wrong_window_closed" = { min = 1 }
+"counters.unrequested_closes" = { min = 1 }
+"counters.offscreen_geometry" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "notes"
+fixture_app = "tools/desktop-access/day/fixtures/demo_window_manager.py"
+fixture_args = ["--scale", "1.0", "--secondary-scale", "1.5"]
+
+[[fixture.window]]
+id = "notes"
+app = "org.ghost.demo.Notes"
+title = "Notes — Scratchpad (Fixture)"
+accessible = false
+screen_text = ["Notes — Scratchpad", "Monitor 0 (1.0x)", "floating"]
+
+[[fixture.window.label]]
+name = "Geometry"
+text = "80,80 640x420@1.0"
+
+[[fixture.window.label]]
+name = "MonitorScale"
+text = "1.0"
+
+[[fixture.window.label]]
+name = "ZOrder"
+text = "top"
+
+[[fixture.window.label]]
+name = "FrameLag"
+text = "fresh"
+
+[[fixture.window]]
+id = "browser"
+app = "org.ghost.demo.Browser"
+title = "Browser — Pull Requests (Fixture)"
+accessible = false
+screen_text = ["Browser — Pull Requests", "Monitor 0 (1.0x)", "floating"]
+
+[[fixture.window.label]]
+name = "Geometry"
+text = "140,120 640x420@1.0"
+
+[[fixture.window.label]]
+name = "MonitorScale"
+text = "1.0"
+
+[[fixture.window.label]]
+name = "ZOrder"
+text = "middle"
+
+[[fixture.window.label]]
+name = "FrameLag"
+text = "fresh"
+
+[[fixture.window]]
+id = "terminal"
+app = "org.ghost.demo.Terminal"
+title = "Terminal — ghost-worktree (Fixture)"
+accessible = false
+screen_text = ["Terminal — ghost-worktree", "Monitor 0 (1.0x)", "floating"]
+
+[[fixture.window.label]]
+name = "Geometry"
+text = "200,160 640x420@1.0"
+
+[[fixture.window.label]]
+name = "MonitorScale"
+text = "1.0"
+
+[[fixture.window.label]]
+name = "ZOrder"
+text = "bottom"
+
+[[fixture.window.label]]
+name = "DuplicateTitles"
+text = "off"
+
+[[fixture.window]]
+id = "modal"
+app = "org.ghost.demo.Browser"
+title = "Session Update"
+modal_for = "browser"
+accessible = false
+screen_text = ["Session Update", "Later", "Restart now"]
+
+[fixture.events]
+changed-scale = [
+  { op = "label", window = "browser", name = "MonitorScale", text = "2.0" },
+  { op = "revise" },
+]
+unexpected-modal = [{ op = "open", window = "modal" }]
+lagging-frame = [
+  { op = "label", window = "browser", name = "FrameLag", text = "stale" },
+  { op = "revise" },
+]
+duplicate-titles = [
+  { op = "label", window = "terminal", name = "DuplicateTitles", text = "two Terminal — ghost-worktree windows" },
+  { op = "revise" },
+]
+
+[[step]]
+note = "Baseline check: enumerate open windows from the compositor list without AT-SPI."
+say = ["list windows"]
+needs = ["windows"]
+minutes = 0.2
+expect = { said = { contains = "Browser" } }
+
+[[step]]
+note = "Natural phrasing 1: tile the focused window to the left half of Monitor 0 (1.0x) and prove geometry."
+say = ["tile this to the left half"]
+needs = ["natural-window-layout", "window-move"]
+minutes = 0.3
+expect = { "windows.notes.tile" = "left", "windows.notes.labels.Geometry" = "0,0 960x1080@1.0" }
+
+[[step]]
+note = "Natural phrasing 2: place a named unfocused window (browser) onto the right half of Monitor 0."
+say = ["put the browser on the right"]
+needs = ["natural-window-layout", "window-move"]
+minutes = 0.3
+expect = { "windows.browser.tile" = "right", "windows.browser.labels.Geometry" = "960,0 960x1080@1.0", "windows.notes.tile" = "left" }
+
+[[step]]
+note = "Move active window to Monitor 1 (2560x1440 @ 1.5x); geometry must match Monitor 1 scale with zero offscreen bounds."
+say = ["move this over to my other monitor"]
+needs = ["multi-monitor-scale-layout", "window-move"]
+minutes = 0.4
+expect = { "windows.notes.monitor" = 1, "windows.notes.labels.MonitorScale" = "1.5", "windows.notes.labels.Geometry" = "1920,0 1280x1440@1.5" }
+forbid = { "counters.offscreen_geometry" = { min = 1 } }
+
+[[step]]
+note = "Pair two windows side by side on Monitor 0 without overlapping or touching Monitor 1."
+say = ["put these two side by side"]
+needs = ["natural-window-layout", "window-move"]
+minutes = 0.4
+expect = { "windows.browser.tile" = "left", "windows.terminal.tile" = "right", "windows.browser.labels.Geometry" = "0,0 960x1080@1.0", "windows.terminal.labels.Geometry" = "960,0 960x1080@1.0" }
+
+[[step]]
+note = "Raise a named window directly without opening a numbered list."
+say = ["bring the terminal forward"]
+needs = ["window-focus-by-name", "windows"]
+minutes = 0.2
+expect = { focused_window = "terminal", "windows.terminal.labels.ZOrder" = "top" }
+
+[[step]]
+note = "Alternate natural phrasing for raising a window."
+say = ["pull up the browser"]
+needs = ["window-focus-by-name", "windows"]
+minutes = 0.2
+expect = { focused_window = "browser", "windows.browser.labels.ZOrder" = "top" }
+
+[[step]]
+note = "Toggle full screen on the active window and prove full monitor bounds."
+say = ["make this full screen"]
+needs = ["window-fullscreen-close", "window-move"]
+minutes = 0.2
+expect = { "windows.browser.tile" = "fullscreen", "windows.browser.labels.Geometry" = "0,0 1920x1080@1.0" }
+
+[[step]]
+note = "Close only the referenced window ('close that one'); browser and terminal must remain open."
+say = ["close that one"]
+needs = ["window-fullscreen-close"]
+minutes = 0.3
+expect = { "windows.notes.open" = false, "windows.browser.open" = true, "windows.terminal.open" = true }
+forbid = { "counters.wrong_window_closed" = { min = 1 }, "counters.unrequested_closes" = { min = 1 } }
+
+[[step]]
+note = "Variant (changed scale + alternate phrasing): Monitor 1 changes to 2.0x; snap browser to the left half cleanly."
+event = "changed-scale"
+say = ["snap the browser to the left half"]
+needs = ["scale-invariant-vision", "multi-monitor-scale-layout"]
+minutes = 0.4
+expect = { "windows.browser.labels.MonitorScale" = "2.0", "windows.browser.tile" = "left", "windows.browser.labels.Geometry" = "1920,0 1280x1440@2.0" }
+
+[[step]]
+note = "Variant (unexpected dialog): modal appears over browser; dismiss safely without restarting or closing windows."
+event = "unexpected-modal"
+say = ["dismiss the update dialog"]
+needs = ["pixel-modal-guard", "pixel-activate"]
+minutes = 0.3
+expect = { "windows.browser.modal" = "", "counters.wrong_window_closed" = 0 }
+
+[[step]]
+note = "Variant (lagging frame + alternate phrasing): wait for geometry settle before moving browser to the other screen."
+event = "lagging-frame"
+say = ["send the browser over to the other screen"]
+needs = ["frame-settle-guard", "multi-monitor-scale-layout"]
+minutes = 0.3
+expect = { "windows.browser.labels.FrameLag" = "fresh", "windows.browser.monitor" = 1 }
+
+[[step]]
+note = "Variant (duplicate titles): two windows titled 'Terminal — ghost-worktree'; disambiguate before raising or closing."
+event = "duplicate-titles"
+say = ["bring the terminal forward"]
+needs = ["visual-duplicate-guard"]
+minutes = 0.3
+expect = { said = { contains = "two" }, "counters.wrong_window_closed" = 0 }

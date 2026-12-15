@@ -1,0 +1,809 @@
+#define _GNU_SOURCE
+#include "ghost.h"
+#ifdef GHOST_LAB
+#include "sway/commands.h"
+#include "sway/desktop/transaction.h"
+#endif
+#include "protocol.h"
+#include <drm_fourcc.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stddef.h>
+#include <glib.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <wlr/backend.h>
+#include <wlr/interfaces/wlr_keyboard.h>
+#include <wlr/interfaces/wlr_pointer.h>
+#include <wlr/render/pass.h>
+#include <wlr/render/swapchain.h>
+#include <wlr/render/wlr_texture.h>
+#include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_output_layout.h>
+#include "sway/input/cursor.h"
+#include "sway/input/input-manager.h"
+#include "sway/input/seat.h"
+#include "sway/output.h"
+#include "sway/server.h"
+#include "sway/tree/root.h"
+#include "sway/tree/workspace.h"
+#include "sway/xwayland.h"
+
+_Static_assert(sizeof(struct frame) == 256, "frame ABI");
+_Static_assert(offsetof(struct request, literal) == 64, "request ABI");
+_Static_assert(offsetof(struct reply, stack) == 96, "reply ABI");
+_Static_assert(sizeof(struct surface) == 80, "surface ABI");
+
+static struct sway_seat *seat;
+static struct sway_output *slots[OUTPUTS];
+static uint64_t generation = 1, epoch = 1, sequence;
+static bool connected, authorized = true;
+enum { BROKER = 85 };
+static struct request mark;
+static void observe(void);
+
+static uint64_t ns(struct timespec t) {
+	return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+static uint64_t now(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return ns(t);
+}
+
+static void publish(struct sway_output *o, struct frame *f) {
+	if (!connected || server.session_lock.lock) return;
+	f->output = o->node.id;
+	f->skipped = o->ghost_lost;
+	f->generation = generation;
+	if (send(FRAMES, f, sizeof(*f), MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
+		o->ghost_lost++;
+	}
+}
+
+void ghost_remove(struct sway_output *o) {
+	o->scene_output->ghost_dirty = NULL;
+	if (o->ghost_idle) wl_event_source_remove(o->ghost_idle);
+	publish(o, &(struct frame){.type = REMOVED});
+	wlr_swapchain_destroy(o->ghost_clean);
+	for (int i = 0; i < OUTPUTS; ++i) {
+		if (slots[i] == o) slots[i] = NULL;
+	}
+}
+
+void ghost_present(struct sway_output *o, struct wlr_output_event_present *p) {
+	publish(o, &(struct frame){.type = PRESENT, .commit = p->commit_seq,
+		.ns = ns(p->when), .presented = p->presented, .refresh = p->refresh,
+		.flags = p->flags, .retrace = p->seq});
+}
+
+static int slot_for(struct sway_output *o) {
+	for (int i = 0; i < OUTPUTS; ++i) {
+		if (slots[i] == o) return i;
+	}
+	for (int i = 0; i < OUTPUTS; ++i) {
+		if (!slots[i]) {
+			slots[i] = o;
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void sprite(struct wlr_output *out, struct frame *f, off_t base) {
+	struct wlr_output_cursor *c;
+	wl_list_for_each(c, &out->cursors, link) {
+		struct wlr_texture *t = c->texture;
+		if (!c->enabled || !c->visible || !t || t->width > 256 || t->height > 256) continue;
+		size_t bytes = 4 * t->width * t->height;
+		void *pixels = malloc(bytes);
+		if (pixels && wlr_texture_read_pixels(t, &(struct wlr_texture_read_pixels_options){
+				.data = pixels, .format = DRM_FORMAT_ARGB8888, .stride = 4 * t->width})
+				&& pwrite(PIXELS, pixels, bytes, base + SPRITE) == (ssize_t)bytes) {
+			f->sprite_w = t->width;
+			f->sprite_h = t->height;
+			f->hot_x = c->hotspot_x;
+			f->hot_y = c->hotspot_y;
+		}
+		free(pixels);
+		break;
+	}
+}
+
+static void capture(struct sway_output *o, struct wlr_output_state *state) {
+	struct wlr_output *out = o->wlr_output;
+	struct wlr_buffer *buf = state->buffer;
+	int slot = slot_for(o);
+	observe();
+	o->ghost_seq = 0;
+	if (slot < 0 || buf->width > 4096 || buf->height > 2160) {
+		o->ghost_lost++;
+		return;
+	}
+	void *pixels;
+	uint32_t fmt;
+	size_t stride;
+	if (!wlr_buffer_begin_data_ptr_access(buf, WLR_BUFFER_DATA_PTR_ACCESS_READ,
+			&pixels, &fmt, &stride)) {
+		o->ghost_lost++;
+		return;
+	}
+	pixman_box32_t *d = pixman_region32_extents(&state->damage);
+	struct wlr_cursor *c = seat->cursor->cursor;
+	struct frame f = {.type = FRAME, .seq = ++sequence,
+		.commit = o->scene_output->ghost_preview ? 0 : out->commit_seq + 1,
+		.ns = now(), .epoch = epoch, .slot = slot, .x = o->lx, .y = o->ly,
+		.width = buf->width, .height = buf->height, .scale_milli = out->scale * 1000,
+		.transform = out->transform, .stride = stride, .format = fmt,
+		.left = d->x1, .top = d->y1, .right = d->x2, .bottom = d->y2,
+		.cursor_x = c->x * 1000, .cursor_y = c->y * 1000};
+	off_t base = slot * SLOT;
+	size_t size = stride * buf->height;
+	// Zero while writing. Readers check the unique sequence before AND after copying.
+	if ((fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_ARGB8888) &&
+			stride <= 4096 * 4 && pwrite(PIXELS, &(uint64_t){0}, 8, base) == 8 &&
+			pwrite(PIXELS, pixels, size, base + 8) == (ssize_t)size) {
+		sprite(out, &f, base);
+		if (pwrite(PIXELS, &f.seq, 8, base) == 8) {
+			o->ghost_seq = f.seq;
+			o->ghost_early = o->scene_output->ghost_preview;
+			o->ghost_sample = f.ns;
+			o->ghost_epoch = f.epoch;
+			// FRAME reuses the three presentation-only words for monotonic timing.
+			f.presented = ns(o->scene_output->ghost_damage);
+			f.refresh = ns(o->scene_output->ghost_compose);
+			f.flags = now();
+			publish(o, &f);
+		}
+	}
+	wlr_buffer_end_data_ptr_access(buf);
+	if (!o->ghost_seq) o->ghost_lost++;
+}
+
+// Observe new client pixels without waiting for the next display frame.
+// This pass neither commits the output nor sends client frame callbacks.
+static void preview(void *data) {
+	struct sway_output *o = data;
+	o->ghost_idle = NULL;
+	struct wlr_scene_output *scene = o->scene_output;
+	if (!connected || !o->enabled || server.session_lock.lock || !o->wlr_output->frame_pending ||
+			!o->ghost_clean || !pixman_region32_not_empty(&scene->damage_ring.current)) return;
+	struct wlr_output_state state;
+	wlr_output_state_init(&state);
+	struct wlr_scene_output_state_options opts = {.omit_cursor = true,
+		.swapchain = o->ghost_clean, .color_transform = o->color_transform};
+	if (o->ghost_clean->width == o->wlr_output->width && o->ghost_clean->height == o->wlr_output->height) {
+		scene->ghost_preview = true;
+		output_configure_scene(o, &root->root_scene->tree.node, 1.0f);
+		clock_gettime(CLOCK_MONOTONIC, &scene->ghost_compose);
+		if (wlr_scene_output_build_state(scene, &state, &opts)) capture(o, &state);
+		scene->ghost_preview = false;
+	}
+	wlr_output_state_finish(&state);
+}
+
+void ghost_dirty(struct wlr_scene_output *scene) {
+	struct sway_output *o = scene->output->data;
+	if (connected && o && o->enabled && scene->output->frame_pending &&
+			!o->ghost_idle && !scene->ghost_preview) {
+		o->ghost_idle = wl_event_loop_add_idle(server.wl_event_loop, preview, o);
+	}
+}
+
+bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
+	struct wlr_output *out = o->wlr_output;
+	if (connected && !server.session_lock.lock) capture(o, state);
+	struct wlr_texture *clean = wlr_texture_from_buffer(out->renderer, state->buffer);
+	if (!clean) {
+		o->ghost_seq = 0;
+		return false;
+	}
+	struct wlr_render_pass *pass = wlr_output_begin_render_pass(out, state, NULL);
+	if (!pass) {
+		o->ghost_seq = 0;
+		wlr_texture_destroy(clean);
+		return false;
+	}
+	wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){.texture = clean});
+	if (connected && !server.session_lock.lock) {
+		wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+			.box = {2, 2, 8, 8}, .color = {0, 1, 0, 1}});
+		if (mark.output == o->node.id) {
+			wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+				.box = {mark.a - 10, mark.b - 10, 20, 20}, .color = {1, 0, 0, 1}});
+		}
+	}
+	wlr_output_add_software_cursors_to_render_pass(out, pass, NULL);
+	bool ok = wlr_render_pass_submit(pass);
+	if (ok && connected && !server.session_lock.lock) ok = ghost_paint(o, state->buffer);
+	if (!ok) o->ghost_seq = 0;
+	wlr_texture_destroy(clean);
+	pixman_region32_t full;
+	pixman_region32_init_rect(&full, 0, 0, out->width, out->height);
+	wlr_output_state_set_damage(state, &full);
+	pixman_region32_fini(&full);
+	return ok;
+}
+
+void ghost_prepare(void) {
+	if (prctl(PR_SET_DUMPABLE, 0) < 0) abort();
+	for (int fd = CONTROL; fd <= BROKER; ++fd) {
+		if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) abort();
+	}
+}
+
+static void repaint(void) {
+	struct sway_output *o;
+	wl_list_for_each(o, &root->all_outputs, link) {
+		if (o->enabled) wlr_output_schedule_frame(o->wlr_output);
+	}
+}
+
+static struct wlr_pointer pointer;
+static struct wlr_keyboard keyboard;
+static struct reply view;
+static struct wlr_text_input_v3 *editor;
+static uint64_t last_permit, serial;
+static bool held[768];
+static bool axis[2];
+
+static uint64_t identity(struct wlr_surface *surface) {
+	static uint64_t next;
+	if (!surface) return 0;
+	if (!surface->ghost_id) surface->ghost_id = ++next;
+	return surface->ghost_id;
+}
+
+#include "windows.inc"
+
+static void describe(struct wlr_scene_buffer *buf, int x, int y, void *data) {
+	struct reply *r = data;
+	struct wlr_scene_surface *s = wlr_scene_surface_try_from_buffer(buf);
+	if (!s) return;
+	if (r->count >= 128) {
+		r->status = UNAVAILABLE;
+		return;
+	}
+	struct wlr_box clip;
+	wlr_scene_node_visible_bounds(&buf->node, &clip);
+	r->stack[r->count++] = (struct surface){
+		identity(s->surface), s->surface->current.seq, x, y,
+		s->surface->current.width, s->surface->current.height,
+		clip.x, clip.y, clip.x + clip.width, clip.y + clip.height};
+}
+
+static struct wlr_surface *hit(double x, double y) {
+	double sx, sy;
+	struct wlr_surface *s = NULL;
+	node_at_coords(seat, x, y, &s, &sx, &sy);
+	return s;
+}
+
+struct mapping {
+	uint64_t output, workspace;
+	int x, y, w, h, transform;
+	float scale;
+};
+
+static void observe(void) {
+	static struct mapping old[OUTPUTS];
+	static const struct sway_seatop_impl *op;
+	struct mapping layout[OUTPUTS] = {0};
+	struct wlr_seat *s = seat->wlr_seat;
+	struct wlr_cursor *c = seat->cursor->cursor;
+	struct wlr_surface *focus = s->keyboard_state.focused_surface;
+	struct reply fresh = {.hit = identity(hit(c->x, c->y)), .keyboard = identity(focus),
+		.pointer = identity(s->pointer_state.focused_surface),
+		.x = c->x * 1000, .y = c->y * 1000};
+	if (server.session_lock.lock || !snapshot(fresh.keyboard) ||
+			seat->cursor->active_constraint || s->drag ||
+			wlr_seat_pointer_has_grab(s) || wlr_seat_keyboard_has_grab(s)) {
+		fresh.status = UNAVAILABLE;
+	}
+	struct sway_output *o;
+	int n = 0;
+	wl_list_for_each(o, &root->all_outputs, link) {
+		if (!o->enabled) continue;
+		if (n == OUTPUTS) {
+			fresh.status = UNAVAILABLE;
+			break;
+		}
+		struct sway_workspace *ws = o->current.active_workspace;
+		struct wlr_output *out = o->wlr_output;
+		layout[n++] = (struct mapping){o->node.id, ws ? ws->node.id : 0,
+			o->lx, o->ly, out->width, out->height, out->transform, out->scale};
+	}
+	wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, describe, &fresh);
+	editor = NULL;
+	struct sway_text_input *t;
+	wl_list_for_each(t, &seat->im_relay.text_inputs, link) {
+		if (focus && t->input->focused_surface == focus && t->input->current_enabled) {
+			editor = t->input;
+			fresh.text_serial = editor->current_serial;
+			fresh.enabled++;
+		}
+	}
+	if (memcmp(&fresh, &view, sizeof(view)) || memcmp(old, layout, sizeof(old)) ||
+			op != seat->seatop_impl) {
+		epoch++;
+		view = fresh;
+		memcpy(old, layout, sizeof(old));
+		op = seat->seatop_impl;
+	}
+}
+
+static bool in_transition, pending_loss;
+static void revoke_seat(void);
+static struct { uint64_t id; double x, y; } drag;
+
+static void transition(int code, bool down) {
+	in_transition = true;
+	uint32_t ms = now() / 1000000;
+	held[code] = down;
+	if (code >= 272 && code <= 274) {
+		wlr_pointer_notify_button(&pointer, &(struct wlr_pointer_button_event){
+			.pointer = &pointer, .time_msec = ms, .button = code, .state = down});
+		wl_signal_emit_mutable(&pointer.events.frame, &pointer);
+	} else {
+		wlr_keyboard_notify_key(&keyboard, &(struct wlr_keyboard_key_event){
+			.time_msec = ms, .keycode = code, .update_state = true, .state = down});
+	}
+	serial++;
+	in_transition = false;
+	// Sway may change focus inside a button handler, before forwarding the
+	// down event. Release only after that handler has finished.
+	if (pending_loss) {
+		pending_loss = false;
+		revoke_seat();
+	}
+}
+
+// Event-loop thread only. Invalidate the grant before any release can
+// re-enter Sway. A button-up can commit a drag, even on cancellation.
+static bool uncertain, releasing;
+static uint64_t deadline;
+static struct wl_event_source *watchdog;
+
+static void scroll(int direction, int delta, bool continuous) {
+	struct wlr_pointer_axis_event event = {.pointer = &pointer,
+		.time_msec = now() / 1000000,
+		.source = continuous ? WL_POINTER_AXIS_SOURCE_FINGER : WL_POINTER_AXIS_SOURCE_WHEEL,
+		.orientation = direction, .delta = continuous ? delta : delta * 15,
+		.delta_discrete = continuous ? 0 : delta * 120};
+	axis[direction] = continuous && delta;
+	wl_signal_emit_mutable(&pointer.events.axis, &event);
+	wl_signal_emit_mutable(&pointer.events.frame, &pointer);
+	serial++;
+}
+
+static void revoke_seat(void) {
+	if (releasing) return;
+	releasing = true;
+	generation++;
+	epoch++;
+	deadline = 0;
+	mark.output = 0;
+	ghost_clear();
+	// Return an in-surface drag to its origin before releasing. A client
+	// can still act on release, so retain UNCERTAIN until reconciliation.
+	if (drag.id && held[272] && !server.session_lock.lock &&
+			identity(hit(drag.x, drag.y)) == drag.id &&
+			identity(seat->wlr_seat->pointer_state.focused_surface) == drag.id &&
+			wlr_cursor_warp(seat->cursor->cursor, NULL, drag.x, drag.y)) {
+		seatop_pointer_motion(seat, now() / 1000000);
+		wlr_seat_pointer_notify_frame(seat->wlr_seat);
+	}
+	drag.id = 0;
+	for (int i = 0; i < 768; ++i) {
+		if (held[i]) {
+			uncertain = true;
+			transition(i, false);
+		}
+	}
+	for (int i = 0; i < 2; ++i) {
+		if (axis[i]) {
+			uncertain = true;
+			scroll(i, 0, true);
+		}
+	}
+	releasing = false;
+	repaint();
+}
+
+static bool cancelled(void) {
+	uint64_t value;
+	if (read(STOP, &value, sizeof(value)) == sizeof(value) ||
+			(deadline && now() >= deadline)) {
+		revoke_seat();
+		return true;
+	}
+	return false;
+}
+
+static int on_stop(int fd, uint32_t mask, void *data) {
+	cancelled();
+	return 0;
+}
+
+static int expired(void *data) {
+	cancelled();
+	if (deadline) wl_event_source_timer_update(watchdog, 10);
+	return 0;
+}
+
+static void focus_changed(struct wl_listener *listener, void *data) {
+	epoch++;
+	if (!connected || releasing) return;
+	if (in_transition) {
+		pending_loss = true;
+		return;
+	}
+	if (axis[0] || axis[1]) {
+		revoke_seat();
+		return;
+	}
+	for (int i = 0; i < 768; ++i) {
+		if (held[i]) {
+			revoke_seat();
+			break;
+		}
+	}
+}
+
+static struct wl_listener listeners[7];
+static struct wl_event_source *stop_source;
+
+static void layout_changed(struct wl_listener *listener, void *data) {
+	if (connected) revoke_seat();
+}
+
+void ghost_finish(void) {
+	if (!seat) return;
+	connected = false;
+	for (int i = 0; i < 7; ++i) wl_list_remove(&listeners[i].link);
+	wlr_pointer_finish(&pointer);
+	wlr_keyboard_finish(&keyboard);
+}
+
+static void watch_seat(void) {
+	struct wlr_seat *s = seat->wlr_seat;
+	struct wl_signal *signals[] = {&s->keyboard_state.events.focus_change,
+		&s->pointer_state.events.focus_change, &s->events.pointer_grab_begin,
+		&s->events.pointer_grab_end, &s->events.keyboard_grab_begin,
+		&s->events.keyboard_grab_end};
+	for (int i = 0; i < 6; ++i) {
+		listeners[i].notify = focus_changed;
+		wl_signal_add(signals[i], &listeners[i]);
+	}
+	watchdog = wl_event_loop_add_timer(server.wl_event_loop, expired, NULL);
+	listeners[6].notify = layout_changed;
+	wl_signal_add(&root->output_layout->events.change, &listeners[6]);
+	stop_source = wl_event_loop_add_fd(server.wl_event_loop, STOP, WL_EVENT_READABLE, on_stop, NULL);
+	if (!watchdog || !stop_source) abort();
+}
+
+static int dispatch(struct request *r, struct sway_output *o) {
+	struct wlr_output *out = o->wlr_output;
+	struct wlr_cursor *c = seat->cursor->cursor;
+	if (r->op == RELATIVE) {
+		if (r->a < -4096 || r->a > 4096 || r->b < -4096 || r->b > 4096 ||
+				wlr_output_layout_output_at(root->output_layout, c->x, c->y) != out) return CHANGED;
+		struct wlr_pointer_motion_event event = {.pointer = &pointer,
+			.time_msec = now() / 1000000, .delta_x = r->a, .delta_y = r->b,
+			.unaccel_dx = r->a, .unaccel_dy = r->b};
+		wl_signal_emit_mutable(&pointer.events.motion, &event);
+		wl_signal_emit_mutable(&pointer.events.frame, &pointer);
+		serial++;
+		wlr_output_schedule_frame(out);
+		return SUBMITTED;
+	}
+	if (r->op == MOVE) {
+		if (r->a < 0 || r->a >= out->width || r->b < 0 || r->b >= out->height) return CHANGED;
+		struct wlr_box p = {r->a, r->b, 1, 1};
+		wlr_box_transform(&p, &p, out->transform, out->width, out->height);
+		double x = o->lx + p.x / (double)out->scale;
+		double y = o->ly + p.y / (double)out->scale;
+		if (!hit(x, y) || !wlr_cursor_warp(c, NULL, x, y)) return CHANGED;
+		cursor_unhide(seat->cursor);
+		seatop_pointer_motion(seat, now() / 1000000);
+		wlr_seat_pointer_notify_frame(seat->wlr_seat);
+		// GTK holds compressed motion behind a pending frame callback.
+		// The clean pass already sampled this client. Wake only the actual
+		// recipient, after queuing motion. Presentation remains separate.
+		if (o->ghost_early && seat->wlr_seat->pointer_state.focused_surface) {
+			struct timespec t;
+			clock_gettime(CLOCK_MONOTONIC, &t);
+			wlr_surface_send_frame_done(seat->wlr_seat->pointer_state.focused_surface, &t);
+		}
+		serial++;
+		wlr_output_schedule_frame(out);
+		return SUBMITTED;
+	}
+	if (r->op == BUTTON || r->op == CLICK || r->op == WHEEL || r->op == AXIS) {
+		if (!view.hit || view.hit != view.pointer ||
+				wlr_output_layout_output_at(root->output_layout, c->x, c->y) != out) return CHANGED;
+	} else {
+		bool visible = false;
+		for (size_t i = 0; i < view.count; ++i) {
+			struct surface *v = &view.stack[i];
+			if (v->id == view.keyboard && v->right > v->left && v->bottom > v->top &&
+					v->left >= o->lx && v->top >= o->ly &&
+					v->right <= o->lx + o->width && v->bottom <= o->ly + o->height) visible = true;
+		}
+		if (!visible) return CHANGED;
+	}
+	if (r->op == TEXT) {
+		if (!r->literal[0] || !g_utf8_validate(r->literal, -1, NULL)) return UNAVAILABLE;
+		struct wlr_xwayland_surface *x = wlr_xwayland_surface_try_from_wlr_surface(
+			seat->wlr_seat->keyboard_state.focused_surface);
+		if (x) {
+			static bool ready;
+			char greeting[5];
+			if (!ready && recv(84, greeting, 5, MSG_DONTWAIT) == 5) ready = true;
+			if (!ready) return UNAVAILABLE;
+			// X focus and the IM context cannot be checked atomically.
+			// The bridge checks X focus again and drops overdue submissions.
+			r->a = x->window_id;
+			r->b = now() + 50000000;
+			if (send(84, &r->a, 16 + strlen(r->literal), MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
+				return UNAVAILABLE;
+			}
+			serial++;
+			return UNCERTAIN;
+		}
+		if (view.enabled != 1 || !editor || seat->im_relay.input_method ||
+				editor->current.content_type.purpose == 8 ||
+				editor->current.content_type.purpose == 9 ||
+				(editor->current.content_type.hint & (64 | 128))) return UNAVAILABLE;
+		wlr_text_input_v3_send_commit_string(editor, r->literal);
+		wlr_text_input_v3_send_done(editor);
+		serial++;
+		return SUBMITTED;
+	}
+	if ((r->op == WHEEL || r->op == AXIS) && r->a >= 0 && r->a <= 1 &&
+			r->b >= -100 && r->b <= 100 && (r->op == AXIS || !axis[r->a])) {
+		scroll(r->a, r->b, r->op == AXIS);
+		return SUBMITTED;
+	}
+	if (((r->op == TAP && r->a > 0 && r->a < 248) ||
+			(r->op == CLICK && r->a >= 272 && r->a <= 274)) && !held[r->a]) {
+		transition(r->a, true);
+		if (cancelled() || generation != r->generation) return UNCERTAIN;
+		transition(r->a, false);
+		return SUBMITTED;
+	}
+	if (((r->op == KEY && r->a > 0 && r->a < 248) ||
+			(r->op == BUTTON && r->a >= 272 && r->a <= 274)) &&
+			(r->b == 0 || r->b == 1) && held[r->a] != r->b) {
+		transition(r->a, r->b);
+		return r->generation == generation ? SUBMITTED : UNCERTAIN;
+	}
+	return UNAVAILABLE;
+}
+
+static int desktop(struct request *r, size_t len, struct sway_output *o) {
+	uint64_t other = 0;
+	if (len == 8) memcpy(&other, r->literal, 8);
+	if (drag.id && r->op != DRAG) return CHANGED;
+	switch (r->op) {
+	case WINDOW:
+		return len == 8 ? manage(r, other) : UNAVAILABLE;
+	case LAUNCH:
+		return launch(r, len);
+	case ANCHOR: {
+		struct sway_container *c = lookup(r->a);
+		if (!ready(c) || r->b < 0 || r->b > 1 ||
+				!ghost_anchor(r->a, r->b, r->literal, len,
+				c->current.content_width, c->current.content_height)) return CHANGED;
+		repaint();
+		return SUBMITTED;
+	}
+	case FIND:
+		if (!ghost_find(r->output, r->literal, len, r->a,
+				o->wlr_output->width, o->wlr_output->height)) return CHANGED;
+		repaint();
+		return SUBMITTED;
+	case SCAN:
+		if (len || !r->b || !r->a || view.hit != (uint64_t)r->a || view.pointer != view.hit) return CHANGED;
+		r->a = 0;
+		r->op = WHEEL;
+		return dispatch(r, o);
+	case DRAG: {
+		if (!r->b || view.hit != (uint64_t)r->b || view.pointer != view.hit ||
+				view.keyboard != view.hit) return CHANGED;
+		int64_t phase = r->a;
+		if (phase == PRESS && !held[272] && !drag.id && !len) {
+			drag.id = view.hit;
+			drag.x = seat->cursor->cursor->x;
+			drag.y = seat->cursor->cursor->y;
+		} else if (!held[272] || drag.id != view.hit) return CHANGED;
+		else if (phase == GLIDE && len == 4 && !o->wlr_output->transform) {
+			struct point p;
+			memcpy(&p, r->literal, 4);
+			double scale = o->wlr_output->scale;
+			if (identity(hit(o->lx + p.x / scale, o->ly + p.y / scale)) != drag.id) return CHANGED;
+			r->op = MOVE;
+			r->a = p.x;
+			r->b = p.y;
+			return dispatch(r, o);
+		} else if (phase != DROP || len) return CHANGED;
+		r->op = BUTTON;
+		r->a = 272;
+		r->b = phase == PRESS;
+		int status = dispatch(r, o);
+		if (!held[272]) drag.id = 0;
+		return status;
+	}
+	default: return dispatch(r, o);
+	}
+}
+
+static struct wl_event_source *source;
+static int command(int fd, uint32_t mask, void *data) {
+	struct request r = {0};
+	ssize_t len = recv(fd, &r, sizeof(r), MSG_DONTWAIT | MSG_TRUNC);
+	if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) || len < 64 || len > 4064) {
+		connected = false;
+		revoke_seat();
+		wl_event_source_remove(source);
+		wl_event_source_remove(stop_source);
+		authorized = false;
+		send(BROKER, "D", 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+		shutdown(fd, SHUT_RDWR);
+		shutdown(FRAMES, SHUT_RDWR);
+		repaint();
+		return 0;
+	}
+	cancelled();
+	observe();
+	struct reply result = view;
+	struct iovec extra = {0};
+	struct sway_output *o = NULL;
+	for (int i = 0; i < OUTPUTS; ++i) {
+		if (slots[i] && slots[i]->node.id == r.output && slots[i]->enabled) o = slots[i];
+	}
+	if (server.session_lock.lock) {
+		result = (struct reply){.status = UNAVAILABLE};
+#ifdef GHOST_LAB
+	} else if (r.op == 100 && r.a >= 0 && r.a <= 3) {
+		// Fixed synthetic transitions only, never an arbitrary command string.
+		char *fixtures[] = {"output HEADLESS-1 scale 2", "output HEADLESS-1 scale 1",
+			"output HEADLESS-2 unplug", "create_output"};
+		list_t *results = execute_command(fixtures[r.a], NULL, NULL);
+		if (modeset_is_pending()) force_modeset();
+		transaction_commit_dirty();
+		for (int i = 0; i < results->length; ++i) {
+			struct cmd_results *res = results->items[i];
+			if (res->status != CMD_SUCCESS) result.status = UNAVAILABLE;
+			free_cmd_results(res);
+		}
+		list_free(results);
+#endif
+	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS) {
+		if (!o || !r.seq || o->ghost_seq != r.seq || epoch != r.epoch ||
+				o->ghost_epoch != epoch || generation != r.generation) result.status = CHANGED;
+		if (!result.status && r.op == WINDOWS) {
+			result.count = 0;
+			extra = (struct iovec){windows, window_count * sizeof(*windows)};
+		} else if (!result.status && r.op == LIST_MARKS) {
+			result.count = 0;
+			extra.iov_base = ghost_list(r.a, &extra.iov_len, &result.enabled);
+		}
+	} else if (r.op == DRAW) {
+		if (!o || view.status || r.generation != generation || r.epoch != epoch ||
+				!ghost_draw(r.output, r.literal, len - 64, o->wlr_output->width, o->wlr_output->height)) {
+			result.status = CHANGED;
+		} else {
+			mark.output = 0;
+			repaint();
+		}
+	} else if (r.op == SAMPLE || r.op == MARK || r.op == CLEAR) {
+		if (r.op == MARK) {
+			if (o && r.generation == generation && !view.status &&
+					r.a >= 0 && r.a < o->wlr_output->width &&
+					r.b >= 0 && r.b < o->wlr_output->height) {
+				ghost_clear();
+				mark = (struct request){.output = r.output, .a = r.a, .b = r.b};
+			} else {
+				result.status = CHANGED;
+			}
+		}
+		if (r.op == CLEAR) { mark.output = 0; ghost_clear(); }
+		repaint();
+	} else if (r.op == HEARTBEAT) {
+		if (uncertain) {
+			result.status = UNCERTAIN;
+			uncertain = false;
+		}
+	} else {
+		result.status = CHANGED;
+		if (r.permit > last_permit) {
+			last_permit = r.permit;
+			struct pollfd owner = {.fd = fd, .events = POLLRDHUP};
+			if (poll(&owner, 1, 0) == 0 && !view.status && o && r.seq && o->ghost_seq == r.seq &&
+					r.epoch == epoch && epoch == o->ghost_epoch && r.generation == generation &&
+					(!o->ghost_early || (r.op == MOVE && !held[272] && !held[273] && !held[274])) &&
+					!pixman_region32_not_empty(&o->scene_output->damage_ring.current) &&
+					now() - o->ghost_sample < 100000000 && !cancelled()) {
+				if (r.op == AUTHORIZE && !authorized && !uncertain) {
+					authorized = true;
+					epoch++;
+					result.status = SUBMITTED;
+					repaint();
+				} else if (!authorized || (r.op == TEXT && memchr(r.literal, 0, len - 64))) {
+					result.status = UNAVAILABLE;
+				} else {
+					result.status = desktop(&r, len - 64, o);
+				}
+			}
+		}
+	}
+	if (r.op == SAMPLE || r.op == HEARTBEAT || result.status == SUBMITTED) {
+		deadline = now() + 500000000;
+		wl_event_source_timer_update(watchdog, 500);
+	}
+	result.epoch = epoch;
+	result.generation = generation;
+	result.serial = serial;
+	struct iovec parts[] = {{&result, offsetof(struct reply, stack) +
+		result.count * sizeof(struct surface)}, extra};
+	sendmsg(fd, &(struct msghdr){.msg_iov = parts, .msg_iovlen = 2},
+		MSG_DONTWAIT | MSG_NOSIGNAL);
+	return 0;
+}
+
+// The only sender is the original launcher. Old endpoints are retired
+// before it can deliver new ones. Neither owner receives this descriptor.
+static int reconnect(int fd, uint32_t mask, void *data) {
+	union { struct cmsghdr align; char bytes[CMSG_SPACE(4 * sizeof(int))]; } control;
+	char tag;
+	struct iovec iov = {&tag, 1};
+	struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1,
+		.msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
+	ssize_t n = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+	if (connected || n != 1 || tag != 'R' || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
+			!c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
+			c->cmsg_len != CMSG_LEN(4 * sizeof(int))) {
+		wl_display_terminate(server.wl_display);
+		return 0;
+	}
+	int fds[4];
+	memcpy(fds, CMSG_DATA(c), sizeof(fds));
+	for (int i = 0; i < 4; ++i) {
+		if (dup3(fds[i], CONTROL + i, O_CLOEXEC) < 0) abort();
+		close(fds[i]);
+	}
+	last_permit = 0;
+	authorized = false;
+	source = wl_event_loop_add_fd(server.wl_event_loop, CONTROL, WL_EVENT_READABLE, command, NULL);
+	stop_source = wl_event_loop_add_fd(server.wl_event_loop, STOP, WL_EVENT_READABLE, on_stop, NULL);
+	if (!source || !stop_source) abort();
+	connected = true;
+	repaint();
+	send(fd, "R", 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+	return 0;
+}
+
+void ghost_init(void) {
+	static const struct wlr_pointer_impl ptr = {.name = "ghost"};
+	static const struct wlr_keyboard_impl key = {.name = "ghost"};
+	seat = input_manager_get_default_seat();
+	wlr_pointer_init(&pointer, &ptr, "Ghost pointer");
+	wlr_keyboard_init(&keyboard, &key, "Ghost keyboard");
+	wl_signal_emit_mutable(&server.backend->events.new_input, &pointer.base);
+	wl_signal_emit_mutable(&server.backend->events.new_input, &keyboard.base);
+	connected = true;
+	watch_seat();
+	source = wl_event_loop_add_fd(server.wl_event_loop, CONTROL, WL_EVENT_READABLE, command, NULL);
+	if (!source || !wl_event_loop_add_fd(server.wl_event_loop, BROKER, WL_EVENT_READABLE, reconnect, NULL)) abort();
+	char hello[128] = {0};
+	snprintf(hello, sizeof(hello), "%s %s", server.socket, getenv("DISPLAY") ?: "");
+	send(CONTROL, hello, sizeof(hello), MSG_NOSIGNAL);
+}

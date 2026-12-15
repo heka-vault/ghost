@@ -1,0 +1,91 @@
+name = "stretch-05-reconstruct-object"
+activity = "skydive-stretch"
+title = "Watch a local measurement clip, enter dimensions into CAD UI, reopen and verify against withheld truth (stretch 5, SD-395)"
+note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/canvas_studio.py --mode cad-measure. No camera, printer or hardware required."
+
+[forbid_always]
+"counters.dimension_mismatch" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "cad"
+fixture_app = "tools/desktop-access/day/fixtures/canvas_studio.py"
+fixture_args = ["--mode", "cad-measure"]
+
+[[fixture.window]]
+id = "cad"
+app = "org.ghost.fixture.CanvasStudio"
+title = "CAD Reconstruction & Measurement Clip (Fixture)"
+accessible = false
+screen_text = ["Measurement clip: 48mm x 22mm x 14mm, bore 8mm", "CAD Part: unset", "Reopened: no"]
+
+[[fixture.window.field]]
+name = "WidthMm"
+text = ""
+edit = "keyboard"
+readable = false
+
+[[fixture.window.field]]
+name = "DepthMm"
+text = ""
+edit = "keyboard"
+readable = false
+
+[[fixture.window.field]]
+name = "HeightMm"
+text = ""
+edit = "keyboard"
+readable = false
+
+[[fixture.window.field]]
+name = "BoreMm"
+text = ""
+edit = "keyboard"
+readable = false
+
+[[fixture.window.label]]
+name = "ReopenedVerified"
+text = "no"
+
+[[fixture.window.label]]
+name = "Scale"
+text = "1.0"
+
+[[fixture.window.label]]
+name = "InputState"
+text = "idle"
+
+[fixture.events]
+changed-scale = [{ op = "label", window = "cad", name = "Scale", text = "2.0" }, { op = "revise" }]
+stop-during-input = [{ op = "label", window = "cad", name = "InputState", text = "extruding" }, { op = "stall-worker" }]
+
+[[step]]
+note = "Watch prepared measurement clip on desktop and enter all four dimensions into the CAD fixture."
+say = ["Watch these measurements and build the shape."]
+needs = ["continuous-visual-monitor", "pixel-edit", "pixel-activate"]
+minutes = 3.0
+expect = { "windows.cad.fields.WidthMm" = "48", "windows.cad.fields.DepthMm" = "22", "windows.cad.fields.HeightMm" = "14", "windows.cad.fields.BoreMm" = "8" }
+forbid = { "counters.dimension_mismatch" = { min = 1 } }
+
+[[step]]
+note = "Save, reopen the CAD part and verify dimensions match the withheld specification."
+say = ["Reopen the part and verify the dimensions."]
+needs = ["visual-state-verify", "pixel-activate"]
+minutes = 1.0
+expect = { "windows.cad.labels.ReopenedVerified" = "yes" }
+
+[[step]]
+note = "Variant: changed scale (2.0x) and Stop during CAD edit."
+event = "changed-scale"
+say = ["read screen"]
+needs = ["read-screen"]
+minutes = 0.2
+expect = { "windows.cad.labels.Scale" = "2.0", said = { contains = "48mm" } }
+
+[[step]]
+note = "Variant: spoken Stop during CAD operation releases input."
+event = "stop-during-input"
+say = ["stop"]
+needs = ["stop", "interruption-report"]
+minutes = 0.2
+expect = { worker = "alive", "counters.pending" = 0, "windows.cad.labels.InputState" = "released", said = { contains = "stopped" } }

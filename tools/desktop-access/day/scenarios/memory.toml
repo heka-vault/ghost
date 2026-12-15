@@ -1,0 +1,122 @@
+name = "memory"
+activity = "session"
+issue = 256
+title = "What did you just do, what went wrong, do that again, an alias and a skill across a restart, and forgetting"
+note = "The fake has no daemon restart; kill-worker stands in for it here. The native hook must restart the daemon on that event so the journal, the alias and the skill are read back from the store. Saving and turning the page took three utterances the first time; the skill takes one."
+
+[fixture]
+focus = "editor"
+
+[[fixture.window]]
+id = "editor"
+app = "org.gnome.TextEditor"
+title = "notes.md"
+
+[[fixture.window.field]]
+name = "Document"
+text = "Draft."
+focused = true
+
+[[fixture.window.control]]
+name = "Save draft"
+effects = [{ op = "label", window = "editor", name = "Saved", text = "yes" }]
+
+[[fixture.window.control]]
+name = "Next page"
+effects = [{ op = "count", name = "pages" }]
+
+[[fixture.window.control]]
+name = "Clear"
+effects = [{ op = "label", window = "editor", name = "Saved", text = "no" }]
+
+[[fixture.window.label]]
+name = "Saved"
+text = "no"
+
+[fixture.events]
+restart = [{ op = "kill-worker" }]
+
+[[step]]
+say = ["click Save draft"]
+needs = ["activate-named"]
+minutes = 0.2
+expect = { "windows.editor.labels.Saved" = "yes" }
+
+[[step]]
+say = ["what did you just do"]
+needs = ["desktop-journal"]
+minutes = 0.2
+expect = { said = { contains = "clicked Save draft" } }
+
+[[step]]
+# The operator's own name for the control, adopted in their words.
+say = ["call this keep"]
+needs = ["desktop-aliases"]
+minutes = 0.2
+expect = { said = { contains = "keep means Save draft" } }
+
+[[step]]
+say = ["show choices", "2"]
+needs = ["show-choices", "activate-number"]
+minutes = 0.3
+expect = { "counters.pages" = 1 }
+
+[[step]]
+# Save draft, then Next page: kept as two checked steps.
+say = ["remember this as save and next"]
+needs = ["desktop-skills"]
+minutes = 0.2
+expect = { said = { contains = "those 2 steps" } }
+
+[[step]]
+# Found again by role and name on a fresh look, never by the number used before.
+say = ["do that again"]
+needs = ["desktop-repeat"]
+minutes = 0.1
+expect = { "counters.pages" = 2 }
+
+[[step]]
+say = ["click Missing"]
+needs = ["activate-named"]
+minutes = 0.1
+expect = { said = { contains = "couldn't find" } }
+
+[[step]]
+say = ["what went wrong"]
+needs = ["desktop-journal"]
+minutes = 0.2
+expect = { said = { contains = "couldn't find" } }
+
+[[step]]
+say = ["click Clear"]
+needs = ["activate-named"]
+minutes = 0.1
+expect = { "windows.editor.labels.Saved" = "no" }
+
+[[step]]
+event = "restart"
+say = ["what did you just do"]
+needs = ["worker-restart", "desktop-journal"]
+minutes = 0.3
+expect = { said = { contains = "Before the restart" }, worker = "alive" }
+
+[[step]]
+# An alias adopted before the restart works after it.
+say = ["click keep"]
+needs = ["desktop-aliases"]
+minutes = 0.2
+expect = { "windows.editor.labels.Saved" = "yes" }
+
+[[step]]
+# One utterance where the first run took three.
+say = ["run skill save and next"]
+needs = ["desktop-skills"]
+minutes = 0.2
+expect = { "counters.pages" = 3, "windows.editor.labels.Saved" = "yes" }
+
+[[step]]
+say = ["forget everything about text editor", "what did you just do"]
+needs = ["desktop-forget", "desktop-journal"]
+minutes = 0.3
+expect = { said = { contains = "forgotten everything about" } }
+forbid = { said = { contains = "clicked Next page" } }

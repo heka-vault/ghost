@@ -38,13 +38,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use ghost_infer::parakeet::{InterimSchedule, interim_audio};
+use ghost_infer::parakeet::{InterimSchedule, Preempt, interim_audio};
 use ghost_infer::{Parakeet, VadAnalyzer, VadParams, VadState};
 use tokio::task::JoinHandle;
 use tracing::warn;
 
 use crate::debug;
 use crate::frames::{Direction, Frame, Metric, Out, Stage};
+use crate::partial::{FinalTurn, HeardWord, PartialConfig, PartialSink, Snapshots};
 use crate::room::{Judgement, LevelStop, RoomGate, RoomSettings, segment_level};
 use crate::speaking::Speaking;
 
@@ -187,11 +188,52 @@ pub const SEGMENT_MAX_SECS: f64 = 30.0;
 pub trait Recognizer: Send {
     /// float32 16 kHz -> text.
     fn transcribe(&mut self, audio: &[f32]) -> ghost_infer::Result<String>;
+
+    /// A snapshot's read (`crate::partial`): the words with their times when the model
+    /// has them, None when `preempt` stopped it. A model that cannot be stopped part-way
+    /// reads whole and is dropped after.
+    fn transcribe_words(
+        &mut self,
+        audio: &[f32],
+        preempt: &Preempt,
+    ) -> ghost_infer::Result<Option<Vec<HeardWord>>> {
+        if preempt.is_set() {
+            return Ok(None);
+        }
+        let text = self.transcribe(audio)?;
+        if preempt.is_set() {
+            return Ok(None);
+        }
+        Ok(Some(
+            text.split_whitespace()
+                .map(|w| HeardWord {
+                    text: w.to_string(),
+                    span: None,
+                })
+                .collect(),
+        ))
+    }
 }
 
 impl Recognizer for Parakeet {
     fn transcribe(&mut self, audio: &[f32]) -> ghost_infer::Result<String> {
         Parakeet::transcribe(self, audio)
+    }
+
+    fn transcribe_words(
+        &mut self,
+        audio: &[f32],
+        preempt: &Preempt,
+    ) -> ghost_infer::Result<Option<Vec<HeardWord>>> {
+        Ok(self.transcribe_preemptible(audio, preempt)?.map(|t| {
+            t.words()
+                .into_iter()
+                .map(|w| HeardWord {
+                    text: w.text.clone(),
+                    span: Some((w.start_secs, w.end_secs)),
+                })
+                .collect()
+        }))
     }
 }
 
@@ -228,6 +270,8 @@ pub fn dithered(audio: &[f32]) -> Vec<f32> {
 }
 
 pub fn recognize(model: &SharedRecognizer, audio: &[f32], wait: bool) -> Option<String> {
+    // A waited read goes before any snapshot of the open segment (`crate::partial`).
+    let _first = wait.then(|| FinalTurn::begin(model));
     let mut guard = if wait {
         model.lock().unwrap_or_else(|e| e.into_inner())
     } else {
@@ -318,6 +362,14 @@ pub struct ParakeetStt {
     /// Report to Developer's live meter as this source (`crate::meter`), when it is open.
     /// None for the passive listener's reader, whose VAD stage reports for it.
     meter: Option<crate::meter::Source>,
+    /// Read the open segment again on a cadence and send its words as `Frame::Partial`
+    /// (`crate::partial`); made on the first frame, when the stage has its `Out`.
+    partial_config: Option<PartialConfig>,
+    /// The model snapshots read on, when not the stage's own (a measurement's int8 copy).
+    partial_model: Option<SharedRecognizer>,
+    partials: Option<Snapshots>,
+    /// The segment's final words, for its final partial event.
+    last_words: Option<zeroize::Zeroizing<String>>,
 }
 
 /// A segment's read as numbers: its level in dBFS and how many words were read. Never the
@@ -405,6 +457,109 @@ impl ParakeetStt {
             room: None,
             on_level: None,
             meter: None,
+            partial_config: None,
+            partial_model: None,
+            partials: None,
+            last_words: None,
+        }
+    }
+
+    /// Words before silence (`crate::partial`): the open segment read again every
+    /// `config.every_secs` and its words sent on as `Frame::Partial`, for desktop command
+    /// mode. Off unless asked for; never for the passive wake.
+    pub fn with_partials(mut self, config: Option<PartialConfig>) -> Self {
+        self.partial_config = config;
+        self
+    }
+
+    /// Snapshots read on `model` instead of the stage's (`examples/partial-probe.rs`
+    /// compares a separate int8 copy). A final on the stage's model does not stop them.
+    pub fn with_partials_model(mut self, model: Option<SharedRecognizer>) -> Self {
+        self.partial_model = model;
+        self
+    }
+
+    fn snapshots(&mut self, out: &Out) -> Option<&mut Snapshots> {
+        let config = self.partial_config?;
+        if self.partials.is_none() {
+            let out = out.clone();
+            let sink: PartialSink = Arc::new(move |p| {
+                let out = out.clone();
+                Box::pin(async move { out.push(Frame::Partial(p)).await })
+            });
+            let model = self
+                .partial_model
+                .clone()
+                .unwrap_or_else(|| self.model.clone());
+            self.partials = Some(Snapshots::new(model, config, sink));
+        }
+        self.partials.as_mut()
+    }
+
+    /// The snapshots' counters, once made.
+    pub fn partial_stats(&self) -> Option<Arc<crate::partial::SnapshotStats>> {
+        self.partials.as_ref().map(|p| p.stats.clone())
+    }
+
+    async fn partials_begin(&mut self, out: &Out) {
+        self.last_words = None;
+        if let Some(p) = self.snapshots(out) {
+            p.begin().await;
+        }
+    }
+
+    fn partials_tick(&mut self, out: &Out) {
+        if self.partial_config.is_none()
+            || !self.user_speaking
+            || self.held()
+            || self.bot_speaking
+            || self.speaking.is_on()
+        {
+            return;
+        }
+        let segment = std::mem::take(&mut self.segment);
+        if let Some(p) = self.snapshots(out) {
+            p.tick(&segment);
+        }
+        self.segment = segment;
+    }
+
+    /// The segment ended: stop a snapshot in flight before the final read.
+    async fn partials_end(&mut self) -> f64 {
+        let heard = self.segment.len() as f64 / f64::from(SAMPLE_RATE);
+        if let Some(p) = self.partials.as_mut() {
+            p.end().await;
+        }
+        heard
+    }
+
+    /// After the final read: the segment's final event, behind any snapshot's.
+    async fn partials_finish(&mut self, heard: f64) {
+        let words = self.last_words.take().unwrap_or_default();
+        let Some(p) = self.partials.as_mut() else {
+            return;
+        };
+        if let Some(event) = p.finish(&words, heard).await {
+            debug::audio(|| {
+                format!(
+                    "partial final r{} (retracted from {:?})",
+                    event.revision, event.retracted_from
+                )
+            });
+            p.publish(event).await;
+        }
+    }
+
+    fn keep_words(&mut self, text: &str) {
+        if self.partial_config.is_some() {
+            self.last_words = Some(zeroize::Zeroizing::new(text.to_string()));
+        }
+    }
+
+    fn partials_cancel(&mut self) {
+        self.last_words = None;
+        if let Some(p) = self.partials.as_mut() {
+            p.cancel();
         }
     }
 
@@ -651,6 +806,7 @@ impl ParakeetStt {
                 stop_secs: self.active_params().stop_secs,
             })
             .await;
+            self.keep_words(&text);
             out.push(Frame::Transcript(text)).await;
             return true;
         }
@@ -928,6 +1084,7 @@ impl ParakeetStt {
         self.schedule.lock().unwrap().vad_started();
         self.user_speaking = true;
         self.segment = self.pre_roll.drain(..).collect(); // only audio since the last segment seeds the next
+        self.partials_begin(out).await;
         let start_secs = self.active_params().start_secs;
         if self.room_onset(start_secs) {
             return;
@@ -951,6 +1108,7 @@ impl ParakeetStt {
         self.schedule.lock().unwrap().vad_started();
         self.user_speaking = true;
         self.segment = self.pre_roll.drain(..).collect(); // only audio since the last segment seeds the next
+        self.partials_begin(out).await;
         if self.room_onset(start_secs) {
             return;
         }
@@ -961,13 +1119,16 @@ impl ParakeetStt {
     async fn stopped_upstream(&mut self, frame: Frame, direction: Direction, out: &Out) {
         self.schedule.lock().unwrap().vad_stopped();
         self.segment_ended();
+        let heard = self.partials_end().await;
         if self.held() {
             self.room_end_held(out).await;
+            self.partials_finish(heard).await;
             return;
         }
         out.forward(frame, direction).await;
         let words = self.final_(out).await;
         self.room_heard(words);
+        self.partials_finish(heard).await;
     }
 
     async fn vad_stopped(&mut self, out: &Out) {
@@ -976,14 +1137,17 @@ impl ParakeetStt {
         self.schedule.lock().unwrap().vad_stopped();
         let stop_secs = self.active_params().stop_secs;
         self.segment_ended();
+        let heard = self.partials_end().await;
         if self.held() {
             self.drop_early();
             self.room_end_held(out).await;
+            self.partials_finish(heard).await;
             return;
         }
         out.push(Frame::VadStopped { stop_secs }).await;
         let words = self.final_(out).await;
         self.room_heard(words);
+        self.partials_finish(heard).await;
     }
 
     /// The segment's transcript: waits for an interim in flight, then takes the model.
@@ -1057,6 +1221,7 @@ impl ParakeetStt {
                 .await;
             } else {
                 debug::audio(|| format!("heard: {text:?} (read early)"));
+                self.keep_words(text);
                 out.push(Frame::Transcript(text.clone())).await;
             }
             return text.split_whitespace().count();
@@ -1118,6 +1283,7 @@ impl ParakeetStt {
             if self.on_level.is_none() {
                 debug::audio(|| format!("heard: {text:?}"));
             }
+            self.keep_words(&text);
             out.push(Frame::Transcript(text)).await;
         }
         words
@@ -1166,6 +1332,7 @@ impl Drop for ParakeetStt {
     fn drop(&mut self) {
         self.cancel_interim();
         self.drop_early();
+        self.partials_cancel();
     }
 }
 
@@ -1254,6 +1421,7 @@ impl Stage for ParakeetStt {
                     self.meter_frame(&audio.samples);
                 }
                 self.maybe_interim(out);
+                self.partials_tick(out);
             }
             // VAD frames from upstream (a transport with its own VAD, or a test).
             Frame::VadStarted { start_secs } if self.vad.is_none() => {
@@ -1278,6 +1446,7 @@ impl Stage for ParakeetStt {
             Frame::End | Frame::Cancel => {
                 self.cancel_interim();
                 self.drop_early();
+                self.partials_cancel();
             }
             _ => {}
         }
@@ -1287,6 +1456,7 @@ impl Stage for ParakeetStt {
     async fn stopped(&mut self) {
         self.cancel_interim();
         self.drop_early();
+        self.partials_cancel();
     }
 }
 
@@ -2195,3 +2365,7 @@ mod tests {
         assert_eq!(texts(&drain(&mut rx).await), vec!["three issues"]);
     }
 }
+
+#[cfg(test)]
+#[path = "stt_partial_tests.rs"]
+mod partial_tests;

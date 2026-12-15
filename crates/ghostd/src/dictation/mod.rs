@@ -40,6 +40,7 @@ use ghost_api::dictation::{
     DictationInto, DictationLiveView, DictationOutcome, DictationPort, DictationReason,
     DictationResult, DictationScene, DictationState, DictationView,
 };
+use ghost_voice::partial::{FinalTurn, PartialConfig, PartialSink, PartialWords, Snapshots};
 use ghost_voice::stt::{SharedRecognizer, TRAILING_SECS, dithered};
 use ghost_voice::transport::MediaIn;
 use tokio::sync::{Notify, oneshot, watch};
@@ -1744,6 +1745,29 @@ struct Heard {
     slots: Vec<Option<Zeroizing<String>>>,
 }
 
+/// The open piece's words so far (`ghost_voice::partial`), cleaned as a piece is, for the
+/// live view only; cleared when the piece is cut and read. Wiped when replaced or dropped.
+type Tail = Arc<Mutex<Option<Zeroizing<String>>>>;
+
+/// The words read so far and the open piece's partial words after them.
+fn shown(heard: &Mutex<Heard>, tail: &Mutex<Option<Zeroizing<String>>>) -> Option<String> {
+    let read = lock(heard).text();
+    let tail = lock(tail);
+    match (read, tail.as_deref().filter(|t| !t.is_empty())) {
+        (Some(r), Some(t)) => Some(format!("{r} {t}")),
+        (r, t) => r.or_else(|| t.map(|t| t.to_string())),
+    }
+}
+
+/// Partial words in a dictation: the open piece's first snapshot after this much of it
+/// (a piece has no pre-roll), then on the stage's cadence (docs/benchmarks/2026-12-15-partial-words.md).
+const DICTATION_PARTIALS: PartialConfig = PartialConfig {
+    every_secs: 0.4,
+    first_secs: 0.8,
+    trim_after_secs: 3.0,
+    lead_secs: 0.5,
+};
+
 impl Heard {
     fn text(&self) -> Option<String> {
         let parts: Vec<&str> = std::iter::once(&self.first)
@@ -1906,8 +1930,34 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
     }));
     let mut pieces = Vec::new();
     let mut speech = false;
-    let mut shown = Instant::now();
+    let mut shown_at = Instant::now();
     let mut end = End::Stopped;
+    // The open piece's words while the person talks, in the live view only.
+    let tail: Tail = Arc::new(Mutex::new(None));
+    let level = Arc::new(Mutex::new(None::<f32>));
+    let mut partials = model.as_ref().map(|m| {
+        let (tail, heard, me, level) = (tail.clone(), heard.clone(), me.clone(), level.clone());
+        let sink: PartialSink = Arc::new(move |p: PartialWords| {
+            *lock(&tail) = Some(cleanup::dictated(&p.text(), keep_fillers));
+            if let Some(d) = me.upgrade()
+                && let Ok(_op) = d.ops.try_lock()
+                && d.recording(generation)
+            {
+                d.live(
+                    origin,
+                    DictationScene::Listening,
+                    *lock(&level),
+                    shown(&heard, &tail),
+                    since.elapsed().as_secs_f64(),
+                );
+            }
+            Box::pin(async {})
+        });
+        Snapshots::new(m.clone(), DICTATION_PARTIALS, sink)
+    });
+    if let Some(p) = partials.as_mut() {
+        p.begin().await;
+    }
     loop {
         if total >= max {
             end = End::Limit;
@@ -1945,6 +1995,11 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
                         None
                     };
                     if let (Some(at), Some(m)) = (at, &model) {
+                        // The piece's own read replaces its partial words.
+                        if let Some(p) = partials.as_mut() {
+                            p.end().await;
+                            *lock(&tail) = None;
+                        }
                         let piece = split_piece(&mut rest, at, fresh());
                         pieces.push(read_piece(
                             m.clone(),
@@ -1957,13 +2012,19 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
                             since,
                             keep_fillers,
                         ));
+                        if let Some(p) = partials.as_mut() {
+                            p.begin().await;
+                        }
+                    } else if let Some(p) = partials.as_mut() {
+                        p.tick(&rest);
                     }
-                    if shown.elapsed() >= LEVEL_EVERY {
-                        shown = Instant::now();
+                    if shown_at.elapsed() >= LEVEL_EVERY {
+                        shown_at = Instant::now();
+                        *lock(&level) = Some(level_of(&f));
                         if let Some(d) = me.upgrade()
                             && let Ok(_op) = d.ops.try_lock()
                             && d.recording(generation) {
-                            let text = lock(&heard).text();
+                            let text = shown(&heard, &tail);
                             d.live(
                                 origin,
                                 DictationScene::Listening,
@@ -1981,6 +2042,11 @@ async fn record(mut opened: Opened, r: Recorder, captured: oneshot::Sender<Captu
             },
         }
     }
+    // Nothing more of the open piece is shown: its read (or the end's) takes over.
+    if let Some(mut p) = partials.take() {
+        p.cancel();
+    }
+    *lock(&tail) = None;
     // A cancelled dictation dropped the receiver: the audio goes, wiped, and the pieces
     // still being read are dropped unread.
     let _ = captured.send(Captured {
@@ -2061,6 +2127,8 @@ fn read(model: &SharedRecognizer, samples: &[i16]) -> (Zeroizing<String>, Durati
     audio.extend(samples.iter().map(|&s| f32::from(s) / 32768.0));
     audio.extend(std::iter::repeat_n(0.0f32, trailing));
     let asked = Instant::now();
+    // A piece's read goes before any snapshot of the open piece (`ghost_voice::partial`).
+    let _first = FinalTurn::begin(model);
     let mut guard = model.lock().unwrap_or_else(|e| e.into_inner());
     let queue = asked.elapsed();
     let began = Instant::now();

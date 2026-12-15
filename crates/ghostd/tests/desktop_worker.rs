@@ -446,7 +446,8 @@ exec sleep 60"#,
     let pid = Pid::from_raw(line.trim().parse().unwrap());
     // A complete Ready proves the child armed owner-death before the kill.
     timeout(LIMIT, async {
-        assert_eq!(socket.read_u16().await.unwrap(), 1);
+        // The private wire's version; it moves with the protocol.
+        assert_ne!(socket.read_u16().await.unwrap(), 0);
         let size = socket.read_u32().await.unwrap();
         assert!(size < 128);
         socket

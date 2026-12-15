@@ -1,0 +1,61 @@
+# For an explicitly enrolled, exclusively written Bash PTY. Start Bash
+# with --noprofile --rcfile <this file> -i, INPUTRC=/dev/null and no other
+# startup hooks. FD 9 is a private inherited full-duplex socket.
+unset HISTFILE
+set -o emacs
+__ghost_prompt=0
+
+__ghost_primary() {
+    local status=$?
+    ((__ghost_prompt += 1))
+    printf 'P %s\n' "$__ghost_prompt" >&9
+    printf '\e]133;D;%s\a\e]133;A\a' "$status"
+}
+
+__ghost_read_request() {
+    IFS=' ' read -r -t 0.1 __ghost_op __ghost_requested <&9 &&
+        IFS= read -r -t 0.1 __ghost_old <&9 &&
+        IFS= read -r -t 0.1 __ghost_new <&9 &&
+        [[ $__ghost_requested == "$__ghost_prompt" ]]
+}
+
+__ghost_safe_line() {
+    local LC_ALL=C
+    [[ ${#1} -le 4096 && $1 != *[[:cntrl:]]* ]]
+}
+
+__ghost_edit() {
+    local __ghost_op __ghost_requested __ghost_old __ghost_new
+    if __ghost_read_request && [[ $__ghost_op == edit && $READLINE_LINE == "$__ghost_old" ]] &&
+        __ghost_safe_line "$__ghost_new"; then
+        READLINE_LINE=$__ghost_new
+        # Readline clamps a byte offset beyond the end to the end.
+        READLINE_POINT=4096
+        printf 'E %s\n' "$__ghost_prompt" >&9
+    else
+        printf 'N %s\n' "$__ghost_prompt" >&9
+    fi
+}
+
+__ghost_guard_run() {
+    local saved=$READLINE_LINE
+    local __ghost_op __ghost_requested __ghost_old __ghost_new
+    # Bash expands the run key to this guard followed by accept-line. Only
+    # an exact, current request may leave a nonempty line for accept-line.
+    READLINE_LINE=
+    if __ghost_read_request && [[ $__ghost_op == run && -n $saved && $saved == "$__ghost_old" ]] &&
+        __ghost_safe_line "$saved"; then
+        READLINE_LINE=$saved
+        READLINE_POINT=4096
+    else
+        printf 'N %s\n' "$__ghost_prompt" >&9
+    fi
+}
+
+PROMPT_COMMAND=__ghost_primary
+PS1='ghost-fixture$ \[\e]133;B\a\]'
+PS2='$(printf "C %s\n" "$__ghost_prompt" >&9)> '
+PS0='$(printf "S %s\n" "$__ghost_prompt" >&9)\e]133;C\a'
+bind -x '"\C-x\C-g":__ghost_edit'
+bind -x '"\C-x\C-v":__ghost_guard_run'
+bind '"\C-x\C-r":"\C-x\C-v\C-m"'

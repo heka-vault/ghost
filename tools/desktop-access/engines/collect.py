@@ -4,6 +4,7 @@ import argparse
 import http.client
 import json
 import os
+import signal
 import time
 from urllib.parse import urlsplit
 
@@ -12,12 +13,17 @@ from cases import CASES
 from replay import MAX_BYTES
 
 
+def deadline(_signum, _frame):
+    raise TimeoutError
+
+
 def collect(engine, key):
     rows = {}
     # A single provider per run. Never follow redirects, retry or accept
     # caller-supplied prompts, image paths, destinations or tools.
     host = "api.openai.com" if engine == "terra" else "api.typesafe.ai"
     conn = http.client.HTTPSConnection(host, timeout=5)
+    previous = signal.signal(signal.SIGALRM, deadline)
     try:
         for case in CASES:
             sample = request(engine, case)
@@ -29,6 +35,7 @@ def collect(engine, key):
             row = {"observation": case.observation}
             start = time.perf_counter_ns()
             try:
+                signal.setitimer(signal.ITIMER_REAL, 5)
                 conn.request("POST", dest.path, payload, headers)
                 reply = conn.getresponse()
                 if reply.status != 200:
@@ -43,11 +50,14 @@ def collect(engine, key):
             except (OSError, http.client.HTTPException, ValueError, RecursionError):
                 row["error"] = "transport or response failure"
                 conn.close()
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
             row["elapsed_ms"] = (time.perf_counter_ns() - start) / 1e6
             rows[case.name] = row
             if "error" in row:
                 break
     finally:
+        signal.signal(signal.SIGALRM, previous)
         conn.close()
     return {engine: rows}
 

@@ -7,10 +7,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::super::{edit, overlay, reader, windows};
+use super::super::{browser, edit, hands, overlay, pointer, reader, shell, windows};
 use super::{Observation, ObservationError, ObservationId, Outcome};
 
-const VERSION: u16 = 1;
+// 2: browser navigation and the read-only icon explanation.
+// 3: real pointer input and a click by name from the screen.
+// 4: applications, workspaces and screenshots (issue #255).
+const VERSION: u16 = 4;
 const LIMIT: usize = 256 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -20,7 +23,10 @@ pub(super) enum Request {
         changes: bool,
     },
     Read,
+    /// "What does that icon do": read-only, never changes a menu.
+    Explain,
     Edit(edit::Command),
+    Browser(browser::Command),
     Windows,
     Navigate {
         id: ObservationId,
@@ -36,6 +42,26 @@ pub(super) enum Request {
         number: u64,
         verb: String,
     },
+    /// One spoken pointer command. `id` is the coordinator's, strictly
+    /// increasing for this worker and consumed whatever the outcome.
+    Pointer {
+        id: u64,
+        command: pointer::Command,
+    },
+    /// "Click <label>" with no accessible match: find it on screen.
+    Point {
+        id: u64,
+        label: String,
+    },
+    /// The focused application's desktop id, for memory. Read-only.
+    Focused,
+    /// Open an application, switch or move between workspaces, screenshot.
+    Shell(shell::Command),
+    /// A number from the application menu the worker announced as `id`.
+    ChooseApp {
+        id: ObservationId,
+        number: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -43,13 +69,19 @@ pub(super) enum Reply {
     Ready(u128),
     Screen(Option<String>),
     Read(Result<Box<reader::Document>, ObservationError>),
+    Explained(Option<String>),
     Edited(edit::Outcome),
+    Browsed(browser::Outcome),
     Unavailable(ObservationError),
     Windows(Result<(ObservationId, windows::Menu), windows::Failure>),
     Navigated(Result<(), windows::Failure>),
     Presented(Result<overlay::Page, overlay::Failure>),
     Observed(Observation),
     Performed(Outcome),
+    Pointer(Result<pointer::Event, pointer::Failure>),
+    Pointed(hands::Seen),
+    Focused(Option<String>),
+    Shelled(shell::Outcome, ObservationId),
 }
 
 pub(crate) async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {

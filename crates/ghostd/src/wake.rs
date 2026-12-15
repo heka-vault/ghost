@@ -26,6 +26,7 @@ use ghost_infer::{VadAnalyzer, VadParams, VadState};
 use ghost_voice::VoiceSettings;
 use ghost_voice::debug;
 use ghost_voice::frames::{Direction, Frame, Out, Stage};
+pub use ghost_voice::partial::{PartialConfig, PartialWords};
 use ghost_voice::pipeline::Pipeline;
 use ghost_voice::transport::MediaIn;
 use ghost_voice::wakeword::{
@@ -470,6 +471,8 @@ impl Stage for WakeMatchStage {
                 // transcripts are never forwarded or kept
             }
             Frame::AudioIn(_) => {} // passive audio ends here too
+            // The passive pipeline makes none; were one to come, it ends here unread.
+            Frame::Partial(_) => {}
             _ => out.forward(frame, direction).await,
         }
     }
@@ -484,13 +487,23 @@ pub(crate) struct Utterance {
     pub recognized: tokio::time::Instant,
 }
 
+/// The open segment's words while the person talks (`ghost_voice::partial`), newest
+/// only: each revision carries every stable word, so one missed is no loss. `None` until
+/// the first. The final event (`is_final`) follows the segment's [`Utterance`].
+pub(crate) type PartialWatch = watch::Receiver<Option<PartialWords>>;
+
 enum ListenFor {
     Wake(OnMatch),
-    Commands(mpsc::Sender<Utterance>),
+    Commands(
+        mpsc::Sender<Utterance>,
+        Option<(watch::Sender<Option<PartialWords>>, PartialConfig)>,
+    ),
 }
 
 struct Commands {
     tx: mpsc::Sender<Utterance>,
+    /// Partial words go here and nowhere else: never forwarded, logged or kept.
+    partials: Option<watch::Sender<Option<PartialWords>>>,
     began: Option<tokio::time::Instant>,
     endpoint: Option<tokio::time::Instant>,
 }
@@ -523,6 +536,11 @@ impl Stage for Commands {
                     })
                     .await;
             }
+            Frame::Partial(p) => {
+                if let Some(w) = &self.partials {
+                    w.send_replace(Some(p));
+                }
+            }
             Frame::AudioIn(_) | Frame::Interim(_) | Frame::EarlyTranscript(_) => {}
             _ => out.forward(frame, direction).await,
         }
@@ -537,6 +555,9 @@ pub type MediaFactory = Arc<dyn Fn() -> Result<Box<dyn MediaIn>, String> + Send 
 /// The speech-to-text stage for transcript mode, over the VAD's parameters: Parakeet on the
 /// models the daemon loaded, or a fake.
 pub type SttFactory = Arc<dyn Fn(VadParams) -> Box<dyn Stage> + Send + Sync>;
+/// The same over a snapshot cadence: a stage that also sends the open segment's words as
+/// `Frame::Partial` (desktop command mode only, never the wake).
+pub type PartialSttFactory = Arc<dyn Fn(VadParams, PartialConfig) -> Box<dyn Stage> + Send + Sync>;
 /// Silero for one pipeline, or None (no file: the tests that don't feed audio).
 pub type VadFactory = Arc<dyn Fn(VadParams) -> Option<VadAnalyzer> + Send + Sync>;
 
@@ -595,6 +616,8 @@ struct Running {
 pub struct WakeListener {
     settings: Arc<VoiceSettings>,
     stt_factory: SttFactory,
+    /// For command mode's partial words; without it command mode has finals only.
+    partial_stt: Mutex<Option<PartialSttFactory>>,
     vad_factory: VadFactory,
     media_factory: MediaFactory,
     phrases: Mutex<Vec<String>>,
@@ -637,6 +660,7 @@ impl WakeListener {
         Self {
             settings,
             stt_factory,
+            partial_stt: Mutex::new(None),
             vad_factory,
             media_factory,
             phrases: Mutex::new(phrases),
@@ -652,6 +676,11 @@ impl WakeListener {
             stop_wait: STOP_WAIT,
             reopening: AtomicBool::new(false),
         }
+    }
+
+    /// The stage command mode reads with when partial words are asked for.
+    pub fn set_partial_stt(&self, factory: Option<PartialSttFactory>) {
+        *lock(&self.partial_stt) = factory;
     }
 
     /// Report each check of a detector hit (level, words, final) to `on_check`.
@@ -738,14 +767,30 @@ impl WakeListener {
     /// Bypass the detector and its tape. The caller still owns stop().
     pub(crate) fn commands(&self) -> Result<mpsc::Receiver<Utterance>, String> {
         let (tx, rx) = mpsc::channel(1);
-        let built = self.build_with(ListenFor::Commands(tx))?;
+        let built = self.build_with(ListenFor::Commands(tx, None))?;
         self.start(built);
         Ok(rx)
     }
 
+    /// [`Self::commands`] with the open segment's words as they are agreed
+    /// (`ghost_voice::partial`), on `config`'s cadence. Without a partial stage
+    /// (`set_partial_stt`) the watch stays `None` and the utterances come as before.
+    // Called by the desktop coordinator's listen loop (see docs/benchmarks/2026-12-15-partial-words.md).
+    #[allow(dead_code)]
+    pub(crate) fn commands_with_partials(
+        &self,
+        config: PartialConfig,
+    ) -> Result<(mpsc::Receiver<Utterance>, PartialWatch), String> {
+        let (tx, rx) = mpsc::channel(1);
+        let (wtx, wrx) = watch::channel(None);
+        let built = self.build_with(ListenFor::Commands(tx, Some((wtx, config))))?;
+        self.start(built);
+        Ok((rx, wrx))
+    }
+
     fn build_with(&self, listen: ListenFor) -> Result<Built, String> {
         let s = &self.settings;
-        let stop = if self.detector.is_some() || matches!(listen, ListenFor::Commands(_)) {
+        let stop = if self.detector.is_some() || matches!(listen, ListenFor::Commands(..)) {
             s.vad_stop_secs
         } else {
             s.wake_vad_stop_secs
@@ -767,10 +812,16 @@ impl WakeListener {
             Box::new(VadStage::new((self.vad_factory)(vad_params), vad_params)),
         ];
         match (&self.detector, listen) {
-            (_, ListenFor::Commands(tx)) => {
-                stages.push((self.stt_factory)(vad_params));
+            (_, ListenFor::Commands(tx, partials)) => {
+                let partial_stt = lock(&self.partial_stt).clone();
+                let (stt, partials) = match (partials, partial_stt) {
+                    (Some((w, config)), Some(f)) => (f(vad_params, config), Some(w)),
+                    _ => ((self.stt_factory)(vad_params), None),
+                };
+                stages.push(stt);
                 stages.push(Box::new(Commands {
                     tx,
+                    partials,
                     began: None,
                     endpoint: None,
                 }));
@@ -1480,12 +1531,125 @@ mod tests {
         );
         drop(built);
         let (tx, _rx) = mpsc::channel(1);
-        let commands = l.build_with(ListenFor::Commands(tx)).unwrap();
+        let commands = l.build_with(ListenFor::Commands(tx, None)).unwrap();
         assert_eq!(
             commands.stage_names,
             ["audio_in", "vad", "stt", "desktop_commands"]
         );
         assert_eq!(built_stt.load(Ordering::SeqCst), 1);
+        // Partial words asked for with no partial stage set: the plain stage, as before.
+        let (tx, _rx) = mpsc::channel(1);
+        let (w, _) = watch::channel(None);
+        drop(
+            l.build_with(ListenFor::Commands(tx, Some((w, PartialConfig::default()))))
+                .unwrap(),
+        );
+        assert_eq!(built_stt.load(Ordering::SeqCst), 2);
+        // With one, command mode reads with it, at the cadence asked for; the wake never.
+        let configs = Arc::new(Mutex::new(Vec::new()));
+        let c = configs.clone();
+        l.set_partial_stt(Some(Arc::new(move |_, config| {
+            c.lock().unwrap().push(config);
+            Box::new(Nothing) as Box<dyn Stage>
+        })));
+        let (tx, _rx) = mpsc::channel(1);
+        let (w, _) = watch::channel(None);
+        let config = PartialConfig {
+            every_secs: 0.5,
+            ..PartialConfig::default()
+        };
+        drop(
+            l.build_with(ListenFor::Commands(tx, Some((w, config))))
+                .unwrap(),
+        );
+        drop(l.build(Arc::new(|_| Box::pin(async {}))).unwrap());
+        let (tx, _rx) = mpsc::channel(1);
+        drop(l.build_with(ListenFor::Commands(tx, None)).unwrap());
+        assert_eq!(*configs.lock().unwrap(), [config]);
+    }
+
+    // PartialWords wipes its words on drop, so it has no struct-update syntax.
+    #[allow(clippy::field_reassign_with_default)]
+    fn partial(stable: &str, is_final: bool) -> PartialWords {
+        let mut p = PartialWords::default();
+        p.stable = stable.split_whitespace().map(String::from).collect();
+        p.is_final = is_final;
+        p
+    }
+
+    #[tokio::test]
+    async fn partial_words_reach_only_command_modes_watch_and_the_wake_drops_them() {
+        // Command mode: partials go to the watch, newest only, and are never forwarded.
+        let (tx, mut utterances) = mpsc::channel(4);
+        let (w, mut partials) = watch::channel(None);
+        let mut c = Commands {
+            tx,
+            partials: Some(w),
+            began: None,
+            endpoint: None,
+        };
+        let (out, mut rx) = Out::capture();
+        for f in [
+            Frame::VadStarted { start_secs: 0.2 },
+            Frame::Partial(partial("open the", false)),
+            Frame::Partial(partial("open the file", false)),
+            Frame::VadStopped { stop_secs: 0.2 },
+            Frame::Transcript("open the file menu".into()),
+            Frame::Partial(partial("open the file menu", true)),
+        ] {
+            c.process(f, Direction::Down, &out).await;
+        }
+        let forwarded = ghost_voice::frames::drain(&mut rx).await;
+        assert!(
+            !forwarded
+                .iter()
+                .any(|f| matches!(f, Frame::Partial(_) | Frame::Transcript(_))),
+            "{forwarded:?}"
+        );
+        assert!(partials.has_changed().unwrap());
+        let last = partials.borrow_and_update().clone().unwrap();
+        assert!(last.is_final && last.stable_text() == "open the file menu");
+        assert_eq!(
+            &*utterances.recv().await.unwrap().words,
+            "open the file menu"
+        );
+        // Without a watch (finals only, as before) they end here too.
+        let (tx, _u) = mpsc::channel(1);
+        let mut c = Commands {
+            tx,
+            partials: None,
+            began: None,
+            endpoint: None,
+        };
+        c.process(
+            Frame::Partial(partial("open", false)),
+            Direction::Down,
+            &out,
+        )
+        .await;
+        assert!(ghost_voice::frames::drain(&mut rx).await.is_empty());
+        // The passive wake: a partial, even one with the wake phrase, matches nothing and
+        // goes nowhere.
+        let matched = Arc::new(AtomicUsize::new(0));
+        let m = matched.clone();
+        let mut wake = WakeMatchStage::new(
+            vec!["hey ghost".into()],
+            Arc::new(move |_| {
+                m.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {})
+            }),
+            0.9,
+        );
+        for is_final in [false, true] {
+            wake.process(
+                Frame::Partial(partial("hey ghost open the file", is_final)),
+                Direction::Down,
+                &out,
+            )
+            .await;
+        }
+        assert!(ghost_voice::frames::drain(&mut rx).await.is_empty());
+        assert_eq!(matched.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

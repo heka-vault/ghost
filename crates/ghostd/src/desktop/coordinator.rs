@@ -3,15 +3,31 @@
 //! Literal recording owns the microphone outright. Only its existing separate
 //! "Ghost, cancel dictation" and "Ghost, stop dictating" interrupt the text.
 //! F9, including words which sound like controls, keeps its own semantics.
+//!
+//! `desktop::anticipate` is deliberately not on this path: its endpoint and
+//! target-preparation decisions run in the speech replay only
+//! (tools/desktop-access/engines, `speech.py`), and the live endpoint stays
+//! as it is until audio trials cover mid-phrase pauses
+//! (docs/benchmarks/2026-12-15-decisions-during-speech.md).
 
+mod modules;
+#[cfg(test)]
+mod native;
 mod navigation;
+mod remember;
+#[cfg(test)]
+mod routing;
 #[cfg(test)]
 mod tests;
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use super::{atspi, edit, overlay, portal, reader, windows};
+use super::adaptive::{AdaptiveController, ScanEffect, SelectionCommand, SelectionEvent};
+use super::{
+    atspi, browser, edit, effort, hands, memory, notes, overlay, pointer, portal, reader, shell,
+    terminal, windows,
+};
 use async_trait::async_trait;
 use ghost_core::passwords::Passwords;
 use ghost_core::request::number_mentions;
@@ -27,6 +43,7 @@ use super::worker::{Failure, Observation, ObservationId, Worker};
 use crate::commands::{Input, parse};
 use crate::daemon::{Daemon, lock};
 use crate::wake::{PassiveWake, Utterance};
+use modules::{Draft, EXPLAIN_NONE, T3_FIRST};
 use tokio_util::sync::CancellationToken;
 
 const HELP: &str = "Desktop mode. Say show choices or list windows, then a number. Say reading help, write this followed by your words, stop, pause commands, or exit desktop mode.";
@@ -61,37 +78,129 @@ enum Action {
     Read(reader::Command),
     Edit(edit::Command),
     Note(ghost_voice::wakeword::Spoken, Zeroizing<String>),
+    /// "What does that icon do": read-only, through the screen reading path.
+    Explain,
+    /// A browser command, and the reader's command for the same words when
+    /// no browser is in front.
+    Browser(browser::Command, Option<reader::Command>),
+    Notes(notes::Command),
+    Terminal(terminal::Command),
+    Pointer(pointer::Command),
+    Draft(Draft),
+    /// A memory phrase: what did you just do, do that again, back to it, yes.
+    Memory(memory::Command),
+    /// A fewer-words command (short cues, the other one, all, a handle).
+    Effort(effort::Command),
+    /// Applications, workspaces and screenshots (issue #255).
+    Shell(shell::Command),
+    /// One of the operator's adaptive aliases (next, pick, back, scan pause).
+    Select(SelectionEvent),
     Other(Zeroizing<String>),
 }
 
+/// [`route`] without adaptive aliases, as the tests speak.
+#[cfg(test)]
 fn action(words: &str) -> Action {
+    route(words, None)
+}
+
+/// Routing order. The first family that claims the words takes them:
+///
+///  1. A leading "Ghost" is stripped, never one inside the text.
+///  2. Global controls, whole phrases only, local and first: stop, cancel,
+///     stop reading, stop listening, pause and resume commands, exit.
+///  3. Dictation openings ("take a note", "write this down", "dictate this").
+///     The rest is literal text for dictation, whatever it says.
+///  4. Anchored notes ("pin a note here saying ...", "list notes"). A
+///     "change ..." goes to notes only when it names a note.
+///  5. The terminal draft ("type command ...", "run it", "clear the line").
+///  6. Ghost's T3 draft ("T3 draft", "read the draft", "send", "check the
+///     send", "keep editing", "discard the draft", "leave the draft").
+///  7. Literal edit ("write this ...", "change X to Y", "spell C A T"). While
+///     the T3 draft is addressed these edit the draft, not the screen.
+///     Then fewer words (`effort::parse`), only for a final command the
+///     input path attests was addressed to Ghost. A transcript alone can't,
+///     so the live path passes `Input::Unverified` and that family stays
+///     silent until directed-speech evidence exists
+///     (docs/benchmarks/2026-12-15-desktop-speech-effort.md).
+///  8. The operator's adaptive aliases, only while adaptive input is on.
+///     Then memory phrases ("what did you just do", "do that again", "back
+///     to it", "remember this as", "call this", "run skill", "forget that",
+///     a yes to an offer). A yes with nothing offered is answered with help.
+///  9. The coordinator's own phrases: "what does that icon do", help, show
+///     choices, show buttons, marks, setup, access, next and back.
+/// 10. Window navigation, "go back" included. Then applications by name,
+///     workspaces and screenshots ("open Settings", "switch to workspace
+///     two", "screenshot this window"); the three fixed "open editor/files/
+///     terminal" phrases stay window navigation's.
+/// 11. Browser commands. Where the reader also claims the words ("list
+///     headings", "next heading", "read links") the browser goes first and
+///     the reader answers when no browser is in front.
+/// 12. The reader.
+/// 13. The pointer ("show grid", "cell five", "right click").
+/// 14. Numbered and named activation, else nothing.
+fn route(words: &str, adaptive: Option<&AdaptiveController>) -> Action {
     // Strip only a leading address. A wake phrase embedded in text must
     // never turn the remainder into a new command.
     static ADDRESS: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)^\s*(?:(?:hey|okay|ok)\W+)?ghost\b\W*").unwrap());
     let words = ADDRESS.replace(words, "");
+    let normalized = normalize(&words);
+    let core = normalized.strip_prefix("please ").unwrap_or(&normalized);
+    let core = core.strip_suffix(" please").unwrap_or(core);
+    match core {
+        "stop" | "cancel" => return Action::Stop(Instant::now()),
+        "stop reading" | "stop speaking" | "stop talking" => return Action::Quiet,
+        phrase if ghost_voice::intents::STOP_LISTENING.contains(&phrase) => return Action::Off,
+        "pause commands" => return Action::Pause,
+        "resume commands" => return Action::Resume,
+        "exit desktop mode" | "leave desktop mode" => return Action::Exit,
+        _ => {}
+    }
     if let Some((kind, first)) = ghost_voice::wakeword::dictation_opening(&words) {
         return Action::Note(kind, Zeroizing::new(first.to_owned()));
+    }
+    if let Some(command) = notes::parse(&words)
+        && (!core.starts_with("change ") || names_a_note(&core["change ".len()..]))
+    {
+        return Action::Notes(command);
+    }
+    if let Some(command) = terminal::parse(&words) {
+        return Action::Terminal(command);
+    }
+    if let Some(draft) = Draft::parse(core) {
+        return Action::Draft(draft);
     }
     // The literal payload retains case, punctuation and non-ASCII text.
     // "Write this down" still belongs to explicit voice notes above.
     if let Some(command) = edit::parse(&words) {
         return Action::Edit(command);
     }
-    let normalized = normalize(&words);
-    let core = normalized.strip_prefix("please ").unwrap_or(&normalized);
-    let core = core.strip_suffix(" please").unwrap_or(core);
+    if let Some(action) = fewer_words(core, effort::Input::Unverified) {
+        return action;
+    }
+    if let Some(event) = adaptive.and_then(|a| {
+        a.match_spoken(
+            &words,
+            super::adaptive::UtteranceMeta::clean(Duration::ZERO),
+        )
+        .ok()
+    }) {
+        return match event.command {
+            SelectionCommand::Stop => Action::Stop(Instant::now()),
+            _ => Action::Select(event),
+        };
+    }
+    if let Some(command) = memory::parse(core) {
+        return Action::Memory(command);
+    }
     match core {
-        "stop" | "cancel" => Action::Stop(Instant::now()),
-        "stop reading" | "stop speaking" | "stop talking" => Action::Quiet,
-        phrase if ghost_voice::intents::STOP_LISTENING.contains(&phrase) => Action::Off,
-        "pause commands" => Action::Pause,
-        "resume commands" => Action::Resume,
-        "exit desktop mode" | "leave desktop mode" => Action::Exit,
-        phrase if let Some(command) = reader::parse(phrase) => match command {
-            reader::Command::Pause => Action::Quiet,
-            other => Action::Read(other),
-        },
+        "what does that icon do"
+        | "what does this icon do"
+        | "what is that icon"
+        | "what s that icon"
+        | "what does that button do"
+        | "what does this button do" => Action::Explain,
         "help" | "what can i say" | "desktop mode" | "start desktop mode" => Action::Help,
         "show choices" | "what s here" | "what is here" => Action::Show,
         "only buttons" | "show buttons" => Action::Buttons,
@@ -110,6 +219,22 @@ fn action(words: &str) -> Action {
             if let Some(command) = navigation::window(core) {
                 return Action::Window(command);
             }
+            if let Some(command) = shell::parse(&words) {
+                return Action::Shell(command);
+            }
+            if let Some(command) = browser::parse(&words) {
+                let reading = reader::parse(core).filter(|c| *c != reader::Command::Pause);
+                return Action::Browser(command, reading);
+            }
+            if let Some(command) = reader::parse(core) {
+                return match command {
+                    reader::Command::Pause => Action::Quiet,
+                    other => Action::Read(other),
+                };
+            }
+            if let Some(command) = pointer::parse(core) {
+                return Action::Pointer(command);
+            }
             let number = core
                 .strip_prefix("click ")
                 .or_else(|| core.strip_prefix("activate "))
@@ -126,6 +251,45 @@ fn action(words: &str) -> Action {
             }
         }
     }
+}
+
+/// A fewer-words command, translated into the family that already owns it
+/// where there is one. Short cues are off until adopted, and adopted cues
+/// apply only where their target exists now.
+fn fewer_words(core: &str, input: effort::Input) -> Option<Action> {
+    let all = effort::Cues {
+        windows: true,
+        choices: true,
+        read: true,
+        next: true,
+        back: true,
+    };
+    Some(match effort::parse(core, input, None, all)? {
+        effort::Command::Cue(effort::Cue::Windows) => Action::Window(navigation::Window::List),
+        effort::Command::Cue(effort::Cue::Choices) => Action::Show,
+        effort::Command::Cue(effort::Cue::Read) => Action::Read(reader::Command::Text),
+        effort::Command::Cue(effort::Cue::Next) => Action::Next,
+        effort::Command::Cue(effort::Cue::Back) => Action::Back,
+        effort::Command::Resume => Action::Memory(memory::Command::BackToIt),
+        other => Action::Effort(other),
+    })
+}
+
+/// "Change the last note to ..." edits a note. "Change my notes to minutes"
+/// is a literal edit of the focused text, so a bare mention is not enough.
+fn names_a_note(rest: &str) -> bool {
+    [
+        "note ",
+        "the note ",
+        "my note ",
+        "this note",
+        "that note",
+        "last note",
+        "the last note",
+        "my last note",
+    ]
+    .iter()
+    .any(|p| rest.starts_with(p))
 }
 
 #[async_trait]
@@ -156,13 +320,67 @@ trait Controls: Send {
     async fn observe(&mut self, name: Option<&str>) -> Result<Observation, Failure>;
     async fn perform(&mut self, id: ObservationId, number: u64, verb: &str) -> Outcome;
     fn cancel(&mut self);
+
+    // The batch 5 families. Each default is what a desktop without that
+    // backend says: a fixed sentence, nothing attempted.
+    async fn explain(&mut self) -> Option<String> {
+        None
+    }
+    async fn browser(&mut self, _command: browser::Command) -> browser::Outcome {
+        browser::Outcome::Failed(browser::Failure::NotBrowser)
+    }
+    async fn notes(&mut self, _command: notes::Command) -> String {
+        modules::NOTES_OFF.into()
+    }
+    async fn terminal(&mut self, _command: terminal::Command) -> terminal::Outcome {
+        terminal::Outcome::Unavailable
+    }
+    async fn pointer(
+        &mut self,
+        _command: pointer::Command,
+    ) -> Result<pointer::Event, pointer::Failure> {
+        Err(pointer::Failure::Unavailable)
+    }
+    /// "Click <label>" from the screen: no accessibility needed.
+    async fn point(&mut self, _label: &str) -> hands::Seen {
+        hands::Seen::Unavailable
+    }
+    async fn draft(&mut self, _command: Draft) -> Reply {
+        Reply::say(modules::T3_OFF)
+    }
+    /// The operator said "T3 draft" and hasn't left it.
+    fn addressed(&self) -> bool {
+        false
+    }
+    /// The coordinator's desktop memory, when the store is there.
+    fn memory(&mut self) -> Option<&mut memory::Memory> {
+        None
+    }
+    /// Open an application, workspaces, screenshots. A collision comes back
+    /// as a numbered menu bound to the worker's observation.
+    async fn shell(&mut self, _command: shell::Command) -> (shell::Outcome, Option<ObservationId>) {
+        (shell::Outcome::Unavailable, None)
+    }
+    async fn choose_app(&mut self, _id: ObservationId, _number: u64) -> shell::Outcome {
+        shell::Outcome::Unavailable
+    }
+    /// The application in front, for memory. Never a window's title.
+    async fn focused_app(&mut self) -> Option<ghost_core::desktop_memory::App> {
+        None
+    }
 }
 
 #[derive(Default)]
 struct Local {
     vault: Option<Arc<Passwords>>,
     worker: Option<Worker>,
+    /// The last input request id. Strictly increasing across workers, so
+    /// a replacement never sees an id it could mistake for a new request.
+    input: u64,
+    /// One per coordinator (issue #256).
+    memory: Option<memory::Memory>,
     retiring: Option<JoinHandle<std::io::Result<()>>>,
+    modules: modules::Modules,
 }
 
 impl Local {
@@ -278,23 +496,125 @@ impl Controls for Local {
     }
 
     fn cancel(&mut self) {
+        // The worker owns the seat. Cancelling it ends the child before
+        // anything else is awaited, and its EIS socket closing makes the
+        // compositor drop every held button and key.
         if let Some(worker) = self.worker.take() {
             worker.cancel();
             self.retiring = Some(tokio::spawn(worker.shutdown()));
         }
+    }
+
+    async fn explain(&mut self) -> Option<String> {
+        self.connect(portal::Mode::Startup)
+            .await
+            .ok()?
+            .explain()
+            .await
+    }
+
+    async fn browser(&mut self, command: browser::Command) -> browser::Outcome {
+        match self.connect(portal::Mode::Startup).await {
+            Ok(worker) => worker.browser(command).await,
+            Err(_) => browser::Outcome::Failed(browser::Failure::Unavailable),
+        }
+    }
+
+    async fn notes(&mut self, command: notes::Command) -> String {
+        self.modules.notes(command)
+    }
+
+    async fn terminal(&mut self, command: terminal::Command) -> terminal::Outcome {
+        self.modules.terminal(command)
+    }
+
+    async fn pointer(
+        &mut self,
+        command: pointer::Command,
+    ) -> Result<pointer::Event, pointer::Failure> {
+        if command == pointer::Command::Cancel {
+            self.cancel();
+            return Ok(pointer::Event::Outcome(pointer::Outcome::Released));
+        }
+        self.input += 1;
+        let id = self.input;
+        let worker = self
+            .connect(portal::Mode::Startup)
+            .await
+            .map_err(|_| pointer::Failure::Unavailable)?;
+        worker.pointer(id, command).await
+    }
+
+    async fn point(&mut self, label: &str) -> hands::Seen {
+        self.input += 1;
+        let id = self.input;
+        let Ok(worker) = self.connect(portal::Mode::Startup).await else {
+            return hands::Seen::Unavailable;
+        };
+        worker.point(id, label).await
+    }
+
+    async fn draft(&mut self, command: Draft) -> Reply {
+        match &mut self.modules.t3 {
+            Some(t3) => t3.run(command).await,
+            None => Reply::say(modules::T3_OFF),
+        }
+    }
+
+    fn addressed(&self) -> bool {
+        self.modules.t3.as_ref().is_some_and(|t3| t3.addressed)
+    }
+
+    fn memory(&mut self) -> Option<&mut memory::Memory> {
+        self.memory.as_mut()
+    }
+
+    async fn shell(&mut self, command: shell::Command) -> (shell::Outcome, Option<ObservationId>) {
+        match self.connect(portal::Mode::Startup).await {
+            Ok(worker) => worker.shell(command).await,
+            Err(_) => (shell::Outcome::Unavailable, None),
+        }
+    }
+
+    async fn choose_app(&mut self, id: ObservationId, number: u64) -> shell::Outcome {
+        match &self.worker {
+            Some(worker) => worker.choose_app(id, number).await,
+            None => shell::Outcome::Refused,
+        }
+    }
+
+    async fn focused_app(&mut self) -> Option<ghost_core::desktop_memory::App> {
+        let id = self.worker.as_ref()?.focused_app().await?;
+        let app = remember::app(&id)?;
+        if let Some(m) = &self.memory {
+            m.see(&app);
+        }
+        Some(app)
     }
 }
 
 enum Menu {
     Controls(ObservationId, overlay::Page),
     Windows(ObservationId, windows::Menu, usize),
+    /// Applications whose names collide, as the worker announced them.
+    Apps(ObservationId, shell::AppMenu, usize),
+    /// The T3 draft's revision as it was just read aloud. Only a send
+    /// spoken next may name it.
+    Draft(u64),
 }
 
 impl Menu {
     fn marks(&self) -> Option<ObservationId> {
         match self {
             Self::Controls(id, _) => Some(*id),
-            Self::Windows(..) => None,
+            Self::Windows(..) | Self::Apps(..) | Self::Draft(_) => None,
+        }
+    }
+
+    fn id(&self) -> Option<ObservationId> {
+        match self {
+            Self::Controls(id, _) | Self::Windows(id, ..) | Self::Apps(id, ..) => Some(*id),
+            Self::Draft(_) => None,
         }
     }
 
@@ -306,6 +626,14 @@ impl Menu {
                 .skip(*offset)
                 .take(PAGE)
                 .find(matches),
+            Self::Apps(_, menu, offset) => menu
+                .choices
+                .iter()
+                .map(|c| c.number)
+                .skip(*offset)
+                .take(PAGE)
+                .find(matches),
+            Self::Draft(_) => None,
         }
     }
 
@@ -339,6 +667,8 @@ impl Menu {
         let page = match self {
             Self::Controls(_, page) => page,
             Self::Windows(_, menu, offset) => return navigation::read(menu, *offset),
+            Self::Apps(_, menu, offset) => return menu.read(*offset, PAGE),
+            Self::Draft(_) => return String::new(),
         };
         let mut lines = vec![];
         for item in &page.items {
@@ -422,13 +752,60 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
         }
         other => other,
     };
+    if let Some(m) = controls.memory()
+        && !matches!(input, Action::Memory(_))
+    {
+        m.heard_other();
+    }
     match input {
+        Action::Memory(command) => match remember::answer(controls, command).await {
+            Some(reply) => reply,
+            None => Reply::say(HELP),
+        },
+        Action::Effort(command) => remember::effort(controls, command).await,
+        Action::Shell(command) => match controls.shell(command).await {
+            (shell::Outcome::AppChoices(menu), Some(id)) => Reply::offer(Menu::Apps(id, menu, 0)),
+            (outcome, _) => Reply::say(outcome.spoken()),
+        },
+        Action::Edit(command) if controls.addressed() => controls.draft(Draft::Edit(command)).await,
+        Action::Draft(draft) if !draft.opens() && !controls.addressed() => Reply::say(T3_FIRST),
+        Action::Draft(draft) => {
+            let draft = match draft {
+                Draft::Send(_) => Draft::Send(match menu {
+                    Some(Menu::Draft(revision)) => Some(revision),
+                    _ => None,
+                }),
+                other => other,
+            };
+            controls.draft(draft).await
+        }
+        Action::Notes(command) => Reply::say(controls.notes(command).await),
+        Action::Terminal(command) => Reply::say(controls.terminal(command).await.spoken()),
+        Action::Pointer(command) => {
+            let result = controls.pointer(command).await;
+            if matches!(result, Err(pointer::Failure::Uncertain)) {
+                controls.cancel();
+            }
+            Reply::say(modules::pointer_line(&result))
+        }
+        Action::Browser(command, _) => {
+            let outcome = controls.browser(command).await;
+            if outcome.is_uncertain() {
+                controls.cancel();
+            }
+            modules::browser_reply(&outcome)
+        }
         Action::Edit(command) => {
+            let started = Instant::now();
+            let kind = command.clone();
             let outcome = controls.edit(command).await;
             if outcome == edit::Outcome::Uncertain {
                 controls.cancel();
             }
-            Reply::say(outcome.spoken())
+            let mut reply = Reply::say(outcome.spoken());
+            let kept = memory::record::edit(&kind, &outcome, started.elapsed());
+            remember::keep(controls, &mut reply, kept).await;
+            reply
         }
         Action::Enter => {
             controls.access(portal::Mode::Startup).await;
@@ -444,24 +821,42 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
         }
         Action::Window(command) => navigation::handle(controls, command).await,
         Action::Show | Action::Buttons | Action::Named(_) => {
-            let name = match &input {
+            let spoken = match &input {
                 Action::Named(name) => Some(name.as_str()),
                 _ => None,
             };
-            match controls.observe(name).await {
+            // An adopted alias names the control it stands for; the control
+            // is still looked up afresh.
+            let aliased = match spoken {
+                Some(words) => remember::alias(controls, words).await,
+                None => None,
+            };
+            let name = aliased.as_ref().map(|(_, n)| n.as_str()).or(spoken);
+            let observed = controls.observe(name).await;
+            if let (Some((app, _)), Some(words), Some(m)) = (&aliased, spoken, controls.memory()) {
+                let hit = observed.as_ref().is_ok_and(|v| v.choices.len() == 1);
+                m.alias_used(app, words, hit);
+            }
+            match observed {
                 Ok(view) => {
-                    if name.is_some() {
+                    if let Some(label) = name {
                         match view.choices.as_slice() {
-                            [] => {
-                                return Reply::say(
-                                    "I couldn't find that control. Say show choices.",
-                                );
-                            }
+                            // Nothing accessible by that name: look for it.
+                            [] => return click_on_screen(controls, label).await,
                             [choice] => {
-                                return activate(controls, view.id, &overlay::Item::from(choice))
-                                    .await;
+                                return activate(
+                                    controls,
+                                    view.id,
+                                    &overlay::Item::from(choice),
+                                    spoken,
+                                )
+                                .await;
                             }
-                            _ => {}
+                            _ => {
+                                let mut reply = present(controls, view.id, Mark::Show, None).await;
+                                remember::rank(controls, label, &view.choices, &mut reply).await;
+                                return reply;
+                            }
                         }
                     } else if view.choices.is_empty() {
                         return Reply::say("I found no available controls.");
@@ -472,6 +867,10 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                         Mark::Show
                     };
                     present(controls, view.id, command, None).await
+                }
+                // No accessibility: the screen is the evidence.
+                Err(Failure::Unavailable(_)) if let Some(label) = name => {
+                    click_on_screen(controls, label).await
                 }
                 Err(Failure::Unavailable(reason)) => Reply::say(format!("{reason} {REFRESH}")),
                 Err(_) => {
@@ -506,9 +905,29 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                 }
                 Reply::offer(Menu::Windows(id, windows, offset))
             }
-            None => Reply::say(REFRESH),
+            Some(Menu::Apps(id, apps, mut offset)) => {
+                if matches!(input, Action::Back) {
+                    offset = offset.saturating_sub(PAGE);
+                } else if matches!(input, Action::Next) && offset + PAGE < apps.choices.len() {
+                    offset += PAGE;
+                }
+                Reply::offer(Menu::Apps(id, apps, offset))
+            }
+            Some(Menu::Draft(_)) | None => Reply::say(REFRESH),
         },
         Action::Choose(number) => match menu {
+            Some(Menu::Apps(id, apps, offset)) => {
+                let shown = apps
+                    .choices
+                    .iter()
+                    .skip(offset)
+                    .take(PAGE)
+                    .any(|c| c.number == number);
+                if !shown {
+                    return Reply::say("Say a number from the applications I just read.");
+                }
+                Reply::say(controls.choose_app(id, number).await.spoken())
+            }
             Some(Menu::Windows(id, windows, offset)) => {
                 let Some((_, place)) = windows
                     .places
@@ -529,15 +948,39 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                         menu: Some(Menu::Controls(id, page)),
                     };
                 };
-                activate(controls, id, choice).await
+                activate(controls, id, choice, None).await
             }
-            None => Reply::say(REFRESH),
+            Some(Menu::Draft(_)) | None => Reply::say(REFRESH),
         },
         _ => Reply::say(HELP),
     }
 }
 
-async fn activate(controls: &mut dyn Controls, id: ObservationId, choice: &overlay::Item) -> Reply {
+/// A named control that accessibility can't offer: one visible reading of
+/// the label, one press, then a look. Never a second press on a lost reply.
+async fn click_on_screen(controls: &mut dyn Controls, label: &str) -> Reply {
+    let started = Instant::now();
+    let seen = controls.point(label).await;
+    let mut reply = match seen {
+        hands::Seen::Unavailable => Reply::say("I couldn't find that control. Say show choices."),
+        hands::Seen::Uncertain => {
+            controls.cancel();
+            Reply::say(hands::Seen::Uncertain.spoken(label))
+        }
+        seen => Reply::say(seen.spoken(label)),
+    };
+    let kept = remember::clicked(label, seen, started.elapsed());
+    remember::keep(controls, &mut reply, kept).await;
+    reply
+}
+
+async fn activate(
+    controls: &mut dyn Controls,
+    id: ObservationId,
+    choice: &overlay::Item,
+    cue: Option<&str>,
+) -> Reply {
+    let started = Instant::now();
     // Only conventional activation verbs. Never run the first
     // arbitrary action offered by an application.
     let Some(verb) = ACTIVATE
@@ -546,7 +989,8 @@ async fn activate(controls: &mut dyn Controls, id: ObservationId, choice: &overl
     else {
         return Reply::say("I can't activate that control.");
     };
-    Reply::say(match controls.perform(id, choice.number, verb).await {
+    let outcome = controls.perform(id, choice.number, verb).await;
+    let mut reply = Reply::say(match outcome {
         Outcome::Done => "Done.",
         Outcome::Unchanged => "Nothing changed.",
         Outcome::TargetChanged => "That moved. Say show choices again.",
@@ -555,7 +999,17 @@ async fn activate(controls: &mut dyn Controls, id: ObservationId, choice: &overl
             controls.cancel();
             "I couldn't verify the result. Check the destination before trying again."
         }
-    })
+    });
+    let kept = memory::record::activation(
+        &choice.role,
+        &choice.name,
+        verb,
+        cue,
+        &outcome,
+        started.elapsed(),
+    );
+    remember::keep(controls, &mut reply, kept).await;
+    reply
 }
 
 // Navigation, readback and reading use the same accessible output. A menu
@@ -570,6 +1024,13 @@ trait Feedback: Send {
         d: &Daemon,
         stop: &CancellationToken,
     );
+
+    /// A read-only guess about the one unnamed control, said like a reading.
+    async fn explain(&mut self, controls: &mut dyn Controls, d: &Daemon, stop: &CancellationToken) {
+        let line = controls.explain().await;
+        self.say(line.as_deref().unwrap_or(EXPLAIN_NONE), d, stop)
+            .await;
+    }
 }
 
 #[async_trait]
@@ -601,6 +1062,14 @@ impl Feedback for reader::Reader {
             self.run(command, controls.reading(), d, stop).await;
         }
     }
+
+    async fn explain(&mut self, controls: &mut dyn Controls, d: &Daemon, stop: &CancellationToken) {
+        // Like reading the screen: the status line must not be in the frame.
+        self.clear_status();
+        let line = controls.explain().await;
+        self.say(line.as_deref().unwrap_or(EXPLAIN_NONE), d, stop)
+            .await;
+    }
 }
 
 pub(crate) struct Coordinator {
@@ -608,6 +1077,9 @@ pub(crate) struct Coordinator {
     opening: Option<Action>,
     controls: Local,
     reader: reader::Reader,
+    /// Off by default. Its aliases and scanning apply only when the
+    /// operator's `adaptive.json` turns it on.
+    adaptive: AdaptiveController,
 }
 
 impl Coordinator {
@@ -617,9 +1089,18 @@ impl Coordinator {
             opening: None,
             controls: Local {
                 vault: d.passwords(),
+                memory: Some(memory::Memory::new(d.late.store.get().cloned())),
+                modules: modules::Modules::new(
+                    d.late.store.get().cloned(),
+                    Some(crate::t3::T3Transport::new(
+                        crate::t3::CliConfig::default(),
+                        crate::t3::LinkStore::in_dir(&d.cfg().data_dir),
+                    )),
+                ),
                 ..Default::default()
             },
             reader: reader::Reader::default(),
+            adaptive: AdaptiveController::load_or_default(&d.cfg().config_dir),
         }
     }
 
@@ -649,6 +1130,10 @@ impl Coordinator {
     pub(crate) fn leave(&mut self, d: &Daemon) {
         self.controls.cancel();
         self.reader.clear();
+        self.adaptive.retire();
+        if let Some(t3) = &mut self.controls.modules.t3 {
+            t3.addressed = false;
+        }
         self.opening = None;
         self.mode = Mode::Off;
         if let Some(b) = d.late.voice_bridge.get() {
@@ -674,7 +1159,15 @@ impl Coordinator {
         tokio::select! {
             biased;
             text = manual.wait() => Some(PassiveWake::Session(text)),
-            wake = listen(d, &mut self.mode, self.opening.take(), &mut self.controls, &mut self.reader, &mut rx) => wake,
+            wake = listen_with(
+                d,
+                &mut self.mode,
+                self.opening.take(),
+                &mut self.controls,
+                &mut self.reader,
+                &mut rx,
+                Some(&mut self.adaptive).filter(|a| a.enabled()),
+            ) => wake,
         }
     }
 
@@ -700,9 +1193,10 @@ async fn receive(
     rx: &mut mpsc::Receiver<Utterance>,
     after: Instant,
     activity: Activity,
+    adaptive: Option<&AdaptiveController>,
 ) -> Option<Action> {
     while let Some(u) = rx.recv().await {
-        let input = action(&u.words);
+        let input = route(&u.words, adaptive);
         if matches!(input, Action::Stop(_)) {
             tracing::debug!(
                 recognition_ms = (u.recognized - u.endpoint).as_millis() as u64,
@@ -732,29 +1226,107 @@ async fn receive(
     None
 }
 
+#[cfg(test)]
 async fn listen(
+    d: &Daemon,
+    mode: &mut Mode,
+    next: Option<Action>,
+    controls: &mut dyn Controls,
+    output: &mut dyn Feedback,
+    rx: &mut mpsc::Receiver<Utterance>,
+) -> Option<PassiveWake> {
+    listen_with(d, mode, next, controls, output, rx, None).await
+}
+
+/// Mirror the menu the operator just heard into the scanner, or retire it.
+fn mirror(adaptive: &mut AdaptiveController, menu: Option<&Menu>, at: Duration) {
+    match menu {
+        Some(Menu::Controls(id, page)) => {
+            adaptive.offer_page(*id, page, at);
+        }
+        Some(Menu::Windows(id, windows, _)) => {
+            adaptive.offer_windows(*id, windows, at);
+        }
+        // The scanner has no application menus yet: a number still works.
+        Some(Menu::Apps(..) | Menu::Draft(_)) | None => adaptive.retire(),
+    }
+}
+
+/// One adaptive alias. With nothing to scan it is the plain command. In a
+/// scan, an activation goes to the menu it was offered from and nothing else.
+enum Selected {
+    Again(Action),
+    Say(String),
+}
+
+fn select(
+    adaptive: &mut AdaptiveController,
+    event: SelectionEvent,
+    menu: Option<&Menu>,
+) -> Selected {
+    if !adaptive.scanning() {
+        return match event.command {
+            SelectionCommand::Next => Selected::Again(Action::Next),
+            SelectionCommand::Back => Selected::Again(Action::Back),
+            SelectionCommand::Stop => Selected::Again(Action::Stop(Instant::now())),
+            _ => Selected::Say(REFRESH.into()),
+        };
+    }
+    let effect = adaptive.apply(event);
+    match effect.scan {
+        ScanEffect::Activate {
+            observation, item, ..
+        } if menu.and_then(Menu::id) == Some(observation) => {
+            Selected::Again(Action::Choose(item.number))
+        }
+        ScanEffect::Activate { .. } | ScanEffect::StaleTarget { .. } | ScanEffect::NoChoices => {
+            adaptive.retire();
+            Selected::Say(REFRESH.into())
+        }
+        ScanEffect::GoBack => Selected::Again(Action::Back),
+        ScanEffect::Stopped { .. } => Selected::Again(Action::Stop(Instant::now())),
+        _ => Selected::Say(
+            effect
+                .feedback
+                .spoken
+                .clone()
+                .or_else(|| effect.feedback.enlarged.as_ref().map(|c| c.status_line()))
+                .unwrap_or_else(|| "Okay.".into()),
+        ),
+    }
+}
+
+async fn listen_with(
     d: &Daemon,
     mode: &mut Mode,
     mut next: Option<Action>,
     controls: &mut dyn Controls,
     output: &mut dyn Feedback,
     rx: &mut mpsc::Receiver<Utterance>,
+    mut adaptive: Option<&mut AdaptiveController>,
 ) -> Option<PassiveWake> {
+    let origin = Instant::now();
     let mut menu = None;
     let mut after = Instant::now();
     loop {
         let input = match next.take() {
             Some(input) => input,
-            None => receive(rx, after, Activity::Listening).await?,
+            None => receive(rx, after, Activity::Listening, adaptive.as_deref()).await?,
         };
         if d.mic.is_off() || d.stop.is_cancelled() {
             return None;
         }
         let previous = menu.as_ref().and_then(Menu::marks);
+        // A scan step keeps the scanner where it is. Everything else that
+        // answers re-offers the menu it leaves, or retires the scan.
+        let mut rescan = true;
         let reply = match input {
             Action::Stop(decided) => {
                 controls.cancel();
                 menu = None;
+                if let Some(a) = adaptive.as_deref_mut() {
+                    a.retire();
+                }
                 after = after.max(decided);
                 if let Some(b) = d.late.voice_bridge.get() {
                     b.silence();
@@ -784,13 +1356,31 @@ async fn listen(
             }
             _ if *mode == Mode::Paused => continue,
             Action::Note(kind, first) => return Some(PassiveWake::Note(kind, first)),
-            Action::Read(command) => {
+            Action::Select(event) => {
+                let Some(a) = adaptive.as_deref_mut() else {
+                    continue;
+                };
+                match select(a, event, menu.as_ref()) {
+                    Selected::Again(action) => {
+                        next = Some(action);
+                        continue;
+                    }
+                    Selected::Say(line) => {
+                        rescan = false;
+                        Reply {
+                            line,
+                            menu: menu.take(),
+                        }
+                    }
+                }
+            }
+            input @ (Action::Read(_) | Action::Explain) => {
                 menu = None;
                 let cancel = d.stop.child_token();
                 let _on_interrupt = cancel.clone().drop_guard();
                 tokio::select! {
                     biased;
-                    interruption = receive(rx, after, Activity::Speaking) => {
+                    interruption = receive(rx, after, Activity::Speaking, adaptive.as_deref()) => {
                         cancel.cancel();
                         let interruption = interruption?;
                         if !matches!(interruption, Action::Quiet) {
@@ -798,23 +1388,52 @@ async fn listen(
                             continue;
                         }
                     }
-                    _ = output.read(command, controls, d, &cancel) => {}
+                    _ = async {
+                        match input {
+                            Action::Read(command) => output.read(command, controls, d, &cancel).await,
+                            _ => output.explain(controls, d, &cancel).await,
+                        }
+                    } => {}
+                }
+                if let Some(a) = adaptive.as_deref_mut() {
+                    a.retire();
                 }
                 after = Instant::now() + Duration::from_millis(1000);
                 // Offline help and repeat may never have polled the document.
                 if let Some(id) = previous {
                     tokio::select! {
                         biased;
-                        interruption = receive(rx, after, Activity::Working) => next = Some(interruption?),
+                        interruption = receive(rx, after, Activity::Working, adaptive.as_deref()) => next = Some(interruption?),
                         _ = controls.present(id, Mark::Hide) => {}
                     }
                 }
                 continue;
             }
+            // The browser goes first for words the reader also knows. With no
+            // browser in front, the same words are the reader's.
+            Action::Browser(command, Some(reading)) => {
+                menu = None;
+                let outcome = tokio::select! {
+                    biased;
+                    interruption = receive(rx, after, Activity::Working, adaptive.as_deref()) => {
+                        next = Some(interruption?);
+                        continue;
+                    }
+                    outcome = controls.browser(command) => outcome,
+                };
+                if outcome == browser::Outcome::Failed(browser::Failure::NotBrowser) {
+                    next = Some(Action::Read(reading));
+                    continue;
+                }
+                if outcome.is_uncertain() {
+                    controls.cancel();
+                }
+                modules::browser_reply(&outcome)
+            }
             input => {
                 tokio::select! {
                     biased;
-                    interruption = receive(rx, after, Activity::Working) => {
+                    interruption = receive(rx, after, Activity::Working, adaptive.as_deref()) => {
                         next = Some(interruption?);
                         continue;
                     }
@@ -828,7 +1447,7 @@ async fn listen(
         let _on_interrupt = cancel.clone().drop_guard();
         tokio::select! {
             biased;
-            interruption = receive(rx, after, Activity::Speaking) => {
+            interruption = receive(rx, after, Activity::Speaking, adaptive.as_deref()) => {
                 cancel.cancel();
                 let interruption = interruption?;
                 if !matches!(interruption, Action::Quiet) {
@@ -841,6 +1460,11 @@ async fn listen(
                 }
             }
         }
+        if let Some(a) = adaptive.as_deref_mut()
+            && (rescan || menu.is_none())
+        {
+            mirror(a, menu.as_ref(), origin.elapsed());
+        }
         after = Instant::now() + Duration::from_millis(1000);
         // A partial offer cannot take a number. Retire its drawing too,
         // without making Stop wait on the worker. An old ID cannot hide
@@ -851,7 +1475,7 @@ async fn listen(
         {
             tokio::select! {
                 biased;
-                interruption = receive(rx, after, Activity::Working) => next = Some(interruption?),
+                interruption = receive(rx, after, Activity::Working, adaptive.as_deref()) => next = Some(interruption?),
                 _ = controls.present(id, Mark::Hide) => {}
             }
         }

@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub use super::atspi::Failure as ObservationError;
 use super::targets::{Choice, Context, Outcome};
 use super::windows;
-use super::{edit, overlay, portal, reader};
+use super::{browser, edit, hands, overlay, pointer, portal, reader, shell};
 pub use server::{Backend, Native, serve};
 use wire::{Reply, Request, receive, send};
 
@@ -196,10 +196,10 @@ impl Worker {
     /// A lost reply cannot tell us whether the editor accepted the text.
     /// Retire this generation instead of attempting the edit again.
     pub async fn edit(&self, command: edit::Command) -> edit::Outcome {
-        let result = match self
-            .submit(Request::Edit(command), self.deadlines.perform)
-            .await
-        {
+        // A screen-only edit reads the field after every step: up to the
+        // writer's own 20 s cap. Stop retires the worker regardless.
+        let budget = self.deadlines.perform.max(Duration::from_secs(21));
+        let result = match self.submit(Request::Edit(command), budget).await {
             Ok(Reply::Edited(outcome)) => outcome,
             Err(Failure::Busy | Failure::Stopped) => edit::Outcome::Blocked,
             _ => edit::Outcome::Uncertain,
@@ -208,6 +208,126 @@ impl Worker {
             self.cancel();
         }
         result
+    }
+
+    /// Read-only. A lost reply means only that there is no explanation.
+    pub(super) async fn explain(&self) -> Option<String> {
+        match self.submit(Request::Explain, self.deadlines.observe).await {
+            Ok(Reply::Explained(text)) => text,
+            _ => None,
+        }
+    }
+
+    /// A browser command may focus, follow a link or edit a field. A lost
+    /// reply cannot tell whether it did, so this generation is retired.
+    pub async fn browser(&self, command: browser::Command) -> browser::Outcome {
+        match self
+            .submit(Request::Browser(command), self.deadlines.perform)
+            .await
+        {
+            Ok(Reply::Browsed(outcome)) => outcome,
+            Err(Failure::Busy | Failure::Stopped) => {
+                browser::Outcome::Blocked("The desktop is busy. Try again.".into())
+            }
+            _ => {
+                self.cancel();
+                browser::Outcome::Uncertain(
+                    "I couldn't verify the browser result. Check the page before trying again."
+                        .into(),
+                )
+            }
+        }
+    }
+
+    /// Real pointer input. A lost reply can't say whether a press landed,
+    /// so this generation is retired and its seat released by the kernel.
+    pub async fn pointer(
+        &self,
+        id: u64,
+        command: pointer::Command,
+    ) -> Result<pointer::Event, pointer::Failure> {
+        let result = match self
+            .submit(Request::Pointer { id, command }, self.deadlines.perform)
+            .await
+        {
+            Ok(Reply::Pointer(result)) => result,
+            Err(Failure::Busy) => Err(pointer::Failure::Busy),
+            Err(Failure::Stopped) => Err(pointer::Failure::Unavailable),
+            _ => Err(pointer::Failure::Uncertain),
+        };
+        if result == Err(pointer::Failure::Uncertain) {
+            self.cancel();
+        }
+        result
+    }
+
+    /// Click the one visible reading of a label. Same retirement rule.
+    pub async fn point(&self, id: u64, label: &str) -> hands::Seen {
+        if label.len() > 256 {
+            return hands::Seen::NotFound;
+        }
+        let request = Request::Point {
+            id,
+            label: label.into(),
+        };
+        let seen = match self.submit(request, self.deadlines.perform).await {
+            Ok(Reply::Pointed(seen)) => seen,
+            Err(Failure::Busy | Failure::Stopped) => hands::Seen::Unavailable,
+            _ => hands::Seen::Uncertain,
+        };
+        if seen == hands::Seen::Uncertain {
+            self.cancel();
+        }
+        seen
+    }
+
+    /// The focused application's desktop id. Read-only; a lost reply only
+    /// means memory doesn't learn which application this was.
+    pub async fn focused_app(&self) -> Option<String> {
+        match self.submit(Request::Focused, self.deadlines.observe).await {
+            Ok(Reply::Focused(id)) => id,
+            _ => None,
+        }
+    }
+
+    /// An application, workspace or screenshot command, done once against
+    /// the Shell revision the worker read. A lost reply can't say whether it
+    /// happened, so this generation is retired.
+    pub async fn shell(&self, command: shell::Command) -> (shell::Outcome, Option<ObservationId>) {
+        // Starting an application waits up to five seconds for its window.
+        let budget = self.deadlines.perform.max(Duration::from_secs(8));
+        self.shelled(Request::Shell(command), budget).await
+    }
+
+    /// A number from the announced application menu, and only that menu.
+    pub async fn choose_app(&self, id: ObservationId, number: u64) -> shell::Outcome {
+        if id.generation != self.generation {
+            return shell::Outcome::Refused;
+        }
+        let budget = self.deadlines.perform.max(Duration::from_secs(8));
+        self.shelled(Request::ChooseApp { id, number }, budget)
+            .await
+            .0
+    }
+
+    async fn shelled(
+        &self,
+        request: Request,
+        budget: Duration,
+    ) -> (shell::Outcome, Option<ObservationId>) {
+        match self.submit(request, budget).await {
+            Ok(Reply::Shelled(outcome, id)) => {
+                if outcome == shell::Outcome::Uncertain {
+                    self.cancel();
+                }
+                (outcome, Some(id))
+            }
+            Err(Failure::Busy | Failure::Stopped) => (shell::Outcome::Refused, None),
+            _ => {
+                self.cancel();
+                (shell::Outcome::Uncertain, None)
+            }
+        }
     }
 
     pub(super) fn stopped(&self) -> bool {
@@ -386,12 +506,22 @@ async fn supervise(
                 }
                 (Request::Screen { .. }, Reply::Screen(_))
                 | (Request::Read, Reply::Read(_))
+                | (Request::Explain, Reply::Explained(_))
                 | (Request::Edit(_), Reply::Edited(_))
+                | (Request::Browser(_), Reply::Browsed(_))
                 | (Request::Windows, Reply::Windows(Err(_)))
                 | (Request::Navigate { .. }, Reply::Navigated(_))
                 | (Request::Present { .. }, Reply::Presented(_))
                 | (Request::Observe(_), Reply::Unavailable(_))
-                | (Request::Perform { .. }, Reply::Performed(_)) => Ok(reply),
+                | (Request::Perform { .. }, Reply::Performed(_))
+                | (Request::Pointer { .. }, Reply::Pointer(_))
+                | (Request::Point { .. }, Reply::Pointed(_))
+                | (Request::Focused, Reply::Focused(_)) => Ok(reply),
+                (Request::Shell(_) | Request::ChooseApp { .. }, Reply::Shelled(_, id))
+                    if id.generation == generation =>
+                {
+                    Ok(reply)
+                }
                 _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
             }
         };
