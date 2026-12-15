@@ -589,3 +589,60 @@ async fn a_question_waits_for_a_dictation_and_an_open_microphone() {
     settle(Duration::from_secs(5)).await;
     assert!(mouth.started().is_empty(), "nothing said after its cancel");
 }
+
+#[tokio::test(start_paused = true)]
+async fn desktop_owns_the_next_number_and_an_old_question_cannot_resume_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, cli) = real_router(&dir);
+    let mouth = FakeMouth::new(Duration::from_millis(10));
+    let b = bridge(router.clone(), mouth.clone(), FakeDesk::new());
+    let asking = {
+        let b = b.clone();
+        tokio::spawn(async move {
+            b.ask(
+                ask_of("old", 1, "Which?", &["A", "B"]),
+                CancellationToken::new(),
+            )
+            .await
+        })
+    };
+    until(|| b.lock().asking == Asking::Listening).await;
+    settle(Duration::from_secs(1)).await;
+    b.desktop(true);
+    assert_eq!(b.heard("two"), Heard::NotAddressed);
+    assert!(matches!(asking.await.unwrap(), Ok(AskOutcome::Cancelled)));
+    assert_eq!(router.status().mode, crate::commands::Mode::Idle);
+    let before = mouth.started().len();
+    assert_eq!(
+        b.say(Zeroizing::new("Later.".into()), CancellationToken::new())
+            .await,
+        Ok(SayOutcome::Deferred)
+    );
+    settle(Duration::from_secs(2)).await;
+    assert_eq!(mouth.started().len(), before);
+    b.desktop(false);
+    until(|| mouth.said().iter().any(|s| s == "Later.")).await;
+    assert_eq!(cli.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_router_menu_that_outlives_desktop_entry_cannot_take_a_late_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (router, cli) = real_router(&dir);
+    let mouth = FakeMouth::new(Duration::from_millis(10));
+    let b = bridge(router.clone(), mouth.clone(), FakeDesk::new());
+    // Install directly in the router to simulate a binding that survives
+    // cancellation of the voice channel.
+    let (_, mut answer) = router.ask("Which?", &["A".into(), "B".into()]).unwrap();
+    b.desktop(true);
+    b.desktop(false);
+    for words in ["two", "B"] {
+        assert_eq!(b.heard(words), Heard::Sent);
+        settle(Duration::from_secs(2)).await;
+        assert!(
+            matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "{words}"
+        );
+    }
+    assert_eq!(cli.0.load(Ordering::SeqCst), 0);
+}

@@ -119,10 +119,39 @@ leave local reading, dictation and voice help available wherever safe.
 
 ### Integration status
 
+Say **“Hey Ghost, desktop mode”** or **“Hey Ghost, show choices”** to
+start. Subsequent desktop commands need no wake phrase. The passive
+listener gives the same microphone and recognizer to the local
+[coordinator](../../crates/ghostd/src/desktop/coordinator.rs). A desktop
+utterance stays local even when Ghost is linked to a T3 thread. Manual
+conversation triggers and F9 keep their existing roles.
+
+| Say | What to expect |
+| --- | --- |
+| “Show choices”, “only buttons”, “next”, “previous choices” | Hear up to five controls at once. Wait for the list to finish, then say a number. |
+| “Describe four”, “highlight that”, “pin four”, “undo pin” | Describe and mark a current choice. “Larger labels” and “smaller labels” adjust the numbers. A missing mark leaves speech available. |
+| “Activate Review draft” | Activate an unambiguous control with that accessible name. If several match, choose from the numbered list. |
+| “List windows”, “other window”, “where was I?”, “go back” | Hear window numbers, switch or return to an earlier place. Window numbers and control numbers belong to different menus. |
+| “Open the editor”, “open Files”, “open Terminal” | Use the installed GNOME Text Editor, Files or Terminal desktop entry. |
+| “Move left”, “tile right”, “move to monitor two” | Request and verify a new frame or monitor for the current window. |
+| “Set up desktop access”, “check desktop access” | Open GNOME's chooser once or hear which devices and screen sources it granted. A grant alone does not read pixels or move the pointer. |
+| “Stop reading”, “stop” | Interrupt the current spoken list, or stop the worker and all pending desktop actions. An action that has already reached the app may still take effect. |
+| “Pause commands”, “resume commands”, “exit desktop mode” | Pause while retaining a voice path back, or return to wake listening. “Microphone off” closes capture and requires another input to turn it on. |
+
+During literal spoken dictation, pause and say “Ghost, cancel dictation”
+or “Ghost, stop dictating” separately. Embedded command words stay in
+the dictated text. During desktop speech, allow a second after Ghost
+finishes before giving another command. Stop can interrupt speech. Its
+recognition still depends on the local recognizer completing a segment.
+
 The [Rust desktop worker](../../crates/ghostd/src/desktop/worker/mod.rs)
-starts only when its owner explicitly launches `ghostd --desktop-worker`
-with an inherited socket. Normal daemon startup and the existing F9 focus
-check are unchanged. There is no standalone command to click a control.
+starts only on demand. Its inherited command socket and optional
+[portal socket](../../tools/desktop-access/portal-chooser.md) are separate.
+A pending GNOME chooser does not occupy the command slot. The
+[Shell helper](../../apps/desktop/gnome-shell/README.md) adds window
+navigation and click-through marks. Ordinary control choices still work
+without the helper. An operator trial with the real microphone, installed
+helper and grants remains necessary.
 
 For the voice coordinator, keep one worker per owner. Use `observe()` to
 get the current choices and retain the observation ID with the spoken menu.

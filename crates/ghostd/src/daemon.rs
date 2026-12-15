@@ -2807,8 +2807,11 @@ impl Daemon {
     pub async fn passive(self: &Arc<Self>, wake: Arc<dyn WakeDetector>) {
         use crate::wake::PassiveWake;
         let d = self;
+        let mut desktop = crate::desktop::coordinator::Coordinator::new(d);
         while !d.stop.is_cancelled() {
-            info!("passive: waiting for wake word");
+            if !desktop.active() {
+                info!("passive: waiting for wake word");
+            }
             wake.arm(); // a trigger from before the loop said passive is forgotten
             if !d.bridge_speaking() {
                 // The bridge's voice keeps its phase until it ends (`voice_bridge::live`).
@@ -2820,25 +2823,48 @@ impl Daemon {
             mic.borrow_and_update();
             // ADR 0057: with listening off no wake listener is built, so no capture is open.
             let (won, mut wake_task) = if let Listening::Off { until } = d.mic.now() {
+                if desktop.active() {
+                    desktop.leave(d);
+                }
                 d.waiting_flag.store(true, Ordering::SeqCst);
                 (d.wait_not_listening(until).await, None)
             } else {
-                let mut wake_task: JoinHandle<PassiveWake> = {
+                let continuous = desktop.active();
+                let mut wake_task = (!continuous).then(|| {
                     let w = wake.clone();
                     tokio::spawn(async move { w.wait_passive().await })
-                };
+                });
                 d.waiting_flag.store(true, Ordering::SeqCst);
                 let won = tokio::select! {
-                    r = &mut wake_task => Won::Wake(r.unwrap_or(PassiveWake::Session(None))),
+                    biased;
                     _ = d.stop.cancelled() => Won::Stop,
+                    _ = mic.changed() => Won::Rearm,
                     _ = d.rearm.wait() => Won::Rearm,
-                    _ = mic.changed() => Won::Rearm, // turned off: the listener stops below
                     p = d.next_phone() => Won::Phone(p),
                     r = d.next_raised() => match r { Some(r) => Won::Raised(r), None => Won::Rearm },
                     l = d.next_hear() => Won::Hear(l),
                     l = d.dictation_mic.next() => Won::Dictate(l),
+                    result = async {
+                        match &mut wake_task {
+                            Some(task) => Some(task.await.unwrap_or(PassiveWake::Session(None))),
+                            None => desktop.wait(d).await,
+                        }
+                    } => result.map_or(Won::Rearm, Won::Wake),
                 };
-                (won, Some(wake_task))
+                if continuous {
+                    d.waiting_flag.store(false, Ordering::SeqCst);
+                    if matches!(won, Won::Dictate(_) | Won::Wake(PassiveWake::Note(..)))
+                        && !d.mic.is_off()
+                    {
+                        desktop.interrupt();
+                    } else {
+                        desktop.leave(d);
+                    }
+                    // The continuous pipeline does not end on each command.
+                    // Close it before granting any other microphone lease.
+                    wake.stop().await;
+                }
+                (won, wake_task)
             };
             d.waiting_flag.store(false, Ordering::SeqCst);
             let (mut woke, mut phone, mut raised, mut hear) = (None, None, None, None);
@@ -2851,15 +2877,15 @@ impl Daemon {
                 Won::Dictate(l) => dictate = Some(l),
                 Won::Stop | Won::Rearm => {}
             }
-            if woke.is_none() {
+            if woke.is_none()
+                && let Some(task) = wake_task.take()
+            {
                 // Decided before the cancel below, which makes a pending task done too.
-                if let Some(task) = wake_task.take() {
-                    if task.is_finished() {
-                        woke = Some(task.await.unwrap_or(PassiveWake::Session(None)));
-                    } else {
-                        task.abort();
-                        let _ = task.await;
-                    }
+                if task.is_finished() {
+                    woke = task.await.ok();
+                } else {
+                    task.abort();
+                    let _ = task.await;
                 }
                 wake.stop().await; // releases the mic
             }
@@ -2915,6 +2941,18 @@ impl Daemon {
                     }
                 }
                 Some(PassiveWake::Session(words)) => Some(words),
+                Some(PassiveWake::Spoken(_)) if d.mic.is_off() => {
+                    d.restore_early_chime();
+                    d.take_wake_level();
+                    None
+                }
+                Some(PassiveWake::Spoken(Some(ref words)))
+                    if phone.is_none() && desktop.enter(d, words) =>
+                {
+                    d.restore_early_chime();
+                    d.take_wake_level();
+                    None
+                }
                 // ADR 0081, M5: with the switch on, the words said after Ghost's name go to
                 // the bridge (and on to T3 Code) in a task of their own; no session opens, and
                 // a Hearing test or a dictation asked for in the same tick still gets the
@@ -2972,6 +3010,9 @@ impl Daemon {
                 }
             }
             if woke.is_some() || phone.is_some() || raised.is_some() {
+                if desktop.active() {
+                    desktop.leave(d);
+                }
                 // A session opens: a dictation still being read is dropped (ADR 0077).
                 d.end_dictation(ghost_api::dictation::DictationReason::SessionOpened)
                     .await;
@@ -3033,6 +3074,7 @@ impl Daemon {
                 .await;
             d.wake_session_over();
         }
+        desktop.shutdown(d).await;
         // Ghost is stopping: a dictation still being read reaches nothing.
         d.end_dictation(ghost_api::dictation::DictationReason::Stopping)
             .await;

@@ -3,6 +3,7 @@
 //! Names stay in memory and never become instructions, diagnostics or logs.
 
 mod events;
+mod geometry;
 mod native;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ use crate::dictation::focus::{
     Atspi as Bus, AtspiFocus, Budget, Node, REGISTRY, ROOT, States, Tree,
 };
 use events::Events;
+pub(super) use geometry::Geometry;
 use tree::{Identity, Scope};
 
 mod state {
@@ -172,6 +174,15 @@ impl Atspi {
     async fn read(&mut self) -> Result<Snapshot, Failure> {
         let epoch = self.events.generation();
         let scope = tree::scan(&self.bus, &self.identity, Budget::default()).await?;
+        let scope = if self.events.reset_if_other(&scope.window.bus) {
+            let fresh = tree::scan(&self.bus, &self.identity, Budget::default()).await?;
+            if fresh.window != scope.window {
+                return Err(Failure::Changed);
+            }
+            fresh
+        } else {
+            scope
+        };
         let mut candidates = Vec::with_capacity(scope.entries.len());
         let mut buttons = HashSet::new();
         for entry in &scope.entries {

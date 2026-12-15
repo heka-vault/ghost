@@ -21,6 +21,10 @@ pub trait Commands: Send + Sync + 'static {
         question: &str,
         choices: &[String],
     ) -> Result<(Outcome, oneshot::Receiver<AskAnswer>), AskError>;
+    /// Whether a question or numbered picker is still bound in the router.
+    fn pending(&self) -> bool {
+        false
+    }
     /// Leave a harness question whose receiver was dropped. What to say, if anything.
     fn withdraw_closed(&self) -> Option<Outcome>;
 }
@@ -37,6 +41,10 @@ impl Commands for Router {
         choices: &[String],
     ) -> Result<(Outcome, oneshot::Receiver<AskAnswer>), AskError> {
         Router::ask(self, question, choices)
+    }
+
+    fn pending(&self) -> bool {
+        !matches!(self.status().mode, crate::commands::Mode::Idle)
     }
 
     fn withdraw_closed(&self) -> Option<Outcome> {

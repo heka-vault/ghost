@@ -6,13 +6,17 @@ use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 
 use super::super::atspi::Atspi;
 use super::super::targets::{Candidate, Context, Evidence, Outcome, View};
-use super::super::windows;
+use super::super::{overlay, windows};
 use super::wire::{Reply, Request, receive, send};
 use super::{OWNER, Observation, ObservationError, ObservationId, socket};
 
 /// A complete observation in reading order, then evidence of the requested
 /// effect. These futures run on the worker's own current-thread runtime.
 pub trait Backend {
+    fn accessibility(&mut self) -> Option<&mut Atspi> {
+        None
+    }
+
     fn windows(&mut self) -> impl Future<Output = Result<windows::Menu, windows::Failure>> {
         std::future::ready(Err(windows::Failure::Unavailable))
     }
@@ -37,6 +41,10 @@ pub struct Native {
 }
 
 impl Backend for Native {
+    fn accessibility(&mut self) -> Option<&mut Atspi> {
+        self.controls.as_mut()
+    }
+
     async fn windows(&mut self) -> Result<windows::Menu, windows::Failure> {
         let mut navigator = match self.navigator.take() {
             Some(existing) => existing,
@@ -117,7 +125,12 @@ async fn refresh(
 async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
     let mut stream = socket(stream)?;
     let generation = uuid::Uuid::new_v4().as_u128();
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--portal")) {
+        let channel = socket(UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?))?;
+        tokio::spawn(crate::desktop::portal::channel::worker(channel));
+    }
     send(&mut stream, &Reply::Ready(generation)).await?;
+    let mut marks = overlay::Overlay::default();
     let mut view = View::new(Context::default());
     let mut revision = 0;
     #[derive(PartialEq)]
@@ -128,7 +141,22 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
     let mut current = None;
     loop {
         let reply = match receive(&mut stream).await? {
+            Request::Present { id, command } => {
+                if current != Some(Current::Controls(id)) {
+                    Reply::Presented(Err(overlay::Failure::Changed))
+                } else {
+                    let page = marks.present(&view, command, backend.accessibility()).await;
+                    if matches!(page, Err(overlay::Failure::Changed))
+                        || matches!(command, overlay::Command::Hide)
+                    {
+                        marks.stop();
+                        current = None;
+                    }
+                    Reply::Presented(page)
+                }
+            }
             Request::Windows => {
+                marks.stop();
                 current = None;
                 view.refresh(Context::default(), Vec::new());
                 Reply::Windows(backend.windows().await.map(|menu| {
@@ -150,6 +178,7 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
                 })
             }
             Request::Observe => {
+                marks.stop();
                 let context = match refresh(&mut backend, generation, &mut view).await {
                     Ok(context) => context,
                     Err(reason) => {
@@ -175,6 +204,7 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
                 // second instruction must start by inspecting the desktop.
                 let result = if current == Some(Current::Controls(id)) {
                     current = None;
+                    marks.stop();
                     match view.ticket(number, &verb) {
                         Err(outcome) => outcome,
                         Ok(ticket) => {

@@ -21,18 +21,23 @@ const OBJECT_EVENTS: &[&str] = &[
     "TextChanged",
     "ChildrenChanged",
     "BoundsChanged",
+    "VisibleDataChanged",
     "ActiveDescendantChanged",
     "SelectionChanged",
     "TextSelectionChanged",
     "TextCaretMoved",
 ];
 
-fn invalidates(interface: &str, member: &str) -> bool {
-    matches!(interface, WINDOW | FOCUS) || (interface == OBJECT && OBJECT_EVENTS.contains(&member))
+fn invalidates(interface: &str, member: &str, sender: Option<&str>, app: Option<&str>) -> bool {
+    matches!(interface, WINDOW | FOCUS)
+        || (interface == OBJECT
+            && OBJECT_EVENTS.contains(&member)
+            && (sender.is_none() || app.is_none() || sender == app))
 }
 
 pub(super) struct Events {
     owner: String,
+    objects: watch::Sender<Option<String>>,
     progress: watch::Receiver<(Sequence, u64)>,
     reader: JoinHandle<()>,
 }
@@ -62,13 +67,19 @@ impl Events {
 
         let mut stream = MessageStream::from(conn);
         let (tx, progress) = watch::channel((Sequence::default(), 0));
+        let (objects, scope) = watch::channel(None::<String>);
         let reader = tokio::spawn(async move {
             let mut generation = 0u64;
             while let Some(Ok(msg)) = stream.next().await {
                 if msg.message_type() == Type::Signal {
                     let h = msg.header();
                     if let (Some(interface), Some(member)) = (h.interface(), h.member())
-                        && invalidates(interface.as_str(), member.as_str())
+                        && invalidates(
+                            interface.as_str(),
+                            member.as_str(),
+                            h.sender().map(|name| name.as_str()),
+                            scope.borrow().as_deref(),
+                        )
                     {
                         generation += 1;
                     }
@@ -81,6 +92,7 @@ impl Events {
         // Construct before awaiting registration so cancellation drops the reader.
         let mut events = Self {
             owner: String::new(),
+            objects,
             progress,
             reader,
         };
@@ -112,8 +124,39 @@ impl Events {
         Ok(events)
     }
 
+    // Shell exposes the new labels as accessibility objects. Their creation
+    // and destruction would retire the menu itself. Scope only object events
+    // to the observed app. Focus and window events stay global.
+    pub fn scope_objects(&self, app: &str) {
+        self.objects.send_replace(Some(app.to_owned()));
+    }
+
+    /// A scan outside the scoped app cannot establish a stable observation.
+    /// Restore all senders and require a fresh scan before using that tree.
+    pub fn reset_if_other(&self, app: &str) -> bool {
+        self.objects.send_if_modified(|scope| {
+            if scope.as_deref().is_some_and(|owner| owner != app) {
+                *scope = None;
+                true
+            } else {
+                false
+            }
+        })
+    }
+
     pub fn generation(&self) -> u64 {
         self.progress.borrow().1
+    }
+
+    /// Keep a displayed overlay tied to this observation even when the worker
+    /// is idle. A closed stream (including backend teardown) also invalidates it.
+    pub fn changed_since(&self, epoch: u64) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let mut progress = self.progress.clone();
+        async move {
+            let _ = progress
+                .wait_for(|(_, generation)| *generation != epoch)
+                .await;
+        }
     }
 
     /// A method reply can wake its caller before the event reader has run.
@@ -152,6 +195,30 @@ impl Events {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn idle_overlay_retires_on_change_or_connection_loss() {
+        let (tx, progress) = watch::channel((Sequence::default(), 7));
+        let (objects, _scope) = watch::channel(None);
+        let events = Events {
+            owner: String::new(),
+            objects,
+            progress,
+            reader: tokio::spawn(std::future::pending()),
+        };
+        events.scope_objects("editor");
+        assert!(!events.reset_if_other("editor"));
+        assert!(events.reset_if_other("other"));
+        assert!(!events.reset_if_other("editor"));
+        let mut changed = Box::pin(events.changed_since(7));
+        assert!(futures::poll!(&mut changed).is_pending());
+        tx.send_replace((Sequence::default(), 8));
+        assert!(futures::poll!(&mut changed).is_ready());
+        let mut disconnected = Box::pin(events.changed_since(8));
+        assert!(futures::poll!(&mut disconnected).is_pending());
+        drop(tx);
+        assert!(futures::poll!(&mut disconnected).is_ready());
+    }
+
     #[test]
     fn invalidation_uses_headers_only() {
         for member in [
@@ -159,12 +226,31 @@ mod tests {
             "PropertyChange",
             "ChildrenChanged",
             "BoundsChanged",
+            "VisibleDataChanged",
             "TextChanged",
         ] {
-            assert!(invalidates(OBJECT, member), "{member}");
+            assert!(
+                invalidates(OBJECT, member, Some("editor"), Some("editor")),
+                "{member}"
+            );
+            assert!(invalidates(OBJECT, member, Some("other"), None), "{member}");
+            assert!(
+                !invalidates(OBJECT, member, Some("shell"), Some("editor")),
+                "{member}"
+            );
         }
-        assert!(invalidates(FOCUS, "Focus"));
-        assert!(invalidates(WINDOW, "Deactivate"));
-        assert!(!invalidates("org.freedesktop.DBus", "NameAcquired"));
+        assert!(invalidates(FOCUS, "Focus", Some("other"), Some("editor")));
+        assert!(invalidates(
+            WINDOW,
+            "Deactivate",
+            Some("other"),
+            Some("editor")
+        ));
+        assert!(!invalidates(
+            "org.freedesktop.DBus",
+            "NameAcquired",
+            None,
+            None
+        ));
     }
 }
