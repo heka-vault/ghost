@@ -18,6 +18,7 @@ the record of how they were measured.
 | [perf/](perf/) | `make perf` and `make perf-soak` reports, run when a change needed them (per release until 2026-12-09) |
 | [perf/2026-11-30-soak.md](perf/2026-11-30-soak.md) | The first `make perf-soak`: memory over twenty rounds of sessions, after #195's fixes (#196) |
 | [perf/2026-11-12-voice-speed.md](perf/2026-11-12-voice-speed.md) | A confident turn closes sooner, the first clause rendered ahead, a fast model in front (ADR 0049, ADR 0050): every scenario before and after each, under assumed model times |
+| [2026-12-15-desktop-access.md](2026-12-15-desktop-access.md) | GNOME Wayland capabilities, GTK actions, Unicode editing and synthetic OCR |
 
 ## The scripts
 

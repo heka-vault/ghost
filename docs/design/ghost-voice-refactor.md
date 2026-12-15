@@ -294,7 +294,7 @@ permission).
 | **M7** | Cutover C2 and C3 (below): the outside-client system is retired. | `ghostd mcp serve` with an old config prints the migration line and serves the voice channel. No listener on `127.0.0.1:47824` (`ss -ltn`). `outside_clients` is unchanged (row count before and after). |
 | **M8** | Cutover C4: the phone, schedules, watches, the full chat, the large floating room and the stage are removed. | `ghostd check` passes on a copy of the operator's `ghost.db` and folder. Every file and table in the preservation table is unchanged by hash or row count. `ghost_core::leftovers` tests still list every retired file. |
 | **M9** | Field identity and "dictate this". F9 gets the same check. Cutover C5: the daemon's clipboard owner is removed. | An AT-SPI matrix recorded here. A focus change during a recording lands in the draft. No call to `clipboard.set` remains in `crates/ghostd` (grep). |
-| **M10** | Later: opt-in visual operation. | Its own ADR first. |
+| **M10** | [Hands-free desktop access](ghost-desktop-access.md) | [ADR 0082](../adr/0082-local-desktop-access-by-voice.md) accepted. |
 
 ## Critical sequencing
 
@@ -367,10 +367,9 @@ removes them when the operator asks (ADR 0071).
 - Sending the draft to the linked thread ("Ghost, send the draft").
 - "Ghost, scratch that" during a note ([dictation recommendations](dictation-2026-12.md)).
 - A distinct early chime for the trained detector, before the request is recognized.
-- Opt-in visual operation (M10): named accessibility actions first, then on-demand screen
-  observation and pointer input through the RemoteDesktop portal with a screen stream. This
-  needs a visible indicator distinct from dictation's keyboard access, a voice stop that ends
-  desktop control, and an ADR of its own.
+- M10 will make desktop access available at login, combining
+  named actions, continuous screen observation, voice editing, drawing,
+  pointer input and independent recovery. See [ADR 0082](../adr/0082-local-desktop-access-by-voice.md).
 
 ## Open questions
 
