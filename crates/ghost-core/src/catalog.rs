@@ -1456,8 +1456,9 @@ impl Catalog {
     /// first-party apps of a first copy come in a second or two, the rest later.
     pub async fn wait(&self, secs: f64) {
         let deadline = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
-        // Ghost's own list is always there; what is waited for is the registry's.
-        while self.refreshing() && lock(&self.copy).records.is_empty() {
+        // Search and connect read the published index. Raw records arrive before
+        // indexing finishes, and Ghost's built-in entries are always present.
+        while self.refreshing() && self.entries().entries.values().all(|e| e.in_tree) {
             if Instant::now() >= deadline {
                 return;
             }
@@ -1534,6 +1535,8 @@ impl Catalog {
                 break;
             }
         }
+        // The API skips the first-copy wait once fetched_at is set.
+        self.index().await;
         {
             let mut c = lock(&self.copy);
             c.fetched_at = now_secs();
@@ -1546,7 +1549,6 @@ impl Catalog {
             c.started.clear();
         }
         *lock(&self.problem) = None;
-        self.index().await;
         self.save()?;
         info!(
             "catalog: {fetched} record(s) fetched in {:.1}s, {} apps",
@@ -2234,6 +2236,24 @@ mod tests {
             .filter(|u| u.contains(holding))
             .cloned()
             .collect()
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_first_copy_waits_until_a_lookup_finds_it() {
+        // The records of a first copy are there a moment before the index is rebuilt. A
+        // wait that ended on the records let a connect through that found nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let cat = Arc::new(Catalog::new(dir.path().join("catalog.json")));
+        let name = "io.github.github/github-mcp-server";
+        cat.keep(vec![github()]);
+        // On this single-threaded runtime, indexing can only start when wait yields.
+        let indexing = Arc::clone(&cat);
+        *lock(&cat.refreshing) = Some(tokio::spawn(async move {
+            indexing.index().await;
+        }));
+        assert!(cat.get(name).is_none());
+        cat.wait(5.0).await;
+        assert!(cat.get(name).is_some(), "the wait ended before the index");
     }
 
     #[tokio::test]
