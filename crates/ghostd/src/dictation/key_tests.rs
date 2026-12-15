@@ -423,7 +423,8 @@ fn drafts(w: &World) -> Vec<String> {
 }
 
 async fn settle(what: impl Fn() -> bool) {
-    for _ in 0..400 {
+    // Ten seconds: a loaded CI runner has taken more than two.
+    for _ in 0..2000 {
         if what() {
             return;
         }

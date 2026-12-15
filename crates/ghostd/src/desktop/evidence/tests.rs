@@ -472,9 +472,27 @@ fn the_map_needs_no_accessibility_bus() {
     assert!(r.current > 0, "{r:?}");
 }
 
+/// The scripts replayed on every run. The whole set costs about a minute of
+/// one core in an unoptimised build and starved timing-sensitive tests beside
+/// it in CI, so the rest run on request.
+const QUICK: usize = 2;
+
 #[test]
 fn replayed_sequences_never_offer_stale_or_misplaced_controls() {
-    for script in replay::scripts() {
+    check(replay::scripts().into_iter().take(QUICK).collect());
+}
+
+/// Every sequence. `cargo nextest run -p ghostd --run-ignored only -E
+/// 'test(every_replayed_sequence)'`, or optimised through
+/// `tools/desktop-access/evidence/run.py test`.
+#[test]
+#[ignore = "about a minute of one core unoptimised"]
+fn every_replayed_sequence_never_offers_stale_or_misplaced_controls() {
+    check(replay::scripts());
+}
+
+fn check(scripts: Vec<replay::Script>) {
+    for script in scripts {
         let name = script.name;
         let r = replay::run(script);
         assert_eq!(r.stale, 0, "{name}: stale proposals {r:?}");
