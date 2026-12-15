@@ -8,6 +8,16 @@ Before any non-trivial task, read:
 2. The ADRs in [docs/adr/](docs/adr/) for the area you are changing. They are short, and they are the rules.
 3. [docs/original/](docs/original/) only for background. It assumes LiveKit Cloud and a TypeScript backend; where it disagrees with an ADR, the ADR wins.
 
+## Hands-free desktop access
+
+[Epic #216](https://github.com/heka-vault/ghost/issues/216) holds the accepted
+[ADR 0082](docs/adr/0082-local-desktop-access-by-voice.md), the
+[implementation plan](docs/design/ghost-desktop-access.md) and the live backlog.
+Claim an unassigned `ready-for-agent` child with no open blockers and record
+the branch and base commit before starting. Leave a tested handoff on the issue.
+Use disposable fixtures for unattended checks. Reserve the real workstation
+trial for its operator.
+
 ## Voice refactor
 
 For current work, start with [ADR 0081](docs/adr/0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md)
