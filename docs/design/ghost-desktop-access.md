@@ -117,7 +117,41 @@ Unload cleanly on disable, lock and owner death. A Shell
 crash on Wayland can end the session. A missing or mismatched helper should
 leave local reading, dictation and voice help available wherever safe.
 
-### First code changes
+### Integration status
+
+The [Rust desktop worker](../../crates/ghostd/src/desktop/worker/mod.rs)
+starts only when its owner explicitly launches `ghostd --desktop-worker`
+with an inherited socket. Normal daemon startup and the existing F9 focus
+check are unchanged. There is no standalone command to click a control.
+
+For the voice coordinator, keep one worker per owner. Use `observe()` to
+get the current choices and retain the observation ID with the spoken menu.
+Pass that ID, number and verb together to `perform()`. A later observation
+supersedes the previous one. An attempted dispatch consumes it. The worker
+refreshes the target before acting. A missing focus, blocked dialog or lost
+accessibility connection retires the view. Explain the reported reason and
+reacquire the target. If delivery is uncertain, check the destination before
+accepting another instruction.
+
+For window commands, call `windows()` and keep the returned ID with its menu.
+Pass the ID and a `windows::Command` to `navigate()`. Asking for windows retires
+control choices, and asking for controls retires the window menu. The worker
+retains the Shell revision, checks the result and keeps recent places for
+“go back”. A missing [window helper](../../apps/desktop/gnome-shell/README.md)
+leaves AT-SPI available. Refresh choices before switching between the two.
+
+Use `cancel()` to interrupt a blocked exchange and `shutdown()` to reap
+the worker before replacing it. A new worker has a new generation. Discard
+pending numbers on restart. Never replay the interrupted request.
+
+The [disposable lab](../../tools/desktop-access/README.md) has distinct
+checks for the GTK fixture, the Rust accessibility backend on native GTK
+and Chromium editing. The GTK check uses a known test app because headless
+Mutter can omit focus flags. Production requires an active window and a
+focused object. Live focus, speech routing and independent completion on
+the workstation still require separate verification.
+
+### Implementation sequence
 
 1. Put the proposed coordinator in `ghostd::desktop`. In the passive loop,
    route spoken desktop requests before the call to `bridge.heard`, keeping

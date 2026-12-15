@@ -198,11 +198,11 @@ pub async fn find_editable(tree: &dyn Tree, root: &Node, budget: Budget) -> Opti
 
 const A11Y_BUS: &str = "org.a11y.Bus";
 const A11Y_PATH: &str = "/org/a11y/bus";
-const REGISTRY: &str = "org.a11y.atspi.Registry";
-const ROOT: &str = "/org/a11y/atspi/accessible/root";
-const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+pub(crate) const REGISTRY: &str = "org.a11y.atspi.Registry";
+pub(crate) const ROOT: &str = "/org/a11y/atspi/accessible/root";
+pub(crate) const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 /// The longest one object may take to answer: an app that hangs is skipped.
-const CALL_WAIT: Duration = Duration::from_millis(150);
+pub(crate) const CALL_WAIT: Duration = Duration::from_millis(150);
 
 /// The desktop's accessibility bus, connected at first use and again after a failure.
 #[derive(Default)]
@@ -211,7 +211,7 @@ pub struct AtspiFocus {
 }
 
 impl AtspiFocus {
-    async fn connection(&self) -> Option<zbus::Connection> {
+    pub(crate) async fn connection(&self) -> Option<zbus::Connection> {
         let mut held = self.conn.lock().await;
         if let Some(c) = held.as_ref() {
             return Some(c.clone());
@@ -258,10 +258,10 @@ impl Focus for AtspiFocus {
     }
 }
 
-struct Atspi(zbus::Connection);
+pub(crate) struct Atspi(pub(crate) zbus::Connection);
 
 impl Atspi {
-    async fn call<R>(&self, node: &Node, method: &str) -> Option<R>
+    pub(crate) async fn call<R>(&self, node: &Node, method: &str) -> Option<R>
     where
         R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type,
     {
