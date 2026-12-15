@@ -13,7 +13,7 @@ const ACTION: &str = "org.a11y.atspi.Action";
 const LABEL_FOR: u32 = 1;
 type Relations = Vec<(u32, Vec<(String, OwnedObjectPath)>)>;
 
-async fn request<R: serde::de::DeserializeOwned + Type>(
+pub(super) async fn request<R: serde::de::DeserializeOwned + Type>(
     bus: &Bus,
     node: &Node,
     interface: &str,
@@ -54,7 +54,7 @@ pub(super) async fn bounds(bus: &Bus, node: &Node) -> Option<[i32; 4]> {
     Some([x, y, width, height])
 }
 
-async fn property(
+pub(super) async fn property(
     bus: &Bus,
     node: &Node,
     interface: &str,

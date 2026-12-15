@@ -143,3 +143,25 @@ There is no HTTP server, debugging port, recipient account or live delivery.
 uses Chromium's own pointer and text input commands. These checks establish
 fixture behavior only. They do not test OCR, voice, AT-SPI, the compositor's
 foreground window, Ghost's target selection or an installed Electron app.
+
+## Desktop reading, editing and decisions
+
+Run the worker against disposable GTK and GNOME Text Editor instances. The
+editor check also needs GNOME Text Editor installed. The image test generates
+pixels with system Pillow and DejaVu Sans and uses English Tesseract.
+
+```sh
+cargo nextest run --workspace --run-ignored only \
+  -E 'test(=desktop::lab::gtk_actions) | test(=desktop::atspi::editing::native_editing) | test(=desktop::capture::tests::native_screen_text)'
+```
+
+In desktop mode try “reading help”, “read selection”, “next sentence”,
+“pause reading” and “resume reading”. Try “write this Meet Tuesday”,
+“change Tuesday to Thursday”, “read it back” and “scratch that” in an
+editable test document. Use “read screen” for optical text, or “what changed
+on screen” for the last observed change. These require the [current helper](../../apps/desktop/gnome-shell/README.md)
+and a [monitor grant](portal-chooser.md). Reserve live checks for the operator.
+
+See [decision measurements](../../docs/design/desktop-decisions.md) for
+the synthetic CPU pilot and [engine replay](engines/README.md) for the
+experimental Jev and Terra comparisons.

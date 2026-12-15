@@ -11,7 +11,7 @@ mod tests;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use super::{overlay, portal, windows};
+use super::{atspi, edit, overlay, portal, reader, windows};
 use async_trait::async_trait;
 use ghost_core::passwords::Passwords;
 use ghost_core::request::number_mentions;
@@ -21,15 +21,15 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
+use super::decision::{ACTIVATE, normalize};
 use super::targets::Outcome;
 use super::worker::{Failure, Observation, ObservationId, Worker};
-use crate::commands::{Input, Speech, parse};
+use crate::commands::{Input, parse};
 use crate::daemon::{Daemon, lock};
-use crate::voice_bridge::live::{DaemonMouth, DesktopMouth};
-use crate::voice_bridge::{Block, Mouth, Spoke};
 use crate::wake::{PassiveWake, Utterance};
+use tokio_util::sync::CancellationToken;
 
-const HELP: &str = "Desktop mode. Say show choices or list windows, then a number. Say stop, pause commands, or exit desktop mode.";
+const HELP: &str = "Desktop mode. Say show choices or list windows, then a number. Say reading help, write this followed by your words, stop, pause commands, or exit desktop mode.";
 const REFRESH: &str = "Say show choices for the current controls.";
 
 #[derive(PartialEq, Eq)]
@@ -58,18 +58,10 @@ enum Action {
     Setup,
     Access,
     Enter,
+    Read(reader::Command),
+    Edit(edit::Command),
     Note(ghost_voice::wakeword::Spoken, Zeroizing<String>),
     Other(Zeroizing<String>),
-}
-
-// Keep digits and non-English words: dropping either can turn a longer
-// utterance into a control (or lose a choice transcribed as "2").
-fn normalize(text: &str) -> String {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn action(words: &str) -> Action {
@@ -81,6 +73,11 @@ fn action(words: &str) -> Action {
     if let Some((kind, first)) = ghost_voice::wakeword::dictation_opening(&words) {
         return Action::Note(kind, Zeroizing::new(first.to_owned()));
     }
+    // The literal payload retains case, punctuation and non-ASCII text.
+    // "Write this down" still belongs to explicit voice notes above.
+    if let Some(command) = edit::parse(&words) {
+        return Action::Edit(command);
+    }
     let normalized = normalize(&words);
     let core = normalized.strip_prefix("please ").unwrap_or(&normalized);
     let core = core.strip_suffix(" please").unwrap_or(core);
@@ -91,8 +88,12 @@ fn action(words: &str) -> Action {
         "pause commands" => Action::Pause,
         "resume commands" => Action::Resume,
         "exit desktop mode" | "leave desktop mode" => Action::Exit,
+        phrase if let Some(command) = reader::parse(phrase) => match command {
+            reader::Command::Pause => Action::Quiet,
+            other => Action::Read(other),
+        },
         "help" | "what can i say" | "desktop mode" | "start desktop mode" => Action::Help,
-        "show choices" | "where am i" | "what s here" | "what is here" => Action::Show,
+        "show choices" | "what s here" | "what is here" => Action::Show,
         "only buttons" | "show buttons" => Action::Buttons,
         "undo pin" | "unpin" | "larger labels" | "smaller labels" => Action::Mark(core.into()),
         text if ["describe ", "highlight ", "pin "]
@@ -129,6 +130,11 @@ fn action(words: &str) -> Action {
 
 #[async_trait]
 trait Controls: Send {
+    async fn screen(&mut self, _changes: bool) -> Option<String> {
+        None
+    }
+    async fn reading(&mut self) -> Result<reader::Document, atspi::Failure>;
+    async fn edit(&mut self, command: edit::Command) -> edit::Outcome;
     async fn access(&mut self, _mode: portal::Mode) -> portal::Status {
         portal::Status::Off
     }
@@ -147,7 +153,7 @@ trait Controls: Send {
         id: ObservationId,
         command: Mark,
     ) -> Result<overlay::Page, overlay::Failure>;
-    async fn observe(&mut self) -> Result<Observation, Failure>;
+    async fn observe(&mut self, name: Option<&str>) -> Result<Observation, Failure>;
     async fn perform(&mut self, id: ObservationId, number: u64, verb: &str) -> Outcome;
     fn cancel(&mut self);
 }
@@ -172,6 +178,9 @@ impl Local {
     }
 
     async fn connect(&mut self, mode: portal::Mode) -> Result<&Worker, Failure> {
+        if self.worker.as_ref().is_some_and(Worker::stopped) {
+            self.cancel();
+        }
         if self.worker.is_none() {
             self.reap().await?;
             self.worker = Some(
@@ -186,6 +195,29 @@ impl Local {
 
 #[async_trait]
 impl Controls for Local {
+    async fn screen(&mut self, changes: bool) -> Option<String> {
+        self.connect(portal::Mode::Startup)
+            .await
+            .ok()?
+            .screen(changes)
+            .await
+    }
+
+    async fn reading(&mut self) -> Result<reader::Document, atspi::Failure> {
+        self.connect(portal::Mode::Startup)
+            .await
+            .map_err(|_| atspi::Failure::Unavailable)?
+            .reading()
+            .await
+    }
+
+    async fn edit(&mut self, command: edit::Command) -> edit::Outcome {
+        match self.connect(portal::Mode::Startup).await {
+            Ok(worker) => worker.edit(command).await,
+            Err(_) => edit::Outcome::Blocked,
+        }
+    }
+
     async fn access(&mut self, mode: portal::Mode) -> portal::Status {
         if self.vault.is_none() {
             return portal::Status::Off;
@@ -231,8 +263,11 @@ impl Controls for Local {
             .await
     }
 
-    async fn observe(&mut self) -> Result<Observation, Failure> {
-        self.connect(portal::Mode::Startup).await?.observe().await
+    async fn observe(&mut self, name: Option<&str>) -> Result<Observation, Failure> {
+        self.connect(portal::Mode::Startup)
+            .await?
+            .lookup(name)
+            .await
     }
 
     async fn perform(&mut self, id: ObservationId, number: u64, verb: &str) -> Outcome {
@@ -388,6 +423,13 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
         other => other,
     };
     match input {
+        Action::Edit(command) => {
+            let outcome = controls.edit(command).await;
+            if outcome == edit::Outcome::Uncertain {
+                controls.cancel();
+            }
+            Reply::say(outcome.spoken())
+        }
         Action::Enter => {
             controls.access(portal::Mode::Startup).await;
             Reply::say(HELP)
@@ -401,36 +443,43 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
             Reply::say(controls.access(mode).await.spoken())
         }
         Action::Window(command) => navigation::handle(controls, command).await,
-        Action::Show | Action::Buttons | Action::Named(_) => match controls.observe().await {
-            Ok(view) if view.choices.is_empty() => Reply::say("I found no available controls."),
-            Ok(mut view) => {
-                let command = if matches!(input, Action::Buttons) {
-                    Mark::Buttons
-                } else {
-                    Mark::Show
-                };
-                if let Action::Named(name) = input {
-                    view.choices.retain(|choice| {
-                        std::iter::once(&choice.target.name)
-                            .chain(&choice.labels)
-                            .any(|label| !name.is_empty() && normalize(label) == name)
-                    });
-                    match view.choices.as_slice() {
-                        [] => return Reply::say("I couldn't find that control. Say show choices."),
-                        [choice] => {
-                            return activate(controls, view.id, &overlay::Item::from(choice)).await;
+        Action::Show | Action::Buttons | Action::Named(_) => {
+            let name = match &input {
+                Action::Named(name) => Some(name.as_str()),
+                _ => None,
+            };
+            match controls.observe(name).await {
+                Ok(view) => {
+                    if name.is_some() {
+                        match view.choices.as_slice() {
+                            [] => {
+                                return Reply::say(
+                                    "I couldn't find that control. Say show choices.",
+                                );
+                            }
+                            [choice] => {
+                                return activate(controls, view.id, &overlay::Item::from(choice))
+                                    .await;
+                            }
+                            _ => {}
                         }
-                        _ => {}
+                    } else if view.choices.is_empty() {
+                        return Reply::say("I found no available controls.");
                     }
+                    let command = if matches!(input, Action::Buttons) {
+                        Mark::Buttons
+                    } else {
+                        Mark::Show
+                    };
+                    present(controls, view.id, command, None).await
                 }
-                present(controls, view.id, command, None).await
+                Err(Failure::Unavailable(reason)) => Reply::say(format!("{reason} {REFRESH}")),
+                Err(_) => {
+                    controls.cancel();
+                    Reply::say(format!("I lost the desktop connection. {REFRESH}"))
+                }
             }
-            Err(Failure::Unavailable(reason)) => Reply::say(format!("{reason} {REFRESH}")),
-            Err(_) => {
-                controls.cancel();
-                Reply::say(format!("I lost the desktop connection. {REFRESH}"))
-            }
-        },
+        }
         Action::Next | Action::Back | Action::Mark(_) => match menu {
             Some(current @ Menu::Controls(id, _)) => {
                 let command = match input {
@@ -491,7 +540,7 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
 async fn activate(controls: &mut dyn Controls, id: ObservationId, choice: &overlay::Item) -> Reply {
     // Only conventional activation verbs. Never run the first
     // arbitrary action offered by an application.
-    let Some(verb) = ["click", "press", "activate"]
+    let Some(verb) = ACTIVATE
         .into_iter()
         .find(|v| choice.verbs.iter().any(|verb| verb == v))
     else {
@@ -509,11 +558,56 @@ async fn activate(controls: &mut dyn Controls, id: ObservationId, choice: &overl
     })
 }
 
+// Navigation, readback and reading use the same accessible output. A menu
+// becomes actionable only after the output reports successful delivery.
+#[async_trait]
+trait Feedback: Send {
+    async fn say(&mut self, line: &str, d: &Daemon, stop: &CancellationToken) -> bool;
+    async fn read(
+        &mut self,
+        command: reader::Command,
+        controls: &mut dyn Controls,
+        d: &Daemon,
+        stop: &CancellationToken,
+    );
+}
+
+#[async_trait]
+impl Feedback for reader::Reader {
+    async fn say(&mut self, line: &str, d: &Daemon, stop: &CancellationToken) -> bool {
+        reader::Reader::say(self, line, d, stop).await
+    }
+
+    async fn read(
+        &mut self,
+        command: reader::Command,
+        controls: &mut dyn Controls,
+        d: &Daemon,
+        stop: &CancellationToken,
+    ) {
+        if let reader::Command::Screen { changes } = command {
+            self.clear_status();
+            let line = match (controls.screen(changes).await, changes) {
+                (Some(text), true) => format!("Possible text changes on this monitor. {text}"),
+                (Some(text), false) => format!("Text I can make out on this monitor. {text}"),
+                (None, true) => "I can't verify a text change on screen. Say read screen.".into(),
+                (None, false) => {
+                    "I don't have current screen text. Say check desktop access or read text."
+                        .into()
+                }
+            };
+            self.say(&line, d, stop).await;
+        } else {
+            self.run(command, controls.reading(), d, stop).await;
+        }
+    }
+}
+
 pub(crate) struct Coordinator {
     mode: Mode,
     opening: Option<Action>,
     controls: Local,
-    mouth: Arc<dyn Mouth>,
+    reader: reader::Reader,
 }
 
 impl Coordinator {
@@ -525,9 +619,7 @@ impl Coordinator {
                 vault: d.passwords(),
                 ..Default::default()
             },
-            mouth: Arc::new(DesktopMouth(DaemonMouth {
-                d: Arc::downgrade(d),
-            })),
+            reader: reader::Reader::default(),
         }
     }
 
@@ -556,6 +648,7 @@ impl Coordinator {
 
     pub(crate) fn leave(&mut self, d: &Daemon) {
         self.controls.cancel();
+        self.reader.clear();
         self.opening = None;
         self.mode = Mode::Off;
         if let Some(b) = d.late.voice_bridge.get() {
@@ -581,7 +674,7 @@ impl Coordinator {
         tokio::select! {
             biased;
             text = manual.wait() => Some(PassiveWake::Session(text)),
-            wake = listen(d, &mut self.mode, self.opening.take(), &mut self.controls, &*self.mouth, &mut rx) => wake,
+            wake = listen(d, &mut self.mode, self.opening.take(), &mut self.controls, &mut self.reader, &mut rx) => wake,
         }
     }
 
@@ -644,7 +737,7 @@ async fn listen(
     mode: &mut Mode,
     mut next: Option<Action>,
     controls: &mut dyn Controls,
-    mouth: &dyn Mouth,
+    output: &mut dyn Feedback,
     rx: &mut mpsc::Receiver<Utterance>,
 ) -> Option<PassiveWake> {
     let mut menu = None;
@@ -691,6 +784,33 @@ async fn listen(
             }
             _ if *mode == Mode::Paused => continue,
             Action::Note(kind, first) => return Some(PassiveWake::Note(kind, first)),
+            Action::Read(command) => {
+                menu = None;
+                let cancel = d.stop.child_token();
+                let _on_interrupt = cancel.clone().drop_guard();
+                tokio::select! {
+                    biased;
+                    interruption = receive(rx, after, Activity::Speaking) => {
+                        cancel.cancel();
+                        let interruption = interruption?;
+                        if !matches!(interruption, Action::Quiet) {
+                            next = Some(interruption);
+                            continue;
+                        }
+                    }
+                    _ = output.read(command, controls, d, &cancel) => {}
+                }
+                after = Instant::now() + Duration::from_millis(1000);
+                // Offline help and repeat may never have polled the document.
+                if let Some(id) = previous {
+                    tokio::select! {
+                        biased;
+                        interruption = receive(rx, after, Activity::Working) => next = Some(interruption?),
+                        _ = controls.present(id, Mark::Hide) => {}
+                    }
+                }
+                continue;
+            }
             input => {
                 tokio::select! {
                     biased;
@@ -706,9 +826,6 @@ async fn listen(
         let offered = reply.menu.as_ref().and_then(Menu::marks);
         let cancel = d.stop.child_token();
         let _on_interrupt = cancel.clone().drop_guard();
-        let block = Block {
-            lines: vec![Speech::ghost(reply.line)],
-        };
         tokio::select! {
             biased;
             interruption = receive(rx, after, Activity::Speaking) => {
@@ -718,8 +835,8 @@ async fn listen(
                     next = Some(interruption);
                 }
             }
-            result = mouth.speak(&block, &cancel) => {
-                if result == Ok(Spoke::Whole) {
+            delivered = output.say(&reply.line, d, &cancel) => {
+                if delivered {
                     menu = reply.menu;
                 }
             }

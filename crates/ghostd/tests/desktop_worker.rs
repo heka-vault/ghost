@@ -8,10 +8,10 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use ghostd::desktop::overlay;
 use ghostd::desktop::targets::{Candidate, Context, Evidence, Outcome};
 use ghostd::desktop::windows;
 use ghostd::desktop::worker::{Backend, Deadlines, Failure, ObservationError, Worker, serve};
+use ghostd::desktop::{edit, overlay};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::timeout;
@@ -68,6 +68,13 @@ async fn hang() -> ! {
 }
 
 impl Backend for Script {
+    async fn edit(&mut self, command: edit::Command) -> edit::Outcome {
+        assert_eq!(command, edit::parse("write this café 東京").unwrap());
+        // A crash after an effect must not trigger a second transmission.
+        fs::File::create_new("edited").unwrap();
+        std::process::exit(42)
+    }
+
     async fn windows(&mut self) -> Result<windows::Menu, windows::Failure> {
         Ok(windows::Menu {
             places: vec![],
@@ -83,7 +90,7 @@ impl Backend for Script {
 
     async fn observe(&mut self) -> Result<(Context, Vec<Candidate>), ObservationError> {
         self.reads += 1;
-        let (mut context, targets) = (
+        let (mut context, mut targets) = (
             Context {
                 session: "fixture".into(),
                 window: "editor".into(),
@@ -101,6 +108,19 @@ impl Backend for Script {
                 label_for: None,
             }],
         );
+        if self.mode == "duplicates" || (self.mode == "new_match" && self.reads == 2) {
+            for i in 1..=10 {
+                targets.push(Candidate {
+                    object: format!("item-{i}"),
+                    name: if i % 2 == 0 {
+                        "Review".into()
+                    } else {
+                        "Send".into()
+                    },
+                    ..targets[0].clone()
+                });
+            }
+        }
         if self.reads == 2 {
             match self.mode.as_str() {
                 "changed" => context.focus_generation += 1,
@@ -449,4 +469,61 @@ exec sleep 60"#,
         WaitStatus::Signaled(pid, Signal::SIGKILL, false)
     );
     set_child_subreaper(previous).unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_read_retires_numbers_and_a_lost_edit_acknowledgement_stops_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = Worker::start(fixture(dir.path(), "normal"), Deadlines::default())
+        .await
+        .unwrap();
+    let controls = worker.observe().await.unwrap();
+    assert_eq!(
+        worker.reading().await.unwrap_err(),
+        ObservationError::Unavailable
+    );
+    assert_eq!(
+        worker
+            .perform(controls.id, controls.choices[0].number, "click")
+            .await,
+        Outcome::TargetChanged
+    );
+    let command = edit::parse("write this café 東京").unwrap();
+    assert_eq!(worker.edit(command).await, edit::Outcome::Uncertain);
+    assert_eq!(worker.observe().await.unwrap_err(), Failure::Stopped);
+    worker.shutdown().await.unwrap();
+    assert_reaped(dir.path());
+    assert!(dir.path().join("edited").exists());
+    assert!(!dir.path().join("writes").exists());
+}
+
+#[tokio::test]
+async fn only_matching_controls_are_offered_and_an_extra_match_revokes_dispatch() {
+    for mode in ["duplicates", "new_match"] {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = Worker::start(fixture(dir.path(), mode), Deadlines::default())
+            .await
+            .unwrap();
+        let view = worker.lookup(Some("review")).await.unwrap();
+        if mode == "duplicates" {
+            let mut numbers = Vec::new();
+            for command in [overlay::Command::Show, overlay::Command::Next] {
+                let page = worker.present(view.id, command).await.unwrap();
+                numbers.extend(page.items.iter().map(|item| item.number));
+            }
+            assert_eq!(numbers, [1, 3, 5, 7, 9, 11]);
+            assert_eq!(
+                worker.perform(view.id, 2, "click").await,
+                Outcome::TargetChanged
+            );
+        } else {
+            assert_eq!(view.choices.len(), 1);
+            assert_eq!(
+                worker.perform(view.id, 1, "click").await,
+                Outcome::TargetChanged
+            );
+        }
+        worker.shutdown().await.unwrap();
+        assert!(!dir.path().join("writes").exists());
+    }
 }

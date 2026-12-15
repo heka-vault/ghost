@@ -68,6 +68,7 @@ class Actor {
         Object.assign(this, props);
         this.clutter_text = {reactive: true};
     }
+    get_preferred_height() { return [0, 112]; }
     get_preferred_size() { return [0, 0, 40, 36]; }
     set_position(x, y) { Object.assign(this, {x, y}); }
     set_size(width, height) { Object.assign(this, {width, height}); }
@@ -107,7 +108,7 @@ async function read(method = 'Snapshot', ...args) {
     return call(Gio.DBus.session, method, ...args);
 }
 async function call(bus, method, ...args) {
-    const parameters = args.length ? new GLib.Variant(({Move: '(su)', KeepOverlay: '(s)'})[method] ?? '(ss)', args) : null;
+    const parameters = args.length ? new GLib.Variant(({Move: '(su)', KeepOverlay: '(s)', ShowStatus: '(s)'})[method] ?? '(ss)', args) : null;
     // Address the exported object directly, independent of async bus name acquisition.
     const reply = await bus.call(Gio.DBus.session.get_unique_name(), '/dev/heka/Ghost/Desktop',
         'dev.heka.Ghost.Desktop', method, parameters, null, Gio.DBusCallFlags.NONE, 2000, null);
@@ -144,8 +145,13 @@ const show = async (data = drawing(), bus = Gio.DBus.session) =>
     call(bus, 'ShowOverlay', (await read('Anchor')).revision, JSON.stringify(data));
 const labels = () => [...actors].filter(a => a.text);
 const firstAnchor = await read('Anchor');
+const bare = await read('Windows');
 check(firstAnchor.pid === 42 && firstAnchor.frame[0] === -720 && await show() === 3,
     'Failed to draw numbered choices');
+const marked = await read('Windows');
+check(!bare.overlay_visible && marked.overlay_visible &&
+    marked.overlay_generation > bare.overlay_generation && bare.revision === marked.revision,
+    'Painting must be visible to capture without retiring the target');
 const [a, b] = labels();
 check(a.text === '7' && b.text === '9' && (a.x + a.width <= b.x || a.y + a.height <= b.y) &&
     a.style.includes('28px') &&
@@ -157,6 +163,9 @@ check(await read('KeepOverlay', firstAnchor.revision), 'Cannot renew a current d
 check(global.stage['captured-event'](null, {type: () => 0}) === false && actors.size === 3 &&
     global.stage['captured-event'](null, {type: () => 1}) === false && !actors.size,
     'Captured input or kept marks after scrolling');
+const cleared = await read('Windows');
+check(!cleared.overlay_visible && cleared.overlay_generation > marked.overlay_generation,
+    'Missed a transient overlay');
 check(await show() === 3, 'Cannot redraw');
 left = 80;
 focused['position-changed']();
@@ -185,19 +194,44 @@ for (const data of [
 }
 const packed = {size: 22, marks: ['1', '2', '3', '4', '5'].map(n => mark(n, 0, 25))};
 check(await show(packed) === 15 && labels().length === 4, 'Crowded labels must be omitted');
-const other = Gio.DBusConnection.new_for_address_sync(GLib.getenv('DBUS_SESSION_BUS_ADDRESS'),
+const connection = () => Gio.DBusConnection.new_for_address_sync(GLib.getenv('DBUS_SESSION_BUS_ADDRESS'),
     Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION | Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT,
     null, null);
+const other = connection();
 check(!await call(other, 'KeepOverlay', (await read('Anchor')).revision),
     'Another worker renewed a stale lease');
 check(await show(drawing(), other) === 3, 'Independent owner cannot draw');
-other.close_sync(null);
-for (let i = 0; actors.size && i < 50; i++)
-    await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5, () => {
-        resolve();
-        return GLib.SOURCE_REMOVE;
-    }));
-check(!actors.size, 'Leaked drawing on worker death');
+async function checkOwnerDeath(owner, message) {
+    owner.close_sync(null);
+    for (let i = 0; actors.size && i < 50; i++)
+        await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        }));
+    check(!actors.size, message);
+}
+await checkOwnerDeath(other, 'Leaked drawing on worker death');
+const literal = '<b>Meet Thursday</b>';
+check(await read('ShowStatus', literal), 'Cannot show enlarged status');
+check((await read('Windows')).overlay_visible, 'Capture missed reader status');
+const [status] = labels();
+check(status.text === literal && status.style.includes('32px') && status.clutter_text.line_wrap &&
+    !status.reactive && !status.can_focus && !status.clutter_text.reactive &&
+    status.x >= -1024 && status.x + status.width <= 0, 'Invalid status text, input or placement');
+check(await read('ShowStatus', 'Replacement') && labels().length === 1 &&
+    labels()[0].text === 'Replacement', 'Stacked status announcements');
+global.sessionMode.isLocked = true;
+global.sessionMode.updated();
+check(!actors.size && !await read('ShowStatus', 'private'), 'Exposed status while locked');
+global.sessionMode.isLocked = false;
+for (const invalid of ['', ' ', 'a'.repeat(129)])
+    check(!await read('ShowStatus', invalid) && !actors.size, 'Accepted invalid status');
+check(await read('ShowStatus', 'Reading'), 'Cannot show after unlock');
+display['notify::focus-window']();
+check(!actors.size, 'Leaked status to a new window');
+const reader = connection();
+check(await call(reader, 'ShowStatus', 'Temporary'), 'Cannot lease status');
+await checkOwnerDeath(reader, 'Leaked text on reader death');
 check(await show() === 3, 'Cannot show before scale change');
 const beforeScale = await read('Anchor');
 scale = 2;

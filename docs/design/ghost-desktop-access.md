@@ -11,11 +11,13 @@ change is to give Ghost and the person a shared way to refer to a specific
 control. That same reference can support “read it”, “circle it”, “write here”
 and “go back there”.
 
-Ghost currently has **no general screen reader or pixel feed**. It checks a
-field’s identity without reading its contents. GNOME reporting input access
-can mean keyboard-only dictation. Enabling GNOME accessibility lets applications
-expose their control trees. It does not make Ghost read those trees for content,
-start Orca, or approve a screen stream.
+At the start of this review, the installed build checked field identity
+without reading contents. The [desktop prototype and CPU measurements](desktop-decisions.md)
+now cover focused reading, editing, named controls and optical screen text.
+The prototype requires a new build. GNOME accessibility exposes application
+controls. Optical reading also needs the updated Shell helper, a monitor
+grant and English Tesseract. Enabling accessibility alone starts neither
+Orca nor a screen stream.
 
 **The first obstacle is knowing which control the person means.** In an
 isolated Wayland session we activated buttons in GTK 3 and 4 and inserted

@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::targets::{Candidate, Context};
+use crate::desktop::targets::{Candidate, Context, View};
 
 fn editor() -> (View, Context, Vec<Candidate>) {
     let context = Context {
@@ -39,7 +39,10 @@ async fn spoken_pages_and_descriptions_use_view_aliases_without_shell() {
         (Command::Highlight(4), vec![4], true),
         (Command::Next, vec![7], false),
     ] {
-        let page = overlay.present(&view, command, None).await.unwrap();
+        let page = overlay
+            .present(view.choices(), command, None)
+            .await
+            .unwrap();
         assert_eq!(
             page.items.iter().map(|i| i.number).collect::<Vec<_>>(),
             numbers,
@@ -58,7 +61,7 @@ async fn spoken_pages_and_descriptions_use_view_aliases_without_shell() {
     }
     assert_eq!(
         overlay
-            .present(&view, Command::Next, None)
+            .present(view.choices(), Command::Next, None)
             .await
             .unwrap_err(),
         Failure::LastGroup
@@ -66,7 +69,7 @@ async fn spoken_pages_and_descriptions_use_view_aliases_without_shell() {
     controls.swap(1, 3);
     view.refresh(context.clone(), controls.clone());
     let page = overlay
-        .present(&view, Command::Buttons, None)
+        .present(view.choices(), Command::Buttons, None)
         .await
         .unwrap();
     assert_eq!((page.items[0].number, page.items[2].number), (4, 2));
@@ -74,7 +77,7 @@ async fn spoken_pages_and_descriptions_use_view_aliases_without_shell() {
     view.refresh(context, controls);
     assert_eq!(
         overlay
-            .present(&view, Command::Highlight(4), None)
+            .present(view.choices(), Command::Highlight(4), None)
             .await
             .unwrap_err(),
         Failure::Changed
@@ -86,27 +89,42 @@ async fn a_pin_lasts_across_pages_until_undo_or_stop() {
     let (view, _, _) = editor();
     let mut overlay = Overlay::default();
     let page = overlay
-        .present(&view, Command::Size(255), None)
+        .present(view.choices(), Command::Size(255), None)
         .await
         .unwrap();
     assert_eq!(page.size, 40);
-    overlay.present(&view, Command::Pin(2), None).await.unwrap();
-    let page = overlay.present(&view, Command::Next, None).await.unwrap();
+    overlay
+        .present(view.choices(), Command::Pin(2), None)
+        .await
+        .unwrap();
+    let page = overlay
+        .present(view.choices(), Command::Next, None)
+        .await
+        .unwrap();
     assert_eq!(page.pin.unwrap().number, 2);
     assert_eq!(page.items[0].number, 6);
-    let page = overlay.present(&view, Command::Undo, None).await.unwrap();
+    let page = overlay
+        .present(view.choices(), Command::Undo, None)
+        .await
+        .unwrap();
     assert!(page.pin.is_none());
     assert_eq!(page.items[0].number, 6);
-    overlay.present(&view, Command::Pin(4), None).await.unwrap();
+    overlay
+        .present(view.choices(), Command::Pin(4), None)
+        .await
+        .unwrap();
     overlay.stop();
     assert_eq!(
         overlay
-            .present(&view, Command::Undo, None)
+            .present(view.choices(), Command::Undo, None)
             .await
             .unwrap_err(),
         Failure::NoPin
     );
-    let page = overlay.present(&view, Command::Show, None).await.unwrap();
+    let page = overlay
+        .present(view.choices(), Command::Show, None)
+        .await
+        .unwrap();
     assert!(page.pin.is_none());
     assert_eq!(page.size, 40);
 }

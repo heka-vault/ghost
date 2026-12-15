@@ -38,6 +38,19 @@ pub(super) struct Scope {
     pub entries: Vec<Entry>,
 }
 
+impl Scope {
+    // Only a fixture is allowed to lack keyboard focus after scan().
+    pub(super) fn field(&self) -> Option<&Node> {
+        #[cfg(test)]
+        if self.focus.is_none() {
+            let mut fields = self.entries.iter().filter(|e| e.states.has(EDITABLE));
+            let only = fields.next()?;
+            return fields.next().is_none().then_some(&only.node);
+        }
+        self.focus.as_ref()
+    }
+}
+
 fn visible(s: States) -> bool {
     s.has(SHOWING) && s.has(VISIBLE) && !s.has(ICONIFIED) && !s.has(DEFUNCT) && !s.has(STALE)
 }

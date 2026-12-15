@@ -58,7 +58,11 @@ lists more than 128 windows, since a partial list could hide a dialog.
 - `workspace_generation` advances on a switch, addition, removal or reorder.
   `display_generation` advances on monitor changes. `work_area` is the usable
   rectangle of the focused monitor, when available.
-- `revision` identifies the complete observation, including its Shell session.
+- `overlay_visible` covers both control marks and reading status.
+  `overlay_generation` advances on drawing and removal, so a transient mark
+  between polls invalidates optical readings. Both are outside the revision
+  hash to let the helper renew its own marks.
+- `revision` identifies the window observation, including its Shell session.
   Shell recomputes it immediately before acting and refuses a mismatch.
 
 | Request | Effect to check with a new read |
@@ -135,6 +139,13 @@ Shell expires a stalled lease after 1.5 seconds. In the accessibility stream,
 window and focus signals remain global. When showing numbers the worker
 tracks object signals from the observed app so Shell's own labels cannot
 invalidate themselves. A different app requires a new scan.
+
+## Reading status
+
+`ShowStatus(text)` returns whether Shell displayed a non-interactive page of
+up to 128 characters on the focused monitor. The page clears on owner loss,
+overview, session change or after 60 seconds. The reader paces successive
+pages and releases its connection to clear status before an optical read.
 
 ## Check without a running desktop
 

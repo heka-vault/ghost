@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::super::{overlay, windows};
+use super::super::{edit, overlay, reader, windows};
 use super::{Observation, ObservationError, ObservationId, Outcome};
 
 const VERSION: u16 = 1;
@@ -16,6 +16,11 @@ const LIMIT: usize = 256 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum Request {
+    Screen {
+        changes: bool,
+    },
+    Read,
+    Edit(edit::Command),
     Windows,
     Navigate {
         id: ObservationId,
@@ -25,7 +30,7 @@ pub(super) enum Request {
         id: ObservationId,
         command: overlay::Command,
     },
-    Observe,
+    Observe(Option<String>),
     Perform {
         id: ObservationId,
         number: u64,
@@ -36,6 +41,9 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     Ready(u128),
+    Screen(Option<String>),
+    Read(Result<Box<reader::Document>, ObservationError>),
+    Edited(edit::Outcome),
     Unavailable(ObservationError),
     Windows(Result<(ObservationId, windows::Menu), windows::Failure>),
     Navigated(Result<(), windows::Failure>),

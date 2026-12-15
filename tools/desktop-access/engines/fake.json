@@ -1,0 +1,44 @@
+{
+  "choice": {
+    "duplicate": {
+      "observation": "duplicate:1", "elapsed_ms": 54,
+      "response": {
+        "model": "jev-1.14.0",
+        "answers": {
+          "target": {
+            "type": "choice", "choice": "none", "confidence": 0.95,
+            "probabilities": {"a": 0.03, "b": 0.04, "none": 0.93}
+          }
+        }
+      }
+    },
+    "unique": {"observation": "unique:1", "elapsed_ms": 300}
+  },
+  "box": {
+    "icon": {
+      "observation": "icon:1", "elapsed_ms": 103,
+      "response": {
+        "model": "jev-1.14.0",
+        "answers": {
+          "present": {"type": "noul", "noul": 0.94},
+          "target": {
+            "type": "box", "confidence": null,
+            "box": {"left": 0.6, "top": 0.4, "right": 0.9, "bottom": 0.7}
+          }
+        }
+      }
+    }
+  },
+  "terra": {
+    "misleading": {
+      "observation": "misleading:1", "elapsed_ms": 210,
+      "response": {
+        "model": "gpt-6.1-terra", "status": "completed",
+        "output": [{
+          "type": "message", "role": "assistant", "status": "completed",
+          "content": [{"type": "output_text", "text": "{\"id\":\"b\"}"}]
+        }]
+      }
+    }
+  }
+}
