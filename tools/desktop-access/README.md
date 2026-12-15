@@ -144,6 +144,52 @@ uses Chromium's own pointer and text input commands. These checks establish
 fixture behavior only. They do not test OCR, voice, AT-SPI, the compositor's
 foreground window, Ghost's target selection or an installed Electron app.
 
+## Electron composer
+
+[electron.py](electron.py) measures what an Electron or Chromium app exposes
+over AT-SPI for a T3-style rich composer. [electron/composer.js](electron/composer.js)
+is a model-backed editor shaped like T3's Tiptap composer. It renders every
+change again from its model, holds a non-editable mention chip, and sends on
+Enter as T3 does. Two threads share one composer element and identical drafts.
+Send reaches an in-memory endpoint that can hold its receipt.
+
+Unpack Electron into its own empty directory and point `ELECTRON` at it.
+The lab uses `--no-sandbox` because an unpacked helper is not setuid. The
+page is a local file and every other request is cancelled.
+
+```sh
+mkdir /tmp/ghost-electron-35
+unzip -q ~/.cache/electron/electron-v35.0.2-linux-x64.zip -d /tmp/ghost-electron-35
+ELECTRON=/tmp/ghost-electron-35/electron tools/desktop-access/electron.py
+tools/desktop-access/electron.py --chrome /opt/google/chrome/chrome
+```
+
+Each mode runs in its own headless Mutter session with a private bus.
+`none` starts the app plainly. `env` sets `ACCESSIBILITY_ENABLED=1`. `flag` adds
+`--force-renderer-accessibility`. `api` calls `app.setAccessibilitySupportEnabled(true)`.
+`screen-reader` sets `org.a11y.Status.ScreenReaderEnabled` first. Use
+`--mode` to pick one. Stdout is one JSON object. A run passes when every
+observation matches `EXPECTED` in the script. `differences` names any change.
+Exit 2 with `missing-dependency` means no Electron was given.
+
+Measured on 2026-12-15 with Electron 35.0.2 (Chromium 134) and Chrome 158.
+Both gave the same results:
+
+| Observation | Result |
+| --- | --- |
+| Registers on AT-SPI | Only with `ACCESSIBILITY_ENABLED=1` or the screen reader flag. The flag and the Electron API alone show nothing after 12 s. |
+| Web tree appears | 58 to 84 ms after a client asks a node for interfaces or attributes |
+| Composer | `entry` with editable and multi-line, Text and Hypertext. No EditableText. A `<textarea>` has none either. |
+| Composer text | One U+FFFC per paragraph. The characters are in each paragraph. |
+| Mention chip | Reads as its visible text (`@notes.md`), not as one object |
+| Caret and selection | Readable. Setting them on the paragraph moves the DOM selection exactly. |
+| Thread switch | Same accessible path and same text. Only change events show it. |
+| Send | Action `press`. A held receipt shows 1 request and 0 receipts, then exactly 1 receipt. |
+
+The consequence for Ghost is in [electron.rs](../../crates/ghostd/src/desktop/electron.rs).
+Ghost holds the draft itself and sends it through T3's own thread tools.
+The visible composer is only read.
+
 ## Desktop reading, editing and decisions
 
 Run the worker against disposable GTK and GNOME Text Editor instances. The

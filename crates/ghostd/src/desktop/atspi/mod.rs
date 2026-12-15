@@ -2,6 +2,7 @@
 //! to the worker. A failed observation or an attempted action retires the view.
 //! Names stay in memory and never become instructions, diagnostics or logs.
 
+pub mod browser;
 mod editing;
 mod events;
 mod geometry;

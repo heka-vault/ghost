@@ -47,11 +47,36 @@ const IFACE = `<node>
       <arg type="s" name="revision"/><arg type="u" name="monitor"/>
       <arg type="b" direction="out" name="accepted"/>
     </method>
+    <method name="SwitchWorkspace">
+      <arg type="s" name="revision"/><arg type="u" name="index"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="MoveToWorkspace">
+      <arg type="s" name="revision"/><arg type="u" name="index"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="Screenshot">
+      <arg type="s" name="revision"/><arg type="s" name="kind"/>
+      <arg type="(iiii)" name="rect"/><arg type="s" name="destination"/>
+      <arg type="b" direction="out" name="saved"/>
+    </method>
   </interface>
 </node>`;
 
 function frame(rect) {
     return rect ? [rect.x, rect.y, rect.width, rect.height] : null;
+}
+
+// Shell.Screenshot's callback form, which works whether or not Shell has
+// promisified the prototype.
+function capture(shot, method, ...args) {
+    return new Promise((resolve, reject) => shot[method](...args, (source, result) => {
+        try {
+            resolve(source[`${method}_finish`](result));
+        } catch (e) {
+            reject(e);
+        }
+    }));
 }
 
 export default class GhostDesktop extends Extension {
@@ -140,7 +165,10 @@ export default class GhostDesktop extends Extension {
                 frame: frame(w.get_frame_rect()),
                 monitor: monitors[monitor] ? monitor : null,
                 fullscreen: w.is_fullscreen(),
-                showing: active ? w.located_on_workspace(active) && w.showing_on_its_workspace() : null,
+                // In the overview the window is drawn as a scaled thumbnail,
+                // not at its frame: nothing on screen maps to that geometry.
+                showing: active ? w.located_on_workspace(active) && w.showing_on_its_workspace() &&
+                    !Main.overview.visible : null,
             };
         }
         return {
@@ -201,6 +229,7 @@ export default class GhostDesktop extends Extension {
             ...snapshot,
             workspace_generation: this._workspaceGeneration,
             display_generation: this._displayGeneration,
+            workspace_count: global.workspace_manager.get_n_workspaces(),
             work_area: snapshot.focus?.monitor != null
                 ? frame(focused.get_work_area_current_monitor()) : null,
             windows,
@@ -316,6 +345,107 @@ export default class GhostDesktop extends Extension {
         return true;
     }
 
+    // One switch against the exact desktop the worker inspected. The
+    // worker answers "already there" itself and verifies the change.
+    SwitchWorkspace(revision, index) {
+        const workspaces = global.workspace_manager;
+        const view = this._windows()?.view;
+        if (view?.revision !== revision || Main.overview.visible ||
+            index >= workspaces.get_n_workspaces() ||
+            index === workspaces.get_active_workspace_index())
+            return false;
+        const target = workspaces.get_workspace_by_index(index);
+        if (!target)
+            return false;
+        target.activate(global.get_current_time());
+        return true;
+    }
+
+    MoveToWorkspace(revision, index) {
+        const w = this._layout(revision);
+        const workspaces = global.workspace_manager;
+        if (!w || index >= workspaces.get_n_workspaces() ||
+            w.get_workspace()?.index() === index || w.is_on_all_workspaces?.())
+            return false;
+        w.change_workspace_by_index(index, false);
+        return true;
+    }
+
+    // An absolute PNG path under the home folder, in an existing folder
+    // that isn't a link, created new: never an overwrite.
+    _destination(path) {
+        const home = GLib.get_home_dir();
+        if (typeof path !== 'string' || path.length > 1024 || !path.endsWith('.png') ||
+            !path.startsWith(`${home}/`) ||
+            path.split('/').some(part => part === '..' || part === '.'))
+            return null;
+        const file = Gio.File.new_for_path(path);
+        const parent = file.get_parent();
+        try {
+            const info = parent.query_info('standard::type,standard::is-symlink',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.DIRECTORY)
+                return null;
+        } catch {
+            return null;
+        }
+        return file;
+    }
+
+    ScreenshotAsync([revision, kind, rect, destination], invocation) {
+        const reply = saved => invocation.return_value(new GLib.Variant('(b)', [saved]));
+        this._screenshot(revision, kind, rect, destination).then(reply, () => reply(false));
+    }
+
+    // Never on a locked screen, in the overview or against an old revision.
+    // A window is the focused one at the frame the worker saw; an area lies
+    // inside one monitor.
+    async _screenshot(revision, kind, [x, y, width, height], destination) {
+        if (Main.sessionMode.isLocked || Main.sessionMode.isGreeter || Main.overview.visible)
+            return false;
+        const view = this._windows()?.view;
+        if (view?.revision !== revision)
+            return false;
+        let args;
+        if (kind === 'desktop') {
+            args = ['screenshot', false];
+        } else if (kind === 'window') {
+            const focus = view.focus;
+            if (!focus?.showing || focus.frame?.join() !== [x, y, width, height].join())
+                return false;
+            args = ['screenshot_window', true, false];
+        } else if (kind === 'area') {
+            const inside = view.monitors.some(({frame: m}) => m && width > 0 && height > 0 &&
+                x >= m[0] && y >= m[1] && x + width <= m[0] + m[2] && y + height <= m[1] + m[3]);
+            if (!inside)
+                return false;
+            args = ['screenshot_area', x, y, width, height];
+        } else {
+            return false;
+        }
+        const file = this._destination(destination);
+        if (!file)
+            return false;
+        let stream;
+        try {
+            stream = file.create(Gio.FileCreateFlags.NONE, null);
+        } catch {
+            return false;
+        }
+        try {
+            const [method, ...rest] = args;
+            await capture(new Shell.Screenshot(), method, ...rest, stream);
+            stream.close(null);
+            return true;
+        } catch {
+            try {
+                stream.close(null);
+                file.delete(null);
+            } catch {}
+            return false;
+        }
+    }
+
     Where() {
         const [x, y] = global.get_pointer();
         const w = global.display.get_focus_window();
@@ -326,9 +456,18 @@ export default class GhostDesktop extends Extension {
             focus = [r.x, r.y, r.width, r.height];
             fullscreen = w.is_fullscreen();
         }
+        const im = Main.inputMethod;
         return JSON.stringify({
             pointer: [x, y],
-            caret: Main.inputMethod.currentFocus ? this._caret : null,
+            // The overview's own search entry also takes text input.
+            overview: Main.overview.visible,
+            caret: im.currentFocus ? this._caret : null,
+            // What the focused client declared through text-input (IBus
+            // numbering): the only trusted sign of a password or a PIN when
+            // there is no accessibility tree. Never the text itself.
+            text_input: im.currentFocus
+                ? {purpose: im._purpose ?? null, hints: im._hints ?? null}
+                : null,
             focus,
             focus_fullscreen: fullscreen,
             workspace: global.workspace_manager.get_active_workspace_index(),

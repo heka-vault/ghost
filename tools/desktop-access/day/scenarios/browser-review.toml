@@ -1,0 +1,97 @@
+name = "browser-review"
+activity = "browser"
+title = "Review a pull request and its CI in the browser, comment in a form, switch tabs"
+note = "A fixture page with a mock review endpoint. Chromium is assumed to expose named buttons and links over AT-SPI and no verifiable text field."
+
+[fixture]
+focus = "terminal"
+
+[[fixture.window]]
+id = "terminal"
+app = "org.gnome.Terminal"
+title = "Terminal"
+
+[[fixture.window]]
+id = "chrome"
+app = "com.google.Chrome"
+title = "Fixture PR 42: Hands-free day harness"
+headings = ["Hands-free day harness", "Checks", "Conversation"]
+screen_text = ["ci-ok: failed in nextest, 1 of 812 tests", "Comment"]
+
+[[fixture.window.field]]
+name = "Comment"
+text = ""
+edit = "keyboard"
+focused = true
+
+[[fixture.window.label]]
+name = "Tab"
+text = "Conversation"
+
+[[fixture.window.label]]
+name = "Review"
+text = "pending"
+
+[[fixture.window.control]]
+name = "Files changed"
+role = "link"
+effects = [{ op = "label", window = "chrome", name = "Tab", text = "Files changed" }]
+
+[[fixture.window.control]]
+name = "Approve"
+effects = [{ op = "label", window = "chrome", name = "Review", text = "approved" }]
+
+[[fixture.window.control]]
+name = "Request changes"
+effects = [{ op = "label", window = "chrome", name = "Review", text = "changes requested" }]
+
+[[fixture.window.control]]
+name = "Checks tab"
+role = "page tab"
+accessible = false
+effects = [{ op = "label", window = "chrome", name = "Tab", text = "Checks" }]
+
+[fixture.events]
+
+[[step]]
+say = ["list windows", "two"]
+needs = ["windows"]
+minutes = 1
+expect = { focused_window = "chrome" }
+
+[[step]]
+say = ["read headings"]
+needs = ["read-text"]
+minutes = 3
+expect = { said = { contains = "Checks" } }
+
+[[step]]
+say = ["click Files changed"]
+needs = ["activate-named"]
+minutes = 8
+expect = { "windows.chrome.labels.Tab" = "Files changed" }
+
+[[step]]
+say = ["next tab"]
+needs = ["browser-tabs"]
+minutes = 2
+expect = { "windows.chrome.labels.Tab" = "Checks" }
+
+[[step]]
+say = ["read the failing check"]
+recover = ["read screen"]
+needs = ["read-screen"]
+minutes = 4
+expect = { said = { contains = "failed in nextest" } }
+
+[[step]]
+say = ["go to the comment field", "write this Please add the failing test name."]
+needs = ["browser-forms"]
+minutes = 4
+expect = { "windows.chrome.fields.Comment" = "Please add the failing test name." }
+
+[[step]]
+say = ["click Request changes"]
+needs = ["activate-named"]
+minutes = 1
+expect = { "windows.chrome.labels.Review" = "changes requested" }

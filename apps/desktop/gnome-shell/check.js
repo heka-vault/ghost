@@ -23,7 +23,7 @@ function signals() {
 
 const workspace = {index: () => 2};
 let monitorCount = 2;
-let movedTo, resizedTo, activated, launched;
+let movedTo, resizedTo, activated, launched, switchedTo, workspaceOf, shots = 0;
 let left = -720;
 const window = (seq, parent = null) => ({
     ...signals(),
@@ -38,6 +38,7 @@ const window = (seq, parent = null) => ({
     allows_move: () => true,
     allows_resize: () => true,
     move_to_monitor(index) { movedTo = index; },
+    change_workspace_by_index(index) { workspaceOf = index; },
     move_resize_frame(_user, ...rect) { resizedTo = rect; },
     get_stable_sequence: () => seq,
     get_frame_rect: () => ({x: left, y: 25, width: 640, height: 480}),
@@ -57,7 +58,7 @@ const display = {
     get_monitor_scale: () => scale,
     get_monitor_geometry: i => ({x: (i - 1) * 1024, y: 0, width: 1024, height: 768}),
 };
-const inputMethod = {...signals(), currentFocus: true};
+const inputMethod = {...signals(), currentFocus: true, _purpose: 8, _hints: 2048};
 const app = id => ({
     get_app_info: () => ({get_id: () => id, should_show: () => true}),
     activate() { launched = id; },
@@ -89,15 +90,32 @@ globalThis.global = {
         AppSystem: {get_default: () => ({
             lookup_app: id => id === 'missing.desktop' ? null : app(id),
         })},
+        // Writes a PNG signature, as the real one writes the image.
+        Screenshot: class {
+            _write(stream, cb) {
+                shots++;
+                stream.write_all(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), null);
+                cb(this, null);
+            }
+            screenshot(_cursor, stream, cb) { this._write(stream, cb); }
+            screenshot_window(_frame, _cursor, stream, cb) { this._write(stream, cb); }
+            screenshot_area(_x, _y, _w, _h, stream, cb) { this._write(stream, cb); }
+            screenshot_finish() { return true; }
+            screenshot_window_finish() { return true; }
+            screenshot_area_finish() { return true; }
+        },
     },
     layoutManager: {...signals(), monitors: [0, 1].map(display.get_monitor_geometry)},
     sessionMode: {...signals(), isLocked: false},
-    overview: {...signals(), hide() {}},
+    overview: {...signals(), visible: false, hide() {}},
     activateWindow(w) { activated = w; },
     display,
     inputMethod,
     get_pointer: () => [11, 12, 0],
-    workspace_manager: {...signals(), get_active_workspace: () => workspace, get_active_workspace_index: () => 2},
+    get_current_time: () => 7,
+    workspace_manager: {...signals(), get_active_workspace: () => workspace, get_active_workspace_index: () => 2,
+        get_n_workspaces: () => 4,
+        get_workspace_by_index: i => ({activate(time) { switchedTo = [i, time]; }})},
 };
 
 Gio.resources_register(Gio.Resource.load(ARGV[0]));
@@ -108,7 +126,9 @@ async function read(method = 'Snapshot', ...args) {
     return call(Gio.DBus.session, method, ...args);
 }
 async function call(bus, method, ...args) {
-    const parameters = args.length ? new GLib.Variant(({Move: '(su)', KeepOverlay: '(s)', ShowStatus: '(s)'})[method] ?? '(ss)', args) : null;
+    const types = {Move: '(su)', KeepOverlay: '(s)', ShowStatus: '(s)', SwitchWorkspace: '(su)',
+        MoveToWorkspace: '(su)', Screenshot: '(ss(iiii)s)'};
+    const parameters = args.length ? new GLib.Variant(types[method] ?? '(ss)', args) : null;
     // Address the exported object directly, independent of async bus name acquisition.
     const reply = await bus.call(Gio.DBus.session.get_unique_name(), '/dev/heka/Ghost/Desktop',
         'dev.heka.Ghost.Desktop', method, parameters, null, Gio.DBusCallFlags.NONE, 2000, null);
@@ -119,7 +139,8 @@ async function call(bus, method, ...args) {
 extension.enable();
 inputMethod['cursor-location-changed'](null, {get_x: () => 1, get_y: () => 2, get_height: () => 18});
 check(JSON.stringify(await read('Where')) === JSON.stringify({
-    pointer: [11, 12], caret: [1, 2, 18], focus: [-720, 25, 640, 480],
+    pointer: [11, 12], overview: false, caret: [1, 2, 18],
+    text_input: {purpose: 8, hints: 2048}, focus: [-720, 25, 640, 480],
     focus_fullscreen: false, workspace: 2,
 }), 'Legacy bubble placement changed');
 
@@ -127,6 +148,10 @@ const first = await read();
 check(first.version === 1 && first.session && first.focus.handle && first.focus.showing &&
     first.focus.monitor === 0 && first.monitors[0].frame[0] === -1024 && first.workspace === 2,
     'Missing snapshot identity or geometry');
+global.overview.visible = true;
+check((await read()).focus.showing === false && (await read('Where')).overview === true,
+    'A window drawn as an overview thumbnail must not be showing at its frame');
+global.overview.visible = false;
 focused = windows[1];
 display['notify::focus-window']();
 const second = await read();
@@ -246,6 +271,53 @@ check(await read('Focus', view.revision, first.focus.handle) && activated === wi
     'Activation did not use the requested handle');
 check(await read('Tile', view.revision, 'right') && resizedTo.join() === '-512,30,512,738',
     'Tiling lost a pixel or ignored the negative origin');
+
+// Workspaces: one change against the revision the worker saw, in range.
+check(view.workspace_count === 4, 'Missing workspace count');
+for (const [revision, index] of [['stale', 1], [view.revision, 4], [view.revision, 2]])
+    check(!await read('SwitchWorkspace', revision, index) && switchedTo === undefined,
+        `Switched for ${revision} ${index}`);
+check(await read('SwitchWorkspace', view.revision, 0) && switchedTo.join() === '0,7',
+    'Did not switch to the requested workspace');
+for (const [revision, index] of [['stale', 1], [view.revision, 9], [view.revision, 2]])
+    check(!await read('MoveToWorkspace', revision, index) && workspaceOf === undefined,
+        `Moved a window for ${revision} ${index}`);
+check(await read('MoveToWorkspace', view.revision, 3) && workspaceOf === 3,
+    'Did not move the focused window');
+
+// Screenshots: a new PNG under home, never an overwrite, a link, a stale
+// revision, a mismatched window or an area that crosses monitors.
+const pictures = `${GLib.get_home_dir()}/Pictures`;
+GLib.mkdir_with_parents(pictures, 0o700);
+const shot = name => `${pictures}/${name}.png`;
+const focusFrame = (await read()).focus.frame;
+const [fx, fy, fw, fh] = focusFrame;
+check(await read('Screenshot', view.revision, 'window', [fx, fy, fw, fh], shot('window')) &&
+    GLib.file_get_contents(shot('window'))[1].length === 8, 'Window screenshot not saved');
+check(await read('Screenshot', view.revision, 'area', [-1000, 10, 200, 100], shot('area')) &&
+    await read('Screenshot', view.revision, 'desktop', [0, 0, 0, 0], shot('desktop')) && shots === 3,
+    'Area or desktop screenshot not saved');
+const linked = `${GLib.get_home_dir()}/linked`;
+Gio.File.new_for_path(linked).make_symbolic_link(pictures, null);
+for (const [revision, kind, rect, path] of [
+    [view.revision, 'window', [fx, fy, fw, fh], shot('window')],
+    ['stale', 'desktop', [0, 0, 0, 0], shot('stale')],
+    [view.revision, 'window', [fx + 1, fy, fw, fh], shot('moved')],
+    [view.revision, 'area', [-100, 10, 200, 100], shot('across')],
+    [view.revision, 'area', [0, 0, 0, 0], shot('empty')],
+    [view.revision, 'clipboard', [0, 0, 0, 0], shot('kind')],
+    [view.revision, 'desktop', [0, 0, 0, 0], '/tmp/outside.png'],
+    [view.revision, 'desktop', [0, 0, 0, 0], `${pictures}/../escape.png`],
+    [view.revision, 'desktop', [0, 0, 0, 0], `${pictures}/missing/dir.png`],
+    [view.revision, 'desktop', [0, 0, 0, 0], `${pictures}/not-png.jpg`],
+    [view.revision, 'desktop', [0, 0, 0, 0], `${linked}/through-a-link.png`],
+])
+    check(!await read('Screenshot', revision, kind, rect, path) && shots === 3,
+        `Saved a screenshot it must refuse: ${kind} ${path}`);
+global.sessionMode.isLocked = true;
+check(!await read('Screenshot', view.revision, 'desktop', [0, 0, 0, 0], shot('locked')) &&
+    !GLib.file_test(shot('locked'), GLib.FileTest.EXISTS), 'Captured a locked screen');
+global.sessionMode.isLocked = false;
 
 focused.allows_resize = () => false;
 check(!await read('Tile', view.revision, 'left') && resizedTo.join() === '-512,30,512,738',

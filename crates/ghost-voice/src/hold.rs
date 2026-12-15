@@ -181,6 +181,7 @@ impl Stage for HoldGate {
             // On hold nothing is answered, early words least of all (ADR 0054).
             Frame::Interim(_)
             | Frame::EarlyTranscript(_)
+            | Frame::Partial(_)
             | Frame::HeardNothing { .. }
             | Frame::UserStarted
             | Frame::UserStopped
@@ -291,6 +292,13 @@ mod tests {
             &out,
         )
         .await;
+        // Nor do partial words (`crate::partial`), stable or final.
+        for is_final in [false, true] {
+            let mut p = crate::partial::PartialWords::default();
+            p.stable = vec!["ghost".into(), "what's".into(), "up".into()];
+            p.is_final = is_final;
+            gate.process(Frame::Partial(p), Direction::Down, &out).await;
+        }
         assert!(drain(&mut rx).await.is_empty());
         assert!(resumed.lock().unwrap().is_empty());
         // audio still flows: the VAD below needs it to segment speech for STT

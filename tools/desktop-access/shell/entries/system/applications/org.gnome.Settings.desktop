@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=System Settings
+Comment=Change system settings
+Exec=gnome-control-center
+Icon=org.gnome.Settings
+Categories=GNOME;GTK;Settings;

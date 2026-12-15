@@ -59,6 +59,7 @@ nix.workspace = true
 # Worker-local desktop video on the granted portal remote (ADR 0082).
 pipewire.workspace = true
 zbus.workspace = true
+reis = { version = "0.7.1", features = ["tokio"] }
 unicode-normalization.workspace = true
 # termios: `ghostd passwords set` reads the value from the terminal without echo.
 # process: `run` stops when the shell that started it is gone (ADR 0038).

@@ -123,6 +123,12 @@ pub enum Frame {
     /// stage that drops or takes a transcript drops these. They are never the turn's words,
     /// never stored and never evidence of anything; the stop's `Transcript` follows.
     EarlyTranscript(String),
+    /// The open segment's words while the person is still talking (`crate::partial`):
+    /// stable words two reads agreed on, the newest read's uncertain rest, and at the
+    /// segment's end the final event. Made only by a stage asked for them (desktop command
+    /// mode); never the turn's words, never stored, dropped by the hold gate and the wake
+    /// match, and their `Debug` holds no words.
+    Partial(crate::partial::PartialWords),
     /// A segment's read came back empty: its length and its level. Inside an open turn the
     /// aggregator reads the turn whole on it (ADR 0044), rather than closing on the words
     /// before it as if the segment had not been spoken (2026-11-12, a sentence split
@@ -277,6 +283,7 @@ impl Frame {
             Frame::Interim(_) => "Interim",
             Frame::Transcript(_) => "Transcript",
             Frame::EarlyTranscript(_) => "EarlyTranscript",
+            Frame::Partial(_) => "Partial",
             Frame::HeardNothing { .. } => "HeardNothing",
             Frame::UserStarted => "UserStarted",
             Frame::UserStopped => "UserStopped",

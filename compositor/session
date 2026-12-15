@@ -1,0 +1,208 @@
+#!/usr/bin/python3 -I
+"""Start an isolated Ghost seat and one owner at a time. No inherited desktop bus."""
+
+import argparse
+import os
+import resource
+import signal
+import socket
+import subprocess
+import tempfile
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--x-ime", action="store_true")
+parser.add_argument("--nested", action="store_true")
+parser.add_argument("--immediate", action="store_true", help="headless only, no simulated scanout")
+parser.add_argument("--demo", action="store_true", help="private application catalog")
+parser.add_argument("--fixtures", action="store_true", help="wide, short output for tiled fixtures")
+parser.add_argument("prefix", type=Path)
+parser.add_argument("owner", nargs=argparse.REMAINDER)
+args = parser.parse_args()
+prefix = args.prefix.resolve()
+if not args.owner:
+    parser.error("provide an absolute owner command")
+
+
+def terminate(*_):
+    raise SystemExit(143)
+
+
+signal.signal(signal.SIGTERM, terminate)
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
+    env = dict(
+        HOME=root,
+        XDG_RUNTIME_DIR=root,
+        TMPDIR=root,
+        LANG="C.UTF-8",
+        PATH=f"{prefix}/usr/bin:{prefix}/bin:/usr/bin:/bin",
+        LD_LIBRARY_PATH=f"{prefix}/lib:{prefix}/usr/lib/x86_64-linux-gnu",
+        XDG_DATA_DIRS=f"{prefix}/usr/share:/usr/share",
+        DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent",
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent",
+        GTK_A11Y="none",
+        GSK_RENDERER="cairo",
+        GIO_USE_VFS="local",
+        GDK_BACKEND="wayland",
+        GDK_DEBUG="no-portals",
+    )
+    if args.demo:
+        catalog = Path(root, "catalog")
+        catalog.mkdir()
+        (catalog / "mime").symlink_to("/usr/share/mime")
+        env["XDG_DATA_DIRS"] = str(catalog)
+        env["XDG_DATA_HOME"] = str(catalog)
+    config = Path(root, "config")
+    config.write_text(
+        "xwayland enable\nfocus_follows_mouse no\nswaybg_command -\n"
+        + (
+            ""
+            if args.nested
+            else "output HEADLESS-1 mode 800x600 pos 0 0\n"
+            "output HEADLESS-2 mode 1600x1200 scale 2 pos 800 0\n"
+            "workspace 1 output HEADLESS-1\nworkspace 2 output HEADLESS-2\n"
+            "focus output HEADLESS-1\n"
+        )
+    )
+    if not args.fixtures:
+        config.write_text(
+            config.read_text() + "for_window [all] floating enable\ndefault_floating_border none\n"
+        )
+        env["GHOST_PANEL"] = "1"
+    backend = dict(WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="2")
+    if args.fixtures and not args.nested:
+        config.write_text(
+            config.read_text().replace("800x600", "1280x430").replace("pos 800", "pos 1280")
+        )
+    if args.immediate:
+        backend["GHOST_IMMEDIATE"] = "1"
+    if args.nested:
+        parent = Path(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+        backend = dict(WLR_BACKENDS="wayland", WAYLAND_DISPLAY=str(parent))
+    ime, bridge = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    supervisor, broker = socket.socketpair(type=socket.SOCK_SEQPACKET)
+
+    def endpoints():
+        control, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        frames, stream = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        stop = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
+        pixels = os.memfd_create("ghost-clean")
+        os.ftruncate(pixels, 4 * 36 * 1024 * 1024)
+        reader = os.open(f"/proc/self/fd/{pixels}", os.O_RDONLY)
+        return control, frames, stop, reader, peer, stream, pixels
+
+    control, frames, stop, reader, peer, stream, pixels = endpoints()
+
+    def start(argv, fds, **extra):
+        for i, fd in enumerate(fds, 80):
+            os.dup2(fd, i)
+        try:
+            return subprocess.Popen(
+                argv,
+                cwd=root,
+                env={**env, **extra},
+                pass_fds=range(80, 80 + len(fds)),
+                start_new_session=True,
+            )
+        finally:
+            os.closerange(80, 80 + len(fds))
+
+    sway = start(
+        [prefix / "bin/sway", "-c", config],
+        (peer.fileno(), stream.fileno(), stop, pixels, ime.fileno(), broker.fileno()),
+        WLR_RENDERER="pixman",
+        WLR_SCENE_DISABLE_DIRECT_SCANOUT="1",
+        **backend,
+    )
+    broker.close()
+    ime.close()
+    peer.close()
+    stream.close()
+    os.close(pixels)
+    previous = []
+    owner = daemon = helper = xim = None
+    try:
+        control.settimeout(5)
+        wayland, display = control.recv(128).rstrip(b"\0").decode().split(" ")
+        control.setblocking(True)
+        assert "/" not in wayland and Path(root, wayland).is_socket()
+        if args.x_ime:
+            import time
+
+            address = "unix:path=" + root + "/ibus-sock"
+            env.update(IBUS_ADDRESS=address, DISPLAY=display, WAYLAND_DISPLAY=wayland)
+            daemon = subprocess.Popen(
+                [
+                    "ibus-daemon",
+                    "--address=" + address,
+                    "--panel=disable",
+                    "--config=disable",
+                    "--emoji-extension=disable",
+                ],
+                cwd=root,
+                env={**env, "GDK_BACKEND": "x11"},
+                start_new_session=True,
+            )
+            for _ in range(100):
+                if Path(root, "ibus-sock").is_socket():
+                    break
+                time.sleep(0.02)
+            xim = subprocess.Popen(
+                ["/usr/libexec/ibus-x11"],
+                env={**env, "GDK_BACKEND": "x11", "LD_PRELOAD": str(prefix / "lib/xim-locale.so")},
+                start_new_session=True,
+            )
+            os.dup2(bridge.fileno(), 84)
+            helper = subprocess.Popen(
+                [Path(__file__).resolve().with_name("xim")],
+                cwd=root,
+                env=env,
+                pass_fds=(84,),
+                start_new_session=True,
+            )
+            os.close(84)
+        bridge.close()
+        for attempt in range(2):
+            owner = start(
+                args.owner,
+                (control.fileno(), frames.fileno(), stop, reader),
+                WAYLAND_DISPLAY=wayland,
+                DISPLAY=display,
+                GHOST_REPLACEMENT=str(attempt),
+            )
+            control.close()
+            frames.close()
+            os.close(reader)
+            os.close(stop)
+            code = owner.wait()
+            if code >= 0 or attempt or sway.poll() is not None:
+                raise SystemExit(code)
+            # Preserve apps in the first owner's process group until session exit.
+            previous.append(owner.pid)
+            supervisor.settimeout(3)
+            if supervisor.recv(1) != b"D":
+                raise RuntimeError("compositor did not revoke the previous owner")
+            control, frames, stop, reader, peer, stream, pixels = endpoints()
+            socket.send_fds(supervisor, [b"R"], [peer.fileno(), stream.fileno(), stop, pixels])
+            peer.close()
+            stream.close()
+            os.close(pixels)
+            if supervisor.recv(1) != b"R":
+                raise RuntimeError("replacement endpoints refused")
+    finally:
+        for group in previous:
+            try:
+                os.killpg(group, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        for child in (owner, helper, xim, daemon, sway):
+            if child is not None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                    child.wait(timeout=3)
+                except ProcessLookupError:
+                    pass
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()

@@ -5,9 +5,10 @@ use std::os::unix::net::UnixStream;
 use rustix::process::{Signal, getppid, set_parent_process_death_signal};
 
 use super::super::atspi::Atspi;
+use super::super::atspi::browser::BrowserAdapter;
 use super::super::decision::Selection;
 use super::super::targets::{Candidate, Context, Evidence, Outcome, View};
-use super::super::{edit, overlay, reader, windows};
+use super::super::{browser, edit, hands, overlay, reader, shell, windows};
 use super::wire::{Reply, Request, receive, send};
 use super::{OWNER, Observation, ObservationError, ObservationId, socket};
 
@@ -22,8 +23,20 @@ pub trait Backend {
         std::future::ready(edit::Outcome::Blocked)
     }
 
+    /// Browser navigation over the same accessibility connection. A backend
+    /// without one says no browser is in front, so the reader can answer.
+    fn browser(&mut self, _command: browser::Command) -> impl Future<Output = browser::Outcome> {
+        std::future::ready(browser::Outcome::Failed(browser::Failure::NotBrowser))
+    }
+
     fn accessibility(&mut self) -> Option<&mut Atspi> {
         None
+    }
+
+    /// Whether the keyboard focus is an accessible editable text field.
+    /// None when there is no accessibility tree to ask.
+    fn editable(&mut self) -> impl Future<Output = Option<bool>> {
+        std::future::ready(None)
     }
 
     fn windows(&mut self) -> impl Future<Output = Result<windows::Menu, windows::Failure>> {
@@ -48,6 +61,9 @@ pub struct Native {
     controls: Option<Atspi>,
     history: edit::History,
     navigator: Option<windows::Navigator>,
+    /// Tab history and per-tab anchors. They outlive a reconnect because
+    /// every anchor is re-resolved against a fresh snapshot before use.
+    browser: browser::Navigator,
 }
 
 impl Native {
@@ -88,8 +104,49 @@ impl Backend for Native {
             .await
     }
 
+    async fn browser(&mut self, command: browser::Command) -> browser::Outcome {
+        if self.connect().await.is_err() {
+            return browser::Outcome::Failed(browser::Failure::Unavailable);
+        }
+        let Self {
+            controls,
+            history,
+            browser,
+            ..
+        } = self;
+        let mut adapter = BrowserAdapter::new(controls.as_mut().unwrap(), history);
+        // Stop retires the whole worker generation, so no token of its own.
+        let outcome = browser
+            .run(
+                &mut adapter,
+                command,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await;
+        if matches!(
+            outcome,
+            browser::Outcome::Failed(browser::Failure::Unavailable)
+        ) {
+            self.controls = None;
+            self.history = edit::History::default();
+        }
+        outcome
+    }
+
     fn accessibility(&mut self) -> Option<&mut Atspi> {
         self.controls.as_mut()
+    }
+
+    async fn editable(&mut self) -> Option<bool> {
+        let result = match self.connect().await {
+            Ok(atspi) => atspi.has_editable_focus().await,
+            Err(_) => return None,
+        };
+        if result.is_none() {
+            self.controls = None;
+            self.history = edit::History::default();
+        }
+        result
     }
 
     async fn windows(&mut self) -> Result<windows::Menu, windows::Failure> {
@@ -162,15 +219,77 @@ async fn refresh(
     Ok(context)
 }
 
+/// One controller per worker over the session bus, the installed entries
+/// and the operator's Screenshots folder, made on first use.
+async fn shell_controller(
+    slot: &mut Option<shell::ShellController>,
+) -> Option<&mut shell::ShellController> {
+    if slot.is_none() {
+        let bus = zbus::Connection::session().await.ok()?;
+        *slot = Some(shell::ShellController::native(bus)?);
+    }
+    slot.as_mut()
+}
+
+/// The focused place's desktop id from the Shell helper, never a title.
+async fn focused_app() -> Option<String> {
+    const NAME: &str = "dev.heka.Ghost.Desktop";
+    let bus = zbus::Connection::session().await.ok()?;
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_millis(400),
+        bus.call_method(
+            Some(NAME),
+            "/dev/heka/Ghost/Desktop",
+            Some(NAME),
+            "Windows",
+            &(),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let body = reply.body();
+    if body.len() > 128 * 1024 {
+        return None;
+    }
+    let view: windows::Snapshot = serde_json::from_str(body.deserialize::<&str>().ok()?).ok()?;
+    view.current()?.app_id.clone()
+}
+
+/// One writer per edit, chosen before anything is sent and never changed
+/// after: the accessible editor when the focus is an editable accessible
+/// field, otherwise keys and the screen. Undo and read back go to the
+/// writer that holds the last confirmed edit.
+async fn edit_on_screen(
+    backend: &mut impl Backend,
+    hands: &hands::Hands,
+    command: &edit::Command,
+) -> bool {
+    if !hands.ready() {
+        return false;
+    }
+    if matches!(command, edit::Command::Undo | edit::Command::ReadBack) {
+        return hands.holds_edit();
+    }
+    if matches!(command, edit::Command::Instructions) {
+        return false;
+    }
+    backend.editable().await != Some(true)
+}
+
 async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
     let mut stream = socket(stream)?;
     let generation = uuid::Uuid::new_v4().as_u128();
     let (pictures, screen) = crate::desktop::screen::channel();
+    let (seat, live) = hands::slot();
+    let mut hands = hands::Hands::new(live);
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--portal")) {
         let channel = socket(UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?))?;
-        tokio::spawn(crate::desktop::portal::channel::worker(channel, pictures));
+        tokio::spawn(crate::desktop::portal::channel::worker(
+            channel, pictures, seat,
+        ));
     } else {
-        drop(pictures);
+        drop((pictures, seat));
     }
     send(&mut stream, &Reply::Ready(generation)).await?;
     let mut marks = overlay::Overlay::default();
@@ -179,7 +298,9 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
     enum Current {
         Controls(ObservationId, Option<Selection>),
         Windows(ObservationId),
+        Apps(ObservationId, shell::AppMenu),
     }
+    let mut shell: Option<shell::ShellController> = None;
     let mut current = None;
     loop {
         let request = receive(&mut stream).await?;
@@ -187,7 +308,12 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
         // operation fails. Never let an earlier menu authorize a later action.
         if matches!(
             request,
-            Request::Screen { .. } | Request::Read | Request::Edit(_) | Request::Windows
+            Request::Screen { .. }
+                | Request::Read
+                | Request::Edit(_)
+                | Request::Browser(_)
+                | Request::Windows
+                | Request::Shell(_)
         ) {
             marks.stop();
             current = None;
@@ -196,7 +322,71 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
         let reply = match request {
             Request::Screen { changes } => Reply::Screen(screen.read(changes).await),
             Request::Read => Reply::Read(backend.reading().await.map(Box::new)),
-            Request::Edit(command) => Reply::Edited(backend.edit(command).await),
+            Request::Explain => Reply::Explained(
+                screen
+                    .explain(&tokio_util::sync::CancellationToken::new())
+                    .await,
+            ),
+            Request::Edit(command) => {
+                Reply::Edited(if edit_on_screen(&mut backend, &hands, &command).await {
+                    hands.edit(command).await
+                } else {
+                    backend.edit(command).await
+                })
+            }
+            Request::Pointer { id, command } => {
+                marks.stop();
+                current = None;
+                Reply::Pointer(hands.pointer(id, command).await)
+            }
+            // Read-only and bounded: no menu or focus context changes.
+            Request::Focused => Reply::Focused(focused_app().await),
+            Request::Shell(command) => {
+                revision += 1;
+                let id = ObservationId {
+                    generation,
+                    revision,
+                };
+                let outcome = match shell_controller(&mut shell).await {
+                    // Stop retires the whole worker, so no token of its own.
+                    Some(controller) => {
+                        controller
+                            .handle(command, &tokio_util::sync::CancellationToken::new())
+                            .await
+                    }
+                    None => shell::Outcome::Unavailable,
+                };
+                if let shell::Outcome::AppChoices(menu) = &outcome {
+                    current = Some(Current::Apps(id, menu.clone()));
+                }
+                Reply::Shelled(outcome, id)
+            }
+            Request::ChooseApp { id, number } => {
+                let outcome = match current.take() {
+                    Some(Current::Apps(observed, menu)) if observed == id => {
+                        match shell_controller(&mut shell).await {
+                            Some(controller) => {
+                                controller
+                                    .choose_app(
+                                        &menu,
+                                        number,
+                                        &tokio_util::sync::CancellationToken::new(),
+                                    )
+                                    .await
+                            }
+                            None => shell::Outcome::Unavailable,
+                        }
+                    }
+                    _ => shell::Outcome::Refused,
+                };
+                Reply::Shelled(outcome, id)
+            }
+            Request::Point { id, label } => {
+                marks.stop();
+                current = None;
+                Reply::Pointed(hands.click_text(id, &label, &screen).await)
+            }
+            Request::Browser(command) => Reply::Browsed(backend.browser(command).await),
             Request::Present { id, command } => {
                 if let Some(Current::Controls(observed, selection)) = &current
                     && *observed == id

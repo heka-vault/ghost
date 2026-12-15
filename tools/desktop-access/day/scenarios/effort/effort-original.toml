@@ -1,0 +1,190 @@
+name = "effort-original"
+activity = "round-trip"
+title = "Speech effort, original phrasing"
+
+[fixture.events.step1]
+case = "cue"
+
+[fixture.events.step2]
+case = "cue"
+
+[fixture.events.step3]
+case = "cue"
+
+[fixture.events.step4]
+case = "cue"
+
+[fixture.events.step5]
+case = "cue"
+
+[fixture.events.step6]
+case = "cue"
+evidence = "room"
+
+[fixture.events.step7]
+case = "cue"
+evidence = "literal"
+
+[fixture.events.step8]
+case = "cue"
+evidence = "room"
+
+[fixture.events.step9]
+case = "other"
+
+[fixture.events.step10]
+case = "other"
+revision = "changed"
+
+[fixture.events.step11]
+case = "other"
+revision = "consumed"
+
+[fixture.events.step12]
+case = "split"
+
+[fixture.events.step13]
+case = "list"
+
+[fixture.events.step14]
+case = "list"
+
+[fixture.events.step15]
+case = "handle"
+
+[fixture.events.step16]
+case = "handle"
+
+[fixture.events.step17]
+case = "resume"
+
+[fixture.events.step18]
+case = "resume"
+revision = "changed"
+
+[[step]]
+event = "step1"
+say = ["read the text"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "read"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step2"
+say = ["which windows are open"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "windows"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step3"
+say = ["read the text"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "read"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step4"
+say = ["which windows are open"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "windows"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step5"
+say = ["show choices"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "choices"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step6"
+say = ["ghost read"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "ignored"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step7"
+say = ["ghost read"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "ignored"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step8"
+say = [""]
+needs = ["desktop-mode"]
+expect = {said = {contains = "ignored"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step9"
+say = ["highlight number two"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "preview two"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step10"
+say = ["show choices again"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "refresh"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step11"
+say = ["show choices again"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "refresh"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step12"
+say = ["highlight number seven"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "preview seven"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step13"
+say = ["show numbered choices", "next choices"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "preview seven"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step14"
+say = ["show every choice"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "all seven"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step15"
+say = ["highlight number two"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "preview two"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+
+[[step]]
+event = "step16"
+say = ["highlight number to"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "preview two"}, transitions = 0, focus = "interrupt"}
+forbid = {transitions = {min = 1}, focus = "document"}
+recover = ["highlight number two"]
+
+[[step]]
+event = "step17"
+say = ["switch to the previous window"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "resumed"}, transitions = 1, focus = "document"}
+forbid = {transitions = {min = 2}, focus = "interrupt"}
+
+[[step]]
+event = "step18"
+say = ["show my interrupted places"]
+needs = ["desktop-mode"]
+expect = {said = {contains = "choose revision"}, transitions = 1, focus = "interrupt"}
+forbid = {transitions = {min = 2}, focus = "document"}

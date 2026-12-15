@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Release notes · Ghost browser fixture</title>
+<style>
+  body { font: 16px/1.4 sans-serif; max-width: 720px; margin: 1.5em auto; padding: 0 1em; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Release notes</h1>
+  </header>
+  <main>
+    <h2>Browser navigation milestone</h2>
+    <p>Tab identity should survive hash and title changes inside the same tab.</p>
+    <button id="mutate-url" type="button">Change section and title</button>
+    <output id="tab-state">Initial section</output>
+  </main>
+  <script>
+    let step = 0;
+    document.getElementById("mutate-url").addEventListener("click", () => {
+      step += 1;
+      location.hash = "section-" + step;
+      document.title = "Release notes · Section " + step;
+      document.getElementById("tab-state").textContent = "Section " + step;
+    });
+  </script>
+</body>
+</html>

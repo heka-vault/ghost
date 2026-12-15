@@ -24,7 +24,7 @@ exclude = ["tools/oracle", "tools/voice-trial", "tools/wake-train"]
 dev = ["pytest>=8.3", "ruff>=0.8"]
 
 [tool.pytest.ini_options]
-testpaths = ["tools/tests", "tools/desktop-access/engines"]
+testpaths = ["tools/tests", "tools/desktop-access/engines", "tools/desktop-access/day"]
 
 [tool.ruff]
 extend-exclude = ["docs/benchmarks/scripts"]
@@ -41,3 +41,5 @@ known-first-party = ["wake_train"]
 [tool.ruff.lint.per-file-ignores]
 # One-off measurement scripts whose report lines are long f-strings.
 "tools/voice-trial/**" = ["E501"]
+# Fixture applications whose argument help and report lines are long strings.
+"tools/desktop-access/day/fixtures/**" = ["E501"]

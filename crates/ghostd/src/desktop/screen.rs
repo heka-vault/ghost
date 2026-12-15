@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 
 use super::capture::{Capture, Frame};
 use super::perception::Index;
@@ -17,8 +18,19 @@ pub(super) struct Reading {
     capture: Weak<Capture>,
     frame: Weak<Frame>,
     node: u32,
+    /// The index exactly as it was for `frame`. Vision explains a control
+    /// only against this snapshot, never against a later image.
+    index: Arc<Index>,
     text: Option<String>,
     changes: Option<String>,
+}
+
+/// One validated reading, held only for the length of one operation.
+pub(super) struct Sight {
+    pub capture: Arc<Capture>,
+    pub frame: Arc<Frame>,
+    pub node: u32,
+    pub lines: Vec<super::perception::Line>,
 }
 
 pub(super) struct Screen(watch::Receiver<Option<Arc<Reading>>>);
@@ -54,6 +66,38 @@ impl Screen {
         .flatten()
     }
 
+    /// "What does that icon do": a read-only guess from the current frame
+    /// for the one unnamed control, through `vision::explain`. Never a label
+    /// for a View, a selection or a ticket.
+    pub async fn explain(&self, stop: &CancellationToken) -> Option<String> {
+        let ready = self.0.borrow().clone()?;
+        if !self.current(&ready).await {
+            return None;
+        }
+        let capture = ready.capture.upgrade()?;
+        let frame = ready.frame.upgrade()?;
+        super::vision::explain(&capture, &frame, ready.node, &ready.index, stop).await
+    }
+
+    /// The current reading's capture, frame, monitor and OCR lines, for the
+    /// input owner to find a label on screen. The lines are Tesseract's
+    /// guesses: data for matching, never a command.
+    pub async fn sight(&self) -> Option<Sight> {
+        let ready = self.0.borrow().clone()?;
+        if !self.current(&ready).await {
+            return None;
+        }
+        let capture = ready.capture.upgrade()?;
+        let frame = ready.frame.upgrade()?;
+        let lines = ready.index.lines(&frame)?.to_vec();
+        Some(Sight {
+            capture,
+            frame,
+            node: ready.node,
+            lines,
+        })
+    }
+
     async fn current(&self, ready: &Reading) -> bool {
         let Some(frame) = ready.frame.upgrade() else {
             return false;
@@ -76,12 +120,21 @@ impl Screen {
 
 /// Poll at most one frame at a time. Replacing a slot never queues another
 /// OCR task. Dropping this future on session loss drops the pipe and index.
+#[allow(dead_code)]
 pub(super) async fn track(session: &Session, tx: Publisher) {
     let Some(capture) = Capture::start(session) else {
         return;
     };
-    let capture = Arc::new(capture);
-    let sources = session.sources();
+    track_capture(Arc::new(capture), session.sources(), tx).await;
+}
+
+/// The loop of [track] over a capture the caller already started, so the
+/// same PipeWire stream serves both reading and the input owner.
+pub(super) async fn track_capture(
+    capture: Arc<Capture>,
+    sources: Vec<super::portal::Source>,
+    tx: Publisher,
+) {
     let mut index = Index::default();
     let mut previous = Weak::new();
     let mut monitor = None;
@@ -114,6 +167,7 @@ pub(super) async fn track(session: &Session, tx: Publisher) {
                     capture: Arc::downgrade(&capture),
                     frame: previous.clone(),
                     node: source.node,
+                    index: Arc::new(index.clone()),
                     text: index.summary(&frame),
                     changes: index.changes(&frame),
                 })));
@@ -137,6 +191,7 @@ mod tests {
             capture: Weak::new(),
             frame: Weak::new(),
             node: 1,
+            index: Arc::default(),
             text: Some("stale".into()),
             changes: Some("stale change".into()),
         })));

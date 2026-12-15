@@ -1,0 +1,212 @@
+//! Window names and launcher arguments are local data. Never log them.
+use super::{Client, Failure, Image};
+
+/// Bottom to top within each output. An id of zero describes the output
+/// itself, including an empty one. Hidden windows have output zero.
+pub struct Window {
+    pub id: u64,
+    pub output: u64,
+    pub focused: bool,
+    pub minimized: bool,
+    pub bounds: [i32; 4],
+    pub output_name: String,
+    pub app_id: String,
+    pub title: String,
+}
+
+impl Window {
+    fn decode(bytes: &[u8]) -> Result<Self, Failure> {
+        let word = |i: usize| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+        let string = |s: &[u8]| {
+            let end = s.iter().position(|&v| v == 0).ok_or(Failure::Unavailable)?;
+            String::from_utf8(s[..end].to_vec()).map_err(|_| Failure::Unavailable)
+        };
+        Ok(Self {
+            id: word(0),
+            output: word(1),
+            focused: word(2) != 0,
+            minimized: word(3) != 0,
+            bounds: std::array::from_fn(|i| word(i + 4) as i32),
+            output_name: string(&bytes[64..128])?,
+            app_id: string(&bytes[128..192])?,
+            title: string(&bytes[192..])?,
+        })
+    }
+}
+
+pub enum WindowOp {
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Full,
+    OtherMonitor,
+    Output(u64),
+    Swap(u64),
+    Front,
+    Minimize,
+    Restore,
+    Close,
+    Beside(u64),
+}
+
+pub enum Launch<'a> {
+    Desktop(&'a str),
+    BrowserWindow(&'a str),
+    BrowserTab(&'a str),
+    File(&'a str),
+}
+
+pub enum Drag {
+    Press,
+    Move([u16; 2]),
+    Release,
+}
+
+impl Client {
+    pub fn windows(&mut self, image: &Image) -> Result<Vec<Window>, Failure> {
+        self.call(17, Some(image.stamp), [0, 0], "")?
+            .payload
+            .as_chunks::<320>()
+            .0
+            .iter()
+            .map(|w| Window::decode(w))
+            .collect()
+    }
+
+    /// None resolves current keyboard focus on the permitted frame.
+    pub fn window(&mut self, id: Option<u64>, op: WindowOp) -> Result<(), Failure> {
+        use WindowOp::*;
+        let frame = self.take()?;
+        let (code, other) = match op {
+            Left => (1, 0),
+            Right => (2, 0),
+            TopLeft => (3, 0),
+            TopRight => (4, 0),
+            BottomLeft => (5, 0),
+            BottomRight => (6, 0),
+            Full => (7, 0),
+            OtherMonitor => (8, 0),
+            Output(0) | Swap(0) | Beside(0) => return Err(Failure::Unavailable),
+            Output(id) => (8, id),
+            Swap(id) => (9, id),
+            Front => (10, 0),
+            Minimize => (11, 0),
+            Restore => (12, 0),
+            Close => (13, 0),
+            Beside(id) => (14, id),
+        };
+        if id == Some(0) {
+            return Err(Failure::Unavailable);
+        }
+        self.request(
+            18,
+            Some(frame),
+            [code, id.unwrap_or_default() as i64],
+            &other.to_le_bytes(),
+        )
+        .map(drop)
+    }
+
+    /// Submission only. Require a matching new surface before announcing success.
+    pub fn launch(&mut self, target: Launch<'_>) -> Result<(), Failure> {
+        let frame = self.take()?;
+        let (mode, value) = match target {
+            Launch::Desktop(v) => (1, v),
+            Launch::BrowserWindow(v) => (2, v),
+            Launch::BrowserTab(v) => (3, v),
+            Launch::File(v) => (4, v),
+        };
+        if value.is_empty() || value.len() > 4000 || value.contains('\0') {
+            return Err(Failure::Unavailable);
+        }
+        self.call(19, Some(frame), [mode, 0], value).map(drop)
+    }
+
+    /// One checked step per fresh permit. Signal Stop on an abandoned sequence.
+    pub fn drag(&mut self, surface: u64, step: Drag) -> Result<(), Failure> {
+        let frame = self.take()?;
+        let (phase, data) = match step {
+            Drag::Press => (1, vec![]),
+            Drag::Move(p) => (2, p.into_iter().flat_map(u16::to_le_bytes).collect()),
+            Drag::Release => (3, vec![]),
+        };
+        self.request(23, Some(frame), [phase, surface as i64], &data)
+            .map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Drawing, Permit, Stamp, Style, wire::Channel};
+    use super::*;
+    use std::{
+        fs::File,
+        os::unix::net::UnixDatagram,
+        sync::{Arc, Mutex},
+    };
+
+    #[test]
+    fn operations_consume_one_permit_and_preserve_binary_payloads() {
+        let (a, b) = UnixDatagram::pair().unwrap();
+        let mut client = Client {
+            channel: Channel::open(a, File::open("/dev/null").unwrap()).unwrap(),
+            permit: Permit(Arc::new(Mutex::new(None))),
+        };
+        let frame = Stamp {
+            output: 9,
+            sequence: 2,
+            epoch: 3,
+            generation: 4,
+            sample_ns: 1,
+            commit: 1,
+            origin: [0, 0],
+            size: [800, 600],
+            scale_milli: 1000,
+            transform: 0,
+            pointer: [0., 0.],
+        };
+        for (op, kind, id, payload) in [
+            (18, 14, 6, 7u64.to_le_bytes().to_vec()),
+            (19, 1, 0, b"example.desktop".to_vec()),
+            (20, 6, 1, vec![8, 2, 0, 0, 1, 0, 2, 0, 3, 0, 2, 0]),
+            (22, 1, 0, vec![]),
+            (23, 2, 6, vec![1, 1, 2, 0]),
+            (24, 6, -5, vec![]),
+        ] {
+            *client.permit.0.lock().unwrap() = Some(frame);
+            b.send(&[0; 96]).unwrap();
+            match op {
+                18 => client.window(Some(6), WindowOp::Beside(7)),
+                19 => client.launch(Launch::Desktop("example.desktop")),
+                20 => client.anchor(6, Style::Blue, &[Drawing::Underline([[1, 2], [3, 2]])]),
+                22 => client.show_matches(1, &[]),
+                23 => client.drag(6, Drag::Move([257, 2])),
+                _ => client.scan(6, -5),
+            }
+            .unwrap();
+            let mut data = [0; 128];
+            let n = b.recv(&mut data).unwrap();
+            let word = |i: usize| i64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
+            assert_eq!((word(0), word(6), word(7)), (op, kind, id), "op={op}");
+            assert_eq!(&data[64..n], payload, "op={op}");
+            assert_eq!(client.scan(6, -5), Err(Failure::Changed), "op={op}");
+        }
+    }
+
+    #[test]
+    fn windows_have_bounded_names_and_signed_geometry() {
+        let mut data = [0; 320];
+        data[32..40].copy_from_slice(&(-800_i64).to_le_bytes());
+        data[128..131].copy_from_slice(b"app");
+        let w = Window::decode(&data).unwrap();
+        assert_eq!(w.bounds[0], -800);
+        assert_eq!(w.app_id, "app");
+        for invalid in [b'a', 0xff] {
+            data[192..].fill(invalid);
+            assert!(Window::decode(&data).is_err(), "byte={invalid}");
+        }
+    }
+}

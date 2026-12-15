@@ -9,6 +9,7 @@ from time import perf_counter_ns
 
 from adapters import ENGINES, decode, request, require, unique_keys
 from cases import BUTTONS, CASES, OPTIONS
+from fast import prepare, resolve
 
 BUDGET_MS = 300
 MAX_BYTES = 1 << 20
@@ -22,9 +23,10 @@ def lookup(case):
 
 
 def evaluate(engine, case, replies):
-    if engine == "local":
+    if engine in ("local", "indexed"):
+        index = prepare(case) if engine == "indexed" else None
         start = perf_counter_ns()
-        answer = lookup(case)
+        answer = lookup(case) if index is None else resolve(index, case.reference)
         elapsed = (perf_counter_ns() - start) / 1_000_000
     else:
         if case.name not in replies:
@@ -40,7 +42,7 @@ def evaluate(engine, case, replies):
 
     if elapsed >= BUDGET_MS:
         return "timeout", elapsed
-    if engine != "local":
+    if engine in ENGINES:
         if "error" in row:
             return "error", elapsed
         try:
@@ -66,9 +68,15 @@ def report(engine, replies):
             counts["exact"] += 1
         elif outcome in BUTTONS:
             counts["wrong_actions"] += 1
+    cold = results[CASES[0].name]["ms"]
+    warm = sorted(r["ms"] for r in list(results.values())[1:] if r["ms"] is not None)
     times.sort()
     return {
-        "scope": "local label lookup" if engine == "local" else "saved elapsed_ms",
+        "scope": {"local": "local label lookup", "indexed": "prepared alias lookup"}.get(
+            engine, "saved elapsed_ms"
+        ),
+        "first_ms": cold,
+        "remaining_p95_ms": warm[math.ceil(len(warm) * 0.95) - 1] if warm else None,
         "attempted": len(CASES) - counts["missing"],
         "timing_ms": {
             "n": len(times),
@@ -116,7 +124,7 @@ def main():
             "budget_ms": BUDGET_MS,
             "buttons_xyxy": BUTTONS,
             "expected": {case.name: case.expected for case in CASES},
-            "engines": {e: report(e, saved.get(e, {})) for e in ("local", *ENGINES)},
+            "engines": {e: report(e, saved.get(e, {})) for e in ("local", "indexed", *ENGINES)},
         }
     print(json.dumps(output, indent=2))
 

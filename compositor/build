@@ -1,0 +1,36 @@
+#!/bin/bash
+# Isolated pixman backend only. No DRM, input device access or host install.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+prefix=$(realpath -m "${1:?supply a disposable absolute prefix}")
+[[ $prefix != / && $prefix != /usr && $prefix != /usr/local ]]
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+pool=https://archive.ubuntu.com/ubuntu/pool/universe
+curl --retry 2 -fsSLo sway.tar.gz "$pool/s/sway/sway_1.11.orig.tar.gz"
+curl --retry 2 -fsSLo wlroots.tar.bz2 "$pool/w/wlroots/wlroots_0.19.2.orig.tar.bz2"
+sha256sum -c <<'HASH'
+034ec4519326d6af5275814700dde46e852c5174614109affe4c86b2fbee062a  sway.tar.gz
+804bd3eab10f03556628c4e977351b0b1b17bc34084342dfaff5086c54ce1fa0  wlroots.tar.bz2
+HASH
+tar xf sway.tar.gz
+tar xf wlroots.tar.bz2
+patch --batch --fuzz=0 -d wlroots-0.19.2 -p1 <"$here/01-wlroots.patch"
+patch --batch --fuzz=0 -d sway-1.11 -p1 <"$here/02-sway.patch"
+cp "$here"/{ghost.c,ghost.h,protocol.h,drawing.c,windows.inc} sway-1.11/sway/
+common=(--prefix="$prefix" --libdir=lib --wrap-mode=nofallback -Dwerror=false --buildtype=debugoptimized)
+meson setup w wlroots-0.19.2 "${common[@]}" -Dbackends=[] -Drenderers=[] -Dallocators=[] \
+    -Dsession=disabled -Dcolor-management=disabled -Dxwayland=enabled -Dexamples=false
+ninja -C w -j"${JOBS:-3}" install
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+export LD_LIBRARY_PATH="$prefix/lib:${LD_LIBRARY_PATH:-}"
+if [[ ${2:-} == --lab ]]; then
+    # Enables independent grim readback in disposable test sessions only.
+    export CFLAGS="${CFLAGS:-} -DGHOST_LAB"
+fi
+meson setup s sway-1.11 "${common[@]}" -Dswaybar=false -Dswaynag=false -Dtray=disabled -Dman-pages=disabled
+ninja -C s -j"${JOBS:-3}" sway/sway
+install -Dm755 s/sway/sway "$prefix/bin/sway"
+cc -O2 "$here/open.c" $(pkg-config --cflags --libs gio-unix-2.0) -o "$prefix/bin/ghost-open"
+cc -shared -fPIC -O2 "$here/xim-locale.c" -o "$prefix/lib/xim-locale.so"

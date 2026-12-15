@@ -99,12 +99,25 @@ pub(super) async fn run(
     id: super::ObservationId,
     command: Command,
 ) -> Reply {
-    match controls.navigate(id, command).await {
+    let started = std::time::Instant::now();
+    let kind = match &command {
+        Command::Focus(h) => Command::Focus(h.clone()),
+        Command::Open(a) => Command::Open(a.clone()),
+        Command::Other => Command::Other,
+        Command::Back => Command::Back,
+        Command::Tile(side) => Command::Tile(*side),
+        Command::Move(m) => Command::Move(*m),
+    };
+    let result = controls.navigate(id, command).await;
+    let mut reply = match &result {
         Ok(()) => Reply::say("Done."),
         Err(Failure::Uncertain) => {
             controls.cancel();
             Reply::say(Failure::Uncertain.spoken())
         }
         Err(e) => Reply::say(e.spoken()),
-    }
+    };
+    let kept = crate::desktop::memory::record::window(&kind, &result, started.elapsed());
+    super::remember::keep(controls, &mut reply, kept).await;
+    reply
 }

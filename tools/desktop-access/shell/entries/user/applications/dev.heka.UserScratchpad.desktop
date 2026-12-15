@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Scratchpad
+Comment=Quick personal scratchpad
+Exec=/usr/bin/scratchpad --new
+Icon=accessories-text-editor

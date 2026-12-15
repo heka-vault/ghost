@@ -14,6 +14,9 @@ use super::{
     CHOOSER, Capabilities, Failure, Mode, Portal, QUIET, RestoreToken, Start, VAULT_KEY, native,
     open,
 };
+use crate::desktop::capture::Capture;
+use crate::desktop::hands::{Live, Published, Slot};
+use crate::desktop::input::EisInput;
 use crate::desktop::screen;
 use crate::desktop::worker::wire::{receive, send};
 
@@ -119,12 +122,16 @@ pub(crate) async fn owner(
     }
 }
 
-pub(in crate::desktop) async fn worker(mut socket: UnixStream, pictures: screen::Publisher) {
+pub(in crate::desktop) async fn worker(
+    mut socket: UnixStream,
+    pictures: screen::Publisher,
+    seat: Slot,
+) {
     if receive::<()>(&mut socket).await.is_err() {
         return;
     }
     let reason = match timeout(QUIET, native::connect()).await {
-        Ok(Ok((bus, lost))) => return serve(&mut socket, bus, lost, pictures).await,
+        Ok(Ok((bus, lost))) => return serve(&mut socket, bus, lost, pictures, seat).await,
         Ok(Err(reason)) => reason,
         Err(_) => Failure::TimedOut,
     };
@@ -136,6 +143,7 @@ pub(super) async fn serve(
     bus: impl Portal,
     lost: impl Future<Output = Failure> + Send + 'static,
     pictures: screen::Publisher,
+    seat: Slot,
 ) {
     if send(socket, &Update::Ready).await.is_err() {
         return;
@@ -148,7 +156,7 @@ pub(super) async fn serve(
     let result = tokio::select! {
         biased;
         _ = socket.read_u8() => return, // No further owner writes. EOF ends the chooser.
-        result = open(bus, lost, start, stop) => result,
+        result = open(bus, lost, start, stop.clone()) => result,
     };
     let reason = match result {
         Err(reason) => reason,
@@ -158,21 +166,63 @@ pub(super) async fn serve(
                 return;
             }
             drop(active);
-            let monitor = async {
-                native::announce(&session).await;
-                screen::track(&session, pictures).await;
-                // A grant without a monitor still supports input.
-                std::future::pending::<()>().await
-            };
+            let generation = generation(session, pictures, &seat, stop.clone());
             tokio::select! {
                 biased;
                 _ = socket.read_u8() => return,
-                reason = session.ended() => reason,
-                _ = monitor => unreachable!(),
+                reason = generation => reason,
             }
         }
     };
     let _ = send(socket, &Update::Ended(reason)).await;
+}
+
+/// One granted generation: PipeWire taken once for reading and for the
+/// input owner, then EIS when the grant includes input. Ends with the
+/// session or the EIS connection, and withdraws the seat on every exit.
+async fn generation(
+    session: super::Session,
+    pictures: screen::Publisher,
+    seat: &Slot,
+    stop: CancellationToken,
+) -> Failure {
+    native::announce(&session).await;
+    let sources = session.sources();
+    let capture = Capture::start(&session).map(Arc::new);
+    let (watched, shown) = (capture.clone(), sources.clone());
+    let reading = async move {
+        match watched {
+            Some(capture) => screen::track_capture(capture, shown, pictures).await,
+            None => drop(pictures),
+        }
+        // A grant without a monitor still supports input.
+        std::future::pending::<()>().await
+    };
+    let granted = session.capabilities();
+    if !(granted.pointer || granted.keyboard) || session.remote_desktop().is_none() {
+        return tokio::select! {
+            biased;
+            reason = session.ended() => reason,
+            () = reading => unreachable!(),
+        };
+    }
+    // EIS consumes the session and watches its end from here on.
+    let input = match EisInput::connect(session, stop.child_token()).await {
+        Ok(input) => input,
+        Err(_) => return Failure::Unavailable,
+    };
+    let live = Arc::new(Live {
+        input,
+        capture,
+        sources,
+    });
+    seat.send_replace(Some(live.clone()));
+    let _withdraw = Published(seat);
+    tokio::select! {
+        biased;
+        () = live.input.ended() => Failure::ServiceLost,
+        () = reading => unreachable!(),
+    }
 }
 
 impl Status {

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Background Helper
+NoDisplay=true
+Exec=/usr/bin/helper

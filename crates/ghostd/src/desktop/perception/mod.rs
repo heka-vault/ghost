@@ -23,6 +23,7 @@ const MAX_SUMMARY: usize = 512;
 /// Left, top, width and height in Frame::pixels(), relative to the crop.
 pub type Rect = [u32; 4];
 
+#[derive(Clone)]
 pub struct Word {
     pub text: String,
     pub rect: Rect,
@@ -30,6 +31,7 @@ pub struct Word {
     pub confidence: f32,
 }
 
+#[derive(Clone)]
 pub struct Line {
     pub words: Vec<Word>,
     pub rect: Rect,
@@ -48,7 +50,36 @@ impl Line {
     }
 }
 
-#[derive(Default)]
+/// Read one strip of a frame, such as the row of a focused text field.
+/// Same engine, the same single job and the same bounds as [Index::update].
+/// The lines are guesses: never infer absence or identity from them.
+pub async fn strip(frame: Arc<Frame>, rect: Rect) -> Option<Vec<Line>> {
+    let [_, _, width, height] = frame.crop();
+    let [x, y, w, h] = rect;
+    if frame.transform() != 0
+        || w == 0
+        || h == 0
+        || x.checked_add(w).is_none_or(|end| end > width)
+        || y.checked_add(h).is_none_or(|end| end > height)
+    {
+        return None;
+    }
+    let _permit = ENGINE.acquire().await.ok()?;
+    let (child, image) = spawn_blocking(move || {
+        let image = ocr::image(frame.pixels(), width, frame.format(), rect)?;
+        Some((ocr::start("/usr/bin/tesseract")?, image))
+    })
+    .await
+    .ok()??;
+    let output = timeout(Duration::from_secs(3), ocr::collect(child, image))
+        .await
+        .ok()??;
+    spawn_blocking(move || ocr::parse(&output, rect))
+        .await
+        .ok()?
+}
+
+#[derive(Clone, Default)]
 pub struct Index {
     // The Arc is the source and epoch of every line, including reused lines
     // whose pixels were checked against this exact frame by changed_since.

@@ -1,4 +1,18 @@
 {
+  "text": {
+    "instruction": {
+      "observation": "instruction:1", "elapsed_ms": 42,
+      "response": {
+        "model": "jev-1.14.0",
+        "answers": {
+          "target": {
+            "type": "choice", "choice": "none", "confidence": 0.9,
+            "probabilities": {"a": 0.04, "b": 0.06, "none": 0.9}
+          }
+        }
+      }
+    }
+  },
   "choice": {
     "duplicate": {
       "observation": "duplicate:1", "elapsed_ms": 54,

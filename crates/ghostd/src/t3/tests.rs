@@ -1629,3 +1629,87 @@ async fn answer_pending_question_rejects_pre_show_switch_or_unlink_without_cli_c
         "no CLI calls should run when link already moved away or cleared"
     );
 }
+
+/// A draft written for one thread is sent only to that thread: a link that
+/// names another thread, or none, refuses before the CLI is called, and a
+/// switch while the destination is inspected refuses before anything is sent.
+#[tokio::test]
+async fn send_to_sends_only_to_the_thread_the_caller_holds() {
+    let a = ThreadLink::local("proj-1", "t-a").unwrap();
+    let b = ThreadLink::local("proj-1", "t-b").unwrap();
+    let fixture = || {
+        FakeT3Harness::new(serde_json::json!({
+            "threads": {
+                "t-a": thread_show_fixture("t-a", "proj-1", "Thread A", "idle"),
+                "t-b": thread_show_fixture("t-b", "proj-1", "Thread B", "idle"),
+            }
+        }))
+    };
+
+    // Refused before any CLI call: another thread linked, nothing linked,
+    // or no text.
+    for (linked, text, case) in [
+        (Some(&b), "run tests", "another thread is linked"),
+        (None, "run tests", "nothing is linked"),
+        (Some(&a), "   ", "the message is empty"),
+    ] {
+        let harness = fixture();
+        if let Some(link) = linked {
+            harness.link_store.save(link).unwrap();
+        }
+        let err = harness
+            .transport()
+            .send_to(&a, text, SendMode::Enqueue)
+            .await
+            .unwrap_err();
+        assert!(err.is_definite_non_delivery(), "{case}: {err:?}");
+        match case {
+            "another thread is linked" => assert!(
+                matches!(
+                    &err,
+                    T3Error::LinkChanged { expected_thread_id, current_thread_id }
+                        if expected_thread_id.as_deref() == Some("t-a")
+                            && current_thread_id.as_deref() == Some("t-b")
+                ),
+                "{case}: {err:?}"
+            ),
+            "nothing is linked" => {
+                assert!(matches!(err, T3Error::NoLinkedThread), "{case}: {err:?}")
+            }
+            _ => assert!(matches!(err, T3Error::EmptyMessage), "{case}: {err:?}"),
+        }
+        assert!(harness.calls().is_empty(), "{case}: no CLI call");
+        assert_eq!(
+            harness.link_store.load().unwrap().map(|l| l.thread_id),
+            linked.map(|l| l.thread_id.clone()),
+            "{case}: the link is untouched"
+        );
+    }
+
+    // The link switches or clears while t-a is inspected: only t-a was read.
+    for mode in [SendMode::Enqueue, SendMode::Wait] {
+        for next in [Some("t-b"), None] {
+            let (h, transport) = change_during_show(next, false);
+            let err = transport.send_to(&a, "run tests", mode).await.unwrap_err();
+            assert_only_checked_a(&h, err, next, mode);
+        }
+    }
+
+    // The held thread is still the linked one: it is sent there.
+    let harness = fixture();
+    harness.link_store.save(&a).unwrap();
+    match harness
+        .transport()
+        .send_to(&a, "run tests", SendMode::Enqueue)
+        .await
+        .expect("send to the held thread")
+    {
+        SendOutcome::Dispatched(r) => assert_eq!(r.delivery, DeliveryKind::Started),
+        other => panic!("expected Dispatched, got {other:?}"),
+    }
+    let calls = harness.calls();
+    assert!(
+        calls.iter().all(|c| c.argv.iter().all(|arg| arg != "t-b")),
+        "{calls:?}"
+    );
+}

@@ -25,9 +25,16 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use ort::{session::Session, value::Tensor};
+use ort::{
+    session::{RunOptions, Session},
+    value::Tensor,
+};
 use regex::Regex;
 use serde::Deserialize;
 
@@ -46,6 +53,10 @@ mod fbanks;
 pub const INTERIM_WINDOW_SECS: f32 = 4.0;
 
 const SAMPLE_RATE: usize = 16_000;
+
+/// One encoder frame: the front end's 10 ms hop times FastConformer's 8x subsampling. A
+/// token's frame is where the TDT decode stood when it was emitted.
+pub const ENCODER_FRAME_SECS: f64 = 0.08;
 
 /// The files' folder under Ghost's cache's `models/` (`scripts/models.sh parakeet`).
 pub const FOLDER: &str = "parakeet-tdt-0.6b-v3";
@@ -260,6 +271,112 @@ pub struct Transcript {
     pub text: String,
     pub ids: Vec<usize>,
     pub tokens: Vec<String>,
+    /// The encoder frame each token was emitted at ([`ENCODER_FRAME_SECS`] each), one per
+    /// token: where the decode stood, not a forced alignment. Good to about one frame for
+    /// where a word ends, which is what a snapshot's trim point needs.
+    pub frames: Vec<usize>,
+}
+
+/// A word of a [`Transcript`] with when it was heard, in seconds from the audio's start.
+#[derive(Clone, PartialEq)]
+pub struct TimedWord {
+    pub text: String,
+    pub start_secs: f64,
+    pub end_secs: f64,
+}
+
+impl std::fmt::Debug for TimedWord {
+    // A word is what someone said: never in a log line by way of `{:?}`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "TimedWord({} chars, {:.2}..{:.2})",
+            self.text.chars().count(),
+            self.start_secs,
+            self.end_secs
+        )
+    }
+}
+
+impl Transcript {
+    /// The words with their times: a word starts at a token that begins with a space (or
+    /// the first token) and ends one frame after its last token. Joined as `text` is, so
+    /// the words are `text.split_whitespace()` when the vocabulary's pieces are plain.
+    pub fn words(&self) -> Vec<TimedWord> {
+        let mut words: Vec<TimedWord> = Vec::new();
+        for (token, &frame) in self.tokens.iter().zip(&self.frames) {
+            let at = frame as f64 * ENCODER_FRAME_SECS;
+            let starts = token.starts_with(' ') || words.is_empty();
+            let piece = token.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            match words.last_mut() {
+                Some(w) if !starts => {
+                    w.text.push_str(piece);
+                    w.end_secs = at + ENCODER_FRAME_SECS;
+                }
+                _ => words.push(TimedWord {
+                    text: piece.to_string(),
+                    start_secs: at,
+                    end_secs: at + ENCODER_FRAME_SECS,
+                }),
+            }
+        }
+        words
+    }
+}
+
+/// Stops one read part-way (`Parakeet::transcribe_preemptible`): the encoder through ONNX
+/// Runtime's terminate flag, the decode at its next step. A segment's final read sets it on
+/// a snapshot in flight so the final never waits a whole snapshot for the model.
+#[derive(Default)]
+pub struct Preempt {
+    flag: AtomicBool,
+    run: Mutex<Option<Arc<RunOptions>>>,
+}
+
+impl Preempt {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stop the read now, or before it starts.
+    pub fn preempt(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        if let Some(run) = self.run.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = run.terminate();
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// The run options the encoder is run with, made once ONNX Runtime is loaded.
+    fn options(&self) -> Option<Arc<RunOptions>> {
+        let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+        if run.is_none() {
+            *run = RunOptions::new().ok().map(Arc::new);
+        }
+        let options = run.clone();
+        drop(run);
+        // Set before the options existed: terminate them too.
+        if self.is_set()
+            && let Some(o) = &options
+        {
+            let _ = o.terminate();
+        }
+        options
+    }
+}
+
+impl std::fmt::Debug for Preempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Preempt")
+            .field("set", &self.is_set())
+            .finish()
+    }
 }
 
 impl Parakeet {
@@ -357,15 +474,58 @@ impl Parakeet {
 
     /// The transcript with its tokens.
     pub fn transcribe_tokens(&mut self, samples_16k: &[f32]) -> Result<Transcript> {
+        self.read(samples_16k, None)?
+            .ok_or_else(|| InferError::Model("a read with nothing to stop it stopped".into()))
+    }
+
+    /// The same, stopped part-way when `preempt` is set: None then. A snapshot's read, so a
+    /// segment's final read can take the model at once.
+    pub fn transcribe_preemptible(
+        &mut self,
+        samples_16k: &[f32],
+        preempt: &Preempt,
+    ) -> Result<Option<Transcript>> {
+        self.read(samples_16k, Some(preempt))
+    }
+
+    fn read(
+        &mut self,
+        samples_16k: &[f32],
+        preempt: Option<&Preempt>,
+    ) -> Result<Option<Transcript>> {
+        if preempt.is_some_and(Preempt::is_set) {
+            return Ok(None);
+        }
         let (features, frames, valid) = self.features.compute(samples_16k)?;
         let n_mels = self.features.n_mels;
-        let outputs = self.encoder.run(ort::inputs![
+        let inputs = ort::inputs![
             "audio_signal" => Tensor::from_array(([1usize, n_mels, frames], features))?,
             "length" => Tensor::from_array(([1usize], vec![valid as i64]))?,
-        ])?;
-        let (shape, encoded) = session::output_f32(&outputs, "outputs")?;
-        let encoded_len = session::output_i64(&outputs, "encoded_lengths")?[0].max(0) as usize;
-        drop(outputs);
+        ];
+        let options = preempt.and_then(Preempt::options);
+        let encoded = {
+            let run = match &options {
+                Some(o) => self.encoder.run_with_options(inputs, o.as_ref()),
+                None => self.encoder.run(inputs),
+            };
+            match run {
+                Ok(outputs) => {
+                    let (shape, encoded) = session::output_f32(&outputs, "outputs")?;
+                    let len = session::output_i64(&outputs, "encoded_lengths")?[0].max(0) as usize;
+                    Some((shape, encoded, len))
+                }
+                Err(e) => {
+                    if preempt.is_some_and(Preempt::is_set) {
+                        None
+                    } else {
+                        return Err(e.into());
+                    }
+                }
+            }
+        };
+        let Some((shape, encoded, encoded_len)) = encoded else {
+            return Ok(None);
+        };
         if shape.len() != 3 {
             return Err(InferError::Model(format!(
                 "encoder outputs have shape {shape:?}"
@@ -373,7 +533,10 @@ impl Parakeet {
         }
         let (dim, t_max) = (shape[1] as usize, shape[2] as usize);
         let encoded_len = encoded_len.min(t_max);
-        let ids = self.decode(&encoded, dim, t_max, encoded_len)?;
+        let Some((ids, token_frames)) = self.decode(&encoded, dim, t_max, encoded_len, preempt)?
+        else {
+            return Ok(None);
+        };
         let tokens: Vec<String> = ids.iter().map(|&i| self.vocab[i].clone()).collect();
         let joined: String = tokens.concat();
         let text = self
@@ -386,7 +549,12 @@ impl Parakeet {
             )
             .trim()
             .to_string();
-        Ok(Transcript { text, ids, tokens })
+        Ok(Some(Transcript {
+            text,
+            ids,
+            tokens,
+            frames: token_frames,
+        }))
     }
 
     /// The TDT greedy decode of `_AsrWithTransducerDecoding._decoding` with
@@ -398,15 +566,20 @@ impl Parakeet {
         dim: usize,
         t_max: usize,
         encoded_len: usize,
-    ) -> Result<Vec<usize>> {
+        preempt: Option<&Preempt>,
+    ) -> Result<Option<(Vec<usize>, Vec<usize>)>> {
         let (layers, hidden) = self.state_shape;
         let mut state1 = vec![0.0f32; layers * hidden];
         let mut state2 = vec![0.0f32; layers * hidden];
         let mut tokens: Vec<usize> = Vec::new();
+        let mut frames: Vec<usize> = Vec::new();
         let mut t = 0usize;
         let mut emitted = 0usize;
         let mut column = vec![0.0f32; dim];
         while t < encoded_len {
+            if preempt.is_some_and(Preempt::is_set) {
+                return Ok(None);
+            }
             for d in 0..dim {
                 column[d] = encoded[d * t_max + t];
             }
@@ -438,6 +611,7 @@ impl Parakeet {
                 state1 = new1;
                 state2 = new2;
                 tokens.push(token);
+                frames.push(t);
                 emitted += 1;
             }
             if step > 0 {
@@ -448,7 +622,7 @@ impl Parakeet {
                 emitted = 0;
             }
         }
-        Ok(tokens)
+        Ok(Some((tokens, frames)))
     }
 }
 
@@ -583,6 +757,63 @@ impl InterimSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_take_their_times_from_the_frames_their_tokens_were_emitted_at() {
+        // (tokens, frames) -> [(word, start, end)]
+        type Case<'a> = (&'a [&'a str], &'a [usize], &'a [(&'a str, f64, f64)]);
+        let cases: &[Case] = &[
+            (&[], &[], &[]),
+            (
+                &[" open", " the", " fi", "le"],
+                &[2, 6, 9, 11],
+                &[
+                    ("open", 0.16, 0.24),
+                    ("the", 0.48, 0.56),
+                    ("file", 0.72, 0.96),
+                ],
+            ),
+            // A first token with no space still starts a word; a bare space token is none.
+            (
+                &["Hi", " ", " there", "."],
+                &[0, 1, 3, 4],
+                &[("Hi", 0.0, 0.08), ("there.", 0.24, 0.40)],
+            ),
+        ];
+        for (tokens, frames, want) in cases {
+            let t = Transcript {
+                text: String::new(),
+                ids: vec![0; tokens.len()],
+                tokens: tokens.iter().map(|s| s.to_string()).collect(),
+                frames: frames.to_vec(),
+            };
+            let got: Vec<(String, f64, f64)> = t
+                .words()
+                .into_iter()
+                .map(|w| (w.text, w.start_secs, w.end_secs))
+                .collect();
+            assert_eq!(got.len(), want.len(), "{tokens:?} {frames:?}");
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert_eq!(g.0, w.0, "{tokens:?}");
+                assert!(
+                    (g.1 - w.1).abs() < 1e-9 && (g.2 - w.2).abs() < 1e-9,
+                    "{tokens:?}: {g:?} vs {w:?}"
+                );
+            }
+        }
+        // A word's Debug carries no text.
+        let w = TimedWord {
+            text: "secret".into(),
+            start_secs: 0.0,
+            end_secs: 0.1,
+        };
+        assert!(!format!("{w:?}").contains("secret"));
+        // A preempt set before a read stops it before the model is touched.
+        let p = Preempt::new();
+        assert!(!p.is_set());
+        p.preempt();
+        assert!(p.is_set());
+    }
 
     #[test]
     fn the_space_pattern_joins_tokens_like_onnx_asr() {

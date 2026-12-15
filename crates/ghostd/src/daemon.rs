@@ -1409,19 +1409,45 @@ impl Daemon {
     // --- the wake ------------------------------------------------------------------------
 
     fn stt_factory(&self, models: &Arc<Models>) -> SttFactory {
+        let partial = self.partial_stt_factory(models);
+        Arc::new(move |params| partial(params, None))
+    }
+
+    /// The passive stage, with command mode's partial words when `config` is given
+    /// (`ghost_voice::partial`; never for the wake, which takes [`Self::stt_factory`]).
+    fn partial_stt_factory(
+        &self,
+        models: &Arc<Models>,
+    ) -> Arc<
+        dyn Fn(
+                ghost_infer::VadParams,
+                Option<ghost_voice::partial::PartialConfig>,
+            ) -> Box<dyn ghost_voice::frames::Stage>
+            + Send
+            + Sync,
+    > {
         let stt = models.stt.clone();
         // The level of each passive segment read with words, the last one only, as a
         // number in memory (ADR 0072): the one that woke Ghost tells the session how loud
         // the person is. Never the words or the audio.
         let heard = self.wake_level.clone();
-        Arc::new(move |params| {
+        Arc::new(move |params, partials| {
             let heard = heard.clone();
             let on_level: ghost_voice::stt::OnLevel = Arc::new(move |db| {
                 *lock(&heard) = Some((Instant::now(), db));
             });
-            Box::new(ParakeetStt::new(stt.clone(), None, params, 0.0).with_on_level(Some(on_level)))
-                as Box<dyn ghost_voice::frames::Stage>
+            Box::new(
+                ParakeetStt::new(stt.clone(), None, params, 0.0)
+                    .with_on_level(Some(on_level))
+                    .with_partials(partials),
+            ) as Box<dyn ghost_voice::frames::Stage>
         })
+    }
+
+    /// Command mode's stage with partial words (`WakeListener::set_partial_stt`).
+    fn command_stt_factory(&self, models: &Arc<Models>) -> crate::wake::PartialSttFactory {
+        let partial = self.partial_stt_factory(models);
+        Arc::new(move |params, config| partial(params, Some(config)))
     }
 
     /// The person's level from the segment that woke Ghost (ADR 0072): the last passive
@@ -1667,6 +1693,7 @@ impl Daemon {
             None,
         ));
         *lock(&self.listener) = Some(listener.clone());
+        listener.set_partial_stt(Some(self.command_stt_factory(models)));
         listener.set_on_timing(Some(self.on_wake_timing()));
         Arc::new(SpokenWakeDetector::new(listener, manual, None))
     }
@@ -1823,6 +1850,7 @@ impl Daemon {
             Some(spec),
         ));
         *lock(&self.listener) = Some(listener.clone());
+        listener.set_partial_stt(Some(self.command_stt_factory(models)));
         listener.set_on_timing(Some(self.on_wake_timing()));
         listener.set_on_check(Some({
             let health = self.mic_health.clone();

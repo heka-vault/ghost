@@ -538,8 +538,38 @@ impl T3Transport {
         if text.trim().is_empty() {
             return Err(T3Error::EmptyMessage);
         }
-
         let link = self.require_link()?;
+        self.send_checked(link, text, mode).await
+    }
+
+    /// [`Self::send_to_linked`], bound to the thread the caller already holds. Refuses with
+    /// [`T3Error::LinkChanged`] (definite non-delivery) when `t3-link.json` names any other
+    /// thread, so a draft written for one thread can never be sent to another.
+    pub async fn send_to(
+        &self,
+        expected: &ThreadLink,
+        text: &str,
+        mode: SendMode,
+    ) -> Result<SendOutcome, T3Error> {
+        if text.trim().is_empty() {
+            return Err(T3Error::EmptyMessage);
+        }
+        let link = self.require_link()?;
+        if !link.same_target(expected) {
+            return Err(T3Error::LinkChanged {
+                expected_thread_id: Some(expected.thread_id.clone()),
+                current_thread_id: Some(link.thread_id),
+            });
+        }
+        self.send_checked(link, text, mode).await
+    }
+
+    async fn send_checked(
+        &self,
+        link: ThreadLink,
+        text: &str,
+        mode: SendMode,
+    ) -> Result<SendOutcome, T3Error> {
         let inspection = match self.inspect_target(&link, CONTEXT_MESSAGES).await {
             Ok(inspection) => {
                 self.ensure_link_unchanged(&link)?;

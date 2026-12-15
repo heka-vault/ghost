@@ -34,6 +34,7 @@ pub mod level;
 pub mod llm;
 pub mod meter;
 pub mod narration;
+pub mod partial;
 pub mod perf;
 pub mod pipeline;
 pub mod prompt;

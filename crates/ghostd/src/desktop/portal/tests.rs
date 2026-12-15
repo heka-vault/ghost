@@ -352,6 +352,7 @@ async fn private_channel_rotates_once_and_retires_status_on_lock_or_cancel() {
                 bus,
                 async { lost.await.unwrap() },
                 crate::desktop::screen::channel().0,
+                crate::desktop::hands::slot().0,
             )
             .await;
         });

@@ -1798,6 +1798,10 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     // ADR 0041, ADR 0052: the turns, searchable.
     crate::recall::migrate(conn)?;
+    // ADR 0082 (#238): anchored desktop notes.
+    crate::desktop_notes::migrate(conn)?;
+    // ADR 0082 (#256): desktop memory.
+    crate::desktop_memory::migrate(conn)?;
     Ok(())
 }
 

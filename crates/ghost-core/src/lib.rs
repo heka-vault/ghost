@@ -13,6 +13,8 @@ pub mod codec;
 pub mod confirmation;
 pub mod connection;
 pub mod conversations;
+pub mod desktop_memory;
+pub mod desktop_notes;
 pub mod envfile;
 pub mod environment;
 pub mod events;

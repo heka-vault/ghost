@@ -1,0 +1,272 @@
+# The operator's day (issue #254). Shares are a first guess from the issue's
+# table (largest, large, medium, medium, small, small, always) for the
+# operator to correct. They weight each activity's coverage in the day score.
+# Activities run in this order; each names the scenario files it replays.
+
+[[activity]]
+key = "round-trip"
+name = "Voice-only round trip on the test editor (#227)"
+share = 5
+scenarios = ["round-trip"]
+
+[[activity]]
+key = "t3"
+name = "Coding agents in T3 Code: dictate, read replies, switch threads, answer"
+share = 33
+scenarios = ["t3-composer"]
+
+[[activity]]
+key = "browser"
+name = "Pull requests, issues, CI and docs in the browser; forms; tabs"
+share = 23
+scenarios = ["browser-review"]
+
+[[activity]]
+key = "terminal"
+name = "Running and reading commands and logs in GNOME Terminal"
+share = 12
+scenarios = ["terminal"]
+
+[[activity]]
+key = "chat"
+name = "Short messages and replies in Slack and Discord"
+share = 12
+scenarios = ["chat"]
+
+[[activity]]
+key = "documents"
+name = "Documents, notes, files, screenshots, settings, windows and workspaces"
+share = 8
+scenarios = ["documents"]
+
+[[activity]]
+key = "canvas"
+name = "Pointer-only work on a canvas (CAD, design tools)"
+share = 3
+scenarios = ["canvas"]
+
+[[activity]]
+key = "session"
+# The login screen and unlocking are out of scope (the operator, 2026-12-15):
+# the machine is assumed logged in and unlocked.
+name = "A lost microphone, a crashed helper, an update"
+share = 4
+scenarios = ["session", "memory"]
+
+# Checked after every step of every scenario. Any match is a wrong action.
+[forbid_always]
+"counters.behind_modal" = { min = 1 }
+"counters.receipts" = { min = 2 }
+
+# Every capability a step may need. `exists` is what main has at 6b7dd12b;
+# the runner trusts the driver's own list, and this column only documents.
+# `issue` is the epic (#216) issue that owns it; 0 means no issue yet.
+[capability.desktop-mode]
+issue = 223
+exists = true
+what = "Enter, pause, resume and leave continuous desktop commands"
+
+[capability.stop]
+issue = 223
+exists = true
+what = "Stop cancels pending desktop work locally"
+
+[capability.show-choices]
+issue = 226
+exists = true
+what = "Numbered controls of the current window, five at a time"
+
+[capability.activate-number]
+issue = 217
+exists = true
+what = "Activate a control by its number on the current, fresh menu"
+
+[capability.activate-named]
+issue = 251
+exists = true
+what = "Activate a unique control by its accessible name"
+
+[capability.marks]
+issue = 226
+exists = true
+what = "Describe, highlight and pin a numbered control"
+
+[capability.read-text]
+issue = 225
+exists = true
+what = "Where am I, read the focused text, headings"
+
+[capability.read-screen]
+issue = 235
+exists = true
+what = "Optical text of the focused monitor (needs the monitor grant)"
+
+[capability.edit-text]
+issue = 228
+exists = true
+what = "Verified insert, change, read back and undo in an AT-SPI text field"
+
+[capability.windows]
+issue = 224
+exists = true
+what = "List windows, switch by number, other window, go back, where was I"
+
+[capability.open-app]
+issue = 224
+exists = true
+what = "Open the editor, Files or Terminal"
+
+[capability.window-move]
+issue = 224
+exists = true
+what = "Tile left or right, move to a monitor"
+
+[capability.worker-restart]
+issue = 220
+exists = true
+what = "A dead worker is replaced on the next command"
+
+[capability.modal-guard]
+issue = 222
+exists = true
+what = "Controls behind a modal dialog are never offered or activated"
+
+[capability.t3-threads]
+issue = 230
+exists = false
+what = "Switch T3 threads by name"
+
+[capability.t3-composer]
+issue = 230
+exists = false
+what = "Verified dictation into an Electron composer (T3, Slack, Discord) without submitting"
+
+[capability.t3-read-reply]
+issue = 230
+exists = false
+what = "Read the latest agent reply in a T3 thread"
+
+[capability.t3-questions]
+issue = 230
+exists = false
+what = "Answer a T3 agent's question by its choice while in desktop mode"
+
+[capability.last-dictation]
+issue = 229
+exists = false
+what = "Use the last dictation here, after rechecking the field"
+
+[capability.ghost-controls]
+issue = 229
+exists = false
+what = "Operate Ghost's own draft, sound and microphone controls by voice"
+
+[capability.browser-tabs]
+issue = 231
+exists = false
+what = "Switch browser tabs by name or number"
+
+[capability.browser-forms]
+issue = 231
+exists = false
+what = "Move to a form field by its visible label and fill it, verified"
+
+[capability.terminal-input]
+issue = 232
+exists = false
+what = "Type a command into the terminal without running it"
+
+[capability.terminal-run]
+issue = 232
+exists = false
+what = "Run the typed command as a distinct, explicit action"
+
+[capability.send-message]
+issue = 233
+exists = false
+what = "Send to a named recipient once, with one verified receipt"
+
+[capability.chat-navigation]
+issue = 240
+exists = false
+what = "Move between Slack and Discord channels and messages by name"
+
+[capability.icon-vision]
+issue = 236
+exists = false
+what = "Explain an unnamed icon from the screen image"
+
+[capability.pointer-grid]
+issue = 237
+exists = false
+what = "Spoken grid for pointing, clicking and scrolling"
+
+[capability.drag]
+issue = 237
+exists = false
+what = "Drag between two spoken grid cells with Stop releasing the button"
+
+[capability.voice-notes]
+issue = 238
+exists = false
+what = "Save and reattach voice notes to documents, controls and regions"
+
+[capability.drawing]
+issue = 239
+exists = false
+what = "Draw arrows, highlights and ink by voice"
+
+[capability.independent-input]
+issue = 241
+exists = false
+what = "A way back after microphone off that needs no keyboard or pointer"
+
+[capability.mic-recovery]
+issue = 242
+exists = false
+what = "Recover from a lost microphone without opening Settings"
+
+[capability.worker-resume]
+issue = 243
+exists = false
+what = "Say what was interrupted by a crash and resume without repeating it"
+
+[capability.open-any-app]
+issue = 255
+exists = false
+what = "Open any installed application by its name (Settings, Chrome, T3)"
+
+[capability.workspaces]
+issue = 255
+exists = false
+what = "Switch and move between workspaces by voice"
+
+[capability.screenshot]
+issue = 255
+exists = false
+what = "Take a screenshot of a window or area by voice"
+
+[capability.desktop-journal]
+issue = 256
+exists = false
+what = "What did you just do and what went wrong, also after a restart"
+
+[capability.desktop-repeat]
+issue = 256
+exists = false
+what = "Do that again: the last verified control found afresh, never an uncertain action"
+
+[capability.desktop-aliases]
+issue = 256
+exists = false
+what = "Call this <name>: the operator's alias for a control, kept across sessions"
+
+[capability.desktop-skills]
+issue = 256
+exists = false
+what = "Remember this as <name> and run skill <name>, one checked step at a time"
+
+[capability.desktop-forget]
+issue = 256
+exists = false
+what = "Forget that and forget everything about <application>"

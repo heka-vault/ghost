@@ -322,6 +322,73 @@ fn skipped_damage_is_relative_to_the_last_consumed_crop() {
     assert!(!state.lock().unwrap().current(&middle));
 }
 
+#[test]
+fn arrivals_count_fresh_buffers_and_the_cursor_stays_separate() {
+    let state = Shared::default();
+    state.lock().unwrap().observe(scene(reply(1)), 1);
+    let arrival = |state: &Shared| state.lock().unwrap().arrivals.get(&12).cloned();
+    let push = |pts, bytes: &[u8]| publish(&state, RIGHT, image(4, 3), pts, bytes, 16);
+    let data = [0; 48];
+    push(2, &data).unwrap();
+    let first = arrival(&state).unwrap();
+    assert_eq!(
+        (first.generation, first.sequence, first.pts, first.gap),
+        (1, 1, 2, false)
+    );
+    let frame = state.lock().unwrap().latest[&12].clone();
+    // Identical pixels keep the Frame but are a new, fresher arrival.
+    push(3, &data).unwrap();
+    let second = arrival(&state).unwrap();
+    assert!(Arc::ptr_eq(&frame, &state.lock().unwrap().latest[&12]));
+    assert_eq!((second.sequence, second.pts), (2, 3));
+    // A rejected buffer retires the image and marks the next arrival.
+    assert!(publish(&state, RIGHT, image(4, 3), 4, &[0; 47], 16).is_none());
+    assert!(arrival(&state).is_none());
+    push(5, &data).unwrap();
+    let third = arrival(&state).unwrap();
+    assert_eq!((third.sequence, third.gap), (3, true));
+    // Cursor metadata is its own observation and never an arrival.
+    let changes = *state.lock().unwrap().signal.0.lock().unwrap();
+    let cursor = Cursor {
+        generation: 0,
+        position: Some([1, 2]),
+        hotspot: [0, 0],
+        pts: 6,
+        received: 6,
+    };
+    state.lock().unwrap().cursor(12, cursor);
+    assert_eq!(arrival(&state).unwrap(), third);
+    assert_eq!(state.lock().unwrap().cursors[&12].generation, 1);
+    assert!(*state.lock().unwrap().signal.0.lock().unwrap() > changes);
+    // An older cursor sample never replaces a newer one.
+    state.lock().unwrap().cursor(
+        12,
+        Cursor {
+            pts: 5,
+            position: None,
+            ..cursor
+        },
+    );
+    assert_eq!(state.lock().unwrap().cursors[&12].position, Some([1, 2]));
+    // A new scene starts a new generation and forgets everything.
+    let mut v = reply(1);
+    v["focus_generation"] = json!(99);
+    state.lock().unwrap().observe(scene(v), 7);
+    {
+        let s = state.lock().unwrap();
+        assert!(s.arrivals.is_empty() && s.cursors.is_empty() && s.latest.is_empty());
+        assert_eq!(s.generation, 2);
+    }
+    push(8, &data).unwrap();
+    assert_eq!(
+        arrival(&state).map(|a| (a.generation, a.sequence)),
+        Some((2, 1))
+    );
+    state.lock().unwrap().close();
+    state.lock().unwrap().cursor(12, cursor);
+    assert!(state.lock().unwrap().cursors.is_empty());
+}
+
 // Synthetic post-recognition work only. No microphone, model, desktop or
 // service. Report timing instead of imposing a machine-dependent CI threshold.
 #[test]

@@ -1,0 +1,22 @@
+#pragma once
+#include <stdbool.h>
+struct sway_output;
+struct wlr_output_state;
+struct wlr_output_event_present;
+void ghost_prepare(void);
+void ghost_init(void);
+bool ghost_render(struct sway_output *, struct wlr_output_state *);
+void ghost_remove(struct sway_output *);
+void ghost_present(struct sway_output *, struct wlr_output_event_present *);
+void ghost_finish(void);
+#include <stddef.h>
+#include <stdint.h>
+struct wlr_buffer;
+void ghost_clear(void);
+bool ghost_draw(uint64_t, const char *, size_t, int, int);
+bool ghost_paint(struct sway_output *, struct wlr_buffer *);
+struct wlr_scene_output;
+void ghost_dirty(struct wlr_scene_output *);
+bool ghost_anchor(uint64_t, int, const char *, size_t, int, int);
+bool ghost_find(uint64_t, const char *, size_t, int64_t, int, int);
+void *ghost_list(uint64_t, size_t *, uint64_t *);

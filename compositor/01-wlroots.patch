@@ -1,0 +1,82 @@
+--- a/include/wlr/types/wlr_compositor.h
++++ b/include/wlr/types/wlr_compositor.h
+@@ -131,6 +131,7 @@
+ };
+ 
+ struct wlr_surface {
++	uint64_t ghost_id;
+ 	struct wl_resource *resource;
+ 	struct wlr_compositor *compositor;
+ 	/**
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -58,6 +58,9 @@
+ };
+ 
+ /** A node is an object in the scene. */
++struct wlr_scene_node;
++void wlr_scene_node_visible_bounds(struct wlr_scene_node *node, struct wlr_box *box);
++
+ struct wlr_scene_node {
+ 	enum wlr_scene_node_type type;
+ 	struct wlr_scene_tree *parent;
+@@ -210,6 +213,9 @@
+ 
+ /** A viewport for an output in the scene-graph */
+ struct wlr_scene_output {
++	struct timespec ghost_damage, ghost_compose;
++	void (*ghost_dirty)(struct wlr_scene_output *);
++	bool ghost_preview;
+ 	struct wlr_output *output;
+ 	struct wl_list link; // wlr_scene.outputs
+ 	struct wlr_scene *scene;
+@@ -551,6 +557,7 @@
+ 	int lx, int ly);
+ 
+ struct wlr_scene_output_state_options {
++	bool omit_cursor;
+ 	struct wlr_scene_timer *timer;
+ 	struct wlr_color_transform *color_transform;
+ 
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -372,6 +372,8 @@
+ 	pixman_region32_intersect_rect(&clipped, damage, 0, 0, output->width, output->height);
+ 
+ 	if (!pixman_region32_empty(&clipped)) {
++		clock_gettime(CLOCK_MONOTONIC, &scene_output->ghost_damage);
++		if (scene_output->ghost_dirty) scene_output->ghost_dirty(scene_output);
+ 		wlr_output_schedule_frame(scene_output->output);
+ 		wlr_damage_ring_add(&scene_output->damage_ring, &clipped);
+ 
+@@ -1454,7 +1456,9 @@
+ 			.output = data->output,
+ 			.direct_scanout = false,
+ 		};
+-		wl_signal_emit_mutable(&scene_buffer->events.output_sample, &sample_event);
++		if (!data->output->ghost_preview) {
++			wl_signal_emit_mutable(&scene_buffer->events.output_sample, &sample_event);
++		}
+ 
+ 		if (entry->highlight_transparent_region) {
+ 			wlr_render_pass_add_rect(data->render_pass, &(struct wlr_render_rect_options){
+@@ -2327,7 +2331,9 @@
+ 		}
+ 	}
+ 
+-	wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
++	if (!options->omit_cursor) {
++		wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
++	}
+ 	pixman_region32_fini(&render_data.damage);
+ 
+ 	if (!wlr_render_pass_submit(render_pass)) {
+@@ -2433,3 +2439,8 @@
+ 	scene_output_for_each_scene_buffer(&box, &scene_output->scene->tree.node, 0, 0,
+ 		iterator, user_data);
+ }
++
++void wlr_scene_node_visible_bounds(struct wlr_scene_node *node, struct wlr_box *box) {
++	pixman_box32_t *b = pixman_region32_extents(&node->visible);
++	*box = (struct wlr_box){b->x1, b->y1, b->x2 - b->x1, b->y2 - b->y1};
++}
