@@ -1,8 +1,8 @@
 # Ghost’s GNOME Shell helper
 
 The session bus service `dev.heka.Ghost.Desktop` uses the same interface name
-at `/dev/heka/Ghost/Desktop`. Both methods take no arguments and return one JSON
-string. `Where()` keeps the [bubble placement contract](../../../docs/floating-room.md).
+at `/dev/heka/Ghost/Desktop`. Each read returns one JSON string.
+`Where()` keeps the [bubble placement contract](../../../docs/floating-room.md).
 `Snapshot()` gives the [desktop worker](../../../docs/design/ghost-desktop-access.md)
 read-only window identity and geometry. It does no screen capture or input.
 
@@ -42,11 +42,48 @@ read-only window identity and geometry. It does no screen capture or input.
   before using it. Moving or rescaling a window need not change focus. The
   worker must separately establish the mapping to captured pixels.
 
+## Window navigation
+
+`Windows()` returns the same version 1 snapshot with additional fields. It
+leaves the original two reads unchanged. Like the other methods, navigation
+is available to callers on the session bus. The helper reads no titles or
+window contents. It returns JSON `null` for a locked session or when Mutter
+lists more than 128 windows, since a partial list could hide a dialog.
+
+- `windows` lists logical places, each with a root `handle`, desktop entry
+  `app_id` when known, workspace index, `focused`, `dialog` and a `target`
+  handle. The target follows the transient chain to its leaf. Competing
+  branches give a null target. The snapshot's `focus.handle` still identifies
+  the actual focused window, including a focused dialog.
+- `workspace_generation` advances on a switch, addition, removal or reorder.
+  `display_generation` advances on monitor changes. `work_area` is the usable
+  rectangle of the focused monitor, when available.
+- `revision` identifies the complete observation, including its Shell session.
+  Shell recomputes it immediately before acting and refuses a mismatch.
+
+| Request | Effect to check with a new read |
+| --- | --- |
+| `Focus(revision, handle)` | The given root's target is focused and showing, across workspaces if necessary. |
+| `Open(revision, desktopId)` | A new focused window belongs to the exact installed, visible desktop entry. Use `Focus` for existing windows. |
+| `Tile(revision, side)` | The focused window occupies the `left` or `right` half of the work area. An odd extra pixel goes on the right. |
+| `Move(revision, monitor)` | The focused window is on the requested zero-based monitor (D-Bus `u`). |
+
+All other arguments are strings. A boolean reply reports acceptance only.
+Layout requests leave dialogs and fullscreen windows alone. Tiling uses
+frame placement and requires a resizable window. Mutter can refuse resize
+while maximized. Ghost leaves the window as it was in that case.
+
+The [worker's navigator](../../../crates/ghostd/src/desktop/windows.rs) keeps
+up to 32 observed places in memory. It rechecks a result for up to two
+seconds without resending the request. On uncertainty, inspect the desktop
+before accepting another instruction. A missing helper, unsupported version
+or new Shell session retires the old history.
+
 ## Check without a running desktop
 
 From the repository root run `apps/desktop/gnome-shell/check.sh`. It needs GJS,
 `glib-compile-resources` and `dbus-run-session`. The script runs the extension
-on a private bus with mock Shell objects, tests both methods and removes its
+on a private bus with mock Shell objects, tests the reads and requests and removes its
 temporary files. It does not install or enable the helper.
 
 ## GNOME 50 workstation probe

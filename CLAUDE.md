@@ -13,8 +13,22 @@ Before any non-trivial task, read:
 [Epic #216](https://github.com/heka-vault/ghost/issues/216) holds the accepted
 [ADR 0082](docs/adr/0082-local-desktop-access-by-voice.md), the
 [implementation plan](docs/design/ghost-desktop-access.md) and the live backlog.
-Claim an unassigned `ready-for-agent` child with no open blockers and record
-the branch and base commit before starting. Leave a tested handoff on the issue.
+For independent pickup, claim an unassigned `ready-for-agent` child with no
+open blockers. Record the branch and base commit before starting. Leave a
+tested handoff on the issue.
+
+When coordinating several agents, reserve each issue on GitHub and give
+each independent assignment its own worktree and file scope. Start related
+work from a verified integration commit while CI runs if its prerequisites
+are available there. Record that base on the issue and reconcile with
+`origin/main` before publishing. Keep the dependencies until integration.
+
+Agents hand their changes back to the coordinator. The coordinator reviews
+and combines them on one branch, runs shared checks once and aims for one
+commit and one PR per coherent batch. Take the batch through required CI
+and the merge queue. Remove completed temporary worktrees after verifying
+their changes are preserved.
+
 Use disposable fixtures for unattended checks. Reserve the real workstation
 trial for its operator.
 

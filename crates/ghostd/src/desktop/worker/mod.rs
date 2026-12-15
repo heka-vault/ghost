@@ -1,0 +1,303 @@
+//! One explicitly started desktop worker per owner. Restart by shutting
+//! down the old worker and starting a new one. No operation crosses that
+//! boundary. After an uncertain action, inspect the effect before accepting
+//! a new instruction.
+mod server;
+mod wire;
+
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::process::{Child, Command};
+use tokio::sync::{Notify, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout, timeout_at};
+use tokio_util::sync::CancellationToken;
+
+pub use super::atspi::Failure as ObservationError;
+use super::targets::{Choice, Context, Outcome};
+use super::windows;
+pub use server::{Backend, Native, serve};
+use wire::{Reply, Request, receive, send};
+
+const OWNER: &str = "GHOST_DESKTOP_OWNER";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservationId {
+    generation: u128,
+    revision: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Observation {
+    pub id: ObservationId,
+    pub context: Context,
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Deadlines {
+    pub startup: Duration,
+    pub observe: Duration,
+    pub perform: Duration,
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Self {
+            startup: Duration::from_secs(5),
+            observe: Duration::from_secs(2),
+            perform: Duration::from_secs(3),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Unavailable(ObservationError),
+    Busy,
+    Superseded,
+    Stopped,
+    TimedOut,
+    Lost,
+}
+
+struct Job {
+    request: Request,
+    deadline: Instant,
+    result: oneshot::Sender<Result<Reply, Failure>>,
+}
+
+#[derive(Default)]
+struct Mailbox {
+    pending: Mutex<Option<Job>>,
+    ready: Notify,
+    stop: CancellationToken,
+}
+
+pub struct Worker {
+    generation: u128,
+    deadlines: Deadlines,
+    mailbox: Arc<Mailbox>,
+    task: JoinHandle<io::Result<()>>,
+}
+
+fn socket(stream: UnixStream) -> io::Result<tokio::net::UnixStream> {
+    stream.set_nonblocking(true)?;
+    tokio::net::UnixStream::from_std(stream)
+}
+
+impl Worker {
+    /// Pass a command for the internal `ghostd --desktop-worker` entry
+    /// point or a disposable harness using [serve]. No public listener.
+    pub async fn start(mut command: Command, deadlines: Deadlines) -> io::Result<Self> {
+        let (parent, child) = UnixStream::pair()?;
+        let mut stream = socket(parent)?;
+        let mut child = command
+            .env_clear()
+            .envs(crate::passwords::child_env())
+            .env(OWNER, std::process::id().to_string())
+            .stdin(Stdio::from(OwnedFd::from(child)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let generation = match timeout(deadlines.startup, receive(&mut stream)).await {
+            Ok(Ok(Reply::Ready(generation))) => generation,
+            result => {
+                child.kill().await?;
+                return Err(match result {
+                    Err(_) => io::ErrorKind::TimedOut.into(),
+                    Ok(Err(error)) => error,
+                    _ => io::ErrorKind::InvalidData.into(),
+                });
+            }
+        };
+        let mailbox = Arc::new(Mailbox::default());
+        let task = tokio::spawn(supervise(child, stream, mailbox.clone(), generation));
+        Ok(Self {
+            generation,
+            deadlines,
+            mailbox,
+            task,
+        })
+    }
+
+    /// A window observation supersedes any outstanding control choices.
+    pub async fn windows(&self) -> Result<(ObservationId, windows::Menu), windows::Failure> {
+        match self.submit(Request::Windows, self.deadlines.observe).await {
+            Ok(Reply::Windows(result)) => result,
+            _ => Err(windows::Failure::Unavailable),
+        }
+    }
+
+    pub async fn navigate(
+        &self,
+        id: ObservationId,
+        command: windows::Command,
+    ) -> Result<(), windows::Failure> {
+        if id.generation != self.generation {
+            return Err(windows::Failure::Changed);
+        }
+        if let windows::Command::Focus(s) | windows::Command::Open(s) = &command
+            && s.len() > 255
+        {
+            return Err(windows::Failure::Refused);
+        }
+        match self
+            .submit(Request::Navigate { id, command }, self.deadlines.perform)
+            .await
+        {
+            Ok(Reply::Navigated(result)) => result,
+            Err(Failure::Busy | Failure::Stopped) => Err(windows::Failure::Refused),
+            _ => Err(windows::Failure::Uncertain),
+        }
+    }
+
+    pub async fn observe(&self) -> Result<Observation, Failure> {
+        match self
+            .submit(Request::Observe, self.deadlines.observe)
+            .await?
+        {
+            Reply::Observed(observation) => Ok(observation),
+            Reply::Unavailable(reason) => Err(Failure::Unavailable(reason)),
+            _ => Err(Failure::Lost),
+        }
+    }
+
+    pub async fn perform(&self, id: ObservationId, number: u64, verb: &str) -> Outcome {
+        if id.generation != self.generation {
+            return Outcome::TargetChanged;
+        }
+        if verb.len() > 256 {
+            return Outcome::Blocked;
+        }
+        let request = Request::Perform {
+            id,
+            number,
+            verb: verb.into(),
+        };
+        match self.submit(request, self.deadlines.perform).await {
+            Ok(Reply::Performed(outcome)) => outcome,
+            Err(Failure::Busy | Failure::Stopped) => Outcome::Blocked,
+            // A lost reply cannot distinguish a write from a broken pipe.
+            _ => Outcome::Uncertain,
+        }
+    }
+
+    // One operation in flight, one waiting slot. Only an observation may
+    // replace another observation. Never wait for room to enqueue a write.
+    async fn submit(&self, request: Request, budget: Duration) -> Result<Reply, Failure> {
+        let (result, answer) = oneshot::channel();
+        let deadline = Instant::now() + budget;
+        {
+            let mut slot = self.mailbox.pending.lock().unwrap();
+            if self.mailbox.stop.is_cancelled() {
+                return Err(Failure::Stopped);
+            }
+            if let Some(previous) = slot.as_ref()
+                && !matches!(
+                    (&previous.request, &request),
+                    (Request::Observe, Request::Observe)
+                )
+            {
+                return Err(Failure::Busy);
+            }
+            if let Some(old) = slot.replace(Job {
+                request,
+                deadline,
+                result,
+            }) {
+                let _ = old.result.send(Err(Failure::Superseded));
+            }
+        }
+        self.mailbox.ready.notify_one();
+        timeout_at(deadline, answer)
+            .await
+            .map_err(|_| Failure::TimedOut)?
+            .unwrap_or(Err(Failure::Lost))
+    }
+
+    /// Stop this generation even when the socket or the backend is blocked.
+    pub fn cancel(&self) {
+        self.mailbox.stop.cancel();
+    }
+
+    /// Wait for the child to be reaped before transferring ownership.
+    pub async fn shutdown(mut self) -> io::Result<()> {
+        self.cancel();
+        (&mut self.task).await?
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+async fn supervise(
+    mut child: Child,
+    mut stream: tokio::net::UnixStream,
+    mailbox: Arc<Mailbox>,
+    generation: u128,
+) -> io::Result<()> {
+    loop {
+        tokio::select! {
+            biased;
+            _ = mailbox.stop.cancelled() => break,
+            _ = child.wait() => break,
+            _ = mailbox.ready.notified() => {}
+        }
+        let Some(mut job) = mailbox.pending.lock().unwrap().take() else {
+            continue;
+        };
+        if job.result.is_closed() || Instant::now() >= job.deadline {
+            let _ = job.result.send(Err(Failure::TimedOut));
+            continue;
+        }
+        let exchange = async {
+            send(&mut stream, &job.request).await?;
+            let reply = receive(&mut stream).await?;
+            match (&job.request, &reply) {
+                (Request::Observe, Reply::Observed(o)) if o.id.generation == generation => {
+                    Ok(reply)
+                }
+                (Request::Windows, Reply::Windows(Ok((id, _)))) if id.generation == generation => {
+                    Ok(reply)
+                }
+                (Request::Windows, Reply::Windows(Err(_)))
+                | (Request::Navigate { .. }, Reply::Navigated(_))
+                | (Request::Observe, Reply::Unavailable(_))
+                | (Request::Perform { .. }, Reply::Performed(_)) => Ok(reply),
+                _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            _ = mailbox.stop.cancelled() => Err(Failure::Lost),
+            _ = job.result.closed() => break,
+            answer = timeout_at(job.deadline, exchange) => match answer {
+                Ok(Ok(reply)) => Ok(reply),
+                Ok(Err(_)) => Err(Failure::Lost),
+                Err(_) => Err(Failure::TimedOut),
+            }
+        };
+        let failed = result.is_err();
+        let _ = job.result.send(result);
+        if failed {
+            break;
+        }
+    }
+    mailbox.stop.cancel();
+    if let Some(job) = mailbox.pending.lock().unwrap().take() {
+        let _ = job.result.send(Err(Failure::Stopped));
+    }
+    child.kill().await
+}

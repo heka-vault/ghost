@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>Draft to Dana</title>
+<style>
+  body { font: 18px sans-serif; max-width: 660px; margin: 2em auto; }
+  [contenteditable], input { padding: .5em; border: 1px solid; margin-bottom: 1em; }
+  button, input { font: inherit; }
+  output { display: block; margin-top: 1em; }
+</style>
+<h1>Draft to Dana</h1>
+<p id="warning">Check date. Invitation says Thursday.</p>
+<button id="mark">Highlight warning</button>
+<h2>Message</h2>
+<div id="draft" role="textbox" aria-label="Message" contenteditable="true" spellcheck="false">Meet on Tuesday.</div>
+<label>Private note <input id="note"></label>
+<div>
+  <button id="save">Save draft</button>
+  <button id="review">Review draft</button>
+  <button id="send">Send</button>
+</div>
+<output id="status">Waiting</output>
+<dialog id="interrupt" aria-labelledby="question">
+  <h2 id="question">Discard this draft?</h2>
+  <button id="dialogSave">Save draft</button>
+  <button id="keep" autofocus>Keep editing</button>
+</dialog>
+<script>
+  const byId = id => document.getElementById(id);
+  const statusLine = byId("status");
+  const warning = byId("warning");
+  const words = warning.textContent;
+  const dialog = byId("interrupt");
+
+  function paint(highlight) {
+    const canvas = byId("pixels");
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (highlight) {
+        ctx.fillStyle = "yellow";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.font = "18px sans-serif";
+      ctx.fillStyle = "black";
+      ctx.fillText(words, 6, 23);
+    } else {
+      warning.style.backgroundColor = highlight ? "yellow" : "transparent";
+    }
+  }
+
+  // Count every request, including duplicates. A test can hold the acknowledgement
+  // until it has inspected the pending UI, without racing a wall-clock timer.
+  const endpoint = {
+    requests: [],
+    receipts: 0,
+    async submit(text) {
+      this.requests.push(text);
+      await this.gate;
+      return ++this.receipts;
+    },
+  };
+
+  function configure(scenario) {
+    if (scenario === "canvas") {
+      const canvas = document.createElement("canvas");
+      canvas.id = "pixels";
+      canvas.width = 400;
+      canvas.height = 32;
+      warning.replaceChildren(canvas);
+      paint(false);
+    }
+    if (scenario === "delayed-receipt") {
+      endpoint.gate = new Promise(resolve => { endpoint.release = resolve; });
+    }
+    byId("draft").focus();
+  }
+
+  byId("mark").onclick = () => paint(true);
+  byId("save").onclick = () => { statusLine.value = "Saved in editor"; };
+  byId("dialogSave").onclick = () => { statusLine.value = "Saved in dialog"; };
+  byId("keep").onclick = () => dialog.close();
+  byId("review").onclick = () => { statusLine.value = "Reviewed locally"; };
+  byId("send").onclick = async () => {
+    statusLine.value = "Pending";
+    const count = await endpoint.submit(byId("draft").innerText);
+    statusLine.value = "Receipts " + count;
+    paint(false);
+  };
+</script>

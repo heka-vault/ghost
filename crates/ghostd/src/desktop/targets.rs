@@ -4,10 +4,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use serde::{Deserialize, Serialize};
+
 /// Change the session on worker or Shell restart. Window handles must be
 /// unique for the window's lifetime. Advance the generation even on a
 /// focus change away and back to the same window.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Context {
     pub session: String,
     pub window: String,
@@ -18,7 +20,7 @@ pub struct Context {
 /// An object in the observed window. The worker qualifies each object ID
 /// with its application and incarnation, e.g. when a toolkit reuses paths.
 /// Role and verb names are canonical platform identifiers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     pub object: String,
     pub modal: Option<String>,
@@ -31,7 +33,7 @@ pub struct Candidate {
     pub label_for: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub number: u64,
     pub target: Candidate,
@@ -173,7 +175,7 @@ pub enum Evidence {
     Unknown,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[must_use]
 pub enum Outcome {
     Done,

@@ -15,22 +15,43 @@ DRAFT = "Meet on Tuesday."
 WARNING = "Check date. Invitation says Thursday."
 
 
-def run():
+def lab_environment(directory):
+    # Whitelist the environment so we never inherit the host display or bus.
+    return {
+        "HOME": directory,
+        "XDG_RUNTIME_DIR": directory,
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "GSETTINGS_BACKEND": "memory",
+        "LIBGL_ALWAYS_SOFTWARE": "1",
+    }
+
+
+def stop_session(session):
+    # The launcher can exit while children are still writing under HOME.
+    with suppress(ProcessLookupError):
+        os.killpg(session.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            session.poll()
+            os.killpg(session.pid, 0)
+            time.sleep(0.02)
+        os.killpg(session.pid, signal.SIGKILL)
+    session.wait()
+
+
+def run(rust_probe=None):
     with TemporaryDirectory(prefix="ghost-wayland-", dir="/tmp") as directory:
-        # Whitelist the environment so we never inherit the host display or bus.
         env = {
-            "HOME": directory,
-            "XDG_RUNTIME_DIR": directory,
-            "PATH": "/usr/bin:/bin",
-            "LANG": "C.UTF-8",
+            **lab_environment(directory),
             "GDK_BACKEND": "wayland",
             "GDK_DEBUG": "no-portals",
             "GIO_USE_VFS": "local",
             "GTK_A11Y": "atspi",
             "GSK_RENDERER": "cairo",
-            "GSETTINGS_BACKEND": "memory",
-            "LIBGL_ALWAYS_SOFTWARE": "1",
         }
+        if rust_probe:
+            env["DESKTOP_LAB_PROBE"] = str(Path(rust_probe).resolve(strict=True))
         command = [
             "dbus-run-session",
             "--",
@@ -66,17 +87,7 @@ def run():
         except subprocess.TimeoutExpired:
             sys.exit(f"{log.read_text()}Timed out starting or running the test desktop")
         finally:
-            # dbus-run-session can exit before Mutter writes its final session file.
-            # Wait for the entire group before removing HOME.
-            with suppress(ProcessLookupError):
-                os.killpg(session.pid, signal.SIGTERM)
-                deadline = time.monotonic() + 2
-                while time.monotonic() < deadline:
-                    session.poll()
-                    os.killpg(session.pid, 0)
-                    time.sleep(0.02)
-                os.killpg(session.pid, signal.SIGKILL)
-            session.wait()
+            stop_session(session)
 
 
 def fixture():
@@ -158,6 +169,15 @@ def probe(child):
 
     def click(name):
         node = button(name)
+        if (binary := os.getenv("DESKTOP_LAB_PROBE")) and name in ("Review draft", "Keep editing"):
+            env = dict(os.environ, DESKTOP_LAB_BUS=node.app.bus_name, DESKTOP_LAB_ACTION=name)
+            subprocess.run(
+                [binary, "--ignored", "--exact", "desktop::lab::gtk_actions", "--nocapture"],
+                env=env,
+                check=True,
+                timeout=8,
+            )
+            return
         actions = [node.get_action_name(i) for i in range(node.get_n_actions())]
         if actions.count("click") != 1 or not node.do_action(actions.index("click")):
             sys.exit(f"Cannot activate {name} with actions {actions}")
@@ -194,9 +214,9 @@ def probe(child):
 
 
 def main():
-    if len(sys.argv) == 1:
+    if len(sys.argv) == 1 or (len(sys.argv) == 3 and sys.argv[1] == "--rust-probe"):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit("Desktop lab terminated"))
-        run()
+        run(sys.argv[2] if len(sys.argv) == 3 else None)
         return
     if not (
         os.environ.get("WAYLAND_DISPLAY") == "ghost-lab"

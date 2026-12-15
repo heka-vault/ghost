@@ -58,6 +58,11 @@ fn main() -> anyhow::Result<()> {
     use std::io::IsTerminal;
     // #197: the startup record counts from here.
     ghostd::timing::mark_process_start();
+    // Private desktop child. No daemon settings, logging or vault access.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-worker")) {
+        return ghostd::desktop::worker::serve(ghostd::desktop::worker::Native::default())
+            .map_err(Into::into);
+    }
     // `settings.env` first, so every command (and the log level) reads it however Ghost was
     // started: a plain `ghostd run` from a shell, or a launcher that loaded it already.
     let (settings_path, settings) = ghostd::config::load_settings_file();

@@ -53,3 +53,93 @@ SIGTERM while Mutter starts. It shuts down the process group and removes its
 temporary home, session logs and socket. To check rejection before launch,
 `tools/desktop-access/smoke.py probe` from a normal shell should fail with
 instructions to invoke the script without arguments.
+
+## Rust backend on native GTK
+
+Run the following workstation test from the repository root. It requires
+the GTK lab dependencies above, so the normal headless CI suite leaves it out.
+
+```sh
+cargo test --locked -p ghostd --lib desktop::lab::gtk_actions -- --ignored --exact --nocapture
+```
+
+The launcher hands the accessibility bus name of its own disposable app
+to the Rust test executable. Rust selects Review draft and Keep editing
+by role, name and verb, rechecks each target and requires evidence of the
+label change or modal dismissal. While the dialog is open, only its Save
+button should be available. The Python observer checks the effects again
+from outside Ghost. Only the test build can use this fixture identity.
+
+## Chromium editor
+
+The GTK command above works independently. For the browser check use system
+Python and a recent sandboxed Linux Chrome or Chromium binary (tested with
+Chrome 158). The default is `/opt/google/chrome/chrome`. Set `CHROME` to an
+absolute executable path for another installation. No driver, package install,
+display, login or running browser is needed.
+
+```sh
+tools/desktop-access/chromium.py
+```
+
+This runs five scenarios in fresh pages. Each reads the warning, highlights
+it, inserts `café 東京 ` at offset 5 in a contenteditable draft and reviews
+the result. A modal interrupts the refocused editor. Both Save draft buttons
+are rendered, with the background inert. Keep editing must restore focus
+to the same element with the entire draft intact. Send must clear the mark
+and produce exactly one request and one receipt for the edited text.
+
+| Scenario | Additional checks |
+| --- | --- |
+| `accessible` | The warning text matches in the DOM and Chromium accessibility tree. |
+| `canvas` | The warning is drawn only on canvas. The probe checks ink pixels, highlight and absence of the text from the accessibility tree. |
+| `stale-focus` | Focus moves to Private note after selection. The stale selection fails validation. The note stays empty. |
+| `destroyed-control` | A clone with the same ID replaces the editor. The old reference is disconnected. Both this case and stale focus require a fresh selection before input. |
+| `delayed-receipt` | An unresolved promise holds the acknowledgement until the probe observes Pending, one request and zero receipts. Releasing it completes the original request. |
+
+Replay one failure with the following command. A successful recovery is a pass.
+Look for `selected`, `destroyed-control` with `detached` true and `ready` false,
+then `reselected` before the single edit.
+
+```sh
+tools/desktop-access/chromium.py --scenario destroyed-control
+```
+
+### Reading the evidence
+
+Stdout is one JSON object. Check the process exit code before piping it to
+a formatter. Exit 0 requires `status` of `passed`. Exit 1 reports `failed`
+with an error and any checkpoints reached, including for a browser startup
+failure or a 30-second timeout. Browser diagnostics go to stderr. Test a
+missing binary with the command below. Expect exit 2, `missing-dependency`
+and no runs. Invalid command arguments also exit 2 with usage on stderr.
+
+```sh
+CHROME=/nonexistent/ghost-browser tools/desktop-access/chromium.py
+```
+
+Version 1 includes the browser version and an ordered `runs` array. Each
+run identifies its scenario, counts hands-on interventions (zero for these
+unattended runs) and lists `checkpoints` in observation order. Each step
+includes DOM focus (control ID, `body` after removal or `null` if the page
+lost focus), target identity and readiness for insertion,
+draft and note, modal and Save button state, status, submitted texts and
+receipt count. Its `events` are the focus changes, clicks and input events
+since the previous step. All `elapsed_ms` values use the page's monotonic
+clock from probe setup. Forced interruptions are scripted steps. The final
+check rejects extra clicks or edits, including behind the modal.
+
+### Isolation and limits
+
+The launcher shares the GTK lab's environment allowlist and process-group
+cleanup. It uses a private home, profile and runtime in `/tmp/ghost-chromium-*`,
+disconnected bus addresses, headless rendering and inherited pipes for the
+DevTools protocol. It disables background networking, blocks host resolution
+and supplies [editor.html](editor.html) directly to a blank page. The page
+policy blocks network requests. Its mock endpoint is an in-memory counter.
+There is no HTTP server, debugging port, recipient account or live delivery.
+
+[probe.js](probe.js) observes the page while [chromium.py](chromium.py)
+uses Chromium's own pointer and text input commands. These checks establish
+fixture behavior only. They do not test OCR, voice, AT-SPI, the compositor's
+foreground window, Ghost's target selection or an installed Electron app.

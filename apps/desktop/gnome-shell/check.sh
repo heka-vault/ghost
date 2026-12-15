@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the actual GJS extension and D-Bus interface with two stub Shell imports.
+# Exercise the actual GJS extension and D-Bus interface with stub Shell imports.
 set -euo pipefail
 cd "$(dirname "$0")"
 tmp="$(mktemp -d)"
@@ -12,9 +12,18 @@ cat >"$tmp/stubs.xml" <<'XML'
   </gresource>
 </gresources>
 XML
-echo 'export const inputMethod = global.inputMethod; export class Extension {}' >"$tmp/stub.js"
+cat >"$tmp/stub.js" <<'JS'
+export const {inputMethod, layoutManager, activateWindow, overview, sessionMode} = global;
+export class Extension {}
+JS
+# GJS outside Shell lacks the compositor's private GI namespaces.
+mkdir "$tmp/ghost-desktop@heka.dev"
+sed -e "s|import Meta from 'gi://Meta';|const {Meta} = global;|" \
+    -e "s|import Shell from 'gi://Shell';|const {Shell} = global;|" \
+    ghost-desktop@heka.dev/extension.js >"$tmp/ghost-desktop@heka.dev/extension.js"
+cp check.js "$tmp/"
 glib-compile-resources --sourcedir="$tmp" --target="$tmp/stubs.gresource" "$tmp/stubs.xml"
 # Avoid starting desktop services such as GVfs in the user's runtime directory.
 export GIO_USE_VFS=local HOME="$tmp" XDG_RUNTIME_DIR="$tmp"
 unset DISPLAY WAYLAND_DISPLAY
-dbus-run-session -- gjs -m check.js "$tmp/stubs.gresource"
+dbus-run-session -- gjs -m "$tmp/check.js" "$tmp/stubs.gresource"
