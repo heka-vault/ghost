@@ -1,4 +1,4 @@
-//! Dictation from the key (ADR 0077 as amended 2026-11-25): typed instead of the clipboard,
+//! Dictation from the key (ADR 0077 as amended 2026-11-25): typed (never the clipboard),
 //! the model's tidy, the pieces read at pauses and shown live, the sound muted and put back,
 //! and the key's exception to Not listening. A fake host whose microphone the test speaks
 //! into and goes quiet on, a recognizer that reads one text per piece, and fakes for the
@@ -14,11 +14,18 @@ use super::*;
 /// 20 ms frames, loud while `talking` is set and silent otherwise.
 struct Mic {
     talking: Arc<AtomicBool>,
+    frames: Option<usize>,
 }
 
 #[async_trait]
 impl MediaIn for Mic {
     async fn next_frame(&mut self) -> Option<Audio> {
+        if let Some(left) = self.frames.as_mut() {
+            if *left == 0 {
+                return None;
+            }
+            *left -= 1;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
         let v = if self.talking.load(Ordering::SeqCst) {
             4000
@@ -68,6 +75,7 @@ struct Host {
     off: AtomicBool,
     model: SharedRecognizer,
     talking: Arc<AtomicBool>,
+    frames: Option<usize>,
     pieces: bool,
     into: DictationInto,
 }
@@ -76,7 +84,7 @@ struct Host {
 impl super::Host for Host {
     // The daemon's rule (`DaemonHost`): not listening refuses a command, not the key.
     fn refusal(&self, origin: Origin) -> Option<DictationReason> {
-        (self.off.load(Ordering::SeqCst) && origin == Origin::Command)
+        (self.off.load(Ordering::SeqCst) && origin != Origin::Key)
             .then_some(DictationReason::NotListening)
     }
     fn still_allowed(&self, origin: Origin) -> Option<DictationReason> {
@@ -88,6 +96,7 @@ impl super::Host for Host {
     async fn open(&self) -> Result<Box<dyn MediaIn>, DictationReason> {
         Ok(Box::new(Mic {
             talking: self.talking.clone(),
+            frames: self.frames,
         }))
     }
     fn recognizer(&self) -> Option<SharedRecognizer> {
@@ -108,20 +117,74 @@ impl super::Host for Host {
     }
 }
 
-#[derive(Default)]
 struct Typed {
     typed: Mutex<Vec<String>>,
     fail: bool,
+    fail_before_keys: bool,
+    ready: AtomicBool,
+    /// Every typing tried, failed or not.
+    tries: AtomicUsize,
+}
+
+impl Default for Typed {
+    fn default() -> Self {
+        Self {
+            typed: Mutex::new(Vec::new()),
+            fail: false,
+            fail_before_keys: false,
+            ready: AtomicBool::new(true),
+            tries: AtomicUsize::new(0),
+        }
+    }
 }
 
 #[async_trait]
 impl Typer for Typed {
     async fn type_text(&self, text: &str) -> Result<(), DictationReason> {
-        if self.fail {
+        self.tries.fetch_add(1, Ordering::SeqCst);
+        if self.fail || self.fail_before_keys {
             return Err(DictationReason::TypingFailed);
         }
         self.typed.lock().unwrap().push(text.to_string());
         Ok(())
+    }
+    fn ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+    async fn type_once(&self, text: &str, still_there: Check<'_>) -> TypeOnce {
+        if !still_there().await {
+            return TypeOnce::Moved;
+        }
+        self.tries.fetch_add(1, Ordering::SeqCst);
+        if self.fail_before_keys {
+            return TypeOnce::Failed { partial: false };
+        }
+        if self.fail {
+            return TypeOnce::Failed { partial: true };
+        }
+        self.typed.lock().unwrap().push(text.to_string());
+        TypeOnce::Typed
+    }
+}
+
+/// Which field has the keyboard each time it is asked: the answers in order, the last one
+/// from then on.
+#[derive(Default)]
+struct Keyboard {
+    answers: Mutex<Vec<Option<focus::Target>>>,
+    asked: AtomicUsize,
+}
+
+#[async_trait]
+impl focus::Focus for Keyboard {
+    async fn editable(&self) -> Option<focus::Target> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let mut a = self.answers.lock().unwrap();
+        if a.len() > 1 {
+            a.remove(0)
+        } else {
+            a.first().cloned().flatten()
+        }
     }
 }
 
@@ -190,16 +253,6 @@ impl Muter for Sound {
 }
 
 #[derive(Default)]
-struct Board(Mutex<Vec<String>>);
-
-impl Clipboard for Board {
-    fn set(&self, text: Zeroizing<String>) -> Result<(), DictationReason> {
-        self.0.lock().unwrap().push(text.to_string());
-        Ok(())
-    }
-}
-
-#[derive(Default)]
 struct Notes(Mutex<Vec<Note>>);
 
 impl Notifier for Notes {
@@ -218,17 +271,22 @@ struct World {
     tidy: Arc<Tidy>,
     views: Arc<Views>,
     sound: Arc<Sound>,
-    board: Arc<Board>,
     notes: Arc<Notes>,
+    keyboard: Arc<Keyboard>,
 }
 
 struct Setup {
     texts: Vec<&'static str>,
     pieces: bool,
     fail_typing: bool,
+    fail_before_keys: bool,
     tidy: Option<&'static str>,
     level: u8,
     into: DictationInto,
+    keyboard: Vec<Option<focus::Target>>,
+    not_ready: bool,
+    frames: Option<usize>,
+    limit: Duration,
 }
 
 impl Default for Setup {
@@ -237,9 +295,14 @@ impl Default for Setup {
             texts: vec!["Hello there."],
             pieces: false,
             fail_typing: false,
+            fail_before_keys: false,
             tidy: None,
             level: super::review::DEFAULT_LEVEL,
             into: DictationInto::Cursor,
+            keyboard: vec![field("editor")],
+            not_ready: false,
+            frames: None,
+            limit: LIMIT,
         }
     }
 }
@@ -280,12 +343,19 @@ fn world(s: Setup) -> World {
         off: AtomicBool::new(false),
         model,
         talking: talking.clone(),
+        frames: s.frames,
         pieces: s.pieces,
         into: s.into,
     });
     let typed = Arc::new(Typed {
         fail: s.fail_typing,
+        fail_before_keys: s.fail_before_keys,
+        ready: AtomicBool::new(!s.not_ready),
         ..Typed::default()
+    });
+    let keyboard = Arc::new(Keyboard {
+        answers: Mutex::new(s.keyboard),
+        ..Keyboard::default()
     });
     let tidy = Arc::new(Tidy {
         answer: s.tidy,
@@ -295,12 +365,10 @@ fn world(s: Setup) -> World {
     });
     let views = Arc::new(Views::default());
     let sound = Arc::new(Sound::default());
-    let board = Arc::new(Board::default());
     let notes = Arc::new(Notes::default());
     let escape = Arc::new(Esc::default());
     let d = Dictation::with_parts(
         host.clone(),
-        board.clone(),
         notes.clone(),
         Parts {
             typer: typed.clone(),
@@ -308,8 +376,9 @@ fn world(s: Setup) -> World {
             live: views.clone(),
             muter: sound.clone(),
             escape: escape.clone(),
+            focus: keyboard.clone(),
         },
-        LIMIT,
+        s.limit,
     );
     World {
         d,
@@ -321,8 +390,8 @@ fn world(s: Setup) -> World {
         tidy,
         views,
         sound,
-        board,
         notes,
+        keyboard,
     }
 }
 
@@ -341,6 +410,18 @@ fn scenes(w: &World) -> Vec<DictationScene> {
     out
 }
 
+/// The drafts the composer was handed, each the final view's text.
+fn drafts(w: &World) -> Vec<String> {
+    w.views
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|v| v.scene == DictationScene::Draft)
+        .filter_map(|v| v.text.clone())
+        .collect()
+}
+
 async fn settle(what: impl Fn() -> bool) {
     for _ in 0..400 {
         if what() {
@@ -352,16 +433,23 @@ async fn settle(what: impl Fn() -> bool) {
 }
 
 #[tokio::test]
-async fn the_key_types_what_was_said_and_puts_it_on_the_clipboard_too() {
+async fn the_key_types_without_replacing_a_screenshot() {
     let w = world(Setup::default());
     assert_eq!(w.d.start_key().await.state, DictationState::Recording);
+    assert_eq!(
+        w.sound.muted.load(Ordering::SeqCst),
+        1,
+        "muted while recording"
+    );
     tokio::time::sleep(Duration::from_millis(80)).await;
     let v = w.d.stop().await;
     assert_eq!(outcome(&v), (DictationOutcome::Typed, None));
     assert_eq!(*w.typed.typed.lock().unwrap(), ["Hello there."]);
-    // Typing can't tell whether a window took it, so it is on the clipboard too (2026-12-09).
-    assert_eq!(*w.board.0.lock().unwrap(), ["Hello there."]);
-    assert!(v.result.unwrap().clipboard);
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 1);
+    // At the start, before the keys, and after them.
+    assert_eq!(w.keyboard.asked.load(Ordering::SeqCst), 3);
+    assert!(drafts(&w).is_empty(), "typed, so no draft");
+    assert!(!v.result.unwrap().clipboard);
     // The scene says it all: no notification at the start or for the typed text.
     assert!(w.notes.0.lock().unwrap().is_empty());
     assert_eq!(
@@ -373,71 +461,476 @@ async fn the_key_types_what_was_said_and_puts_it_on_the_clipboard_too() {
             DictationScene::Typed
         ]
     );
-    let last = w.views.0.lock().unwrap().last().cloned().unwrap();
-    assert!(last.key);
+    {
+        let views = w.views.0.lock().unwrap();
+        assert!(views.iter().all(|v| v.into == DictationInto::Cursor));
+        assert!(views.last().unwrap().key);
+        assert!(
+            views
+                .iter()
+                .all(|v| v.scene != DictationScene::Writing || v.text.is_none())
+        );
+        assert_eq!(
+            views.last().unwrap().sentence.as_deref(),
+            Some("Typed 12 characters.")
+        );
+    }
+    // The ready chime before the mute, the sound put back last, and no falling chime.
+    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(*w.sound.order.lock().unwrap(), ["chime", "mute", "restore"]);
+    // A late stop does nothing and never types twice.
     assert_eq!(
-        last.sentence.as_deref(),
-        Some("Typed 12 characters, and they're on your clipboard.")
+        outcome(&w.d.stop().await),
+        (
+            DictationOutcome::Refused,
+            Some(DictationReason::NotDictating)
+        )
     );
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn a_command_still_ends_on_the_clipboard_and_is_notified() {
-    let w = world(Setup::default());
-    w.d.start().await;
+async fn a_command_ends_as_a_private_draft_never_typed_or_tidied_and_is_notified() {
+    // C5: the host would have the key's words typed at the cursor, and the tidy asks the
+    // model; a command does neither and never writes the clipboard: its words are a draft
+    // in the tray's composer, and only there.
+    let w = world(Setup {
+        tidy: Some("Hello, there!"),
+        ..Setup::default()
+    });
+    assert_eq!(w.d.start().await.state, DictationState::Recording);
     tokio::time::sleep(Duration::from_millis(80)).await;
     let v = w.d.stop().await;
-    assert_eq!(outcome(&v), (DictationOutcome::OnClipboard, None));
-    assert!(
-        w.typed.typed.lock().unwrap().is_empty(),
+    assert_eq!(outcome(&v), (DictationOutcome::Draft, None));
+    assert!(!v.result.unwrap().clipboard);
+    assert_eq!(
+        w.typed.tries.load(Ordering::SeqCst),
+        0,
         "a command never types"
     );
-    assert_eq!(*w.board.0.lock().unwrap(), ["Hello there."]);
     assert_eq!(
         w.tidy.asked.load(Ordering::SeqCst),
         0,
         "nor goes to the model"
     );
+    assert_eq!(w.tidy.warmed.load(Ordering::SeqCst), 0, "nor starts one");
+    assert_eq!(drafts(&w), ["Hello there."]);
+    assert_eq!(
+        scenes(&w),
+        [
+            DictationScene::Starting,
+            DictationScene::Listening,
+            DictationScene::Writing,
+            DictationScene::Draft
+        ]
+    );
+    {
+        let views = w.views.0.lock().unwrap();
+        assert!(
+            views
+                .iter()
+                .all(|v| !v.key && v.into == DictationInto::Ghost)
+        );
+        assert_eq!(
+            views.iter().filter(|v| v.text.is_some()).count(),
+            1,
+            "the words reach the composer once, as the draft"
+        );
+    }
+    // The notifications carry kinds and numbers: "Dictating", then how it ended.
     let notes = w.notes.0.lock().unwrap();
-    assert_eq!(notes.len(), 2, "Dictating, then how it ended: {notes:?}");
+    assert_eq!(
+        *notes,
+        [Note::Recording, Note::Ended(v.result.unwrap())],
+        "{notes:?}"
+    );
 }
 
 #[tokio::test]
-async fn english_only_an_accent_comes_off_and_the_text_is_typed() {
-    let w = world(Setup {
-        texts: vec!["Meet me at the caf\u{e9}."],
-        ..Setup::default()
-    });
-    w.d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    let v = w.d.stop().await;
-    assert_eq!(outcome(&v), (DictationOutcome::Typed, None));
-    assert_eq!(*w.typed.typed.lock().unwrap(), ["Meet me at the cafe."]);
-    // The clipboard has it as said, accent and all: only typing is held to the keyboard's keys.
-    assert_eq!(*w.board.0.lock().unwrap(), ["Meet me at the caf\u{e9}."]);
+async fn a_command_with_no_composer_is_refused_and_opens_nothing() {
+    struct Closed;
+    impl Live for Closed {
+        fn available(&self) -> bool {
+            false
+        }
+        fn show(&self, _view: DictationLiveView) {}
+    }
+    let w = world(Setup::default());
+    let d = Dictation::with_parts(
+        w.host.clone(),
+        w.notes.clone(),
+        Parts {
+            typer: w.typed.clone(),
+            reviewer: w.tidy.clone(),
+            live: Arc::new(Closed),
+            muter: w.sound.clone(),
+            escape: w.escape.clone(),
+            ..Parts::default()
+        },
+        LIMIT,
+    );
+    for v in [d.start().await, d.toggle().await] {
+        assert_eq!(v.state, DictationState::Idle);
+        assert_eq!(
+            outcome(&v),
+            (DictationOutcome::Refused, Some(DictationReason::NoDesktop))
+        );
+    }
+    assert_eq!(w.reads.load(Ordering::SeqCst), 0, "nothing was recorded");
+    assert_eq!(w.sound.muted.load(Ordering::SeqCst), 0);
+    assert!(w.escape.0.lock().unwrap().is_empty(), "Escape never taken");
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn nothing_typable_goes_to_the_clipboard_and_is_notified() {
+async fn the_key_types_a_small_fix_from_the_tidy_and_otherwise_the_words_as_read() {
+    // (read, the model's answer, level, typed, times the model was asked)
+    for (read, tidy, level, typed, asked) in [
+        // English only: an accent comes off.
+        (
+            "Meet me at the caf\u{e9}.",
+            None,
+            super::review::DEFAULT_LEVEL,
+            "Meet me at the cafe.",
+            None,
+        ),
+        // Pure dictation types every filler and asks no model.
+        (
+            "um so I I I think uh we ship",
+            Some("I think we ship."),
+            0,
+            "um so I I I think uh we ship",
+            Some(0),
+        ),
+        (
+            "so um I think we we should ship it friday",
+            Some("I think we should ship it Friday."),
+            super::review::DEFAULT_LEVEL,
+            "I think we should ship it Friday.",
+            Some(1),
+        ),
+        (
+            "send it to the hole team",
+            Some("Send it to the whole team."),
+            super::review::DEFAULT_LEVEL,
+            "Send it to the whole team.",
+            Some(1),
+        ),
+        // A rewrite is not taken.
+        (
+            "can you check the build",
+            Some("Sure! I checked: the build passed on main, all green."),
+            super::review::DEFAULT_LEVEL,
+            "can you check the build",
+            Some(1),
+        ),
+    ] {
+        let w = world(Setup {
+            texts: vec![read],
+            tidy,
+            level,
+            ..Setup::default()
+        });
+        w.d.start_key().await;
+        if level > 0 {
+            // The tidy's model starts with the recording; nothing is asked while recording.
+            settle(|| w.tidy.warmed.load(Ordering::SeqCst) == 1).await;
+            assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 0, "{read}");
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let v = w.d.stop().await;
+        assert_eq!(outcome(&v), (DictationOutcome::Typed, None), "{read}");
+        assert_eq!(*w.typed.typed.lock().unwrap(), [typed]);
+        assert!(drafts(&w).is_empty());
+        if let Some(asked) = asked {
+            assert_eq!(w.tidy.asked.load(Ordering::SeqCst), asked, "{read}");
+        }
+        if level == 0 {
+            assert_eq!(w.tidy.warmed.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+#[test]
+fn a_note_and_its_stop_and_cancel_are_standalone_utterances() {
+    use ghost_voice::wakeword::note_opening;
+    assert_eq!(note_opening("Write this down for me!"), Some(""));
+    assert_eq!(note_opening("take a note."), Some(""));
+    assert_eq!(note_opening("Don't write this down for me."), None);
+    assert_eq!(note_opening("Take a notebook."), None);
+    assert_eq!(
+        note_opening("Write this down for me: email it."),
+        Some("email it.")
+    );
+    assert!(note_done("Hey, Ghost, stop dictating."));
+    assert!(!note_done("He said Ghost, stop dictating."));
+    assert!(note_cancel("Ghost, cancel dictation."));
+    assert!(note_cancel("hey ghost cancel dictation"));
+    assert!(!note_cancel("Don't cancel dictation."));
+    assert!(!note_cancel("Ghost, cancel dictation and the meeting."));
+}
+
+#[tokio::test]
+async fn a_voice_note_is_local_unsent_and_stops_at_a_separate_command() {
     let w = world(Setup {
-        texts: vec!["\u{6771}\u{4eac}"],
+        texts: vec!["Remember the tickets.", "Ghost, stop dictating."],
+        pieces: true,
         ..Setup::default()
     });
-    w.d.start_key().await;
+    let release = w.d.start_note(Zeroizing::new("Trip Friday.".into())).await;
+    settle(|| w.d.recording_note().is_some()).await;
+    speak_pieces(&w, 2).await;
+    settle(|| w.d.state() == DictationState::Idle).await;
+    release.await.unwrap();
+    assert_eq!(outcome(&w.d.view()), (DictationOutcome::Draft, None));
+    let views = w.views.0.lock().unwrap();
+    assert!(
+        views
+            .iter()
+            .all(|v| !v.key && v.into == DictationInto::Ghost)
+    );
+    assert_eq!(
+        views.iter().filter_map(|v| v.text.as_deref()).next_back(),
+        Some("Trip Friday. Remember the tickets.")
+    );
+    assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 0);
+    assert!(w.typed.typed.lock().unwrap().is_empty());
+}
+
+// --- "Hey Ghost, dictate this for me" ------------------------------------------------------
+
+fn field(name: &str) -> Option<focus::Target> {
+    Some(focus::Target::named(name))
+}
+
+/// Say each of the reader's texts as a piece of its own, a pause after each.
+async fn speak_pieces(w: &World, n: usize) {
+    for i in 1..=n {
+        w.talking.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        w.talking.store(false, Ordering::SeqCst);
+        settle(|| w.reads.load(Ordering::SeqCst) >= i).await;
+    }
+}
+
+fn last_view(w: &World) -> DictationLiveView {
+    w.views.0.lock().unwrap().last().cloned().unwrap()
+}
+
+async fn dictate(w: &World, first: &str) -> oneshot::Receiver<()> {
+    let release =
+        w.d.start_spoken(
+            ghost_voice::wakeword::Spoken::Dictate,
+            Zeroizing::new(first.into()),
+        )
+        .await;
+    settle(|| w.d.recording_note().is_some()).await;
+    release
+}
+
+/// A field dictation by voice (its first sentence already said) or from the key, which take
+/// the same typing: a spoken one's release, and the text its draft should hold.
+async fn begin(w: &World, voice: bool) -> (Option<oneshot::Receiver<()>>, &'static str) {
+    if voice {
+        (Some(dictate(w, "Before.").await), "Before. Hello there.")
+    } else {
+        assert_eq!(w.d.start_key().await.state, DictationState::Recording);
+        (None, "Hello there.")
+    }
+}
+
+fn listening(w: &World) -> DictationLiveView {
+    w.views
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|v| v.scene == DictationScene::Listening)
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn dictating_by_voice_types_once_into_the_field_that_had_the_keyboard() {
+    let w = world(Setup {
+        texts: vec!["Remember the tickets.", "Ghost, stop dictating."],
+        pieces: true,
+        keyboard: vec![field("editor")],
+        ..Setup::default()
+    });
+    let release = dictate(&w, "The meeting is Thursday.").await;
+    // The first sentence is the preview from the start, for the field, not a note.
+    let first = listening(&w);
+    assert_eq!(first.into, DictationInto::Cursor);
+    assert_eq!(first.text.as_deref(), Some("The meeting is Thursday."));
+    assert!(
+        w.typed.typed.lock().unwrap().is_empty(),
+        "nothing typed yet"
+    );
+    speak_pieces(&w, 2).await;
+    settle(|| w.d.state() == DictationState::Idle).await;
+    release.await.unwrap();
+    assert_eq!(outcome(&w.d.view()), (DictationOutcome::Typed, None));
+    assert_eq!(
+        *w.typed.typed.lock().unwrap(),
+        ["The meeting is Thursday. Remember the tickets."]
+    );
+    assert!(drafts(&w).is_empty(), "typed, so no draft");
+    assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 0, "nor a model");
+    assert_eq!(w.tidy.warmed.load(Ordering::SeqCst), 0);
+    assert_eq!(w.keyboard.asked.load(Ordering::SeqCst), 3);
+    assert!(!last_view(&w).key);
+}
+
+#[tokio::test]
+async fn a_spoken_command_inside_the_text_is_only_text() {
+    // Finished by the tray (`stop` is what its Finish and the key's press call), and typed
+    // from the key: the words of a command are words.
+    for (voice, read) in [
+        (true, "Then run the tests, Ghost, stop dictating."),
+        (false, "Ghost, cancel dictation."),
+    ] {
+        let w = world(Setup {
+            texts: vec![read],
+            keyboard: vec![field("editor")],
+            ..Setup::default()
+        });
+        let _release = if voice {
+            Some(dictate(&w, "").await)
+        } else {
+            w.d.start_key().await;
+            None
+        };
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(outcome(&w.d.stop().await), (DictationOutcome::Typed, None));
+        assert_eq!(*w.typed.typed.lock().unwrap(), [read]);
+    }
+}
+
+#[tokio::test]
+async fn a_field_that_changed_before_typing_keeps_a_draft_and_types_nothing() {
+    for voice in [true, false] {
+        let w = world(Setup {
+            keyboard: vec![field("editor"), field("chat")],
+            ..Setup::default()
+        });
+        let (_release, text) = begin(&w, voice).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let v = w.d.stop().await;
+        assert_eq!(
+            outcome(&v),
+            (DictationOutcome::Draft, Some(DictationReason::TypingFailed))
+        );
+        assert!(!v.result.unwrap().clipboard);
+        assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
+        assert_eq!(w.keyboard.asked.load(Ordering::SeqCst), 2);
+        let last = last_view(&w);
+        assert_eq!(last.key, !voice);
+        assert_eq!(last.into, DictationInto::Ghost);
+        assert_eq!(last.text.as_deref(), Some(text));
+        assert_eq!(last.sentence.as_deref(), Kept::Moved.sentence());
+        assert!(matches!(
+            w.notes.0.lock().unwrap().last(),
+            Some(Note::Said(_, said)) if Some(*said) == Kept::Moved.sentence()
+        ));
+    }
+}
+
+#[tokio::test]
+async fn no_field_with_the_keyboard_is_a_draft_from_the_start_with_no_dialog() {
+    for voice in [true, false] {
+        for (keyboard, not_ready, kept) in [
+            (vec![None], false, Kept::NoTarget),
+            (vec![field("editor")], true, Kept::NotReady),
+        ] {
+            let w = world(Setup {
+                keyboard,
+                not_ready,
+                ..Setup::default()
+            });
+            let (_release, text) = begin(&w, voice).await;
+            // The bubble says it is taking a note while it still records.
+            let first = listening(&w);
+            assert_eq!(first.into, DictationInto::Ghost);
+            assert_eq!(first.key, !voice);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let v = w.d.stop().await;
+            assert_eq!(
+                outcome(&v),
+                (DictationOutcome::Draft, Some(DictationReason::TypingFailed))
+            );
+            assert!(!v.result.unwrap().clipboard);
+            assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
+            let last = last_view(&w);
+            assert_eq!(last.into, DictationInto::Ghost);
+            assert_eq!(last.text.as_deref(), Some(text));
+            assert_eq!(last.sentence.as_deref(), kept.sentence());
+        }
+    }
+
+    // Allowed at the start, not by the finish: still a draft, and no dialog opened.
+    let w = world(Setup {
+        keyboard: vec![field("editor")],
+        ..Setup::default()
+    });
+    assert_eq!(w.d.start_key().await.state, DictationState::Recording);
+    w.typed.ready.store(false, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(60)).await;
     let v = w.d.stop().await;
     assert_eq!(
         outcome(&v),
-        (DictationOutcome::OnClipboard, Some(DictationReason::NoKeys))
+        (DictationOutcome::Draft, Some(DictationReason::TypingFailed))
     );
-    assert!(w.typed.typed.lock().unwrap().is_empty());
-    // The clipboard is notified even from the key: "Press Ctrl+V".
-    assert_eq!(w.notes.0.lock().unwrap().len(), 1);
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
+    assert_eq!(last_view(&w).text.as_deref(), Some("Hello there."));
+    assert_eq!(last_view(&w).sentence.as_deref(), Kept::NotReady.sentence());
 }
 
 #[tokio::test]
-async fn typing_that_fails_falls_back_to_the_clipboard() {
+async fn a_typing_that_fails_or_whose_field_moves_is_never_sent_again() {
+    let general = Some("Ghost couldn't type it. Open Ghost to edit or copy your draft.");
+    for voice in [true, false] {
+        // (the keyboard's answers, fails partway, fails before any key, the sentence)
+        for (keyboard, fail_typing, fail_before_keys, sentence) in [
+            (vec![field("editor")], true, false, Kept::Partial.sentence()),
+            // Typed, but the keyboard was somewhere else after: it may have gone there in part.
+            (
+                vec![field("editor"), field("editor"), field("chat")],
+                false,
+                false,
+                Kept::Partial.sentence(),
+            ),
+            (vec![field("editor")], false, true, general),
+        ] {
+            let w = world(Setup {
+                keyboard,
+                fail_typing,
+                fail_before_keys,
+                ..Setup::default()
+            });
+            let (_release, text) = begin(&w, voice).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let v = w.d.stop().await;
+            assert_eq!(
+                outcome(&v),
+                (DictationOutcome::Draft, Some(DictationReason::TypingFailed))
+            );
+            assert_eq!(w.typed.tries.load(Ordering::SeqCst), 1, "tried once only");
+            assert_eq!(last_view(&w).sentence.as_deref(), sentence);
+            assert_eq!(last_view(&w).text.as_deref(), Some(text));
+            if fail_typing {
+                // The notification says the same, not the general "couldn't type it".
+                assert!(matches!(
+                    w.notes.0.lock().unwrap().last(),
+                    Some(Note::Said(_, said)) if Some(*said) == sentence
+                ));
+            }
+        }
+    }
+
+    // Words with no keys keep a draft instead of overwriting the clipboard.
     let w = world(Setup {
+        texts: vec!["東京"],
         fail_typing: true,
         ..Setup::default()
     });
@@ -446,67 +939,118 @@ async fn typing_that_fails_falls_back_to_the_clipboard() {
     let v = w.d.stop().await;
     assert_eq!(
         outcome(&v),
+        (DictationOutcome::Draft, Some(DictationReason::NoKeys))
+    );
+    assert!(w.typed.typed.lock().unwrap().is_empty());
+    assert_eq!(last_view(&w).into, DictationInto::Ghost);
+    assert_eq!(last_view(&w).text.as_deref(), Some("東京"));
+    assert_eq!(w.notes.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_dictation_that_stops_by_itself_keeps_a_draft_and_types_nothing() {
+    for voice in [true, false] {
+        let w = world(Setup {
+            keyboard: vec![field("editor")],
+            limit: Duration::from_millis(200),
+            ..Setup::default()
+        });
+        let (_release, text) = begin(&w, voice).await;
+        settle(|| w.d.state() == DictationState::Idle).await;
+        assert_eq!(
+            outcome(&w.d.view()),
+            (DictationOutcome::Draft, Some(DictationReason::Limit))
+        );
+        assert!(!w.d.view().result.unwrap().clipboard);
+        assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
+        let last = last_view(&w);
+        assert_eq!(last.into, DictationInto::Ghost);
+        assert_eq!(last.sentence.as_deref(), Kept::Limit.sentence());
+        assert_eq!(last.text.as_deref(), Some(text));
+    }
+
+    // The microphone ending on its own is no finish either.
+    let w = world(Setup {
+        texts: vec!["cut off"],
+        keyboard: vec![field("editor")],
+        frames: Some(3),
+        ..Setup::default()
+    });
+    assert_eq!(w.d.start_key().await.state, DictationState::Recording);
+    settle(|| w.d.state() == DictationState::Idle).await;
+    assert_eq!(
+        outcome(&w.d.view()),
         (
-            DictationOutcome::OnClipboard,
-            Some(DictationReason::TypingFailed)
+            DictationOutcome::Draft,
+            Some(DictationReason::MicrophoneEnded)
         )
     );
-    assert_eq!(*w.board.0.lock().unwrap(), ["Hello there."]);
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
+    let last = last_view(&w);
+    assert_eq!(last.into, DictationInto::Ghost);
+    assert_eq!(last.sentence.as_deref(), Kept::MicrophoneEnded.sentence());
+    assert_eq!(last.text.as_deref(), Some("cut off"));
 }
 
 #[tokio::test]
-async fn pure_dictation_types_every_filler_and_asks_no_model() {
+async fn ghost_cancel_dictation_on_its_own_drops_the_preview() {
     let w = world(Setup {
-        texts: vec!["um so I I I think uh we ship"],
-        tidy: Some("I think we ship."),
-        level: 0,
+        texts: vec!["Remember the tickets.", "Ghost, cancel dictation."],
+        pieces: true,
+        keyboard: vec![field("editor")],
         ..Setup::default()
     });
-    w.d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    w.d.stop().await;
+    let release = dictate(&w, "Private words.").await;
+    speak_pieces(&w, 2).await;
+    settle(|| w.d.state() == DictationState::Idle).await;
+    release.await.unwrap();
     assert_eq!(
-        *w.typed.typed.lock().unwrap(),
-        ["um so I I I think uh we ship"]
+        outcome(&w.d.view()),
+        (DictationOutcome::Cancelled, Some(DictationReason::Operator))
     );
-    assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 0);
-    assert_eq!(w.tidy.warmed.load(Ordering::SeqCst), 0);
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
+    let last = last_view(&w);
+    assert_eq!(last.scene, DictationScene::Stopped);
+    assert_eq!(last.text, None);
+    assert!(drafts(&w).is_empty());
 }
 
 #[tokio::test]
-async fn the_tidys_model_starts_with_the_recording_and_is_asked_once() {
-    let w = world(Setup {
-        texts: vec!["so um I think we we should ship it friday"],
-        tidy: Some("I think we should ship it Friday."),
-        ..Setup::default()
-    });
-    w.d.start_key().await;
-    settle(|| w.tidy.warmed.load(Ordering::SeqCst) == 1).await;
-    assert_eq!(
-        w.tidy.asked.load(Ordering::SeqCst),
-        0,
-        "nothing is asked while recording"
-    );
-    w.d.stop().await;
-    assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        *w.typed.typed.lock().unwrap(),
-        ["I think we should ship it Friday."]
-    );
-}
-
-#[tokio::test]
-async fn the_ready_chime_plays_before_the_mute_and_the_sound_is_put_back_last() {
+async fn not_listening_refuses_a_command_or_voice_before_escape_and_the_key_still_opens_the_microphone()
+ {
     let w = world(Setup::default());
-    w.d.start_key().await;
+    w.host.off.store(true, Ordering::SeqCst);
+    assert_eq!(
+        outcome(&w.d.start().await),
+        (
+            DictationOutcome::Refused,
+            Some(DictationReason::NotListening)
+        )
+    );
+    drop(
+        w.d.start_spoken(
+            ghost_voice::wakeword::Spoken::Dictate,
+            Zeroizing::new(String::new()),
+        )
+        .await,
+    );
+    assert_eq!(w.d.state(), DictationState::Idle);
+    assert_eq!(
+        last_view(&w).sentence.as_deref(),
+        Some(
+            DictationResult::refused(DictationReason::NotListening)
+                .sentence()
+                .as_str()
+        )
+    );
+    assert!(w.escape.0.lock().unwrap().is_empty(), "Escape never taken");
+    assert_eq!(w.d.start_key().await.state, DictationState::Recording);
     tokio::time::sleep(Duration::from_millis(60)).await;
-    w.d.stop().await;
-    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
-    assert_eq!(*w.sound.order.lock().unwrap(), ["chime", "mute", "restore"]);
+    assert_eq!(outcome(&w.d.stop().await).0, DictationOutcome::Typed);
 }
 
 #[tokio::test]
-async fn into_ghosts_window_nothing_is_typed_and_the_tidied_text_is_shown_and_copied() {
+async fn into_ghosts_window_nothing_is_typed_and_the_tidied_text_is_ready_to_copy() {
     let w = world(Setup {
         texts: vec!["so um I think we we should ship it friday"],
         tidy: Some("I think we should ship it Friday."),
@@ -516,25 +1060,19 @@ async fn into_ghosts_window_nothing_is_typed_and_the_tidied_text_is_shown_and_co
     w.d.start_key().await;
     tokio::time::sleep(Duration::from_millis(60)).await;
     let v = w.d.stop().await;
-    assert_eq!(outcome(&v), (DictationOutcome::OnClipboard, None));
+    assert_eq!(outcome(&v), (DictationOutcome::Draft, None));
     assert!(w.typed.typed.lock().unwrap().is_empty(), "nothing is typed");
     assert_eq!(
-        *w.board.0.lock().unwrap(),
-        ["I think we should ship it Friday."]
+        w.keyboard.asked.load(Ordering::SeqCst),
+        0,
+        "Ghost target never snapshots focus"
     );
-    // The window is told from the first view on, and given the text as it was copied.
+    assert!(!v.result.unwrap().clipboard);
     let views = w.views.0.lock().unwrap().clone();
     assert!(views.iter().all(|v| v.into == DictationInto::Ghost));
     assert_eq!(views[0].scene, DictationScene::Starting);
-    let written: Vec<_> = views
-        .iter()
-        .filter(|v| v.scene == DictationScene::Writing)
-        .filter_map(|v| v.text.as_deref())
-        .collect();
-    assert_eq!(written, ["I think we should ship it Friday."]);
-    let last = views.last().unwrap();
-    assert_eq!(last.scene, DictationScene::Clipboard);
-    assert!(last.text.is_none());
+    assert_eq!(drafts(&w), ["I think we should ship it Friday."]);
+    assert_eq!(views.last().unwrap().scene, DictationScene::Draft);
     // The window says it: no notification. The falling chime comes after the sound is back.
     assert!(w.notes.0.lock().unwrap().is_empty());
     settle(|| w.sound.order.lock().unwrap().len() == 4).await;
@@ -542,50 +1080,6 @@ async fn into_ghosts_window_nothing_is_typed_and_the_tidied_text_is_shown_and_co
         *w.sound.order.lock().unwrap(),
         ["chime", "mute", "restore", "done"]
     );
-}
-
-#[tokio::test]
-async fn where_the_cursor_is_stays_typed_and_floating_and_plays_no_done_chime() {
-    let w = world(Setup::default());
-    w.d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    assert_eq!(outcome(&w.d.stop().await).0, DictationOutcome::Typed);
-    let views = w.views.0.lock().unwrap().clone();
-    assert!(views.iter().all(|v| v.into == DictationInto::Cursor));
-    assert!(
-        views
-            .iter()
-            .all(|v| v.scene != DictationScene::Writing || v.text.is_none())
-    );
-    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
-    assert!(!w.sound.order.lock().unwrap().contains(&"done"));
-}
-
-#[tokio::test]
-async fn the_models_small_fix_is_typed_and_a_rewrite_is_not() {
-    let w = world(Setup {
-        texts: vec!["send it to the hole team"],
-        tidy: Some("Send it to the whole team."),
-        ..Setup::default()
-    });
-    w.d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    w.d.stop().await;
-    assert_eq!(
-        *w.typed.typed.lock().unwrap(),
-        ["Send it to the whole team."]
-    );
-
-    let w = world(Setup {
-        texts: vec!["can you check the build"],
-        tidy: Some("Sure! I checked: the build passed on main, all green."),
-        ..Setup::default()
-    });
-    w.d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    w.d.stop().await;
-    assert_eq!(w.tidy.asked.load(Ordering::SeqCst), 1);
-    assert_eq!(*w.typed.typed.lock().unwrap(), ["can you check the build"]);
 }
 
 #[tokio::test]
@@ -636,85 +1130,77 @@ async fn pieces_are_read_at_pauses_while_speaking_and_shown_live() {
 }
 
 #[tokio::test]
-async fn the_sound_is_muted_while_recording_and_put_back_however_it_ends() {
-    let w = world(Setup::default());
-    w.d.start_key().await;
-    assert_eq!(w.sound.muted.load(Ordering::SeqCst), 1);
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    w.d.stop().await;
-    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
-
-    let w = world(Setup::default());
-    w.d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    w.d.cancel(DictationReason::Operator).await;
-    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
-    assert_eq!(w.sound.muted.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn the_key_opens_the_microphone_while_not_listening_and_a_command_does_not() {
-    let w = world(Setup::default());
-    w.host.off.store(true, Ordering::SeqCst);
-    assert_eq!(
-        outcome(&w.d.start().await),
-        (
-            DictationOutcome::Refused,
-            Some(DictationReason::NotListening)
-        )
-    );
-    assert_eq!(w.d.start_key().await.state, DictationState::Recording);
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    assert_eq!(outcome(&w.d.stop().await).0, DictationOutcome::Typed);
-}
-
-#[tokio::test]
-async fn a_cancel_while_the_model_tidies_types_nothing() {
-    struct Slow;
+async fn a_cancel_or_escape_while_the_model_tidies_types_nothing() {
+    #[derive(Default)]
+    struct Slow {
+        started: tokio::sync::Notify,
+        finish: tokio::sync::Notify,
+    }
     #[async_trait]
     impl Reviewer for Slow {
+        fn level(&self) -> u8 {
+            super::review::DEFAULT_LEVEL
+        }
         async fn review(
             &self,
             text: &str,
             _level: u8,
             _warm: Option<super::review::Warmed>,
         ) -> Option<Zeroizing<String>> {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            self.started.notify_one();
+            self.finish.notified().await;
             Some(Zeroizing::new(text.to_string()))
         }
     }
-    let w = world(Setup::default());
-    let d = Dictation::with_parts(
-        w.host.clone(),
-        w.board.clone(),
-        w.notes.clone(),
-        Parts {
-            typer: w.typed.clone(),
-            reviewer: Arc::new(Slow),
-            live: w.views.clone(),
-            muter: w.sound.clone(),
-            escape: w.escape.clone(),
-        },
-        LIMIT,
-    );
-    d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    let stopping = {
-        let d = d.clone();
-        tokio::spawn(async move { d.stop().await })
-    };
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(d.state(), DictationState::Reading, "the model is tidying");
-    d.cancel(DictationReason::Operator).await;
-    stopping.await.unwrap();
-    assert!(w.typed.typed.lock().unwrap().is_empty());
-    assert!(w.board.0.lock().unwrap().is_empty());
+    for escape in [false, true] {
+        let w = world(Setup::default());
+        let reviewer = Arc::new(Slow::default());
+        let d = Dictation::with_parts(
+            w.host.clone(),
+            w.notes.clone(),
+            Parts {
+                typer: w.typed.clone(),
+                reviewer: reviewer.clone(),
+                live: w.views.clone(),
+                muter: w.sound.clone(),
+                escape: w.escape.clone(),
+                focus: w.keyboard.clone(),
+            },
+            LIMIT,
+        );
+        d.start_key().await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let stopping = {
+            let d = d.clone();
+            tokio::spawn(async move { d.stop().await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), reviewer.started.notified())
+            .await
+            .expect("the reviewer started");
+        assert_eq!(d.state(), DictationState::Reading, "the model is tidying");
+        assert!(w.escape.held(1), "still held while it can be dropped");
+        if escape {
+            d.escape(1).await;
+        } else {
+            d.cancel(DictationReason::Operator).await;
+        }
+        reviewer.finish.notify_one();
+        stopping.await.unwrap();
+        assert!(w.typed.typed.lock().unwrap().is_empty());
+        assert!(drafts(&w).is_empty(), "a cancel keeps no draft");
+        assert!(!w.escape.held(1));
+        assert_eq!(
+            w.keyboard.asked.load(Ordering::SeqCst),
+            1,
+            "no pre-key focus recheck after a cancel"
+        );
+    }
 }
 
 #[tokio::test]
 async fn escape_drops_a_dictation_and_nothing_is_typed_or_copied() {
     // 2026-12-09: "never mind". Escape is held from the start; a press drops the recording,
-    // nothing is read into a window or onto the clipboard, and Escape is let go.
+    // nothing is read into a window or kept as a draft, and Escape is let go.
     let w = world(Setup::default());
     assert_eq!(w.d.start_key().await.state, DictationState::Recording);
     assert!(w.escape.held(1), "held while recording");
@@ -727,7 +1213,7 @@ async fn escape_drops_a_dictation_and_nothing_is_typed_or_copied() {
     assert_eq!(w.d.state(), DictationState::Idle);
     assert!(!w.escape.held(1), "let go once it is over");
     assert!(w.typed.typed.lock().unwrap().is_empty());
-    assert!(w.board.0.lock().unwrap().is_empty());
+    assert!(drafts(&w).is_empty(), "a cancel keeps no draft");
     assert_eq!(
         w.tidy.asked.load(Ordering::SeqCst),
         0,
@@ -736,54 +1222,9 @@ async fn escape_drops_a_dictation_and_nothing_is_typed_or_copied() {
     // The scene says it; no notification for a cancel the operator asked for.
     assert_eq!(scenes(&w).last(), Some(&DictationScene::Stopped));
     assert!(w.notes.0.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn escape_while_the_model_tidies_drops_it_too() {
-    struct Slow;
-    #[async_trait]
-    impl Reviewer for Slow {
-        fn level(&self) -> u8 {
-            super::review::DEFAULT_LEVEL
-        }
-        async fn review(
-            &self,
-            text: &str,
-            _level: u8,
-            _warm: Option<super::review::Warmed>,
-        ) -> Option<Zeroizing<String>> {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            Some(Zeroizing::new(text.to_string()))
-        }
-    }
-    let w = world(Setup::default());
-    let d = Dictation::with_parts(
-        w.host.clone(),
-        w.board.clone(),
-        w.notes.clone(),
-        Parts {
-            typer: w.typed.clone(),
-            reviewer: Arc::new(Slow),
-            live: w.views.clone(),
-            muter: w.sound.clone(),
-            escape: w.escape.clone(),
-        },
-        LIMIT,
-    );
-    d.start_key().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    let stopping = {
-        let d = d.clone();
-        tokio::spawn(async move { d.stop().await })
-    };
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(d.state(), DictationState::Reading, "the model is tidying");
-    assert!(w.escape.held(1), "still held while it can be dropped");
-    d.escape(1).await;
-    stopping.await.unwrap();
-    assert!(w.typed.typed.lock().unwrap().is_empty());
-    assert!(w.board.0.lock().unwrap().is_empty());
-    assert!(!w.escape.held(1));
+    // The sound is put back however it ends.
+    settle(|| w.sound.restored.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(w.sound.muted.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -814,13 +1255,85 @@ async fn escape_is_let_go_once_the_text_is_written_and_a_late_press_changes_noth
 }
 
 #[tokio::test]
-async fn a_refused_start_never_holds_escape() {
+async fn f9_cancel_during_slow_focus_snapshot_types_nothing() {
+    struct HangingFocus;
+    #[async_trait]
+    impl focus::Focus for HangingFocus {
+        async fn editable(&self) -> Option<focus::Target> {
+            std::future::pending().await
+        }
+    }
     let w = world(Setup::default());
-    // A command while not listening is refused before anything opens.
-    w.host.off.store(true, Ordering::SeqCst);
-    let v = w.d.start().await;
-    assert_ne!(v.state, DictationState::Recording);
-    assert!(w.escape.0.lock().unwrap().is_empty());
+    let d = Dictation::with_parts(
+        w.host.clone(),
+        w.notes.clone(),
+        Parts {
+            typer: w.typed.clone(),
+            reviewer: w.tidy.clone(),
+            live: w.views.clone(),
+            muter: w.sound.clone(),
+            escape: w.escape.clone(),
+            focus: Arc::new(HangingFocus),
+        },
+        LIMIT,
+    );
+    let starting = {
+        let d = d.clone();
+        tokio::spawn(async move { d.start_key().await })
+    };
+    settle(|| d.state() == DictationState::Starting).await;
+    let cancelled = d.cancel(DictationReason::Operator).await;
+    assert_eq!(
+        outcome(&cancelled),
+        (DictationOutcome::Cancelled, Some(DictationReason::Operator))
+    );
+    tokio::time::timeout(Duration::from_secs(1), starting)
+        .await
+        .expect("start_key exits promptly on cancel even with hung focus")
+        .unwrap();
+    assert_eq!(d.state(), DictationState::Idle);
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 0);
+    assert_eq!(w.sound.muted.load(Ordering::SeqCst), 0);
+    assert!(drafts(&w).is_empty());
+}
+
+#[tokio::test]
+async fn f9_finishes_spoken_field_dictation_explicitly_without_restarting() {
+    use super::key::{Action, KeyEvent, KeyMachine};
+
+    let w = world(Setup {
+        texts: vec!["Second sentence."],
+        keyboard: vec![field("editor")],
+        ..Setup::default()
+    });
+    let release = dictate(&w, "First sentence.").await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // Mirrors `desk::key_loop`: pressing F9 while spoken dictation is recording finishes it
+    // explicitly and consumes repeats/release without starting a new key dictation.
+    let mut m = KeyMachine::new();
+    assert_eq!(
+        m.on(KeyEvent::Down(Duration::from_millis(100))),
+        Some(Action::Start)
+    );
+    let generation =
+        w.d.recording_note()
+            .expect("spoken field dictation is active");
+    m.ended(Duration::from_millis(100));
+    let v = w.d.clone().finish(Some(generation)).await;
+    release.await.unwrap();
+
+    assert_eq!(outcome(&v), (DictationOutcome::Typed, None));
+    assert!(!v.result.unwrap().clipboard);
+    assert_eq!(
+        *w.typed.typed.lock().unwrap(),
+        ["First sentence. Second sentence."]
+    );
+    assert_eq!(w.typed.tries.load(Ordering::SeqCst), 1);
+    assert_eq!(w.keyboard.asked.load(Ordering::SeqCst), 3);
+    assert_eq!(m.on(KeyEvent::Down(Duration::from_millis(600))), None);
+    assert_eq!(m.on(KeyEvent::Up(Duration::from_millis(700))), None);
+    assert!(!m.active());
 }
 
 #[test]

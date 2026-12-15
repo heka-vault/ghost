@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_json_is_written_as_python_did() {
+    fn agent_json_is_written_as_python_did_and_blank_text_empties_a_file() {
         let tmp = tempfile::tempdir().unwrap();
         let f = files(tmp.path());
         let mut data = Map::new();
@@ -184,10 +184,8 @@ mod tests {
         );
         assert_eq!(read_agent_json(&tmp.path().join("cafe")).unwrap(), data);
         assert!(read_agent_json(&tmp.path().join("nowhere")).is_none());
-    }
 
-    #[test]
-    fn blank_text_empties_an_existing_file_and_makes_none() {
+        // Blank text empties an existing file, and makes none.
         let tmp = tempfile::tempdir().unwrap();
         let f = files(tmp.path());
         f.write("a", NOTES, "  ").unwrap();

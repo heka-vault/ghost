@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn append_creates_file_and_announces() {
+    async fn append_creates_the_file_and_announces_and_is_refused_outside_or_stale() {
         let (_tmp, gate, root) = make();
         let t = Target::File(FileTarget {
             path: root.join("today.md"),
@@ -214,10 +214,8 @@ mod tests {
             std::fs::read_to_string(root.join("today.md")).unwrap(),
             "demo is Friday\nsecond\n"
         );
-    }
 
-    #[tokio::test]
-    async fn outside_root_is_refused() {
+        // Outside the root is refused.
         let (tmp, gate, _root) = make();
         let elsewhere = Target::File(FileTarget {
             path: tmp.path().join("elsewhere.md"),
@@ -228,10 +226,8 @@ mod tests {
             "{err}"
         );
         assert!(!tmp.path().join("elsewhere.md").exists());
-    }
 
-    #[tokio::test]
-    async fn external_edit_makes_pending_append_stale() {
+        // An edit from outside makes a pending append stale.
         let (_tmp, gate, root) = make();
         let file = root.join("a.md");
         let t = Target::File(FileTarget { path: file.clone() });

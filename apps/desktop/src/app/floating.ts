@@ -2,13 +2,14 @@
  * The floating room's switch and state, as the shell keeps them (`src-tauri/src/floating/`,
  * ADR 0059): whether this desktop can float a window, the operator's choice, whether the
  * surface is up, whether the screen is being captured, the monitors, and the GNOME Shell
- * helper. In a browser (the mock) `&floating=on|off|refused` (on unless said, as the shell is
- * since 2026-11-25), `&capture=yes` and `&while_shared=hide|show|ask` stand in.
+ * helper. In a browser (the mock) `&floating=on|off|refused` (off by default),
+ * `&bubble=on|off` (on by default), `&capture=yes` and `&while_shared=hide|show|ask` stand in.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Sharing } from "../floating/scene";
 import { inTauri } from "../transport";
+import { watchShell } from "../floating/watchShell";
 
 export type MonitorPref = "other" | "here" | { named: string };
 
@@ -21,6 +22,7 @@ export type WhileShared = "hide" | "show" | "ask";
 
 export interface FloatingSettings {
   on: boolean;
+  bubble?: boolean;
   monitor: MonitorPref;
   /** Older shells don't send these: beside the work, no captions. */
   placement?: FloatingPlacement;
@@ -42,9 +44,14 @@ export interface FloatingStatus {
   helper: boolean;
 }
 
+/** Whether the speech bubble is on: `bubble` defaults to true in the shell's settings file. */
+export function bubbleEnabled(settings: Pick<FloatingSettings, "bubble">): boolean {
+  return settings.bubble ?? true;
+}
+
 /** The posture rule's `floating` input: on, up, and not kept out of a share. */
-export function canFloat(s: FloatingStatus | null): boolean {
-  if (!s || !s.settings.on || !s.running) return false;
+export function canFloat(s: FloatingStatus | null, dictating = false): boolean {
+  if (!s || !(dictating ? (s.settings.bubble ?? s.settings.on) : s.settings.on) || !s.running) return false;
   const sharing = s.sharing ?? (s.capture === "yes" ? "hidden" : "none");
   return sharing === "none" || sharing === "shown";
 }
@@ -61,14 +68,18 @@ export function prefOf(v: string): MonitorPref {
 function mockStatus(): FloatingStatus {
   const p = new URLSearchParams(window.location.search);
   const f = p.get("floating");
+  const b = p.get("bubble");
   const c = p.get("capture");
   const sh = p.get("sharing");
   const ws = p.get("while_shared");
   const whileShared: WhileShared = ws === "hide" || ws === "ask" ? ws : "show";
+  const supported = f !== "refused";
+  const on = f === "on";
+  const bubble = b !== "off" && supported;
   return {
-    support: f === "refused" ? { kind: "no", why: "Ghost needs XWayland to float, and this desktop isn't running it." } : { kind: "xwayland" },
-    settings: { on: f !== "off" && f !== "refused", monitor: "other", placement: "beside", captions: "off", while_shared: whileShared },
-    running: f !== "off" && f !== "refused",
+    support: !supported ? { kind: "no", why: "Ghost needs XWayland to float, and this desktop isn't running it." } : { kind: "xwayland" },
+    settings: { on, bubble, monitor: "other", placement: "beside", captions: "off", while_shared: whileShared },
+    running: (on || bubble) && supported,
     capture: c === "yes" ? "yes" : c === "unknown" ? "unknown" : "no",
     sharing: c !== "yes" ? "none" : sh === "shown" || sh === "asking" || sh === "hidden" ? sh : whileShared === "hide" ? "hidden" : whileShared === "ask" ? "asking" : "shown",
     monitors: [
@@ -112,26 +123,12 @@ export function useFloating(): { status: FloatingStatus | null; set: (s: Floatin
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!inTauri) return;
-    let live = true;
-    let stop: (() => void) | null = null;
-    void (async () => {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const { listen } = await import("@tauri-apps/api/event");
-      const first = await invoke<FloatingStatus>("floating_status").catch(() => null);
-      if (live && first) setStatus(first);
-      const un = await listen<FloatingStatus>("ghost://floating", (e) => setStatus(e.payload));
-      if (live) stop = un;
-      else un();
-    })();
-    return () => {
-      live = false;
-      stop?.();
-    };
+    return watchShell<FloatingStatus>("ghost://floating", "floating_status", setStatus);
   }, []);
   const set = useCallback(async (settings: FloatingSettings) => {
     setError(null);
     if (!inTauri) {
-      setStatus((s) => (s ? { ...s, settings, running: settings.on && s.support.kind !== "no" } : s));
+      setStatus((s) => (s ? { ...s, settings, running: (settings.on || bubbleEnabled(settings)) && s.support.kind !== "no" } : s));
       return;
     }
     const { invoke } = await import("@tauri-apps/api/core");

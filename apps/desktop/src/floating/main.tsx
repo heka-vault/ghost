@@ -27,7 +27,7 @@ async function boot() {
     transport = await makeTransport();
   }
   createRoot(document.getElementById("root")!).render(
-    <GhostProvider client={new GhostClient(transport)}>
+    <GhostProvider client={new GhostClient(transport)} liveTurnsOnly>
       <FloatingRoom />
     </GhostProvider>,
   );

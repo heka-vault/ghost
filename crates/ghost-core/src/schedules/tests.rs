@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use super::jobs::{AgentState, JobEdit, Jobs};
@@ -236,6 +236,64 @@ fn a_schedule_is_stored_with_who_made_it_and_when_it_runs_next() {
     assert_eq!(once.agent, "ghost"); // Ghost when none is named
     assert_eq!(once.name, "Remind me about the dentist.");
     assert_eq!(once.created_by, "agent:ghost");
+
+    // Only its agent, its maker and Ghost manage a schedule.
+    let made = w
+        .jobs
+        .create(&every("30m"), &by_agent("ghost"), utc(T0))
+        .unwrap();
+    assert!(made.managed_by("ledger")); // it runs as ledger
+    assert!(made.managed_by("ghost")); // agent zero manages all
+    assert!(!made.managed_by("brand"));
+    let mine = Job {
+        agent: "ghost".into(),
+        created_by: by_agent("brand"),
+        ..made
+    };
+    assert!(mine.managed_by("brand"));
+    assert!(!mine.managed_by("ledger"));
+
+    // Paused, nothing is due.
+    let paused = w
+        .jobs
+        .set_enabled(&job.id, false, utc("2026-11-11T09:10:00Z"))
+        .unwrap();
+    assert!(!paused.enabled);
+    let due = w.jobs.claim_due(utc("2026-11-11T12:00:00Z")).unwrap();
+    assert!(
+        due.queued
+            .iter()
+            .all(|r| r.job.as_deref() != Some(job.id.as_str()))
+    );
+    // Resumed, it counts from now: nothing it would have run while paused is run.
+    let resumed = w
+        .jobs
+        .set_enabled(&job.id, true, utc("2026-11-11T12:05:00Z"))
+        .unwrap();
+    assert_eq!(resumed.next_run_at, Some(utc("2026-11-11T12:30:00Z")));
+    let edited = w
+        .jobs
+        .update(
+            &job.id,
+            &JobEdit {
+                name: Some("build check".into()),
+                when: Some(Written {
+                    cron: Some("0 9 * * 1-5".into()),
+                    ..Written::default()
+                }),
+                active_hours: Some(Some(("08:00".into(), "18:00".into()))),
+                urgency: Some("digest".into()),
+                ..JobEdit::default()
+            },
+            utc("2026-11-11T12:10:00Z"),
+        )
+        .unwrap();
+    assert_eq!(edited.name, "build check");
+    assert_eq!(edited.options.urgency, "digest");
+    assert_eq!(edited.next_run_at, Some(utc("2026-11-12T09:00:00Z")));
+    assert_eq!(edited.instruction, job.instruction);
+    assert!(w.jobs.remove(&job.id).unwrap());
+    assert!(!w.jobs.remove(&job.id).unwrap());
 }
 
 #[test]
@@ -310,10 +368,50 @@ fn what_does_not_hold_is_refused_with_why() {
         "time of day",
     );
     assert!(w.jobs.list().unwrap().is_empty());
+
+    // Problems name a schedule that does not read, and one for an agent Ghost does not have.
+    let store = Arc::new(Store::in_memory().unwrap());
+    let free = Jobs::new(store.clone()).with_default_tz("UTC"); // as made before the agent went
+    let gone = free
+        .create(
+            &JobEdit {
+                agent: Some("intern".into()),
+                ..every("30m")
+            },
+            OPERATOR,
+            utc(T0),
+        )
+        .unwrap();
+    let broken = free.create(&every("1h"), OPERATOR, utc(T0)).unwrap();
+    free.corrupt_for_test(
+        &broken.id,
+        &json!({"kind": "cron", "expr": "every day", "tz": "UTC"}),
+    );
+    let w = world_on(store, FakeRunner::says(&[]));
+    let problems = w.jobs.problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .any(|(k, p)| k == &format!("schedule:{}:agent", gone.id)
+                && p.contains("is for intern, which is not an agent Ghost has"))
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|(_, p)| p.contains("does not read") && p.contains("every day"))
+    );
+    // The one that doesn't read is left out of the list, and neither is run.
+    assert_eq!(w.jobs.list().unwrap().len(), 1);
+    let claimed = w.jobs.claim_due(utc("2026-11-11T10:00:00Z")).unwrap();
+    assert!(claimed.queued.is_empty() && claimed.missed.is_empty());
+    // A paused schedule for a missing agent is nobody's problem.
+    w.jobs.set_enabled(&gone.id, false, utc(T0)).unwrap();
+    assert_eq!(w.jobs.problems().len(), 1);
 }
 
-#[test]
-fn the_next_run_survives_a_restart() {
+#[tokio::test]
+async fn the_next_run_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ghost.db");
     let made = {
@@ -343,60 +441,87 @@ fn the_next_run_survives_a_restart() {
         interval.schedule.next_after(utc("2026-11-11T13:07:00Z")),
         Some(utc("2026-11-11T13:30:00Z"))
     );
-}
 
-#[test]
-fn pause_resume_and_edit() {
-    let w = world(&[]);
-    let job = w.job(&every("30m"));
-    let paused = w
-        .jobs
-        .set_enabled(&job.id, false, utc("2026-11-11T09:10:00Z"))
-        .unwrap();
-    assert!(!paused.enabled);
-    assert!(
-        w.jobs
-            .claim_due(utc("2026-11-11T12:00:00Z"))
-            .unwrap()
-            .queued
-            .is_empty()
+    // After a restart a finished run is not run again, and one cut off is told once.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ghost.db");
+    let (done_job, cut_job) = {
+        let w = world_on(
+            Arc::new(Store::open(&path).unwrap()),
+            FakeRunner::says(&["Red."]),
+        );
+        let done_job = w.job(&every("30m"));
+        w.tick(utc("2026-11-11T09:30:00Z")).await;
+        assert_eq!(w.runner.calls(), 1);
+        // The operator heard it.
+        w.waiting
+            .acknowledge(&w.items()[0].key, None, None)
+            .unwrap();
+        // Another starts, and the daemon dies while it is going.
+        let cut_job = w.job(&JobEdit {
+            name: Some("second".into()),
+            agent: Some("ghost".into()),
+            ..every("30m")
+        });
+        let claimed = w.jobs.claim_due(utc("2026-11-11T09:30:30Z")).unwrap();
+        assert_eq!(claimed.queued.len(), 1);
+        assert!(
+            w.jobs
+                .start(&claimed.queued[0].id, utc("2026-11-11T09:30:30Z"))
+                .unwrap()
+        );
+        (done_job, cut_job)
+    };
+    let w = world_on(
+        Arc::new(Store::open(&path).unwrap()),
+        FakeRunner::says(&["Again?"]),
     );
-    // Resumed, it counts from now: nothing it would have run while paused is run.
-    let resumed = w
-        .jobs
-        .set_enabled(&job.id, true, utc("2026-11-11T12:05:00Z"))
-        .unwrap();
-    assert_eq!(resumed.next_run_at, Some(utc("2026-11-11T12:30:00Z")));
-    let edited = w
-        .jobs
-        .update(
-            &job.id,
-            &JobEdit {
-                name: Some("build check".into()),
-                when: Some(Written {
-                    cron: Some("0 9 * * 1-5".into()),
-                    ..Written::default()
-                }),
-                active_hours: Some(Some(("08:00".into(), "18:00".into()))),
-                urgency: Some("digest".into()),
-                ..JobEdit::default()
-            },
-            utc("2026-11-11T12:10:00Z"),
-        )
-        .unwrap();
-    assert_eq!(edited.name, "build check");
-    assert_eq!(edited.options.urgency, "digest");
-    assert_eq!(edited.next_run_at, Some(utc("2026-11-12T09:00:00Z")));
-    assert_eq!(edited.instruction, job.instruction);
-    assert!(w.jobs.remove(&job.id).unwrap());
-    assert!(!w.jobs.remove(&job.id).unwrap());
+    assert_eq!(w.scheduler.recover(utc("2026-11-11T09:31:00Z")).unwrap(), 1);
+    w.tick(utc("2026-11-11T09:31:00Z")).await;
+    assert_eq!(w.runner.calls(), 0);
+    // The finished one: not delivered again, still acknowledged.
+    let red: Vec<_> = w
+        .items()
+        .into_iter()
+        .filter(|i| i.title == "morning check: Red.")
+        .collect();
+    assert_eq!(red.len(), 1);
+    assert!(!red[0].needs_alerting(None));
+    assert_eq!(w.jobs.runs(&done_job.id, 10).unwrap().len(), 1);
+    // The one cut off: told once, as a failure.
+    let runs = w.jobs.runs(&cut_job.id, 10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, RunStatus::Interrupted);
+    assert_eq!(runs[0].delivery.as_deref(), Some(delivery::FAILURE));
+    assert_eq!(w.items().len(), 2);
+    assert!(
+        w.items()
+            .iter()
+            .any(|i| i.title.contains("Ghost stopped while it was running"))
+    );
+    // A second start finds nothing more to tell.
+    assert_eq!(w.scheduler.recover(utc("2026-11-11T09:33:00Z")).unwrap(), 0);
+    // Its next time is its own, and it runs then.
+    w.tick(utc("2026-11-11T10:00:00Z")).await;
+    assert_eq!(w.runner.calls(), 2);
 }
 
 // --- due, catch-up, restart ---------------------------------------------------------------
 
 #[tokio::test]
 async fn a_due_schedule_runs_and_its_answer_is_on_the_waiting_list() {
+    use crate::schedules::RunPhase;
     let w = world(&["The build is red on main: the lint job failed.\n\nRun 4127."]);
+    // What the desktop hears (ADR 0060): the run as it starts and ends, its row current.
+    let seen: Arc<std::sync::Mutex<Vec<(String, RunPhase, RunStatus)>>> = Arc::default();
+    {
+        let seen = seen.clone();
+        let jobs = w.jobs.clone();
+        w.scheduler.on_run(Arc::new(move |id, phase| {
+            let status = jobs.run(id).unwrap().unwrap().status;
+            seen.lock().unwrap().push((id.to_string(), phase, status));
+        }));
+    }
     let job = w.job(&JobEdit {
         urgency: Some("call".into()),
         ..every("30m")
@@ -435,6 +560,13 @@ async fn a_due_schedule_runs_and_its_answer_is_on_the_waiting_list() {
     assert_eq!(runs[0].delivery.as_deref(), Some(delivery::DELIVERED));
     assert_eq!(runs[0].scheduled_for, utc("2026-11-11T09:30:00Z"));
     assert!(is_run_session(&runs[0].session_id()));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            (runs[0].id.clone(), RunPhase::Started, RunStatus::Running),
+            (runs[0].id.clone(), RunPhase::Ended, RunStatus::Ok),
+        ]
+    );
     let after = w.jobs.get(&job.id).unwrap().unwrap();
     assert_eq!(after.last_outcome.as_deref(), Some("ok"));
     assert_eq!(after.next_run_at, Some(utc("2026-11-11T10:00:00Z")));
@@ -467,17 +599,16 @@ async fn after_ghost_was_off_a_schedule_catches_up_once_not_once_per_missed_time
     w.tick(utc("2026-11-11T10:51:00Z")).await;
     w.tick(utc("2026-11-11T10:59:59Z")).await;
     assert_eq!(w.runner.calls(), 1);
-}
+    assert!(w.jobs.remove(&job.id).unwrap());
+    let caught_up = w.items().len();
 
-#[tokio::test]
-async fn past_the_grace_window_a_missed_run_is_recorded_and_not_run() {
-    let w = world(&["Should not be asked."]);
+    // Past the grace window a missed run is recorded and not run.
     let job = w.job(&JobEdit {
         grace_minutes: Some(60),
         ..every("30m")
     });
     w.tick(utc("2026-11-11T14:00:00Z")).await; // 4.5 hours late
-    assert_eq!(w.runner.calls(), 0);
+    assert_eq!(w.runner.calls(), 1);
     let runs = w.jobs.runs(&job.id, 10).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, RunStatus::Missed);
@@ -488,7 +619,7 @@ async fn past_the_grace_window_a_missed_run_is_recorded_and_not_run() {
             .unwrap()
             .contains("was not running")
     );
-    assert!(w.items().is_empty()); // a recurring one comes round again
+    assert_eq!(w.items().len(), caught_up); // a recurring one comes round again
     let after = w.jobs.get(&job.id).unwrap().unwrap();
     assert_eq!(after.last_outcome.as_deref(), Some("missed"));
     assert_eq!(after.next_run_at, Some(utc("2026-11-11T14:30:00Z")));
@@ -545,77 +676,6 @@ async fn a_one_off_runs_once_and_is_removed() {
 }
 
 #[tokio::test]
-async fn a_run_that_recorded_its_result_is_neither_run_nor_delivered_again_after_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ghost.db");
-    let job = {
-        let w = world_on(
-            Arc::new(Store::open(&path).unwrap()),
-            FakeRunner::says(&["Red."]),
-        );
-        let job = w.job(&every("30m"));
-        w.tick(utc("2026-11-11T09:30:00Z")).await;
-        assert_eq!(w.runner.calls(), 1);
-        // The operator heard it.
-        w.waiting
-            .acknowledge(&w.items()[0].key, None, None)
-            .unwrap();
-        job
-    };
-    let w = world_on(
-        Arc::new(Store::open(&path).unwrap()),
-        FakeRunner::says(&["Again?"]),
-    );
-    assert_eq!(w.scheduler.recover(utc("2026-11-11T09:31:00Z")).unwrap(), 0);
-    w.tick(utc("2026-11-11T09:31:00Z")).await;
-    assert_eq!(w.runner.calls(), 0);
-    let items = w.items();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].title, "morning check: Red.");
-    assert!(!items[0].needs_alerting(None)); // still acknowledged: not told again
-    assert_eq!(w.jobs.runs(&job.id, 10).unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn a_run_that_was_going_when_ghost_stopped_is_told_once_and_not_run_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ghost.db");
-    let job = {
-        let w = world_on(Arc::new(Store::open(&path).unwrap()), FakeRunner::says(&[]));
-        let job = w.job(&every("30m"));
-        let claimed = w.jobs.claim_due(utc("2026-11-11T09:30:00Z")).unwrap();
-        assert!(
-            w.jobs
-                .start(&claimed.queued[0].id, utc("2026-11-11T09:30:00Z"))
-                .unwrap()
-        );
-        job // and the daemon dies here
-    };
-    let w = world_on(
-        Arc::new(Store::open(&path).unwrap()),
-        FakeRunner::says(&["Later."]),
-    );
-    assert_eq!(w.scheduler.recover(utc("2026-11-11T09:32:00Z")).unwrap(), 1);
-    w.tick(utc("2026-11-11T09:32:00Z")).await;
-    assert_eq!(w.runner.calls(), 0);
-    let runs = w.jobs.runs(&job.id, 10).unwrap();
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].status, RunStatus::Interrupted);
-    assert_eq!(runs[0].delivery.as_deref(), Some(delivery::FAILURE));
-    assert_eq!(w.items().len(), 1);
-    assert!(
-        w.items()[0]
-            .title
-            .contains("Ghost stopped while it was running")
-    );
-    // A second start finds nothing more to tell.
-    assert_eq!(w.scheduler.recover(utc("2026-11-11T09:33:00Z")).unwrap(), 0);
-    // Its next time is its own, and it runs then.
-    w.tick(utc("2026-11-11T10:00:00Z")).await;
-    assert_eq!(w.runner.calls(), 1);
-}
-
-#[tokio::test]
 async fn one_run_at_a_time_per_agent_and_never_two_of_one_schedule() {
     let w = world(&["Done."]);
     let a = w.job(&every("30m"));
@@ -655,7 +715,7 @@ async fn one_run_at_a_time_per_agent_and_never_two_of_one_schedule() {
 }
 
 #[tokio::test]
-async fn run_now_runs_a_paused_schedule_and_leaves_its_time_alone() {
+async fn run_now_runs_a_paused_schedule_leaves_its_time_alone_and_can_be_cancelled() {
     let w = world(&["Now."]);
     let job = w.job(&every("30m"));
     w.jobs.set_enabled(&job.id, false, utc(T0)).unwrap();
@@ -671,12 +731,36 @@ async fn run_now_runs_a_paused_schedule_and_leaves_its_time_alone() {
     assert_eq!(after.next_run_at, job.next_run_at);
     assert_eq!(after.last_outcome.as_deref(), Some("ok"));
     assert!(w.jobs.request_run("nope", utc(T0)).is_err());
+    assert_eq!(w.items().len(), 1);
+
+    // Cancelled while it waits: it never starts.
+    let waiting = w
+        .jobs
+        .request_run(&job.id, utc("2026-11-11T09:06:00Z"))
+        .unwrap();
+    assert!(w.scheduler.cancel(&waiting.id));
+    w.scheduler.drain().await;
+    assert_eq!(w.runner.calls(), 1);
+    assert_eq!(
+        w.jobs.run(&waiting.id).unwrap().unwrap().status,
+        RunStatus::Cancelled
+    );
+    // Cancelled while it runs: the runner says so, and nothing is delivered.
+    w.runner.push(RunOutcome::ended(Ended::Cancelled));
+    w.jobs
+        .request_run(&job.id, utc("2026-11-11T09:07:00Z"))
+        .unwrap();
+    w.scheduler.drain().await;
+    assert_eq!(w.runner.calls(), 2);
+    assert_eq!(w.items().len(), 1);
+    assert_eq!(w.items()[0].title, "morning check: Now.");
+    assert!(!w.scheduler.cancel("nope"));
 }
 
 // --- delivery -------------------------------------------------------------------------
 
 #[tokio::test]
-async fn silent_or_empty_delivers_nothing_and_says_why() {
+async fn silent_empty_or_already_told_delivers_nothing_more_and_says_why() {
     let w = world(&["[SILENT]", "   ", "[SILENT] but actually the build is red"]);
     let job = w.job(&every("30m"));
     w.tick(utc("2026-11-11T09:30:00Z")).await;
@@ -690,6 +774,28 @@ async fn silent_or_empty_delivers_nothing_and_says_why() {
     // Exactly the marker: an answer that only starts with it is an answer.
     w.tick(utc("2026-11-11T10:30:00Z")).await;
     assert_eq!(w.items().len(), 1);
+
+    // An agent that told the operator itself is not delivered a second time.
+    let w = world(&[]);
+    w.runner.push(RunOutcome {
+        notified: true,
+        ..done("I told them the build is red.")
+    });
+    let job = w.job(&every("30m"));
+    // What ghost_notify put there during the run.
+    w.waiting
+        .observe(
+            &agent_source("ledger"),
+            &crate::waiting::ItemDraft::new("agent:ledger:abc", "The build is red"),
+        )
+        .unwrap();
+    w.tick(utc("2026-11-11T09:30:00Z")).await;
+    let items = w.items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "The build is red");
+    let run = &w.jobs.runs(&job.id, 1).unwrap()[0];
+    assert_eq!(run.delivery.as_deref(), Some(delivery::BY_AGENT));
+    assert_eq!(run.answer.as_deref(), Some("I told them the build is red."));
 }
 
 #[tokio::test]
@@ -750,51 +856,6 @@ async fn a_failed_run_delivers_a_failure_unless_that_is_switched_off() {
     );
 }
 
-#[tokio::test]
-async fn an_agent_that_told_the_operator_itself_is_not_delivered_a_second_time() {
-    let w = world(&[]);
-    w.runner.push(RunOutcome {
-        notified: true,
-        ..done("I told them the build is red.")
-    });
-    let job = w.job(&every("30m"));
-    // What ghost_notify put there during the run.
-    w.waiting
-        .observe(
-            &agent_source("ledger"),
-            &crate::waiting::ItemDraft::new("agent:ledger:abc", "The build is red"),
-        )
-        .unwrap();
-    w.tick(utc("2026-11-11T09:30:00Z")).await;
-    let items = w.items();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].title, "The build is red");
-    let run = &w.jobs.runs(&job.id, 1).unwrap()[0];
-    assert_eq!(run.delivery.as_deref(), Some(delivery::BY_AGENT));
-    assert_eq!(run.answer.as_deref(), Some("I told them the build is red."));
-}
-
-#[tokio::test]
-async fn a_cancelled_run_delivers_nothing() {
-    let w = world(&[]);
-    w.runner.push(RunOutcome::ended(Ended::Cancelled));
-    let job = w.job(&every("30m"));
-    let waiting = w.jobs.request_run(&job.id, utc(T0)).unwrap();
-    // Cancelled while it waits: it never starts.
-    assert!(w.scheduler.cancel(&waiting.id));
-    w.scheduler.drain().await;
-    assert_eq!(w.runner.calls(), 0);
-    assert_eq!(
-        w.jobs.run(&waiting.id).unwrap().unwrap().status,
-        RunStatus::Cancelled
-    );
-    // Cancelled while it runs: the runner says so, and nothing is delivered.
-    w.tick(utc("2026-11-11T09:30:00Z")).await;
-    assert_eq!(w.runner.calls(), 1);
-    assert!(w.items().is_empty());
-    assert!(!w.scheduler.cancel("nope"));
-}
-
 // --- monitor mode -----------------------------------------------------------------------
 
 fn checked() -> JobEdit {
@@ -810,6 +871,17 @@ fn checked() -> JobEdit {
 
 #[tokio::test]
 async fn a_check_that_returns_the_same_thing_runs_no_agent() {
+    use super::scheduler::{canonical, changed_lines, check_hash};
+    // Compared by what it says, at any depth, not by its order.
+    let a = canonical(&json!({"b": 1, "a": {"y": 2, "x": 1}}));
+    let b = canonical(&json!({"a": {"x": 1, "y": 2}, "b": 1}));
+    assert_eq!(check_hash(&a), check_hash(&b));
+    assert_ne!(
+        check_hash(&a),
+        check_hash(&canonical(&json!({"a": {"x": 1, "y": 3}, "b": 1})))
+    );
+    assert_eq!(changed_lines("a\nb\nc", "a\nc\nd"), "+ d\n- b");
+
     let w = world(&["First look: all green.", "Run 2 failed."]);
     let job = w.job(&checked());
     // The first look has nothing to compare with: the agent runs, told so.
@@ -896,10 +968,8 @@ async fn a_check_that_fails_is_a_failure_not_a_change() {
         .set(Ok(json!({"runs": [{"id": 1, "conclusion": "success"}]})));
     w.tick(utc("2026-11-11T11:00:00Z")).await;
     assert_eq!(w.runner.calls(), 1);
-}
 
-#[tokio::test]
-async fn a_change_the_agent_failed_on_is_still_a_change_next_time() {
+    // A change the agent failed on is still a change next time, not "unchanged".
     let w = world(&[]);
     w.runner.push(RunOutcome::ended(Ended::Transient(
         "the model could not be reached".into(),
@@ -909,7 +979,7 @@ async fn a_change_the_agent_failed_on_is_still_a_change_next_time() {
     w.tick(utc("2026-11-11T09:30:00Z")).await;
     assert_eq!(w.jobs.check_state(&job.id).unwrap().0, None);
     w.tick(utc("2026-11-11T10:00:00Z")).await;
-    assert_eq!(w.runner.calls(), 2); // not swallowed as "unchanged"
+    assert_eq!(w.runner.calls(), 2);
     assert!(w.jobs.check_state(&job.id).unwrap().0.is_some());
 }
 
@@ -959,9 +1029,18 @@ fn acting_watch(over: Value) -> crate::watches::Watch {
 async fn a_watch_that_acts_starts_a_run_with_the_items_typed_fields_only() {
     let w = world(&["The lint job failed on a missing semicolon."]);
     let rows = Arc::new(Rows(Mutex::new(vec![failed_run(7)])));
+    let watch = acting_watch(json!({}));
+    // Without an actor, the watch only keeps its items.
+    let alone = world(&[]);
+    WatchRunner::new(Arc::new(Items::new(alone.store.clone())), rows.clone())
+        .poll(&watch, None)
+        .await
+        .unwrap();
+    assert!(alone.jobs.queued().unwrap().is_empty());
+    assert_eq!(alone.items().len(), 1);
+
     let watches = WatchRunner::new(Arc::new(Items::new(w.store.clone())), rows.clone());
     watches.set_actor(w.scheduler.clone());
-    let watch = acting_watch(json!({}));
     assert_eq!(watch.response, crate::watches::Choice::Record);
     assert!(watches.poll(&watch, None).await.unwrap());
     w.scheduler.drain().await;
@@ -1016,10 +1095,8 @@ async fn a_watch_that_acts_starts_a_run_with_the_items_typed_fields_only() {
     watches.poll(&watch, None).await.unwrap();
     w.scheduler.drain().await;
     assert_eq!(w.runner.calls(), 1);
-}
 
-#[tokio::test]
-async fn a_watch_acts_a_bounded_number_of_times_an_hour() {
+    // A watch acts a bounded number of times an hour.
     let w = world(&["Looked."]);
     let rows = Arc::new(Rows(Mutex::new((1..=20).map(failed_run).collect())));
     let watches = WatchRunner::new(Arc::new(Items::new(w.store.clone())), rows.clone());
@@ -1053,117 +1130,6 @@ async fn a_watch_acts_a_bounded_number_of_times_an_hour() {
     assert_eq!(w2.jobs.queued().unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn a_watch_without_an_actor_only_keeps_its_items() {
-    let w = world(&[]);
-    let rows = Arc::new(Rows(Mutex::new(vec![failed_run(7)])));
-    let watches = WatchRunner::new(Arc::new(Items::new(w.store.clone())), rows);
-    watches.poll(&acting_watch(json!({})), None).await.unwrap();
-    assert!(w.jobs.queued().unwrap().is_empty());
-    assert_eq!(w.items().len(), 1);
-}
-
 // --- what is wrong ----------------------------------------------------------------------
 
-#[test]
-fn problems_name_a_schedule_that_does_not_read_and_one_for_an_agent_ghost_does_not_have() {
-    let store = Arc::new(Store::in_memory().unwrap());
-    let free = Jobs::new(store.clone()).with_default_tz("UTC"); // as made before the agent went
-    let gone = free
-        .create(
-            &JobEdit {
-                agent: Some("intern".into()),
-                ..every("30m")
-            },
-            OPERATOR,
-            utc(T0),
-        )
-        .unwrap();
-    let broken = free.create(&every("1h"), OPERATOR, utc(T0)).unwrap();
-    free.corrupt_for_test(
-        &broken.id,
-        &json!({"kind": "cron", "expr": "every day", "tz": "UTC"}),
-    );
-    let w = world_on(store, FakeRunner::says(&[]));
-    let problems = w.jobs.problems();
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(
-        problems
-            .iter()
-            .any(|(k, p)| k == &format!("schedule:{}:agent", gone.id)
-                && p.contains("is for intern, which is not an agent Ghost has"))
-    );
-    assert!(
-        problems
-            .iter()
-            .any(|(_, p)| p.contains("does not read") && p.contains("every day"))
-    );
-    // The one that doesn't read is left out of the list, and neither is run.
-    assert_eq!(w.jobs.list().unwrap().len(), 1);
-    let claimed = w.jobs.claim_due(utc("2026-11-11T10:00:00Z")).unwrap();
-    assert!(claimed.queued.is_empty() && claimed.missed.is_empty());
-    // A paused schedule for a missing agent is nobody's problem.
-    w.jobs.set_enabled(&gone.id, false, utc(T0)).unwrap();
-    assert_eq!(w.jobs.problems().len(), 1);
-}
-
-#[test]
-fn only_its_agent_its_maker_and_ghost_manage_a_schedule() {
-    let w = world(&[]);
-    let job = w
-        .jobs
-        .create(&every("30m"), &by_agent("ghost"), utc(T0))
-        .unwrap();
-    assert!(job.managed_by("ledger")); // it runs as ledger
-    assert!(job.managed_by("ghost")); // agent zero manages all
-    assert!(!job.managed_by("brand"));
-    let mine = Job {
-        agent: "ghost".into(),
-        created_by: by_agent("brand"),
-        ..job
-    };
-    assert!(mine.managed_by("brand"));
-    assert!(!mine.managed_by("ledger"));
-}
-
-#[test]
-fn a_check_is_compared_by_what_it_says_not_by_its_order() {
-    use super::scheduler::{canonical, changed_lines, check_hash};
-    let a = canonical(&json!({"b": 1, "a": {"y": 2, "x": 1}}));
-    let b = canonical(&json!({"a": {"x": 1, "y": 2}, "b": 1}));
-    assert_eq!(check_hash(&a), check_hash(&b));
-    assert_ne!(
-        check_hash(&a),
-        check_hash(&canonical(&json!({"a": {"x": 1, "y": 3}, "b": 1})))
-    );
-    assert_eq!(changed_lines("a\nb\nc", "a\nc\nd"), "+ d\n- b");
-    let _ = Duration::zero();
-}
-
 // --- what the desktop hears (ADR 0060) ------------------------------------------------------
-
-#[tokio::test]
-async fn a_run_is_told_when_it_starts_and_when_it_has_ended_with_its_row_current() {
-    use crate::schedules::RunPhase;
-    let w = world(&["All quiet."]);
-    let seen: Arc<std::sync::Mutex<Vec<(String, RunPhase, RunStatus)>>> = Arc::default();
-    {
-        let seen = seen.clone();
-        let jobs = w.jobs.clone();
-        w.scheduler.on_run(Arc::new(move |id, phase| {
-            let status = jobs.run(id).unwrap().unwrap().status;
-            seen.lock().unwrap().push((id.to_string(), phase, status));
-        }));
-    }
-    let job = w.job(&every("30m"));
-    w.tick(utc("2026-11-11T09:30:05Z")).await;
-    let seen = seen.lock().unwrap().clone();
-    let run = &w.jobs.runs(&job.id, 1).unwrap()[0];
-    assert_eq!(
-        seen,
-        vec![
-            (run.id.clone(), RunPhase::Started, RunStatus::Running),
-            (run.id.clone(), RunPhase::Ended, RunStatus::Ok),
-        ]
-    );
-}

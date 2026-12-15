@@ -65,7 +65,7 @@ pub struct ScheduleManage {
     /// A time zone such as Europe/London; the machine's when left out.
     #[serde(default)]
     pub tz: Option<String>,
-    /// Ghost or an outside tool: the agent that does it. Any other agent schedules itself.
+    /// Omit to run as Ghost.
     #[serde(default)]
     pub agent: Option<String>,
     /// Only between these hours: 08:00-18:00. Empty to clear.
@@ -344,7 +344,7 @@ impl GhostServer {
 #[tool_router(router = schedules_router)]
 impl GhostServer {
     #[tool(
-        description = "The schedules: what each agent does on its own, when it runs next and how the last run ended. With an id or a name, that schedule's instruction and what its last runs said.",
+        description = "The schedules: what Ghost does on its own, when it runs next and how the last run ended. With an id or a name, that schedule's instruction and what its last runs said.",
         annotations(read_only_hint = true)
     )]
     fn schedules_list(&self, Parameters(p): Parameters<SchedulesList>) -> CallToolResult {
@@ -352,7 +352,7 @@ impl GhostServer {
     }
 
     #[tool(
-        description = "Set up, change or stop a schedule: an instruction an agent carries out on its own, with nobody there, whose answer goes to the operator's waiting list. When is exactly one of at (once: 2026-11-12T09:00, or a delay such as 20m), every (30m, 2h, 1d) or cron (five fields: 0 9 * * 1-5), in tz when it is not the machine's. The instruction is all a run is given: write it to stand alone, and say when there is nothing to tell, so the run answers [SILENT]."
+        description = "Set up, change or stop a schedule: an instruction Ghost carries out on its own, with nobody there, whose answer goes to the operator's waiting list. When is exactly one of at (once: 2026-11-12T09:00, or a delay such as 20m), every (30m, 2h, 1d) or cron (five fields: 0 9 * * 1-5), in tz when it is not the machine's. The instruction is all a run is given: write it to stand alone, and say when there is nothing to tell, so the run answers [SILENT]."
     )]
     fn schedule_manage(&self, Parameters(p): Parameters<ScheduleManage>) -> CallToolResult {
         reply(self.do_schedule_manage(p))
@@ -455,7 +455,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_tools_are_a_read_and_a_change_and_only_with_the_schedules() {
+    async fn the_tools_are_a_read_and_a_change_and_the_operators_rules_apply() {
         let w = world("").await;
         let src = w
             .apps
@@ -499,10 +499,84 @@ mod tests {
         });
         assert!(!bare.tools().iter().any(|t| t.name.contains("schedule")));
         assert_eq!(w.server.tools().len(), bare.tools().len() + 2);
+
+        // What does not read is said, and the operator's rules apply.
+        let w = world("[permissions]\nask = [\"ghost.schedule_manage\"]\n").await;
+        // Asked about, like any change the operator says to ask about: nothing is made.
+        let sub = manage(
+            &w,
+            "ghost",
+            json!({"action": "create", "instruction": "x", "every": "1h"}),
+        )
+        .await;
+        assert_eq!(sub.autonomy, Autonomy::Confirm);
+        assert!(sub.outcome.is_none());
+        assert!(w.jobs.list().unwrap().is_empty());
+
+        let said = |p: ScheduleManage| {
+            w.server
+                .do_schedule_manage(ScheduleManage {
+                    caller: Some("ghost".into()),
+                    ..p
+                })
+                .unwrap_err()
+        };
+        let create = || ScheduleManage {
+            action: "create".into(),
+            instruction: Some("Check the build.".into()),
+            ..ScheduleManage::default()
+        };
+        assert!(said(create()).contains("at, every or cron"));
+        assert!(
+            said(ScheduleManage {
+                cron: Some("at nine".into()),
+                ..create()
+            })
+            .contains("not a cron expression")
+        );
+        assert!(
+            said(ScheduleManage {
+                every: Some("1h".into()),
+                at: Some("20m".into()),
+                ..create()
+            })
+            .contains("not two")
+        );
+        assert!(
+            said(ScheduleManage {
+                every: Some("1h".into()),
+                agent: Some("intern".into()),
+                ..create()
+            })
+            .contains("no agent intern")
+        );
+        assert!(
+            said(ScheduleManage {
+                every: Some("1h".into()),
+                check_app: Some("github".into()),
+                ..create()
+            })
+            .contains("check_app and check_read")
+        );
+        assert!(
+            said(ScheduleManage {
+                action: "explode".into(),
+                id: Some("x".into()),
+                ..ScheduleManage::default()
+            })
+            .contains("no schedule x")
+        );
+        assert!(
+            said(ScheduleManage {
+                action: "pause".into(),
+                ..ScheduleManage::default()
+            })
+            .contains("which schedule")
+        );
     }
 
     #[tokio::test]
-    async fn an_agent_sets_up_a_schedule_and_it_is_attributed_to_it() {
+    async fn an_agent_sets_up_a_schedule_of_its_own_and_only_ghost_manages_anothers() {
         let w = world("").await;
         let sub = manage(
             &w,
@@ -550,10 +624,8 @@ mod tests {
         assert_eq!(one["state"], "paused");
         assert!(one["instruction"].as_str().unwrap().contains("[SILENT]"));
         assert_eq!(one["runs"], json!([]));
-    }
 
-    #[tokio::test]
-    async fn an_agent_cannot_manage_another_agents_schedule_and_ghost_can() {
+        // An agent cannot manage another agent's schedule; Ghost can.
         let w = world("").await;
         let job = w
             .jobs
@@ -656,81 +728,5 @@ mod tests {
         let sub = manage(&w, "ghost", json!({"action": "remove", "id": job.id})).await;
         assert_eq!(sub.outcome.unwrap().status, OutcomeStatus::Success);
         assert!(w.jobs.get(&job.id).unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn what_does_not_read_is_said_and_the_operators_rules_apply() {
-        let w = world("[permissions]\nask = [\"ghost.schedule_manage\"]\n").await;
-        // Asked about, like any change the operator says to ask about: nothing is made.
-        let sub = manage(
-            &w,
-            "ghost",
-            json!({"action": "create", "instruction": "x", "every": "1h"}),
-        )
-        .await;
-        assert_eq!(sub.autonomy, Autonomy::Confirm);
-        assert!(sub.outcome.is_none());
-        assert!(w.jobs.list().unwrap().is_empty());
-
-        let said = |p: ScheduleManage| {
-            w.server
-                .do_schedule_manage(ScheduleManage {
-                    caller: Some("ghost".into()),
-                    ..p
-                })
-                .unwrap_err()
-        };
-        let create = || ScheduleManage {
-            action: "create".into(),
-            instruction: Some("Check the build.".into()),
-            ..ScheduleManage::default()
-        };
-        assert!(said(create()).contains("at, every or cron"));
-        assert!(
-            said(ScheduleManage {
-                cron: Some("at nine".into()),
-                ..create()
-            })
-            .contains("not a cron expression")
-        );
-        assert!(
-            said(ScheduleManage {
-                every: Some("1h".into()),
-                at: Some("20m".into()),
-                ..create()
-            })
-            .contains("not two")
-        );
-        assert!(
-            said(ScheduleManage {
-                every: Some("1h".into()),
-                agent: Some("intern".into()),
-                ..create()
-            })
-            .contains("no agent intern")
-        );
-        assert!(
-            said(ScheduleManage {
-                every: Some("1h".into()),
-                check_app: Some("github".into()),
-                ..create()
-            })
-            .contains("check_app and check_read")
-        );
-        assert!(
-            said(ScheduleManage {
-                action: "explode".into(),
-                id: Some("x".into()),
-                ..ScheduleManage::default()
-            })
-            .contains("no schedule x")
-        );
-        assert!(
-            said(ScheduleManage {
-                action: "pause".into(),
-                ..ScheduleManage::default()
-            })
-            .contains("which schedule")
-        );
     }
 }

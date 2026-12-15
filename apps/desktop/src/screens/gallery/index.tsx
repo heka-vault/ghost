@@ -163,7 +163,7 @@ export default function Gallery() {
               </thead>
               <tbody>
                 {ROUTES.map((r) => {
-                  const path = r.id === "conversations" ? "/conversations/accounting" : r.id === "mobile" ? "/mobile/home" : r.path;
+                  const path = r.path;
                   return (
                     <tr key={r.id}>
                       <td className="is-nowrap">
@@ -578,12 +578,6 @@ function PendingSpecimens() {
         <div className="gal-pending-compact">
           <PendingChange {...props} expiresAt={at(42)} sayable compact />
           <PendingChange {...props} rationale={null} expiresAt={at(0)} compact />
-        </div>
-      </Spec>
-      <Spec label="Touch, 358 wide (the phone): 16/24 sentence, two 56px buttons" column>
-        <div className="gal-pending-touch">
-          <PendingChange {...props} expiresAt={at(42)} touch />
-          <PendingChange {...props} expiresAt={at(6)} busy="confirm" touch />
         </div>
       </Spec>
       <p className="t-small t-3">

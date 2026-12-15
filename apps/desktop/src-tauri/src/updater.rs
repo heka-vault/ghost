@@ -399,7 +399,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_session_or_a_running_run_holds_the_install() {
+    fn a_session_or_a_running_run_holds_the_install_and_a_test_build_offers_none() {
         assert_eq!(
             busy(None, None),
             None,
@@ -413,10 +413,7 @@ mod tests {
         assert!(busy(Some(&idle), Some(&runs)).unwrap().contains("run"));
         let over = json!({"runs": [{"status": "done"}, {"status": "failed"}]});
         assert_eq!(busy(Some(&idle), Some(&over)), None);
-    }
 
-    #[test]
-    fn a_test_build_is_a_development_build() {
         // `cargo test` builds with debug assertions and no bundle marker.
         assert_eq!(installer(), None);
     }

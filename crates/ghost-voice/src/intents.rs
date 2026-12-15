@@ -586,77 +586,22 @@ mod tests {
                 .await;
             assert_eq!(h.and_then(|h| h.action), expect, "{text:?}");
         }
-    }
 
-    #[tokio::test]
-    async fn test_a_wait_said_over_ghost_stops_it_and_does_not_hold() {
-        // 2026-10-30: the operator said "hang on, Ghost" to interrupt a reading, not to
-        // turn away; a hold would have dropped their next words.
-        for text in ["hang on, Ghost", "hold on", "one sec"] {
-            let h = QuickIntents
-                .on_user_turn(&UserTurn {
-                    text: text.into(),
-                    pending: false,
-                    last_assistant: String::new(),
-                    barged_in: true,
-                })
-                .await
-                .expect("taken: the model never sees it");
-            assert_eq!(h.action, None, "{text:?}");
-            assert_eq!(h.say, None, "{text:?}");
-        }
-        // over Ghost, a goodbye still hangs up
+        // Hang-up shortcut says a warm goodbye from GOODBYES, not a bare "Okay.".
         let h = QuickIntents
             .on_user_turn(&UserTurn {
-                text: "okay that's all thanks".into(),
+                text: "I'll talk to you later. Hang up.".into(),
                 pending: false,
                 last_assistant: String::new(),
-                barged_in: true,
+                barged_in: false,
             })
             .await
             .unwrap();
+        let say = h.say.unwrap();
+        assert!(GOODBYES.contains(&say.as_str()) && say != "Okay.");
         assert_eq!(h.action, Some(Action::HangUp));
-        // "okay", "stop" over Ghost: a stop, nothing to answer
-        for text in ["Okay,", "okay stop", "Stop, stop, stop.", "yeah okay"] {
-            let h = QuickIntents
-                .on_user_turn(&UserTurn {
-                    text: text.into(),
-                    pending: false,
-                    last_assistant: String::new(),
-                    barged_in: true,
-                })
-                .await
-                .expect("taken");
-            assert_eq!((h.say, h.action), (None, None), "{text:?}");
-        }
-        // with a change waiting for a yes, "yes"/"no" over the question are the gate's
-        assert!(
-            QuickIntents
-                .on_user_turn(&UserTurn {
-                    text: "yes".into(),
-                    pending: true,
-                    last_assistant: String::new(),
-                    barged_in: true,
-                })
-                .await
-                .is_none()
-        );
-        // a real question over Ghost goes to the model
-        assert!(
-            QuickIntents
-                .on_user_turn(&UserTurn {
-                    text: "okay what about four one three".into(),
-                    pending: false,
-                    last_assistant: String::new(),
-                    barged_in: true,
-                })
-                .await
-                .is_none()
-        );
-    }
 
-    #[test]
-    fn test_only_the_name() {
+        // Bare name detection and in-session attention reply (not routed to the model).
         for (text, only) in [
             ("Hey ghost.", true),
             ("I ghost.", true),
@@ -674,95 +619,92 @@ mod tests {
         ] {
             assert_eq!(only_the_name(text), only, "{text:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn test_calling_the_name_in_a_session_gets_a_word_not_the_model() {
-        // 2026-11-12: "I ghost." went to the model and came back "Sorry, I didn't catch
-        // that" two seconds later.
-        let turn = |text: &str, barged_in: bool| UserTurn {
-            text: text.into(),
-            pending: false,
-            last_assistant: String::new(),
-            barged_in,
-        };
         let h = QuickIntents
-            .on_user_turn(&turn("I ghost.", false))
+            .on_user_turn(&UserTurn {
+                text: "I ghost.".into(),
+                pending: false,
+                last_assistant: String::new(),
+                barged_in: false,
+            })
             .await
             .expect("taken");
         assert!(ATTENTION.contains(&h.say.as_deref().unwrap()));
         assert_eq!(h.action, None);
-        // over Ghost's voice the name is a stop: nothing said
-        let h = QuickIntents
-            .on_user_turn(&turn("Hey ghost.", true))
-            .await
-            .expect("taken");
-        assert_eq!((h.say, h.action), (None, None));
-        // an acknowledgment over Ghost's voice is a stop too
-        for text in ["Okay, thanks, I got it.", "Okay, I see.", "Great, perfect."] {
+    }
+
+    #[tokio::test]
+    async fn barge_in_stops_pass_through_questions_and_pending_confirmations() {
+        let turn = |text: &str, pending: bool| UserTurn {
+            text: text.into(),
+            pending,
+            last_assistant: String::new(),
+            barged_in: true,
+        };
+        // Wait phrases, stops, bare name, and acknowledgments over Ghost stop silently without holding.
+        for text in [
+            "hang on, Ghost",
+            "hold on",
+            "one sec",
+            "Okay,",
+            "okay stop",
+            "Stop, stop, stop.",
+            "yeah okay",
+            "Hey ghost.",
+            "Okay, thanks, I got it.",
+            "Okay, I see.",
+            "Great, perfect.",
+        ] {
             let h = QuickIntents
-                .on_user_turn(&turn(text, true))
+                .on_user_turn(&turn(text, false))
                 .await
                 .expect("taken");
             assert_eq!((h.say, h.action), (None, None), "{text:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn test_the_shortcut_says_a_warm_goodbye_not_a_bare_okay() {
+        // Over Ghost, a goodbye still hangs up.
         let h = QuickIntents
-            .on_user_turn(&UserTurn {
-                text: "I'll talk to you later. Hang up.".into(),
-                pending: false,
-                last_assistant: String::new(),
-                barged_in: false,
-            })
+            .on_user_turn(&turn("okay that's all thanks", false))
             .await
             .unwrap();
-        let say = h.say.unwrap();
-        assert!(GOODBYES.contains(&say.as_str()) && say != "Okay.");
         assert_eq!(h.action, Some(Action::HangUp));
-    }
-
-    #[tokio::test]
-    async fn test_do_not_disturb_is_a_fixed_intent_with_its_time() {
-        let h = QuickIntents
-            .on_user_turn(&UserTurn {
-                text: "Ghost, nothing for an hour".into(),
-                pending: false,
-                last_assistant: String::new(),
-                barged_in: false,
-            })
-            .await
-            .unwrap();
-        assert_eq!(h.action, Some(Action::Quiet));
-        assert!(h.until.is_some());
-        assert!(h.say.unwrap().starts_with("Okay, nothing until"));
+        // With a change waiting for a yes, "yes" goes to the gate; a real question goes to the model.
         assert!(
             QuickIntents
-                .on_user_turn(&UserTurn {
-                    text: "nothing until later".into(),
-                    pending: false,
-                    last_assistant: String::new(),
-                    barged_in: false,
-                })
+                .on_user_turn(&turn("yes", true))
+                .await
+                .is_none()
+        );
+        assert!(
+            QuickIntents
+                .on_user_turn(&turn("okay what about four one three", false))
                 .await
                 .is_none()
         );
     }
 
     #[tokio::test]
-    async fn test_a_quiet_time_that_isnt_one_is_said_back_not_set() {
-        for said in ["quiet until 3:75", "nothing until 14 pm"] {
-            let h = QuickIntents
-                .on_user_turn(&UserTurn {
-                    text: said.into(),
-                    pending: false,
-                    last_assistant: String::new(),
-                    barged_in: false,
-                })
+    async fn quiet_time_intent_sets_valid_duration_and_rejects_invalid_times() {
+        let turn = |text: &str| UserTurn {
+            text: text.into(),
+            pending: false,
+            last_assistant: String::new(),
+            barged_in: false,
+        };
+        let h = QuickIntents
+            .on_user_turn(&turn("Ghost, nothing for an hour"))
+            .await
+            .unwrap();
+        assert_eq!(h.action, Some(Action::Quiet));
+        assert!(h.until.is_some());
+        assert!(h.say.unwrap().starts_with("Okay, nothing until"));
+
+        assert!(
+            QuickIntents
+                .on_user_turn(&turn("nothing until later"))
                 .await
-                .unwrap();
+                .is_none()
+        );
+        for said in ["quiet until 3:75", "nothing until 14 pm"] {
+            let h = QuickIntents.on_user_turn(&turn(said)).await.unwrap();
             assert!(h.action.is_none() && h.until.is_none(), "{said}");
             assert!(h.say.unwrap().contains("didn't catch the time"));
         }

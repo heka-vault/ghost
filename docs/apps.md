@@ -2,8 +2,8 @@
 
 You connect an app to Ghost once (GitHub, Linear, Notion, your bookkeeping), and from then
 on Ghost uses it: it looks things up, and it makes the changes you ask for and tells you
-what it did. What you don't want is a permission: block it, or have Ghost ask first
-(ADR 0034). Every agent reaches every app, and there is one set of permissions (ADR 0035).
+what it did. Tools run without an approval step. Choose apps and accounts
+whose access you are comfortable giving Ghost, including during unattended work.
 
 ## Connecting an app
 
@@ -159,8 +159,8 @@ Every tool runs:
 - A tool the app marks **read-only** is a read. Ghost calls it directly, with no
   ceremony, and you'll see it in the latency line but not in the audit.
 - **Every other tool is a change**, including one the app calls harmless. The app's own
-  word about a tool is untrusted. A change goes through the gate: your permissions give it
-  a level, it is recorded in the audit, and then it is called. Ghost tells you in a few
+  word about a tool is untrusted. The gate validates the call, records it in the audit
+  and executes it immediately. Ghost tells you in a few
   words what it changed, and what the app answered (the new issue's number, the sent
   message).
 
@@ -250,61 +250,11 @@ Ghost's model to write for it (sampling), and an app's own screens are not shown
 
 ## Permissions
 
-Most of the time you set a permission at the moment Ghost asks. Under Yes and No, the card
-that waits for your yes has two quieter answers for that change's own tool, named in plain
-words from the tool's name and the app (“Change issues in GitHub: Always allow · Never allow”):
-
-- **Always allow**: the change runs now, and from then on that tool runs without asking (an
-  `allow` rule, `github.issue_write`).
-- **Never allow**: the change is dropped, and that tool is blocked (a `block` rule).
-
-Only that one tool of that one app, never a whole app or a pattern. If one of your own rules
-would still ask for it, the card says so (“Your rules ask every time”) instead of offering Always allow: change that
-rule in Settings › Permissions. What you decide this way is listed at the top of Settings ›
-Permissions, in a sentence with the day you set it, and **Remove** takes it back out of the
-file (there is no undo; removing is how you change your mind). Ghost follows a new rule from
-the very next call. Only a click on the desktop sets one: not the phone, not your voice, and
-never Ghost itself (ADR 0070).
-
-Under **Advanced** on that page are the mode, Try it, every rule and the file itself.
-Permissions are rules in `~/.config/ghost/policy.toml`. Edit them there, or on an app's page,
-where each tool has Allow, Ask first and Block:
-
-```toml
-[permissions]
-mode = "open"                                  # open | ask | read-only
-block = ["gmail.delete_*", "github.*(repo!=site)"]
-ask = ["github.issue_write(state=closed)", "conversations.delete"]
-quiet = ["github.add_issue_labels"]
-allow = []                                     # exceptions, when mode is ask or read-only
-```
-
-- A rule is an **app** (`gmail`), an app's **tool** (`github.delete_repository`, or a glob:
-  `github.delete_*`), or a tool with **argument patterns**:
-  - `github.issue_write(state=closed)` matches calls that close.
-  - `github.*(repo!=site)` matches every call that isn't about `site`, including one that
-    leaves `repo` out.
-  - A list argument matches when any item does.
-  - Patterns are shell globs, case-insensitive.
-- **block**: the tool is not offered, and a call is refused. A rule with argument patterns
-  can't take a tool away; it refuses the calls it matches.
-- **ask**: Ghost asks first and waits for your yes. Your plain request is the yes:
-  "close seventeen" closes it without "okay to close seventeen?" (ADR 0017). The words that
-  count come from the tool's name and its short arguments: `issue_write` with
-  `state=closed` is asked for by "close" or "shut". A tool whose name has no such verb always
-  asks.
-- **quiet**: it runs, and Ghost mentions it only if you ask or if it failed.
-- **allow**: it runs and Ghost says so. This is the default, so `allow` matters only as an
-  exception when `mode` is `ask` (every change asks) or `read-only` (every change is
-  blocked).
-- The most careful rule that matches wins: block, then ask, then quiet, then allow, then
-  the mode.
-
-Ghost's own operations take the same rules: `conversations.*` (the agents), `skills.*`,
-`rules.add` (a line appended to `AGENTS.md`), `outputs.*` (files it makes) and `ghost.*`
-(Ghost's own app, [below](#ghosts-own-app)). An older
-policy file with a table per source (`[conversations] delete = "confirm"`) still reads, as
-rules.
+Ghost runs tools immediately, including when closing an issue, sending a message or
+changing a watch. The old `block`, `ask`, `quiet` and `allow` lists and approval mode
+have no effect. The daemon reads notification routes from `policy.toml` and leaves
+existing rules on disk for compatibility. Sign-in and the access granted by the
+service still apply. Disconnect an app to remove its tools.
 
 ## The files
 
@@ -362,41 +312,20 @@ under `ghostd check` and on the Apps page. The daemon runs without it.
 ## Watches and webhooks
 
 A watch (ADR 0028) or a webhook's check at the source (ADR 0027) names an `app` and one
-of its read-only tools. The permissions' `block` rules apply to it as to the model's
-reads. Older declarations that say `server` still read ([folder.md](folder.md#watches)).
+of its read-only tools. Older declarations that say `server` still read ([folder.md](folder.md#watches)).
 
 ## Ghost's own app
 
-Ghost is one of its own apps (ADR 0045). You don't connect it and it is not in
-`apps.json`: the daemon serves it to its agents in process, under the name `ghost`, and
-it is there before any session opens. Through it an agent can look up how Ghost works
-(`ghost_docs_search`, `ghost_docs_read`, from the documentation built into Ghost), say
-how Ghost is now (`ghost_status`, `ghost_apps_list`), say what was changed and when
-(`ghost_audit_recent`), and reach you when you are away: `ghost_notify` puts an item on
-your waiting list from that agent, your routes deliver it like any other, and the agent
-clears it with `ghost_resolve` when the matter is done. An agent can clear only what it
-put there. `ghost_waiting_ack` and `ghost_waiting_snooze` do what the buttons on the list
-do.
-
-The reads are reads and the rest are changes through the gate, recorded in the audit.
-Your permissions cover them as `ghost.*`. The one difference is the default: a `ghost.*`
-change that no rule names runs quietly, because the item on your list is the
-announcement. `allow = ["ghost.notify"]` has Ghost say it each time, `ask` has it ask
-first, and `block` takes the tool away.
-
-Agents reach the rest of Ghost through it too (ADR 0052): what was said before
-(`ghost_recall`), the catalog and connecting an app (`ghost_app_connect`), watches, quiet,
-outputs, another agent (`ghost_ask_agent`) and writing a skill. Connecting or disconnecting
-an app, writing a skill, and making or changing a watch ask first unless a rule of yours
-says otherwise, since each runs or contacts code you did not write. An agent never
-completes a sign-in or types a key: an app that needs one is left on your waiting list
-("Linear needs you to sign in"), for you to finish on the Apps screen. Your permissions
-and settings can be read and explained, never changed. Every tool, its default and which
-outside tools see it: [tools.md](tools.md).
+The daemon serves the built-in `ghost` app in process. It provides documentation,
+status, recall, memory, schedules, notifications, questions, outputs, skills and app
+management. Its changes run quietly and are recorded in the audit log. This includes
+connecting and disconnecting apps, writing skills and creating or editing watches.
+If an app needs a sign-in or a key, Ghost leaves a message for you to finish setup.
+[See the tool list](tools.md) for details.
 
 Ghost's own text is not an outside system's, so these tools' descriptions and results
 reach the model whole; every other app's are held to the caps described above. Only a
-core of them is in an agent's list on every turn; the rest are found with
+core of them is in Ghost’s list on every turn; the rest are found with
 `ghost_tools_search`, like an app's tools past the limits ([above](#many-tools)). Since
 what the search returns includes the apps' text, it holds itself to an app's result
 budget.

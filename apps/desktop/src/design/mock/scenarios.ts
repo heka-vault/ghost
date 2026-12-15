@@ -34,18 +34,8 @@ export interface Scenario {
    * design work. Changes proposed while you use the mock always expire after 60s.
    */
   pendingExpiresIn?: number;
-  /** Where the live session started: the desk (default) or the paired phone (ADR 0016). */
-  origin?: "desk" | "phone";
   /** The live session was started by typing (2026-11-13): no microphone, "Typing with Ghost". */
   typed?: boolean;
-  /**
-   * The phone listener: off (GHOST_PHONE_LISTEN unset), on with no phone, or a phone paired
-   * (on the home network only); `tunnel` adds a tunnel address the phone last came in on, and
-   * `tunnel-down` one whose interface isn't up yet (ADR 0020). Without it the settings fixture
-   * derives it from `configured` and `data`. Any scenario can override it with
-   * ?phone=off|unpaired|paired|tunnel|tunnel-down|pairs|expires (see mock/index.ts).
-   */
-  phone?: "off" | "unpaired" | "paired" | "tunnel" | "tunnel-down";
   /**
    * Not listening (ADR 0057): the microphone is closed, until turned back on (`true`) or for
    * this many minutes from load. Any scenario can set it with ?listening=off|<minutes>.
@@ -127,7 +117,6 @@ export const SCENARIOS: Scenario[] = [
   { name: "always-live", label: "Live change, made to stick", description: "A live session waits for a yes: the conversation's dock and the floating view offer “More choices” on the same card (ADR 0070).", daemon: true, phase: "listening", modelsReady: true, session: "ghost", pending: true, configured: true, data: "normal" },
   { name: "expiring", label: "Okay running out", description: "A confirm-level change that expires 8 seconds after load.", daemon: true, phase: "listening", modelsReady: true, session: "ghost", pending: true, configured: true, data: "normal", pendingExpiresIn: 8 },
   { name: "reconnecting", label: "Reconnecting", description: "A live session; the daemon drops 1.5 seconds after load and stays away.", daemon: true, phase: "listening", modelsReady: true, session: "accounting", pending: false, configured: true, data: "normal", dropAfterMs: 1500 },
-  { name: "phone", label: "On the phone", description: "A live session the paired phone started; the desk can end it.", daemon: true, phase: "listening", modelsReady: true, session: "ghost", pending: false, configured: true, data: "normal", origin: "phone", phone: "paired" },
   { name: "thread", label: "A full session", description: "Ghost used apps, handed a turn over, made a change, paused, and an agent asked a question.", daemon: true, phase: "listening", modelsReady: true, session: "ghost", pending: false, configured: true, data: "normal", story: "thread" },
   { name: "reaching", label: "Reaching apps", description: "Mid-session, Ghost is working with two apps' calls in flight (held, for pictures).", daemon: true, phase: "thinking", modelsReady: true, session: "ghost", pending: false, configured: true, data: "normal", story: "reaching" },
   { name: "asked", label: "A question waiting", description: "Mid-session, Accounting asks the operator something with two choices.", daemon: true, phase: "listening", modelsReady: true, session: "ghost", pending: false, configured: true, data: "normal", story: "asked" },

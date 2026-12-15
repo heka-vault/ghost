@@ -8,9 +8,20 @@ use common::World;
 use ghost_core::memory::{Sample, snapshot};
 
 #[tokio::test]
-async fn memory_reports_the_process_the_heap_and_the_models() {
+async fn memory_snapshot_and_history_report_numbers_only() {
     let w = World::new();
-    let got = w.client().get("/memory").await;
+    let s = snapshot();
+    for hours in [30, 2, 1] {
+        w.store
+            .add_memory_sample(&Sample::new(
+                Utc::now() - Duration::hours(hours),
+                &s,
+                Some(7),
+            ))
+            .unwrap();
+    }
+    let c = w.client();
+    let got = c.get("/memory").await;
     assert_eq!(got.status, 200, "{}", got.text);
     assert!(got["process"]["resident"].as_u64().unwrap() > 0);
     assert!(got["process"]["anonymous"].as_u64().unwrap() > 0);
@@ -35,22 +46,7 @@ async fn memory_reports_the_process_the_heap_and_the_models() {
             "tasks"
         ]
     );
-}
 
-#[tokio::test]
-async fn memory_history_reads_the_kept_samples_back_within_a_week() {
-    let w = World::new();
-    let s = snapshot();
-    for hours in [30, 2, 1] {
-        w.store
-            .add_memory_sample(&Sample::new(
-                Utc::now() - Duration::hours(hours),
-                &s,
-                Some(7),
-            ))
-            .unwrap();
-    }
-    let c = w.client();
     let day = c.get("/memory/history").await;
     assert_eq!(day.status, 200, "{}", day.text);
     assert_eq!(day["every_secs"], 900);

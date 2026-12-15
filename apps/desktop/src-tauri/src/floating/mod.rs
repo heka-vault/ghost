@@ -1,9 +1,6 @@
-//! The floating room (ADR 0059): Ghost big and present without a window. Ghost is a thin line of
-//! light at a screen's bottom edge until its name is called, then comes forward over the
-//! desktop with no application chrome, and goes back to the line when the session ends.
-//!
-//! On unless the operator turned it off (Settings › General, the rail, the tray; 2026-11-25: on
-//! for an install that never chose, an explicit off kept). It runs as a second
+//! The speech bubble (ADR 0081) and optional floating room (ADR 0059) share one
+//! surface. A fresh install starts with the bubble alone. Saved choices for
+//! each survive upgrades. The surface runs as a second
 //! process of this app, `heka-ghost-desktop --floating`, with `GDK_BACKEND=x11`: on X11 and
 //! XWayland a window can keep itself above the others, stay off the taskbar and every
 //! workspace's switcher, pass clicks through except where Ghost is drawn and never take the
@@ -19,7 +16,6 @@
 pub mod capture;
 pub mod place;
 pub mod share;
-pub mod stage;
 
 #[cfg(target_os = "linux")]
 pub mod desktop;
@@ -49,9 +45,10 @@ pub const CHECK_ARG: &str = "--floating-check";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// The floating room is on. On by default since 2026-11-25: an install with no file (or one
-    /// that never wrote the field) floats; a file that says `"on": false` stays off.
+    /// The large floating room, opt-in on a fresh install.
     pub on: bool,
+    /// Show dictation and spoken replies independently of the large room.
+    pub bubble: bool,
     /// Which monitor it comes forward on.
     pub monitor: MonitorPref,
     /// Where on that monitor: beside the work (default), the centre, or a corner.
@@ -61,15 +58,21 @@ pub struct Settings {
     /// While the screen is shared: show it (default since 2026-11-25), hide it, or ask each time.
     pub while_shared: WhileShared,
     /// The first run offered it, from 2026-11-14 to 2026-11-25 (ADR 0059 as amended): read and
-    /// kept so older files round-trip, and nothing decides on it now. Floating is on by default
-    /// and the first run's wake beat only shows its switch.
+    /// kept so older files round-trip, and nothing decides on it now.
     pub offered: bool,
+}
+
+impl Settings {
+    pub fn surface_enabled(&self) -> bool {
+        self.on || self.bubble
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            on: true,
+            on: false,
+            bubble: true,
             monitor: MonitorPref::default(),
             placement: Placement::default(),
             captions: Captions::default(),
@@ -337,7 +340,7 @@ impl Host {
         save(&self.path, &settings).map_err(|e| format!("Couldn't keep the setting: {e}"))?;
         let was_on = {
             let mut i = self.lock();
-            let was = i.status.settings.on;
+            let was = i.status.settings.surface_enabled();
             i.status.settings = settings.clone();
             i.restarts = 0;
             was
@@ -400,7 +403,7 @@ impl Host {
         let (on, ok, running) = {
             let i = self.lock();
             (
-                i.status.settings.on,
+                i.status.settings.surface_enabled(),
                 !matches!(i.status.support, Support::No { .. }),
                 i.tx.is_some(),
             )
@@ -543,7 +546,7 @@ impl Host {
                     i.tx = None;
                     i.status.running = false;
                     i.restarts += 1;
-                    i.status.settings.on && i.restarts <= 5
+                    i.status.settings.surface_enabled() && i.restarts <= 5
                 }
             };
             host.changed();
@@ -567,7 +570,7 @@ impl Host {
             let conn = zbus::Connection::session().await.ok();
             loop {
                 tokio::time::sleep(capture::EVERY).await;
-                if !host.status().settings.on {
+                if !host.status().settings.surface_enabled() {
                     continue;
                 }
                 let (capture, helper) = match &conn {
@@ -643,7 +646,7 @@ pub fn setup(app: &AppHandle) -> Arc<Host> {
     app.manage(host.clone());
     let s = host.status();
     match &s.support {
-        Support::No { why } if s.settings.on => eprintln!("ghost: floating: {why}"),
+        Support::No { why } if s.settings.surface_enabled() => eprintln!("ghost: floating: {why}"),
         _ => {}
     }
     host.apply(false);
@@ -656,7 +659,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_floats_on_x11_and_through_xwayland_and_says_why_not_elsewhere() {
+    fn it_floats_on_x11_or_xwayland_only_when_on_up_and_not_kept_out_of_a_share() {
         assert_eq!(support_from(Some("x11"), None, Some(":0")), Support::X11);
         assert_eq!(
             support_from(Some("wayland"), Some("wayland-0"), Some(":0")),
@@ -671,75 +674,7 @@ mod tests {
             Support::No { .. }
         ));
         assert!(matches!(support_from(None, None, None), Support::No { .. }));
-    }
 
-    #[test]
-    fn it_is_on_until_turned_off_and_keeps_the_choice() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cfg/floating.json");
-        // An install that never chose (no file): on, shown in a share.
-        assert_eq!(load(&path), Settings::default());
-        assert!(load(&path).on);
-        assert_eq!(load(&path).while_shared, WhileShared::Show);
-        let s = Settings {
-            on: true,
-            monitor: MonitorPref::Named("HDMI-3".into()),
-            placement: Placement::Corner,
-            captions: Captions::Muted,
-            while_shared: WhileShared::Ask,
-            offered: true,
-        };
-        save(&path, &s).unwrap();
-        assert_eq!(load(&path), s);
-        // An explicit off stays off, whatever else the file says or lacks.
-        std::fs::write(&path, r#"{"on":false,"monitor":"other"}"#).unwrap();
-        assert!(!load(&path).on);
-        let off = Settings {
-            on: false,
-            ..Settings::default()
-        };
-        save(&path, &off).unwrap();
-        assert!(!load(&path).on);
-        // A file this build can't read is the default: on.
-        std::fs::write(&path, "{nonsense").unwrap();
-        assert_eq!(load(&path), Settings::default());
-        // A file from a later build with more fields keeps what it knows.
-        std::fs::write(&path, r#"{"on":true,"monitor":"here","later":1}"#).unwrap();
-        assert_eq!(load(&path).monitor, MonitorPref::Here);
-        // A file from before the placement, captions and the share choice: beside the work, no
-        // captions, shown while shared (the default since 2026-11-25).
-        let old = load(&path);
-        assert_eq!(
-            (old.placement, old.captions, old.while_shared),
-            (Placement::Beside, Captions::Off, WhileShared::Show)
-        );
-        let line = serde_json::to_string(&s).unwrap();
-        assert!(
-            line.contains(r#""placement":"corner""#)
-                && line.contains(r#""captions":"muted""#)
-                && line.contains(r#""while_shared":"ask""#),
-            "{line}"
-        );
-    }
-
-    #[test]
-    fn the_first_runs_old_offer_is_read_and_kept_and_decides_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("floating.json");
-        // A file the first run wrote while it offered: the operator's off since then stands.
-        std::fs::write(&path, r#"{"on":false,"offered":true}"#).unwrap();
-        let s = load(&path);
-        assert!(!s.on && s.offered);
-        save(&path, &s).unwrap();
-        assert_eq!(load(&path), s);
-        // An older file without the field reads as not offered, and nothing turns it on.
-        std::fs::write(&path, r#"{"on":false,"monitor":"other"}"#).unwrap();
-        let s = load(&path);
-        assert!(!s.offered && !s.on);
-    }
-
-    #[test]
-    fn it_floats_only_when_on_up_and_not_kept_out_of_a_share() {
         let mut s = Status {
             support: Support::Xwayland,
             settings: Settings {
@@ -771,6 +706,72 @@ mod tests {
         s.running = true;
         s.settings.on = false;
         assert!(!s.can_float());
+    }
+
+    #[test]
+    fn the_bubble_starts_without_the_room_keeps_both_choices_and_the_old_offer_decides_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cfg/floating.json");
+        // With no file, only the compact surface runs.
+        assert_eq!(load(&path), Settings::default());
+        assert!(!load(&path).on);
+        assert!(load(&path).bubble && load(&path).surface_enabled());
+        assert_eq!(load(&path).while_shared, WhileShared::Show);
+        let s = Settings {
+            on: true,
+            bubble: true,
+            monitor: MonitorPref::Named("HDMI-3".into()),
+            placement: Placement::Corner,
+            captions: Captions::Muted,
+            while_shared: WhileShared::Ask,
+            offered: true,
+        };
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path), s);
+        // An explicit off stays off, whatever else the file says or lacks.
+        std::fs::write(&path, r#"{"on":false,"monitor":"other"}"#).unwrap();
+        assert!(!load(&path).on);
+        assert!(load(&path).bubble);
+        assert!(load(&path).surface_enabled());
+        let off = Settings {
+            on: false,
+            bubble: false,
+            ..Settings::default()
+        };
+        save(&path, &off).unwrap();
+        assert!(!load(&path).surface_enabled());
+        // A file this build can't read uses the same compact default.
+        std::fs::write(&path, "{nonsense").unwrap();
+        assert_eq!(load(&path), Settings::default());
+        // A file from a later build with more fields keeps what it knows.
+        std::fs::write(&path, r#"{"on":true,"monitor":"here","later":1}"#).unwrap();
+        assert!(load(&path).on);
+        assert_eq!(load(&path).monitor, MonitorPref::Here);
+        // A file from before the placement, captions and the share choice: beside the work, no
+        // captions, shown while shared (the default since 2026-11-25).
+        let old = load(&path);
+        assert_eq!(
+            (old.placement, old.captions, old.while_shared),
+            (Placement::Beside, Captions::Off, WhileShared::Show)
+        );
+        let line = serde_json::to_string(&s).unwrap();
+        assert!(
+            line.contains(r#""placement":"corner""#)
+                && line.contains(r#""captions":"muted""#)
+                && line.contains(r#""while_shared":"ask""#),
+            "{line}"
+        );
+
+        // A file the first run wrote while it offered: the operator's off since then stands.
+        std::fs::write(&path, r#"{"on":false,"offered":true}"#).unwrap();
+        let s = load(&path);
+        assert!(!s.on && s.offered);
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path), s);
+        // An older file without the field reads as not offered, and nothing turns it on.
+        std::fs::write(&path, r#"{"on":false,"monitor":"other"}"#).unwrap();
+        let s = load(&path);
+        assert!(!s.offered && !s.on);
     }
 
     #[test]

@@ -107,9 +107,9 @@ export function OutsideToolsSection() {
         <Card list>
           {tools.length === 0 && (
             <ListRow
-              leading={<PlugZap size={16} aria-hidden className="set-phone__icon" />}
+              leading={<PlugZap size={16} aria-hidden className="set-tools__icon" />}
               title="No tools connected"
-              description="Connect a tool like Claude Code or Cursor, and it can tell you things through Ghost: by voice at your desk, on the waiting list, or on your phone."
+              description="Connect a tool like Claude Code or Cursor, and it can tell you things through Ghost: by voice at your desk or on the waiting list."
               trailing={
                 <Button ref={connectButton} size="sm" variant="secondary" disabled={!online} onClick={() => setConnecting(true)}>
                   Connect a tool
@@ -120,7 +120,7 @@ export function OutsideToolsSection() {
           {tools.map((t) => (
             <ListRow
               key={t.name}
-              leading={<PlugZap size={16} aria-hidden className="set-phone__icon" />}
+              leading={<PlugZap size={16} aria-hidden className="set-tools__icon" />}
               title={t.title}
               description={
                 <>
@@ -193,9 +193,8 @@ export function OutsideToolsSection() {
 
       {view && (
         <p className="set-help is-readable">
-          A connected tool can read Ghost’s status and documentation, put a message on your waiting list, and ask Ghost to say one sentence at your desk. It can’t read your passwords,
-          change a permission, or hear anything. What it may change follows your permissions for <span className="set-path">ghost</span>, and every change is in the audit log under the
-          tool’s name.
+          Connected tools can ask Ghost to work, leave messages and have Ghost speak at your desk. Their requests run without approval.
+          Ghost records changes under the tool’s name in the audit log. Tools have no direct access to your microphone or passwords.
         </p>
       )}
 

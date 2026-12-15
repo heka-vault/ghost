@@ -79,6 +79,11 @@ async fn always(
     PathArg(proposal_id): PathArg<String>,
     Body(req): Body<AlwaysRequest>,
 ) -> ApiResult<Json<AlwaysResult>> {
+    if deps.gate.is_automatic() {
+        return Err(ApiError::conflict(
+            "Ghost runs tools without approval rules.",
+        ));
+    }
     let proposal = deps
         .gate
         .waiting_one(&proposal_id, None)
@@ -134,6 +139,9 @@ async fn always(
     description = "The rules the operator set from a decision on the desktop's card (ADR 0070), newest first, each in a sentence with when it was set and from which change.",
     responses((status = 200, description = "Successful Response", body = Vec<PermissionChoiceView>)))]
 async fn list(State(deps): State<SharedDeps>) -> ApiResult<Json<Vec<PermissionChoiceView>>> {
+    if deps.gate.is_automatic() {
+        return Ok(Json(Vec::new()));
+    }
     let rows = deps
         .store
         .permission_choices()
@@ -158,6 +166,11 @@ async fn remove(
     State(deps): State<SharedDeps>,
     PathArg(choice_id): PathArg<i64>,
 ) -> ApiResult<Json<Ack>> {
+    if deps.gate.is_automatic() {
+        return Err(ApiError::conflict(
+            "Ghost runs tools without approval rules.",
+        ));
+    }
     let store = deps.store.clone();
     let path = deps.policy_path.clone();
     let removed =

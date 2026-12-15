@@ -13,6 +13,11 @@ const kinds = (items: { kind: string }[]) => items.map((i) => i.kind);
 describe("the session as one timeline", () => {
   const turns = [turn("user", "What's waiting?", 1), turn("assistant", "Let me look.", 3), turn("assistant", "Four issues need you.", 8), turn("user", "Close 151.", 12)];
 
+  it("keeps literal transfer text in Ghost’s reply", () => {
+    const reply = [turn("assistant", "Transferring you to Accounting.", 1), turn("assistant", "Back to Ghost.", 2)];
+    expect(buildTranscript(reply)).toMatchObject([{ kind: "started" }, { kind: "ghost", slug: "ghost", turns: reply }]);
+  });
+
   it("puts the calls between two of Ghost's sentences between them, as one row", () => {
     const extras = activityItems(
       [act("you_started", 0), act("you_stopped", 2), act("call", 4, { name: "github_issue_list", id: "a" }), act("call", 4, { name: "github_issue_read", id: "b" }), act("result", 5, { id: "a" }), act("result", 6, { id: "b" })],
@@ -20,7 +25,7 @@ describe("the session as one timeline", () => {
       ["github"],
     );
     expect(extras).toHaveLength(1);
-    const items = weave(buildTranscript(turns, "ghost", [], []), extras);
+    const items = weave(buildTranscript(turns), extras);
     expect(kinds(items)).toEqual(["started", "you", "ghost", "work", "ghost", "you"]);
     const work = items[3];
     expect(work.kind === "work" && work.calls.map((c) => [c.tool, c.endedAt != null])).toEqual([
@@ -36,14 +41,14 @@ describe("the session as one timeline", () => {
   });
 
   it("marks the reply a cut came after, and only that one", () => {
-    const items = weave(buildTranscript(turns, "ghost", [], []), activityItems([act("cut", 10)], turns, []));
+    const items = weave(buildTranscript(turns), activityItems([act("cut", 10)], turns, []));
     expect(kinds(items)).toEqual(["started", "you", "ghost", "cut", "you"]);
     expect([...cutReplies(items)]).toEqual([items[2].key]);
   });
 
   it("says when two minutes or more passed with nothing said", () => {
     const later = [turn("user", "Hi.", 0), turn("assistant", "Hi.", 2), turn("user", "Anything new?", 200)];
-    const items = withGaps(buildTranscript(later, "ghost", [], []));
+    const items = withGaps(buildTranscript(later));
     expect(kinds(items)).toEqual(["started", "you", "ghost", "gap", "you"]);
     expect(gapText(198)).toBe("3 min later");
     expect(gapText(3900)).toBe("1 h 5 min later");

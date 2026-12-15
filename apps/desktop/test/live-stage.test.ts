@@ -9,6 +9,18 @@ import { describe, expect, it } from "vitest";
 import { floatingSwitchLabel } from "../src/app/FloatingSwitch";
 import type { FloatingStatus } from "../src/app/floating";
 import { stageState, stageWords } from "../src/screens/session/Stage";
+import { cutDuringReply } from "../src/screens/session/live";
+
+it("orders a speech interruption correctly across a whole-second timestamp", () => {
+  const whole = "2026-12-14T21:00:00Z";
+  const later = "2026-12-14T21:00:00.100Z";
+  expect(cutDuringReply(later, whole)).toBe(true);
+  expect(cutDuringReply(whole, later)).toBe(false);
+  expect(cutDuringReply(whole, whole)).toBe(true);
+  expect(cutDuringReply(later, "2026-12-14T21:00:00.100001Z")).toBe(false);
+  expect(cutDuringReply("2026-12-14T21:00:00.100001Z", later)).toBe(true);
+  expect(cutDuringReply(whole, "2026-12-14T21:00:00.000000Z")).toBe(true);
+});
 
 const q = (key: string, state: QuestionView["state"], at: string): QuestionView => ({
   key, kind: "question", source: "agent:accounting", asked_by: "Accounting", asked_at: at, question: "Send it?", detail: null,

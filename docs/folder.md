@@ -1,28 +1,24 @@
-# Ghost's folder: rules, agents, watches, webhooks, outputs
+# Ghost's folder
 
-Everything the operator edits lives in one folder, `~/.config/ghost/` (ADR 0035; there are
-no departments). The words the operator sees are **agent**, **app** and **permission**; the
-code and the control API keep *conversation* for an agent (`ghost_core::conversations`,
-`/conversations`).
+Ghost reads its settings, memory, skills and connected apps from `~/.config/ghost/`.
+The path `agents/ghost/` is retained so existing memory remains available.
 
 ```
 ~/.config/ghost/
-├── AGENTS.md          # rules for every agent, as the operator wrote them
+├── AGENTS.md          # standing instructions for Ghost, as the operator wrote them
 ├── apps.json          # the apps connected to Ghost (ADR 0034)
 ├── watches.json       # what Ghost watches (ADR 0028)
 ├── hooks.json         # the webhooks it takes (ADR 0027); fixtures in hooks/<name>/
 ├── skills/<name>/SKILL.md
 ├── skills/.skill-lock.json  # where the skills installed from GitHub came from (skills.md)
 ├── out/               # what Ghost makes (ADR 0033)
-├── agents/<slug>/     # agent.json, persona.md, memory.md, notes.md (ghost: agent zero)
+├── agents/ghost/      # agent.json, persona.md, memory.md, notes.md
 └── policy.toml, settings.env   # settings.env holds no secret; passwords are in Ghost's vault (ADR 0036)
 ```
 
-The operator edits the folder with any editor; Ghost writes into it only through the gate:
-an agent's files, a file in `out/`, and a rule appended verbatim to `AGENTS.md`. The model
-never writes `apps.json`, `watches.json`, `hooks.json` or `policy.toml`. Every agent reaches
-every connected app, less what the operator's permissions block ([apps.md](apps.md)); there
-is one set of permissions and nothing narrows it per agent.
+Ghost uses dedicated writers for its files. Changes run immediately and appear
+in the audit log. Notification routes still live in `policy.toml`. Approval and
+block rules in older files are ignored.
 
 Files from before ADR 0035 are not read and not migrated: `ghostd check` names a
 `department.json` at the root (move its `watches` and `hooks` into `watches.json` and
@@ -31,49 +27,24 @@ Files from before ADR 0035 are not read and not migrated: `ghostd check` names a
 
 ## Rules
 
-`AGENTS.md` is in every agent's prompt, as written. "Add a rule: always say the currency"
-appends the text as the operator said it (`rules.add`; it runs and Ghost says so, unless
-the permissions ask first). By voice the text must be in the operator's request word for
-word (case, punctuation and spacing aside) or the gate refuses it. With
-`ask = ["rules.add"]` the request is never the yes for this one: Ghost reads the text back
-and the spoken yes writes it. In the desktop the operator types the rule on the Agents
-screen. A linked `AGENTS.md` is a problem the folder reports; Ghost reads and writes only
-regular files. A rule edited by hand applies from the next session.
+Ghost includes `AGENTS.md` in its prompt. “Add a rule, always say the currency”
+appends the operator’s own words through `rules.add`. Edits made by hand apply
+from the next session.
 
-## Agents
+## Memory
 
-An agent is a conversation (ADR 0014) with a name, a job, a persona and a voice:
-`agent.json`, `persona.md`, a private `memory.md`, `notes.md`, and its transcript in
-SQLite. Ghost is agent zero. An agent without its own voice uses Ghost's.
-
-By voice, through the gate (`conversations.*` rules in the permissions):
-
-- **Hire**: "hire an agent called Ledger to keep the books" is `conversations.create`, with
-  a persona Ghost drafts from the conversation and the operator edits (ADR 0019).
-- **Retire** and **rehire**: out of voice routing and the active list, transcript and audit
-  kept; `conversations.delete` removes the folder and the rows for good.
-- **Rename**, **set the job**, **set the voice** ("use Ghost's" clears it), **set the
-  persona** (the operator's words verbatim), remember, forget, compact, reset.
-
-Every session opens in Ghost. "Transfer me to Ledger" names an agent: the prompt becomes
-that agent's (the rules, its persona and memory) and the voice changes; the tools stay
-Ghost's. A call straight into an agent from the phone or the desktop opens there. Apps
-connect when the daemon starts, so a transfer starts nothing.
-
-In the desktop, the Agents screen lists them, with the rules, Add rule, Open folder, and
-what Ghost made. The Audit log shows every change and the agent that made it.
+Ghost uses its existing profile, voice, persona, rolling summary, pinned notes
+and SQLite transcript. Only current turns appear in the desktop message box.
+Other agent folders and transcripts stay separate and inactive. A schedule or
+watch that names another agent cannot start a run. Use `ghostd check` to find
+these entries.
 
 ## Watches
 
-Ghost can watch an outside system (ADR 0028): `watches.json`, one object per watch, keyed
-by its name, written by the operator, or by an agent through `ghost_watch_manage` (ADR
-0052): a polled watch only, recorded with `"made_by": "agent:<slug>"`, made or changed
-only with your yes unless a rule says otherwise, refused whole when the file would not pass
-`ghostd check`, and with your other entries kept as they are. `"paused": true` keeps a
-watch declared and not polled. An agent changes only the watches it made (Ghost any
-agent's); yours are yours. No Jev or model step comes from an agent, and `hooks.json` is
-never an agent's. The daemon calls the read
-on an interval itself; nothing about noticing needs a model.
+A watch polls an app’s read-only tool on a schedule. Ghost reads the declarations
+from `watches.json` and uses `ghost_watch_manage` to edit its own entries.
+It validates the file and preserves entries written by the operator. Set
+`"paused": true` to suspend a watch.
 
 ```json
 {
@@ -98,8 +69,7 @@ on an interval itself; nothing about noticing needs a model.
 }
 ```
 
-- **`app` and `read`**: a connected app and one of its read-only tools. The permissions'
-  `block` rules apply as for the model's reads; a change is never a watch's read. The
+- **`app` and `read`**: a connected app and one of its read-only tools. The
   result is not cut to the model's budget, but is capped. An app whose connection died is
   opened again first. (`server` is the older word; it still reads.)
 - **`fields`**: what to keep from each result (`items` is the path to the list), each a
@@ -135,9 +105,7 @@ on an interval itself; nothing about noticing needs a model.
   out), `skills` names up to eight skills the run starts with. A watch acts once per item
   (`"once_per_item": false` lets an item that resolved and came back start another) and
   twelve times an hour at the most (`per_hour`, 1 to 60); past either, the item is still
-  kept or told and no run starts. What a run may do is what the agent may do in a
-  session: every change goes through the gate, and one that would ask waits on the
-  waiting list. The operator declares `act`; no Jev or model step can choose it.
+  kept or told and no run starts. Changes run immediately and are audited. The operator declares `act`; no Jev or model step can choose it.
 - **`jev` and `model`** (optional): where the check can't decide, a typed question:
 
   ```json
@@ -166,11 +134,9 @@ retired, is a problem too: `ghostd check` and the waiting list name it.
 
 ## Schedules
 
-A schedule is something an agent does on its own, at a time (ADR 0047): "check the build
-every morning at nine and tell me if it is red". Schedules are not a file in this folder.
-They are rows in Ghost's database, because agents make them too: tell an agent and it sets
-one up with `ghost_schedule_manage`, a change through the gate; the operator asks Ghost to add,
-pause or remove one (ADR 0079), or uses `/schedules` on the control API. `ghostd check` lists them.
+A schedule gives Ghost a task to repeat, such as “Check the build every morning at
+nine and tell me if it is red.” Ghost stores schedules in SQLite. Ask Ghost to add,
+pause or remove one, or use `/schedules` on the control API. `ghostd check` lists them.
 
 A schedule has a name, the agent that does it, an instruction, and when, which is exactly
 one of:
@@ -192,8 +158,7 @@ speaking, its memory and notes, the same tools through the same gate, no microph
 speaker. It ends when the agent stops calling tools, after 30 model calls, or after ten
 minutes. Its answer goes to the waiting list under `agent:<slug>` and into the agent's
 transcript, marked `[scheduled run: <name>]`, so the agent has it when you ask later. An
-answer of exactly `[SILENT]` tells you nothing. A change that needs your yes is not made:
-it waits on the waiting list, as one you left unanswered in a session does (ADR 0030).
+answer of exactly `[SILENT]` tells you nothing. Changes run immediately.
 
 When Ghost was not running at a schedule's time, it runs once when Ghost is back if that is
 within two hours (the grace window), however many times were missed, and not at all after
@@ -249,8 +214,7 @@ addresses, nothing else on them). Every step before an item is deterministic and
   paths, as a watch's are; one that breaks its constraint refuses the whole delivery, as
   does a missing field the `key` or `title` names, and everything not declared is
   dropped.
-- **`check`**: the reference is read again through one of the app's read-only tools, the
-  permissions' `block` rules applied, and that read is believed, for a resolve as much as
+- **`check`**: the reference is read again through one of the app's read-only tools, and that read is believed, for a resolve as much as
   for an item: an item counts only when the check's `when` holds, and a resolve only when
   it no longer does (so an event with `resolve` and `check` must give `check` a `when`).
   A read that doesn't agree, fails or is blocked refuses the delivery but doesn't use up
@@ -274,23 +238,21 @@ counts. A local sender signs with `ghostd push <hook> <event> '<json>'`.
 
 What Ghost makes (ADR 0033), a page, a summary, a table, a small script, lands in
 `~/.config/ghost/out/`. `outputs.write` creates a file and `outputs.replace` replaces one,
-each through the gate with an audit row; both run and Ghost says so unless the permissions
-ask first (`ask = ["outputs.replace"]`). A name is a plain file name ending in a text
+each through the gate with an audit row. A name is a plain file name ending in a text
 kind: `.html`, `.htm`, `.css`, `.js`, `.mjs`, `.md`, `.txt`, `.rst`, `.tex`, `.csv`, `.tsv`,
 `.json`, `.xml`, `.yaml`, `.yml`, `.toml`, `.ics`, `.svg`, `.sql`, `.py` or `.sh`; nothing
 goes through a link; a file is at most 1 MB (ADR 0052; it was 256 KB) and is never made
 executable. Ghost never runs what it makes. The model sees the list with `list_outputs`,
 reads one with `ghost_output_read` (a part at a time) and deletes one with
-`ghost_output_delete`; the desktop's Agents screen lists them with Reveal and Open.
+`ghost_output_delete`.
 
 ## Scripts: run only through the gate
 
 A skill's scripts never run from its text. They run through `ghost-scripts`, an app Ghost
 ships, connected in `apps.json` like any app that runs on this computer, with the skills
 folder it may run from (`--skills`) and the folders a script may work in (`--root`).
-`run` is a change like any other: it runs and Ghost says so, so a careful operator writes
-`ask = ["scripts.run"]`, or keeps it to some skills with
-`block = ["scripts.run(skill!=month-close)"]`.
+The `run` tool executes immediately. Connect only trusted scripts and limit the
+folders they can reach.
 
 A run gets a minimal environment (no secret unless the app's `env` names it), its
 skill's folder as the working directory, a 60 s timeout and a 20,000-character output cap;

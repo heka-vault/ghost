@@ -3,19 +3,17 @@
  * that moving between them keeps one draft and one save bar. Five pages for everyone since
  * 2026-11-14 (ADR 0073), and Developer once About's version was clicked seven times:
  *   general    Finish setup while it is unfinished, Set up Ghost, floating, start at login,
- *              how Ghost reaches you (General.tsx), connections (your phone, Apps), error
- *              reports, Remove Ghost from this computer
+ *              how Ghost reaches you (General.tsx), error reports, Remove Ghost from this computer
  *   model      where Ghost sends a session to think
- *   sound      Ghost's voice, wake and your yes; microphone and speakers; voice models
+ *   sound      Ghost's voice and wake phrases; microphone and speakers; voice models
  *   about      the version (seven clicks for Developer), updates, the site and Privacy,
  *              the diagnostic report, licences (AboutPage.tsx)
  *   developer  debug mode, tests, experimental switches, the advanced pages (Developer.tsx)
  * and under them, each at its own address and in no nav:
- *   phone      (General's) the one phone Ghost pairs with; /settings/phone/pair opens Pair
  *   passwords  (Developer's, /settings/developer/passwords) Ghost's vault (ADR 0036)
  *   tools      (Developer's, /settings/developer/tools) the outside tools (ADR 0048)
  *   live       (Developer's, /settings/developer/live) the live microphone meter (ADR 0073 as amended)
- * Permissions, Skills, the Audit log and the notification routes are their owners' screens;
+ * Skills, the Audit log and the notification routes are their owners' screens;
  * the shell's settings nav (app/SettingsFrame.tsx) marks a page here with unsaved changes, a
  * field to fix or a restart owed, a sub-page's on its parent.
  *
@@ -35,9 +33,8 @@
  * lands under a Starting or Reconnecting banner.
  *
  * States by URL (mock): any scenario, plus `?section=<id>` to land on a section (on its own
- * page), and in mock mode only `?settings=dirty|invalid|error|restart|loading|loaderror|nodevices|echoidle|pairing` to
- * hold a state for review (`pairing` opens the Pair a phone dialog on Phone; the phone's own
- * states are `?phone=off|unpaired|paired|pairs|expires`, see Phone.tsx).
+ * page), and in mock mode only `?settings=dirty|invalid|error|restart|loading|loaderror|nodevices|echoidle` to
+ * hold a state for review.
  */
 import type { DevicesView, ModelConnectionView, ModelsView, SettingsResult, SettingsView } from "@ghost/client-ts";
 import { useGhost } from "@ghost/ui";
@@ -64,8 +61,9 @@ import { AboutPage } from "./AboutPage";
 import { DeveloperPage } from "./Developer";
 import { DeveloperLivePage } from "./DeveloperLive";
 import { ErrorReportsSection } from "./ErrorReports";
-import { ConnectionsSection, FinishSetupRow, GhostdCommandRow, ReachSection, StartAtLogin } from "./General";
+import { FinishSetupRow, GhostdCommandRow, ReachSection, StartAtLogin } from "./General";
 import { RemoveGhostSection } from "./RemoveGhost";
+import { ThreadLinkSection } from "./ThreadLink";
 import { SpeechModelsRow } from "../onboarding/speech";
 import { DEVELOPER_PAGE, DEVELOPER_SCREEN_PAGES, type RouteProps, SETTINGS_PAGES, SETTINGS_SCREEN_PAGES, SETTINGS_SUBPAGES, settingsPath } from "../../app/routes";
 import { type SettingsMark, type SettingsMarks, setSettingsMarks } from "../../app/settingsMarks";
@@ -85,22 +83,18 @@ import {
   Page,
   Progress,
   Section,
-  SegmentedControl,
   Select,
   Skeleton,
   Slider,
   Table,
   errorText,
   useConfirm,
-  useFieldControl,
   useLive,
   useToast,
 } from "../../ui";
 import {
   type Draft,
   GHOST_VOICE,
-  JEV_NEEDS_KEY,
-  JEV_OPTIONS,
   KEY_SECTION,
   type PageId,
   SECRET_ORDER,
@@ -113,8 +107,6 @@ import {
   fuzzyWords,
   isAppSecret,
   isSectionId,
-  isSet,
-  jevNow,
   joinList,
   listWords,
   lowerFirst,
@@ -146,7 +138,6 @@ import { ModelPage } from "./ModelPage";
 import { type BarState, CommandCopy, Row, SaveBar, SetupSection, type SetupStep, secretActionId } from "./parts";
 import { PasswordsSection } from "./Passwords";
 import { OutsideToolsSection } from "./OutsideTools";
-import { PhoneSection } from "./Phone";
 import { WakePhrasesField, wakeHelp } from "./WakePhrases";
 import { WakeTakesRow } from "./WakeTakesRow";
 import { WavePicker } from "./WavePicker";
@@ -157,7 +148,7 @@ import "./settings.css";
 // Charter sections with no API yet. Compiled only in development; rendered only under the mock layer.
 const Prototype = import.meta.env.DEV ? lazy(() => import("./prototype")) : null;
 
-const FORCED = new Set(["dirty", "invalid", "error", "restart", "loading", "loaderror", "nodevices", "echoidle", "pairing"]);
+const FORCED = new Set(["dirty", "invalid", "error", "restart", "loading", "loaderror", "nodevices", "echoidle"]);
 
 const FUZZY = "GHOST_WAKE_FUZZY";
 /** Every section on a page, for its mark in the settings nav. */
@@ -441,40 +432,36 @@ export default function SettingsScreen({ params: route }: RouteProps) {
     [go],
   );
 
-  /** Passwords, then the TypeSafe key: where "Add one under Passwords" leads. */
-  const goToJevKey = useCallback(() => {
-    go("secrets", {
-      focus: false,
-      then: () => requestAnimationFrame(() => focusInto(document.getElementById(secretActionId(isSet(sRef.current, "TYPESAFE_API_KEY") ? "OPENROUTER_API_KEY" : "TYPESAFE_API_KEY")))),
-    });
-  }, [go]);
-
   // ?section=voice lands on that section's page, then on the section once the page has its
   // data, and keeps landing while the column is still changing size (the device list, a late
   // Notice, the lazy prototypes), until the operator scrolls or presses a key themselves, or
   // two seconds pass. The watch survives re-runs of the effect (StrictMode, a reload) until
   // one of those ends it. An old link to the Apps or Skills section lands on that page.
-  // `?settings=pairing` opens on Phone. Each happens once: the query stays, the operator moves on.
+  // Each happens once: the query stays, the operator moves on.
   // ?section=voice, or /settings/sound/audio (a waiting note's place)
   const target = params.get("section") ?? (sub ? null : route.section) ?? null;
   const sentOnce = useRef(false);
   useEffect(() => {
     if (sentOnce.current) return;
     sentOnce.current = true;
-    const to = forced === "pairing" ? "phone" : isSectionId(target) ? SECTION_PAGE[target] : null;
+    const to = isSectionId(target) ? SECTION_PAGE[target] : null;
     if (to && to !== page) navigate(settingsPath(to), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const landed = useRef(false);
+  const landedTarget = useRef<string | null>(null);
   const landingUntil = useRef(0);
   useEffect(() => {
+    if (!target) {
+      landedTarget.current = null;
+      return;
+    }
     const main = document.getElementById("main");
     const layout = layoutRef.current;
     // Wait for the devices request to settle either way: the setup list and the audio card depend on it.
     if (!s || (!devices && !devicesError) || !isSectionId(target) || SECTION_PAGE[target] !== page || !main || !layout) return;
     const land = () => scrollToSection(target, { smooth: false, focus: false });
-    if (!landed.current) {
-      landed.current = true;
+    if (landedTarget.current !== target) {
+      landedTarget.current = target;
       landingUntil.current = Date.now() + 2000;
       requestAnimationFrame(land);
     }
@@ -780,13 +767,13 @@ export default function SettingsScreen({ params: route }: RouteProps) {
     if (ids.includes("audio") && micDiffers(devices, s?.values.GHOST_INPUT_DEVICE)) return "restart";
     return undefined;
   };
-  // A sub-page's mark is its parent's in the nav: Phone's on General, Passwords' and Outside
+  // A sub-page's mark is its parent's in the nav: Remove Ghost's on General, Passwords' and Outside
   // tools' on Developer; the most pressing one wins.
   const navMarks = (onlyKept: boolean): SettingsMarks => {
     const out: Record<string, SettingsMark | undefined> = {};
     const rank = (m: SettingsMark | undefined) => (m === "error" ? 3 : m === "dirty" ? 2 : m === "restart" ? 1 : 0);
     for (const pg of [...SETTINGS_SCREEN_PAGES, ...DEVELOPER_SCREEN_PAGES]) {
-      const nav = pg === "phone" || pg === "remove" ? "general" : DEVELOPER_SCREEN_PAGES.includes(pg) ? "developer" : pg;
+      const nav = pg === "remove" ? "general" : DEVELOPER_SCREEN_PAGES.includes(pg) ? "developer" : pg;
       const m = pageMark(pg, onlyKept);
       if (rank(m) > rank(out[nav])) out[nav] = m;
     }
@@ -854,19 +841,6 @@ export default function SettingsScreen({ params: route }: RouteProps) {
     );
   const help = (k: string, text: ReactNode) => (errors[k] && dirtyKeys.includes(k) ? undefined : entryErrors[k] ? undefined : waits(k, text));
   const err = (k: string) => entryErrors[k] ?? (dirtyKeys.includes(k) ? errors[k] : undefined);
-  // Jev's "needs a key" sentence carries its own way there.
-  const jevWords = (text: string | undefined): ReactNode =>
-    text === JEV_NEEDS_KEY ? (
-      <>
-        Hearing your yes with a model needs a TypeSafe or OpenRouter password.{" "}
-        <button type="button" className="set-link" onClick={goToJevKey}>
-          Add one under Passwords
-        </button>
-        , or choose Automatic.
-      </>
-    ) : (
-      text
-    );
 
   /* ----------------------------------------------------------------- render */
   const phrases = splitList(v.GHOST_WAKE_PHRASES);
@@ -876,8 +850,6 @@ export default function SettingsScreen({ params: route }: RouteProps) {
   const step = Math.round((1 - Math.max(0.5, exact ? DEFAULT_FUZZY : fuzzy)) / 0.05);
   // Moving back to the saved level writes the saved text back, so no phantom change is left.
   const setFuzzy = (n: number) => setValue(FUZZY, parseFuzzy(storedFuzzy) === n && parseFuzzy(storedFuzzy) > 0 ? storedFuzzy : n.toFixed(2));
-  const jev = v.GHOST_JEV || "auto";
-  const jevStatus = jevNow(jev, s, draft.secrets);
   const mics = micOptions(devices, v.GHOST_INPUT_DEVICE ?? "");
   const wakeMics = wakeMicOptions(devices, v.GHOST_WAKE_INPUT_DEVICE ?? "");
   const micPath = devices?.microphone ?? null;
@@ -922,12 +894,8 @@ export default function SettingsScreen({ params: route }: RouteProps) {
       "Every password Ghost holds for you, in its own vault, locked with your keyring."
     ) : page === "sound" ? (
       "What Ghost hears with, how it wakes, and how it sounds."
-    ) : page === "tools" ? (
-      "Other tools on this computer that can reach you through Ghost."
     ) : (
-      <>
-        Talk to Ghost from your phone, at home or away through your own tunnel, with nothing of anyone else’s in between.
-      </>
+      "Other tools on this computer that can reach you through Ghost."
     );
 
   return (
@@ -984,11 +952,11 @@ export default function SettingsScreen({ params: route }: RouteProps) {
                 <GhostdCommandRow />
               </Card>
             </Section>
-            <Section id={sectionDomId("floating")} title="Where Ghost appears" description="When you call it: over your work, or in this window." className="set-section">
+            <ThreadLinkSection />
+            <Section id={sectionDomId("floating")} title="Where Ghost appears" description="Over your work, in a speech bubble, or in this window." className="set-section">
               <FloatingRoomSettings optionsOpen={target === "floating"} />
             </Section>
             <ReachSection />
-            <ConnectionsSection />
             <ErrorReportsSection />
             {mock && Prototype && (
               <Suspense fallback={null}>
@@ -1055,7 +1023,7 @@ export default function SettingsScreen({ params: route }: RouteProps) {
                 <Section
                   id={sectionDomId("voice")}
                   title={SECTION_TITLE.voice}
-                  description="How Ghost sounds, what wakes it, and how it hears your yes."
+                  description="How Ghost sounds and what wakes it."
                   className="set-section"
                 >
                   <Card list>
@@ -1086,17 +1054,6 @@ export default function SettingsScreen({ params: route }: RouteProps) {
                             else setValue(FUZZY, storedFuzzy.trim() === "" || parseFuzzy(storedFuzzy) > 0 ? storedFuzzy : DEFAULT_FUZZY.toFixed(2));
                           }}
                         />
-                      </Field>
-                    </Row>
-                    <Row>
-                      <Field
-                        layout="inline"
-                        id={fieldId("GHOST_JEV")}
-                        label="How Ghost hears your yes"
-                        help={help("GHOST_JEV", jevWords(jevStatus.label))}
-                        error={jevWords(err("GHOST_JEV") ?? undefined) || undefined}
-                      >
-                        <JevControl value={jev} onChange={(val) => setValue("GHOST_JEV", val === "auto" && !s.values.GHOST_JEV ? "" : val)} />
                       </Field>
                     </Row>
                     <WakeTakesRow />
@@ -1457,7 +1414,6 @@ export default function SettingsScreen({ params: route }: RouteProps) {
           </>
         )}
 
-        {s && page === "phone" && <PhoneSection settingsPath={s.settings_path} openOnLoad={forced === "pairing" || route.section === "pair"} />}
         {s && page === "tools" && <OutsideToolsSection />}
       </div>
     </Page>
@@ -1485,31 +1441,6 @@ function WakeSensitivity({ step, exact, onStep, onExact }: { step: number; exact
     <div className="set-sense">
       <Slider value={step} min={0} max={10} step={1} disabled={exact} onChange={onStep} format={(n) => (exact ? "Exact" : fuzzyWords(stepToFuzzy(n)))} />
       <Checkbox id={`${fieldId(FUZZY)}-exact`} checked={exact} onChange={onExact} label="Exact words only" />
-    </div>
-  );
-}
-
-/**
- * The Jev choice. SegmentedControl doesn't take a Field's id, aria-describedby or
- * aria-invalid yet, so they are set on its radiogroup here: the label's `for`, the help and
- * the error then reach the control that owns them.
- */
-function JevControl({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const a = useFieldControl({});
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const g = ref.current?.querySelector('[role="radiogroup"]');
-    if (!g) return;
-    const set = (k: string, val: string | undefined) => (val ? g.setAttribute(k, val) : g.removeAttribute(k));
-    set("id", a.id);
-    set("aria-describedby", a["aria-describedby"]);
-    set("aria-invalid", a["aria-invalid"] ? "true" : undefined);
-  });
-  const known = JEV_OPTIONS.some((o) => o.value === value);
-  const options = known ? [...JEV_OPTIONS] : [...JEV_OPTIONS, { value, label: value }];
-  return (
-    <div className="set-jev" ref={ref}>
-      <SegmentedControl aria-label="How Ghost hears your yes" fullWidth value={value} onChange={onChange} options={options.map((o) => ({ value: o.value, label: o.label }))} />
     </div>
   );
 }

@@ -122,44 +122,6 @@ mod tests {
     ];
 
     #[test]
-    fn another_programs_appimage_is_not_ghosts() {
-        // The .deb's ghostd, and a checkout's, run from a shell inside an editor that is an
-        // AppImage: the editor's file and mount are not Ghost's.
-        for exe in ["/usr/bin/ghostd", "/home/p/ghost/target/release/ghostd"] {
-            let exe = Some(Path::new(exe));
-            for key in VARIABLES {
-                assert_eq!(own(key, env(&EDITOR), exe), None, "{key}");
-                assert_eq!(var_in(key, env(&EDITOR), exe), None, "{key}");
-            }
-            // Everything else in the environment is read as it is.
-            assert_eq!(
-                var_in("HOME", env(&EDITOR), exe),
-                Some("/home/p".to_string())
-            );
-        }
-    }
-
-    #[test]
-    fn another_programs_variables_are_named_to_be_dropped_and_ghosts_kept() {
-        // #178: the .deb's app started from a shell inside T3 Code wrote T3 Code's AppImage
-        // as Ghost's login item.
-        let deb = Some(Path::new("/usr/bin/heka-ghost-desktop"));
-        assert_eq!(foreign_in(env(&EDITOR), deb), ["APPIMAGE", "APPDIR"]);
-        let only_file = [("APPIMAGE", "/home/p/Applications/T3-Code.AppImage")];
-        assert_eq!(foreign_in(env(&only_file), deb), ["APPIMAGE"]);
-        assert!(foreign_in(env(&[("HOME", "/home/p")]), deb).is_empty());
-        // Ghost's own AppImage keeps both.
-        let ghost = [
-            ("APPIMAGE", "/home/p/Applications/Ghost.AppImage"),
-            ("APPDIR", "/tmp/.mount_GhostAb12Cd"),
-        ];
-        let exe = Some(Path::new(
-            "/tmp/.mount_GhostAb12Cd/usr/bin/heka-ghost-desktop",
-        ));
-        assert!(foreign_in(env(&ghost), exe).is_empty());
-    }
-
-    #[test]
     fn ghosts_own_appimage_is_the_one_its_binary_runs_from() {
         let ghost = [
             ("APPIMAGE", "/home/p/Applications/Ghost.AppImage"),
@@ -191,6 +153,22 @@ mod tests {
             )
             .is_some()
         );
+
+        // Another program's AppImage is not Ghost's.
+        // The .deb's ghostd, and a checkout's, run from a shell inside an editor that is an
+        // AppImage: the editor's file and mount are not Ghost's.
+        for exe in ["/usr/bin/ghostd", "/home/p/ghost/target/release/ghostd"] {
+            let exe = Some(Path::new(exe));
+            for key in VARIABLES {
+                assert_eq!(own(key, env(&EDITOR), exe), None, "{key}");
+                assert_eq!(var_in(key, env(&EDITOR), exe), None, "{key}");
+            }
+            // Everything else in the environment is read as it is.
+            assert_eq!(
+                var_in("HOME", env(&EDITOR), exe),
+                Some("/home/p".to_string())
+            );
+        }
     }
 
     #[test]
@@ -218,10 +196,8 @@ mod tests {
         let no_file = [("APPIMAGE", ""), ("APPDIR", "/tmp/.mount_GhostAb12Cd")];
         assert_eq!(own("APPIMAGE", env(&no_file), exe), None);
         assert!(own("APPDIR", env(&no_file), exe).is_some());
-    }
 
-    #[test]
-    fn a_mount_reached_through_a_link_is_the_same_mount() {
+        // A mount reached through a link is the same mount.
         // $TMPDIR is a link on some systems; the binary's own path is always the real one.
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().join("real/.mount_GhostAb12Cd");
@@ -237,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn only_this_module_reads_the_appimages_variables() {
+    fn only_this_module_reads_the_appimages_variables_and_another_programs_are_dropped() {
         // A new reader of `APPIMAGE` or `APPDIR` from the process is a new place another
         // program's AppImage is taken for Ghost's. Every source file of the workspace that
         // names either variable is listed here with why it may.
@@ -280,5 +256,23 @@ mod tests {
                 "crates/ghostd/tests/appimage.rs",
             ]
         );
+
+        // Another program's variables are named to be dropped, and Ghost's kept.
+        // #178: the .deb's app started from a shell inside T3 Code wrote T3 Code's AppImage
+        // as Ghost's login item.
+        let deb = Some(Path::new("/usr/bin/heka-ghost-desktop"));
+        assert_eq!(foreign_in(env(&EDITOR), deb), ["APPIMAGE", "APPDIR"]);
+        let only_file = [("APPIMAGE", "/home/p/Applications/T3-Code.AppImage")];
+        assert_eq!(foreign_in(env(&only_file), deb), ["APPIMAGE"]);
+        assert!(foreign_in(env(&[("HOME", "/home/p")]), deb).is_empty());
+        // Ghost's own AppImage keeps both.
+        let ghost = [
+            ("APPIMAGE", "/home/p/Applications/Ghost.AppImage"),
+            ("APPDIR", "/tmp/.mount_GhostAb12Cd"),
+        ];
+        let exe = Some(Path::new(
+            "/tmp/.mount_GhostAb12Cd/usr/bin/heka-ghost-desktop",
+        ));
+        assert!(foreign_in(env(&ghost), exe).is_empty());
     }
 }

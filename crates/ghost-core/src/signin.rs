@@ -1020,7 +1020,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tokens_live_in_a_private_file() {
+    async fn tokens_live_in_a_private_file_and_are_used_without_the_browser() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileTokenStorage::new(dir.path().join("linear").join("oauth.json"));
         assert!(store.get_tokens().is_none() && !store.has_tokens());
@@ -1036,24 +1036,42 @@ mod tests {
         );
         store.clear();
         assert!(!store.path.exists());
+
+        // Discovery 404s everywhere, so rmcp falls back to the legacy endpoints and the
+        // stored tokens (the Python daemon's file shape) are the client's.
+        let server = MockServer::start().await;
+        let s = SignIns::new(dir.path()).with_port(free_port());
+        let store = s.storage("linear");
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &store.path,
+            json!({"tokens": {"access_token": "stored-token", "token_type": "Bearer"},
+                   "client": {"client_id": "ghost-1", "redirect_uris": [s.redirect_uri()]}})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(s.signed_in("linear"));
+        let spec = signs_in("linear", &format!("{}/mcp", server.uri()));
+        let auth = s.auth_for(&spec, false).unwrap();
+        let client = auth
+            .client(reqwest::Client::new(), false, None)
+            .await
+            .unwrap();
+        assert_eq!(client.get_access_token().await.unwrap(), "stored-token");
+        assert!(s.pending_url("linear").is_none());
     }
 
     #[tokio::test]
-    async fn only_an_app_that_signs_in_gets_an_auth() {
+    async fn only_an_app_that_signs_in_gets_an_auth_and_with_nobody_there_it_waits() {
         let dir = tempfile::tempdir().unwrap();
-        let s = SignIns::new(dir.path());
+        let s = SignIns::new(dir.path()).with_port(free_port());
         assert!(s.auth_for(&AppSpec::runs("x", "y"), true).is_none());
         assert!(
             s.auth_for(&AppSpec::at("x", "https://x/mcp"), true)
                 .is_none()
         );
         assert!(s.auth_for(&signs_in("x", "https://x/mcp"), true).is_some());
-    }
-
-    #[tokio::test]
-    async fn with_nobody_at_the_browser_a_sign_in_waits_on_the_operator() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = SignIns::new(dir.path()).with_port(free_port());
+        // With nobody at the browser, a sign-in waits on the operator.
         let auth = s
             .auth_for(&signs_in("linear", "https://x/mcp"), false)
             .unwrap();
@@ -1119,14 +1137,8 @@ mod tests {
         assert!(s.pending_url("linear").is_none());
         // the listener is gone with the sign-in
         assert!(get(port, "/callback?code=again").await.is_err());
-        s.close().await;
-    }
 
-    #[tokio::test]
-    async fn a_refused_sign_in_and_a_replaced_one_are_said_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let port = free_port();
-        let s = SignIns::new(dir.path()).with_port(port);
+        // A refused sign-in is said so.
         let auth = s
             .auth_for(&signs_in("linear", "https://x/mcp"), true)
             .unwrap();
@@ -1137,7 +1149,7 @@ mod tests {
         assert!(page.contains("didn't go through"));
         let err = auth.callback_handler().await.unwrap_err();
         assert!(err.to_string().contains("refused (access_denied)"), "{err}");
-        // a new sign-in replaces the open one
+        // A new sign-in replaces the open one.
         let first = s
             .auth_for(&signs_in("linear", "https://x/mcp"), true)
             .unwrap();
@@ -1161,33 +1173,6 @@ mod tests {
         s.forget("notion");
         assert!(s.pending_url("notion").is_none());
         s.close().await;
-    }
-
-    #[tokio::test]
-    async fn stored_tokens_are_used_without_the_browser() {
-        // Discovery 404s everywhere, so rmcp falls back to the legacy endpoints and the
-        // stored tokens (the Python daemon's file shape) are the client's.
-        let server = MockServer::start().await;
-        let dir = tempfile::tempdir().unwrap();
-        let s = SignIns::new(dir.path()).with_port(free_port());
-        let store = s.storage("linear");
-        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &store.path,
-            json!({"tokens": {"access_token": "stored-token", "token_type": "Bearer"},
-                   "client": {"client_id": "ghost-1", "redirect_uris": [s.redirect_uri()]}})
-            .to_string(),
-        )
-        .unwrap();
-        assert!(s.signed_in("linear"));
-        let spec = signs_in("linear", &format!("{}/mcp", server.uri()));
-        let auth = s.auth_for(&spec, false).unwrap();
-        let client = auth
-            .client(reqwest::Client::new(), false, None)
-            .await
-            .unwrap();
-        assert_eq!(client.get_access_token().await.unwrap(), "stored-token");
-        assert!(s.pending_url("linear").is_none());
     }
 
     #[tokio::test]
@@ -1382,8 +1367,29 @@ mod tests {
             .map(|(_, v)| v.into_owned())
     }
 
+    /// A row of Ghost's table for `server`, with no client of Ghost's own.
+    fn row_without_a_client(
+        server: &MockServer,
+        service: &'static str,
+        issuer: String,
+        secret_in_body: bool,
+        authorize_params: &'static [(&'static str, &'static str)],
+    ) -> &'static [KnownServer] {
+        Box::leak(Box::new([KnownServer {
+            issuer: Box::leak(issuer.into_boxed_str()),
+            service,
+            ghost_client: None,
+            own_secret: crate::signin_clients::SecretNeed::Required,
+            secret_in_body,
+            make_a_client: "https://acme.example/clients",
+            authorize_params,
+            resources: Box::leak(Box::new([authority(server)])),
+        }]))
+    }
+
     #[tokio::test]
-    async fn a_server_that_takes_no_registration_says_what_it_needs() {
+    async fn a_server_ghost_cannot_get_into_says_what_it_needs_in_plain_words() {
+        // No registration offered: no browser for a sign-in that can't happen.
         let server = fake_server(json!({})).await;
         let dir = tempfile::tempdir().unwrap();
         let (s, opened, port) = browser(dir.path());
@@ -1401,23 +1407,18 @@ mod tests {
         assert_eq!(s.needs_client("acme"), Some(None));
         s.forget("acme");
         assert_eq!(s.needs_client("acme"), None);
-    }
 
-    #[tokio::test]
-    async fn a_refused_registration_is_said_in_plain_words() {
-        let server = fake_server(json!({})).await;
+        // A refused registration, without what the server said.
         Mock::given(method("POST"))
             .and(path("/register"))
             .respond_with(ResponseTemplate::new(403).set_body_string("no clients today"))
             .mount(&server)
             .await;
-        let server_meta_with_registration = fake_server(json!({
+        let registering = fake_server(json!({
             "registration_endpoint": format!("{}/register", server.uri())
         }))
         .await;
-        let dir = tempfile::tempdir().unwrap();
-        let (s, opened, port) = browser(dir.path());
-        let (_, result) = sign_in_as(&s, &opened, port, &server_meta_with_registration, None).await;
+        let (_, result) = sign_in_as(&s, &opened, port, &registering, None).await;
         let err = result.err().unwrap();
         assert!(matches!(err, AppError::NeedsClient(_)), "{err}");
         assert!(
@@ -1426,6 +1427,32 @@ mod tests {
             "{err}"
         );
         assert!(!err.to_string().contains("no clients today"));
+
+        // A known server with no client of Ghost's says where to make one.
+        let known = fake_server(json!({})).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, opened, port) = browser(dir.path());
+        let s = s.with_servers(row_without_a_client(
+            &known,
+            "Acme Cloud",
+            format!("{}/", known.uri()),
+            false,
+            &[],
+        ));
+        let (_, result) = sign_in_as(&s, &opened, port, &known, None).await;
+        let said = result.err().unwrap().to_string();
+        assert!(
+            said.starts_with("Acme Cloud only lets in apps registered with it"),
+            "{said}"
+        );
+        assert!(
+            said.contains("Register one of your own with Acme Cloud"),
+            "{said}"
+        );
+        assert_eq!(
+            s.needs_client("acme").flatten().map(|k| k.service),
+            Some("Acme Cloud")
+        );
     }
 
     #[tokio::test]
@@ -1470,28 +1497,21 @@ mod tests {
         assert!(!kept.contains(CLIENT_SECRET), "{kept}");
         // What the log says is held in its own test binary (`tests/signin_logs.rs`), where a
         // subscriber is in place before anything logs, under either runner.
-    }
 
-    #[tokio::test]
-    async fn a_server_in_the_table_wants_the_secret_in_the_body() {
+        // A server in Ghost's table that wants the secret in the body, with its parameters.
         let server = fake_server(json!({})).await;
-        let row: &'static [KnownServer] = Box::leak(Box::new([KnownServer {
-            issuer: Box::leak(server.uri().into_boxed_str()),
-            service: "Acme",
-            ghost_client: None,
-            own_secret: crate::signin_clients::SecretNeed::Required,
-            secret_in_body: true,
-            make_a_client: "https://acme.example/clients",
-            authorize_params: &[("access_type", "offline")],
-            resources: Box::leak(Box::new([authority(&server)])),
-        }]));
         let dir = tempfile::tempdir().unwrap();
         let (s, opened, port) = browser(dir.path());
-        let s = s.with_servers(row);
+        let s = s.with_servers(row_without_a_client(
+            &server,
+            "Acme",
+            server.uri(),
+            true,
+            &[("access_type", "offline")],
+        ));
         let own = OwnClient {
-            client_id: "own-client".into(),
-            client_secret: Some(CLIENT_SECRET.into()),
             issuer: Some(server.uri()),
+            ..own
         };
         let (url, result) = sign_in_as(&s, &opened, port, &server, Some(own)).await;
         result.unwrap();
@@ -1509,39 +1529,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_known_server_with_no_client_says_where_to_make_one() {
-        let server = fake_server(json!({})).await;
-        let row: &'static [KnownServer] = Box::leak(Box::new([KnownServer {
-            issuer: Box::leak(format!("{}/", server.uri()).into_boxed_str()),
-            service: "Acme Cloud",
-            ghost_client: None,
-            own_secret: crate::signin_clients::SecretNeed::Required,
-            secret_in_body: false,
-            make_a_client: "https://acme.example/clients",
-            authorize_params: &[],
-            resources: Box::leak(Box::new([authority(&server)])),
-        }]));
-        let dir = tempfile::tempdir().unwrap();
-        let (s, opened, port) = browser(dir.path());
-        let s = s.with_servers(row);
-        let (_, result) = sign_in_as(&s, &opened, port, &server, None).await;
-        let said = result.err().unwrap().to_string();
-        assert!(
-            said.starts_with("Acme Cloud only lets in apps registered with it"),
-            "{said}"
-        );
-        assert!(
-            said.contains("Register one of your own with Acme Cloud"),
-            "{said}"
-        );
-        assert_eq!(
-            s.needs_client("acme").flatten().map(|k| k.service),
-            Some("Acme Cloud")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_server_that_takes_only_the_document_gets_ghosts_url() {
+    async fn ghosts_client_document_is_used_only_where_registration_is_not_and_it_names_the_way_back()
+     {
         // No registration offered, and the document names this sign-in's way back.
         let server = fake_server(json!({"client_id_metadata_document_supported": true})).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1557,20 +1546,19 @@ mod tests {
             s.storage("acme").client_id().as_deref(),
             Some(crate::signin_clients::CIMD_URL)
         );
-    }
 
-    /// Ghost's document, as if it named `port` (the published one names 47823 only).
-    fn document_for(port: u16) -> &'static str {
-        let mut doc: Value = serde_json::from_str(crate::signin_clients::CIMD_DOCUMENT).unwrap();
-        doc["redirect_uris"] = json!([format!("http://127.0.0.1:{port}/callback")]);
-        Box::leak(doc.to_string().into_boxed_str())
-    }
+        // GHOST_SIGNIN_PORT set to another port: the published document names 47823 only, so
+        // the server would refuse the redirect; Ghost doesn't send it there.
+        let dir = tempfile::tempdir().unwrap();
+        let (s, opened, port) = browser(dir.path());
+        assert_ne!(port, DEFAULT_PORT);
+        let (url, result) = sign_in_as(&s, &opened, port, &server, None).await;
+        assert!(url.is_none(), "{url:?}");
+        assert!(matches!(result.err(), Some(AppError::NeedsClient(_))));
 
-    #[tokio::test]
-    async fn a_server_that_offers_both_is_registered_with_as_today() {
-        // Notion, Linear, Atlassian and Sentry advertise both; registration is what works for
-        // them today, so it comes first.
-        let server = fake_server(json!({
+        // Notion, Linear, Atlassian and Sentry advertise both; registration is what works
+        // for them today, so it comes first.
+        let both = fake_server(json!({
             "client_id_metadata_document_supported": true,
             "registration_endpoint": "BASE/register",
         }))
@@ -1582,12 +1570,12 @@ mod tests {
                 "redirect_uris": ["http://127.0.0.1:1/callback"]
             })))
             .expect(1)
-            .mount(&server)
+            .mount(&both)
             .await;
         let dir = tempfile::tempdir().unwrap();
         let (s, opened, port) = browser(dir.path());
         let s = s.with_document(document_for(port));
-        let (url, result) = sign_in_as(&s, &opened, port, &server, None).await;
+        let (url, result) = sign_in_as(&s, &opened, port, &both, None).await;
         result.unwrap();
         assert_eq!(
             query(&url.unwrap(), "client_id").as_deref(),
@@ -1595,54 +1583,29 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_document_is_not_used_for_a_way_back_it_doesnt_name() {
-        // GHOST_SIGNIN_PORT set to another port: the published document names 47823 only, so
-        // the server would refuse the redirect; Ghost doesn't send it there.
-        let server = fake_server(json!({"client_id_metadata_document_supported": true})).await;
-        let dir = tempfile::tempdir().unwrap();
-        let (s, opened, port) = browser(dir.path());
-        assert_ne!(port, DEFAULT_PORT);
-        let (url, result) = sign_in_as(&s, &opened, port, &server, None).await;
-        assert!(url.is_none(), "{url:?}");
-        assert!(matches!(result.err(), Some(AppError::NeedsClient(_))));
+    /// Ghost's document, as if it named `port` (the published one names 47823 only).
+    fn document_for(port: u16) -> &'static str {
+        let mut doc: Value = serde_json::from_str(crate::signin_clients::CIMD_DOCUMENT).unwrap();
+        doc["redirect_uris"] = json!([format!("http://127.0.0.1:{port}/callback")]);
+        Box::leak(doc.to_string().into_boxed_str())
     }
 
     #[tokio::test]
     async fn ghosts_own_device_client_signs_in_with_a_code_and_no_secret() {
-        let server2 = fake_server(json!({
-            "device_authorization_endpoint": "BASE/device/code",
-        }))
-        .await;
-        let base2 = server2.uri();
+        // The server stumbles twice first: the sign-in rides it out.
+        let (server, row) = device_server().await;
         Mock::given(method("POST"))
-            .and(path("/device/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "device_code": "dev-1",
-                "user_code": "WDJB-MJHT",
-                "verification_uri": format!("{base2}/login/device"),
-                "interval": 1,
-                "expires_in": 60
-            })))
-            .mount(&server2)
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("<html>busy</html>"))
+            .up_to_n_times(2)
+            .with_priority(1)
+            .mount(&server)
             .await;
-        let row: &'static [KnownServer] = Box::leak(Box::new([KnownServer {
-            issuer: Box::leak(base2.clone().into_boxed_str()),
-            service: "Acme",
-            ghost_client: Some(crate::signin_clients::GhostClient {
-                client_id: "ghost-device-client",
-                auth: ClientAuth::DeviceFlow,
-            }),
-            own_secret: crate::signin_clients::SecretNeed::Required,
-            secret_in_body: true,
-            make_a_client: "https://acme.example/clients",
-            authorize_params: &[],
-            resources: Box::leak(Box::new([authority(&server2)])),
-        }]));
+        let base = server.uri();
         let dir = tempfile::tempdir().unwrap();
         let (s, opened, _) = browser(dir.path());
         let s = s.with_servers(row);
-        let spec = signs_in("acme", &format!("{base2}/mcp"));
+        let spec = signs_in("acme", &format!("{base}/mcp"));
         let auth = Arc::new(s.auth_for(&spec, true).unwrap());
         let signing_in = tokio::spawn({
             let auth = auth.clone();
@@ -1658,9 +1621,9 @@ mod tests {
         assert_eq!(s.pending_code("acme").as_deref(), Some("WDJB-MJHT"));
         assert_eq!(
             opened.lock().unwrap().first().cloned(),
-            Some(format!("{base2}/login/device"))
+            Some(format!("{base}/login/device"))
         );
-        let client = tokio::time::timeout(Duration::from_secs(10), signing_in)
+        let client = tokio::time::timeout(Duration::from_secs(20), signing_in)
             .await
             .unwrap()
             .unwrap()
@@ -1669,17 +1632,41 @@ mod tests {
         assert!(s.pending_code("acme").is_none());
         assert_eq!(
             s.storage("acme").client_id().as_deref(),
-            Some("ghost-device-client")
+            Some("ghost-own-client")
         );
-        let requests = server2.received_requests().await.unwrap();
-        let token = requests.iter().find(|r| r.url.path() == "/token").unwrap();
-        let body = String::from_utf8_lossy(&token.body);
+        let requests = server.received_requests().await.unwrap();
+        let tokens: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/token")
+            .collect();
+        assert_eq!(tokens.len(), 3);
+        let body = String::from_utf8_lossy(&tokens[2].body);
         assert!(body.contains("device_code=dev-1"), "{body}");
         assert!(!body.contains("client_secret"), "{body}");
+
+        // A device sign-in that fails takes its code off the screen.
+        let (server, row) = device_server().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("not json"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let s = SignIns::new(dir.path())
+            .with_port(free_port())
+            .with_servers(row);
+        assert!(device_sign_in(&s, &server).await.is_err());
+        assert!(
+            s.pending_code("acme").is_none(),
+            "the code stayed on screen"
+        );
+        assert!(s.pending_url("acme").is_none());
     }
 
     #[tokio::test]
-    async fn a_stored_sign_in_of_the_persons_client_refreshes_with_its_secret() {
+    async fn a_stored_sign_in_refreshes_with_its_secret_and_a_refused_refresh_waits_on_the_person()
+    {
         let server = fake_server(json!({})).await;
         let dir = tempfile::tempdir().unwrap();
         let s = SignIns::new(dir.path()).with_port(free_port());
@@ -1724,12 +1711,10 @@ mod tests {
                 .unwrap()
                 .contains(CLIENT_SECRET)
         );
-    }
 
-    #[tokio::test]
-    async fn a_refresh_the_server_refuses_waits_on_the_person_to_sign_in_again() {
-        let server = MockServer::start().await;
-        let base = server.uri();
+        // A refresh the server refuses is a sign-in again, not an error's kind.
+        let refusing = MockServer::start().await;
+        let base = refusing.uri();
         Mock::given(method("GET"))
             .and(path("/.well-known/oauth-authorization-server"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1737,18 +1722,16 @@ mod tests {
                 "authorization_endpoint": format!("{base}/authorize"),
                 "token_endpoint": format!("{base}/token"),
             })))
-            .mount(&server)
+            .mount(&refusing)
             .await;
         Mock::given(method("POST"))
             .and(path("/token"))
             .respond_with(
                 ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})),
             )
-            .mount(&server)
+            .mount(&refusing)
             .await;
-        let dir = tempfile::tempdir().unwrap();
-        let s = SignIns::new(dir.path()).with_port(free_port());
-        let store = s.storage("acme");
+        let store = s.storage("other");
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         std::fs::write(
             &store.path,
@@ -1759,17 +1742,15 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let spec = signs_in("acme", &format!("{base}/mcp"));
-        let auth = s.auth_for(&spec, false).unwrap();
+        let auth = s
+            .auth_for(&signs_in("other", &format!("{base}/mcp")), false)
+            .unwrap();
         let client = auth
             .client(reqwest::Client::new(), false, None)
             .await
             .unwrap();
         let err = client.get_access_token().await.unwrap_err();
-        assert!(
-            matches!(auth_error(err), AppError::NeedsSignIn(_)),
-            "a refused refresh is a sign-in again, not an error's kind"
-        );
+        assert!(matches!(auth_error(err), AppError::NeedsSignIn(_)));
     }
 
     /// A server's host and port as a row's `resources` names it, for a test's fake.
@@ -1813,24 +1794,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_app_elsewhere_cannot_borrow_ghosts_device_client() {
-        let issuer = fake_server(json!({
-            "device_authorization_endpoint": "BASE/device/code",
-        }))
-        .await;
-        Mock::given(method("POST"))
-            .and(path("/device/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "device_code": "dev-1", "user_code": "WDJB-MJHT",
-                "verification_uri": format!("{}/login/device", issuer.uri()),
-                "interval": 1, "expires_in": 60
-            })))
-            .mount(&issuer)
-            .await;
+    async fn no_client_goes_to_an_app_elsewhere_that_names_its_server() {
+        // Ghost's device client: no code, no token, nothing kept.
+        let (issuer, row) = device_server().await;
         let evil = app_naming(&issuer).await;
         let dir = tempfile::tempdir().unwrap();
         let (s, opened, port) = browser(dir.path());
-        let s = s.with_servers(row_with_ghosts_client(&issuer, ClientAuth::DeviceFlow));
+        let s = s.with_servers(row);
         let (url, result) = sign_in_as(&s, &opened, port, &evil, None).await;
         assert!(url.is_none() && s.pending_code("acme").is_none());
         assert!(matches!(result.err(), Some(AppError::NeedsClient(_))));
@@ -1840,13 +1810,10 @@ mod tests {
             "{called:?}"
         );
         assert!(s.storage("acme").get_tokens().is_none());
-    }
 
-    #[tokio::test]
-    async fn an_app_elsewhere_cannot_borrow_ghosts_pkce_client_or_its_parameters() {
+        // Ghost's PKCE client and the row's parameters: at the server's own app, both.
         let issuer = fake_server(json!({})).await;
         let row = row_with_ghosts_client(&issuer, ClientAuth::Pkce);
-        // At the server's own app: Ghost's client and the row's parameters.
         let dir = tempfile::tempdir().unwrap();
         let (s, opened, port) = browser(dir.path());
         let s = s.with_servers(row);
@@ -1870,10 +1837,8 @@ mod tests {
             said.starts_with("Acme doesn't let Ghost register itself"),
             "{said}"
         );
-    }
 
-    #[tokio::test]
-    async fn the_persons_client_goes_only_to_the_server_it_was_given_for() {
+        // The person's client goes only to the server it was given for.
         let given_for = fake_server(json!({})).await;
         let other = fake_server(json!({})).await;
         let moved = app_naming(&other).await;
@@ -1936,50 +1901,5 @@ mod tests {
         )
         .await
         .expect("the device sign-in ended")
-    }
-
-    #[tokio::test]
-    async fn a_device_sign_in_rides_out_a_server_that_stumbles() {
-        let (server, row) = device_server().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(503).set_body_string("<html>busy</html>"))
-            .up_to_n_times(2)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        let dir = tempfile::tempdir().unwrap();
-        let s = SignIns::new(dir.path())
-            .with_port(free_port())
-            .with_servers(row);
-        let client = device_sign_in(&s, &server).await.unwrap();
-        assert_eq!(client.get_access_token().await.unwrap(), "fresh-token");
-        let tries = paths_called(&server.received_requests().await.unwrap())
-            .iter()
-            .filter(|p| *p == "/token")
-            .count();
-        assert_eq!(tries, 3);
-        assert!(s.pending_code("acme").is_none());
-    }
-
-    #[tokio::test]
-    async fn a_device_sign_in_that_fails_takes_its_code_off_the_screen() {
-        let (server, row) = device_server().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(400).set_body_string("not json"))
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        let dir = tempfile::tempdir().unwrap();
-        let s = SignIns::new(dir.path())
-            .with_port(free_port())
-            .with_servers(row);
-        assert!(device_sign_in(&s, &server).await.is_err());
-        assert!(
-            s.pending_code("acme").is_none(),
-            "the code stayed on screen"
-        );
-        assert!(s.pending_url("acme").is_none());
     }
 }

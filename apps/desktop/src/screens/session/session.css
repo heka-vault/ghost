@@ -14,7 +14,7 @@
 .session-start__text { margin-top: var(--space-2); max-width: 56ch; font-size: var(--text-lg); line-height: var(--leading-lg); color: var(--text-2); text-wrap: balance; }
 .session-start__actions { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-8); }
 .session-start__composer { align-self: stretch; margin-top: var(--space-8); text-align: left; }
-/* Under the composer but outside the centering: an error or the way back hangs below the
+/* Under the composer but outside the centering: an error hangs below the
    stack, so the presence and the focal line never move when one appears. */
 .session-start__below {
   position: absolute; top: 100%; left: 0; right: 0;
@@ -22,19 +22,8 @@
   padding-top: var(--space-4);
 }
 .session-start__below > .session-error { align-self: stretch; text-align: left; }
-/* Wake Ghost, then the way back, on one line under the composer. */
+/* Wake Ghost below the composer. */
 .session-start__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-2) var(--space-4); }
-/* The way back to what you were reading: a quiet link that still reads as one. */
-.session-start__last {
-  display: inline-flex; align-items: center; gap: var(--space-1_5);
-  padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm);
-  font-size: var(--text-md); line-height: var(--leading-md); color: var(--text-2); text-decoration: none;
-  font-variant-numeric: tabular-nums;
-  transition: color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
-}
-.session-start__last:hover { color: var(--text-1); background: var(--bg-hover); }
-.session-start__last-icon { width: var(--icon-sm); height: var(--icon-sm); color: var(--text-3); transition: transform var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
-.session-start__last:hover .session-start__last-icon { color: var(--text-1); transform: translateX(var(--space-0_5)); }
 
 /* ------------------------------------------------------------------ the record */
 /* The session as one timeline on a rail. Columns: the time (shown where time matters, any row's

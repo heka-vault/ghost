@@ -200,126 +200,113 @@ mod tests {
     use KeyEvent::{Down, Tick, Up};
 
     #[test]
-    fn a_hold_starts_at_the_press_and_stops_after_the_grace() {
-        let mut m = KeyMachine::new();
-        let got = run(&mut m, &[Down(ms(0)), Up(ms(1200)), Tick(ms(1300))]);
-        assert_eq!(got, [(0, Action::Start), (1250, Action::Stop)]);
-        assert!(!m.active());
-    }
-
-    #[test]
-    fn the_portals_repeats_while_held_are_ignored() {
-        // GNOME 50.1: a press, a repeat after 500 ms, then one every 30 ms, one release.
-        let mut events = vec![Down(ms(0))];
-        let mut t = 500;
-        while t < 6200 {
-            events.push(Down(ms(t)));
-            t += 30;
+    fn presses_holds_and_taps_become_one_start_and_one_stop() {
+        use Action::{Start, Stop};
+        // GNOME 50.1's repeats while held: a press, a repeat after 500 ms, then one every
+        // 30 ms, one release.
+        let mut repeats = vec![Down(ms(0))];
+        repeats.extend((500..6200).step_by(30).map(|t| Down(ms(t))));
+        repeats.extend([Up(ms(6203)), Tick(ms(6300))]);
+        // (what, the events, the actions, still active after)
+        let cases = [
+            (
+                "a hold stops after the grace",
+                vec![Down(ms(0)), Up(ms(1200)), Tick(ms(1300))],
+                vec![(0, Start), (1250, Stop)],
+                false,
+            ),
+            (
+                "the portal's repeats are ignored",
+                repeats,
+                vec![(0, Start), (6253, Stop)],
+                false,
+            ),
+            (
+                // Taps of 65 to 110 ms, as measured.
+                "a tap locks and the next press stops",
+                vec![
+                    Down(ms(0)),
+                    Up(ms(77)),
+                    Tick(ms(200)),
+                    Down(ms(4000)),
+                    Up(ms(4090)),
+                    Tick(ms(4200)),
+                ],
+                vec![(0, Start), (4000, Stop)],
+                false,
+            ),
+            (
+                "the press that stops a locked one starts none when held",
+                vec![
+                    Down(ms(0)),
+                    Up(ms(80)),
+                    Tick(ms(200)),
+                    Down(ms(3000)),
+                    Down(ms(3500)),
+                    Down(ms(3530)),
+                    Up(ms(5000)),
+                    Tick(ms(5100)),
+                ],
+                vec![(0, Start), (3000, Stop)],
+                false,
+            ),
+            (
+                // X11 auto-repeat: release and press pairs while the key is physically held.
+                "a release then press inside the grace is one hold",
+                vec![
+                    Down(ms(0)),
+                    Up(ms(600)),
+                    Down(ms(610)),
+                    Up(ms(640)),
+                    Down(ms(645)),
+                    Up(ms(1500)),
+                    Tick(ms(1600)),
+                ],
+                vec![(0, Start), (1550, Stop)],
+                false,
+            ),
+            (
+                // The hold threshold is from press to release, not to the decision at 340 ms.
+                "released at 290 ms is a tap",
+                vec![Down(ms(0)), Up(ms(290)), Tick(ms(400))],
+                vec![(0, Start)],
+                true,
+            ),
+            (
+                "released at 300 ms is a hold",
+                vec![Down(ms(0)), Up(ms(300)), Tick(ms(400))],
+                vec![(0, Start), (350, Stop)],
+                false,
+            ),
+            (
+                "a press 10 ms after a stop is a bounce",
+                vec![
+                    Down(ms(0)),
+                    Up(ms(1000)),
+                    Tick(ms(1050)),
+                    Down(ms(1060)),
+                    Up(ms(1070)),
+                    Down(ms(2000)),
+                ],
+                vec![(0, Start), (1050, Stop), (2000, Start)],
+                true,
+            ),
+            (
+                "a stray release or tick when idle does nothing",
+                vec![Up(ms(10)), Tick(ms(20))],
+                vec![],
+                false,
+            ),
+        ];
+        for (what, events, actions, active) in cases {
+            let mut m = KeyMachine::new();
+            assert_eq!(run(&mut m, &events), actions, "{what}");
+            assert_eq!(m.active(), active, "{what}");
         }
-        events.push(Up(ms(6203)));
-        events.push(Tick(ms(6300)));
-        let mut m = KeyMachine::new();
-        assert_eq!(
-            run(&mut m, &events),
-            [(0, Action::Start), (6253, Action::Stop)]
-        );
     }
 
     #[test]
-    fn a_tap_locks_and_the_next_press_stops() {
-        let mut m = KeyMachine::new();
-        // Taps of 65 to 110 ms, as measured.
-        let got = run(
-            &mut m,
-            &[
-                Down(ms(0)),
-                Up(ms(77)),
-                Tick(ms(200)),
-                Down(ms(4000)),
-                Up(ms(4090)),
-                Tick(ms(4200)),
-            ],
-        );
-        assert_eq!(got, [(0, Action::Start), (4000, Action::Stop)]);
-        assert!(!m.active());
-    }
-
-    #[test]
-    fn the_press_that_stops_a_locked_dictation_does_not_start_another_when_held() {
-        let mut m = KeyMachine::new();
-        let got = run(
-            &mut m,
-            &[
-                Down(ms(0)),
-                Up(ms(80)),
-                Tick(ms(200)),
-                Down(ms(3000)),
-                Down(ms(3500)), // held, repeating
-                Down(ms(3530)),
-                Up(ms(5000)),
-                Tick(ms(5100)),
-            ],
-        );
-        assert_eq!(got, [(0, Action::Start), (3000, Action::Stop)]);
-    }
-
-    #[test]
-    fn a_release_then_press_inside_the_grace_is_one_hold() {
-        // X11 auto-repeat: release and press pairs while the key is physically held.
-        let mut m = KeyMachine::new();
-        let got = run(
-            &mut m,
-            &[
-                Down(ms(0)),
-                Up(ms(600)),
-                Down(ms(610)),
-                Up(ms(640)),
-                Down(ms(645)),
-                Up(ms(1500)),
-                Tick(ms(1600)),
-            ],
-        );
-        assert_eq!(got, [(0, Action::Start), (1550, Action::Stop)]);
-    }
-
-    #[test]
-    fn the_hold_threshold_is_measured_from_press_to_release_not_to_the_decision() {
-        let mut m = KeyMachine::new();
-        // Released at 290 ms: a tap, even though the decision comes at 340 ms.
-        let got = run(&mut m, &[Down(ms(0)), Up(ms(290)), Tick(ms(400))]);
-        assert_eq!(got, [(0, Action::Start)]);
-        assert!(m.active(), "locked");
-        let mut m = KeyMachine::new();
-        let got = run(&mut m, &[Down(ms(0)), Up(ms(300)), Tick(ms(400))]);
-        assert_eq!(got, [(0, Action::Start), (350, Action::Stop)]);
-    }
-
-    #[test]
-    fn a_press_right_after_a_stop_is_a_bounce() {
-        let mut m = KeyMachine::new();
-        let got = run(
-            &mut m,
-            &[
-                Down(ms(0)),
-                Up(ms(1000)),
-                Tick(ms(1050)),
-                Down(ms(1060)), // 10 ms after the stop: ignored
-                Up(ms(1070)),
-                Down(ms(2000)),
-            ],
-        );
-        assert_eq!(
-            got,
-            [
-                (0, Action::Start),
-                (1050, Action::Stop),
-                (2000, Action::Start)
-            ]
-        );
-    }
-
-    #[test]
-    fn a_dictation_that_ends_while_the_key_is_held_waits_for_the_release() {
+    fn a_dictation_that_ends_by_itself_waits_for_a_held_keys_release_or_frees_a_locked_one() {
         // The limit, or a refusal at the start: the held key is not a new press.
         let mut m = KeyMachine::new();
         assert_eq!(m.on(Down(ms(0))), Some(Action::Start));
@@ -327,10 +314,7 @@ mod tests {
         assert_eq!(m.on(Down(ms(600))), None, "a repeat");
         assert_eq!(m.on(Up(ms(900))), None);
         assert_eq!(m.on(Down(ms(2000))), Some(Action::Start));
-    }
-
-    #[test]
-    fn a_locked_dictation_that_ends_by_itself_leaves_the_key_free() {
+        // A locked one that ends by itself leaves the key free.
         let mut m = KeyMachine::new();
         run(&mut m, &[Down(ms(0)), Up(ms(80)), Tick(ms(200))]);
         assert!(m.active());
@@ -353,13 +337,5 @@ mod tests {
         m.on(Up(ms(50))); // a tap, undecided
         // The next press, long after: the tap is decided (locked), then the press stops it.
         assert_eq!(m.on(Down(ms(3000))), Some(Action::Stop));
-    }
-
-    #[test]
-    fn a_stray_release_or_tick_when_idle_does_nothing() {
-        let mut m = KeyMachine::new();
-        assert_eq!(m.on(Up(ms(10))), None);
-        assert_eq!(m.on(Tick(ms(20))), None);
-        assert!(!m.active());
     }
 }

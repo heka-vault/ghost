@@ -195,28 +195,25 @@ mod tests {
     }
 
     #[test]
-    fn silence_is_under_the_absolute_gate() {
+    fn silence_and_less_than_a_full_gating_block_have_no_loudness() {
+        // Silence is under the absolute gate.
         assert_eq!(integrated_loudness(&vec![0.0; 6400], 16000), None);
         assert_eq!(volume(&vec![0; 6400], 16000), 0.0);
-    }
-
-    #[test]
-    fn needs_a_full_gating_block() {
         assert_eq!(integrated_loudness(&sine(1000.0, 0.5, 6000), 16000), None);
     }
 
     #[test]
-    fn matches_the_loudness_package_on_sines() {
+    fn matches_the_loudness_package_on_sines_through_two_biquads_and_gates_out_silence() {
+        let k = KWeighting::new(16000);
+        assert_eq!(k.a[0], 1.0);
+        assert!(k.mean_square(&sine(1000.0, 0.5, 6400)) > 0.1);
         // Values read from `loudness.integrated_loudness` (libloudness) on this machine.
         let cases = [(1000.0, -8.95), (100.0, -10.75), (5000.0, -5.65)];
         for (hz, want) in cases {
             let got = integrated_loudness(&sine(hz, 0.5, 6400), 16000).unwrap();
             assert!((got - want).abs() < 1e-9, "{hz} Hz: got {got}, want {want}");
         }
-    }
-
-    #[test]
-    fn a_second_block_of_silence_is_gated_out() {
+        // A second block of silence is gated out.
         let mut s = sine(5000.0, 0.5, 6400);
         s.extend(vec![0.0; 9600]);
         let got = integrated_loudness(&s, 16000).unwrap();
@@ -233,12 +230,5 @@ mod tests {
         );
         let v = volume(&crate::audio::to_i16(&sine(1000.0, 0.05, 6400)), 16000);
         assert!((v - (110.0 - 28.95) / 100.0).abs() < 1e-3, "{v}");
-    }
-
-    #[test]
-    fn k_weighting_combines_two_biquads() {
-        let k = KWeighting::new(16000);
-        assert_eq!(k.a[0], 1.0);
-        assert!(k.mean_square(&sine(1000.0, 0.5, 6400)) > 0.1);
     }
 }

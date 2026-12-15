@@ -531,29 +531,13 @@ mod tests {
     }
 
     #[test]
-    fn fnmatch_is_pythons() {
-        assert!(fnmatch("delete_branch", "delete_*"));
-        assert!(fnmatch("x", "?"));
-        assert!(!fnmatch("xy", "?"));
-        assert!(
-            fnmatch("abc", "a[b-d]c") && !fnmatch("aec", "a[b-d]c") && fnmatch("aec", "a[!b-d]c")
-        );
-        assert!(fnmatch("a[c", "a[c"));
-        assert!(fnmatch("anything/at/all", "*"));
-        assert!(fnmatch("", "*") && !fnmatch("", "?"));
-        assert!(fnmatch("github", "github") && !fnmatch("github", "githu"));
-    }
-
-    #[test]
-    fn an_empty_policy_runs_every_change_and_announces_it() {
+    fn block_beats_ask_beats_quiet_beats_allow_and_an_empty_policy_announces() {
         let p = Permissions::default();
         assert_eq!(p.resolve("github", "issue_write", None), Autonomy::Announce);
         assert!(p.offers_change("github", "delete_repository"));
         assert!(p.offers_read("github", "list_issues"));
-    }
 
-    #[test]
-    fn block_beats_ask_beats_quiet_beats_allow() {
+        // Block beats ask beats quiet beats allow.
         let p = perms(
             r#"block = ["github.delete_*"]
 ask = ["github.*"]
@@ -573,10 +557,8 @@ allow = ["github.*"]"#,
             q.resolve("github", "add_issue_comment", None),
             Autonomy::Quiet
         );
-    }
 
-    #[test]
-    fn a_whole_app_is_one_word_and_names_are_case_insensitive() {
+        // A whole app is one word, and names are case-insensitive.
         let p = perms(r#"block = ["Gmail"]"#);
         assert_eq!(p.resolve("gmail", "send_email", None), Autonomy::Deny);
         assert!(!p.offers_read("gmail", "search"));
@@ -625,10 +607,8 @@ block = ["github.*(repo!=site)"]"#,
             "list_issues",
             Some(&args(json!({"repo": "site"})))
         ));
-    }
 
-    #[test]
-    fn a_list_argument_matches_when_any_item_does() {
+        // A list argument matches when any item does.
         let p = perms(r#"ask = ["github.issue_write(labels=wont*)"]"#);
         assert_eq!(
             p.resolve(
@@ -689,7 +669,16 @@ allow = ["github.issue_write(repo=site)"]"#,
     }
 
     #[test]
-    fn a_rule_that_does_not_parse_is_an_error() {
+    fn rules_parse_round_trip_and_match_as_python_fnmatch_does() {
+        for text in [
+            "gmail",
+            "github.delete_*",
+            "github.issue_write(state=closed, repo!=site)",
+        ] {
+            assert_eq!(Rule::parse(text).unwrap().to_string(), text);
+        }
+
+        // A rule that does not parse is an error, and so is a bad table.
         for bad in ["github.(x)", "github.issue_write(state)", "", "a b"] {
             assert!(Rule::parse(bad).is_err(), "{bad:?}");
         }
@@ -701,17 +690,18 @@ allow = ["github.issue_write(repo=site)"]"#,
         let err =
             Permissions::parse(&toml::from_str(r#"block = "gmail""#).unwrap(), "t").unwrap_err();
         assert!(err.0.contains("t.block must be a list"));
-    }
 
-    #[test]
-    fn rules_round_trip_through_their_text() {
-        for text in [
-            "gmail",
-            "github.delete_*",
-            "github.issue_write(state=closed, repo!=site)",
-        ] {
-            assert_eq!(Rule::parse(text).unwrap().to_string(), text);
-        }
+        // Patterns match as Python's fnmatch does.
+        assert!(fnmatch("delete_branch", "delete_*"));
+        assert!(fnmatch("x", "?"));
+        assert!(!fnmatch("xy", "?"));
+        assert!(
+            fnmatch("abc", "a[b-d]c") && !fnmatch("aec", "a[b-d]c") && fnmatch("aec", "a[!b-d]c")
+        );
+        assert!(fnmatch("a[c", "a[c"));
+        assert!(fnmatch("anything/at/all", "*"));
+        assert!(fnmatch("", "*") && !fnmatch("", "?"));
+        assert!(fnmatch("github", "github") && !fnmatch("github", "githu"));
     }
 
     #[test]

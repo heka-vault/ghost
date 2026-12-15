@@ -201,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn an_install_that_answered_on_the_shells_key_keeps_it() {
+    fn only_an_install_that_answered_on_the_shells_key_keeps_it() {
         let started = shell();
         let inherited = Inherited::from_start(&started, &Default::default());
         let kept = kept_by_update(&started, &HashMap::new(), &inherited, true);
@@ -209,36 +209,24 @@ mod tests {
             kept.into_iter().collect::<Vec<_>>(),
             ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
         );
-    }
-
-    #[test]
-    fn a_new_install_keeps_nothing() {
-        let started = shell();
-        let inherited = Inherited::from_start(&started, &Default::default());
+        // A new install keeps nothing.
         assert!(kept_by_update(&started, &HashMap::new(), &inherited, false).is_empty());
-    }
-
-    #[test]
-    fn a_connection_ready_on_ghosts_own_keeps_nothing() {
-        // The vault holds the key and settings.env the address: the shell's are not needed.
-        let started = shell();
+        // Nor does a connection ready on Ghost's own: the vault holds the key and
+        // settings.env the address.
         let file = [(
             "ANTHROPIC_BASE_URL".to_string(),
             "http://proxy.lan:8317".to_string(),
         )]
         .into_iter()
         .collect();
-        let inherited = Inherited::from_start(&started, &file);
+        let own = Inherited::from_start(&started, &file);
         let live = map(&[("ANTHROPIC_AUTH_TOKEN", "sk-vault-0123456789")]);
-        assert!(kept_by_update(&started, &live, &inherited, true).is_empty());
-    }
-
-    #[test]
-    fn a_person_who_said_none_keeps_nothing() {
-        let mut started = shell();
-        started.insert(ghost_core::environment::FROM_ENV.into(), "0".into());
-        let inherited = Inherited::from_start(&started, &Default::default());
-        assert!(kept_by_update(&started, &HashMap::new(), &inherited, true).is_empty());
+        assert!(kept_by_update(&started, &live, &own, true).is_empty());
+        // Nor a person who said none.
+        let mut none = shell();
+        none.insert(ghost_core::environment::FROM_ENV.into(), "0".into());
+        let inherited = Inherited::from_start(&none, &Default::default());
+        assert!(kept_by_update(&none, &HashMap::new(), &inherited, true).is_empty());
     }
 
     fn started_daemon(
@@ -299,10 +287,15 @@ mod tests {
         d.apply_model(&values);
         assert!(!d.env().contains_key("ANTHROPIC_AUTH_TOKEN"));
         assert!(d.environment_keys_note().is_none());
+        // The names read as a sentence.
+        let n = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(and_list(&n(&["A"])), "A");
+        assert_eq!(and_list(&n(&["A", "B"])), "A and B");
+        assert_eq!(and_list(&n(&["A", "B", "C"])), "A, B and C");
     }
 
     #[test]
-    fn the_decision_is_made_once_so_a_later_shell_keeps_nothing() {
+    fn the_decision_is_made_once_so_a_fresh_install_or_a_later_shell_keeps_nothing() {
         // The first start with this rule decided nothing (Ghost ran on its own vault then);
         // a later start from a shell that exports a key keeps nothing.
         let tmp = tempfile::tempdir().unwrap();
@@ -315,10 +308,7 @@ mod tests {
         assert!(!d.env().contains_key("ANTHROPIC_AUTH_TOKEN"));
         assert!(!d.env().contains_key("ANTHROPIC_BASE_URL"));
         assert!(d.environment_keys_note().is_none());
-    }
-
-    #[test]
-    fn a_fresh_install_started_from_a_shell_keeps_nothing() {
+        // A fresh install started from a shell keeps nothing, and that is decided.
         let tmp = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(ghost_core::store::Store::in_memory().unwrap());
         let d = started_daemon(tmp.path(), store.clone());
@@ -329,13 +319,5 @@ mod tests {
             Some(String::new()),
             "decided: nothing kept"
         );
-    }
-
-    #[test]
-    fn names_read_as_a_sentence() {
-        let n = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(and_list(&n(&["A"])), "A");
-        assert_eq!(and_list(&n(&["A", "B"])), "A and B");
-        assert_eq!(and_list(&n(&["A", "B", "C"])), "A, B and C");
     }
 }

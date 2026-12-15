@@ -2,7 +2,6 @@ packages:
   - packages/client-ts
   - packages/ui
   - apps/desktop
-  - apps/mobile
   - site
 
 allowBuilds:

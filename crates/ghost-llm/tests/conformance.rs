@@ -354,11 +354,14 @@ fn says(e: &LlmError, words: &str, shape: &Shape) {
 }
 
 #[tokio::test]
-async fn every_shape_streams_a_reply_to_its_own_path_with_its_own_key_header() {
+async fn every_shape_streams_replies_and_tool_calls_with_expected_headers() {
     for shape in &SHAPES {
         let s = server(
             shape,
-            vec![stream(shape.words(&["Issue ", "seven ", "says hi."]))],
+            vec![
+                stream(shape.words(&["Issue ", "seven ", "says hi."])),
+                stream(shape.tool_call()),
+            ],
         )
         .await;
         let events = turn(shape, &s, 5.0).await.expect(shape.name);
@@ -390,13 +393,7 @@ async fn every_shape_streams_a_reply_to_its_own_path_with_its_own_key_header() {
         let body: Value = serde_json::from_slice(&req.body).unwrap();
         assert_eq!(body["model"], shape.model, "{}", shape.name);
         assert_eq!(body["stream"], true, "{}", shape.name);
-    }
-}
 
-#[tokio::test]
-async fn every_shape_delivers_a_tool_call_whole_after_the_words() {
-    for shape in &SHAPES {
-        let s = server(shape, vec![stream(shape.tool_call())]).await;
         let events = turn(shape, &s, 5.0).await.expect(shape.name);
         assert_eq!(text(&events), "Let me look.", "{}", shape.name);
         let calls = tool_calls(&events);
@@ -433,12 +430,17 @@ async fn every_shape_redoes_a_cut_reply_then_says_so_when_cut_again() {
 }
 
 #[tokio::test]
-async fn every_shape_waits_once_on_a_rate_limit_then_answers() {
+async fn every_shape_handles_rate_limits_overload_and_auth_refusals() {
     for shape in &SHAPES {
+        // Transient 429 retries once and succeeds.
         let limited = ResponseTemplate::new(429)
             .insert_header("retry-after", "0")
             .set_body_string(shape.error_body("rate_limit_error", "slow down"));
-        let s = server(shape, vec![limited, stream(shape.words(&["Here."]))]).await;
+        let s = server(
+            shape,
+            vec![limited.clone(), stream(shape.words(&["Here."]))],
+        )
+        .await;
         let events = turn(shape, &s, 5.0).await.expect(shape.name);
         assert_eq!(text(&events), "Here.", "{}", shape.name);
         assert_eq!(
@@ -447,15 +449,8 @@ async fn every_shape_waits_once_on_a_rate_limit_then_answers() {
             "{}",
             shape.name
         );
-    }
-}
 
-#[tokio::test]
-async fn every_shape_says_a_rate_limit_that_lasts() {
-    for shape in &SHAPES {
-        let limited = ResponseTemplate::new(429)
-            .insert_header("retry-after", "0")
-            .set_body_string(shape.error_body("rate_limit_error", "slow down"));
+        // Persistent 429 retries once then fails with spoken guidance.
         let s = server(shape, vec![limited]).await;
         let e = turn(shape, &s, 5.0).await.expect_err(shape.name);
         assert!(
@@ -470,48 +465,15 @@ async fn every_shape_says_a_rate_limit_that_lasts() {
             "{}: one retry only",
             shape.name
         );
-    }
-}
 
-#[tokio::test]
-async fn every_shape_says_an_overloaded_provider() {
-    for shape in &SHAPES {
+        // Overloaded 529 speaks overload.
         let busy = ResponseTemplate::new(529)
             .set_body_string(shape.error_body("overloaded_error", "Overloaded"));
         let s = server(shape, vec![busy]).await;
         let e = turn(shape, &s, 5.0).await.expect_err(shape.name);
         says(&e, "overloaded", shape);
-    }
-}
 
-#[tokio::test]
-async fn every_shape_says_a_timeout() {
-    for shape in &SHAPES {
-        let slow = stream(shape.words(&["late"])).set_delay(Duration::from_millis(1500));
-        let s = server(shape, vec![slow]).await;
-        let e = turn(shape, &s, 0.3).await.expect_err(shape.name);
-        assert!(
-            matches!(e, LlmError::Unreachable { .. }),
-            "{}: {e}",
-            shape.name
-        );
-        says(&e, "too long", shape);
-    }
-}
-
-#[tokio::test]
-async fn every_shape_says_a_malformed_chunk() {
-    for shape in &SHAPES {
-        let s = server(shape, vec![stream(shape.malformed())]).await;
-        let e = turn(shape, &s, 5.0).await.expect_err(shape.name);
-        assert!(matches!(e, LlmError::Stream(_)), "{}: {e}", shape.name);
-        says(&e, "broke off", shape);
-    }
-}
-
-#[tokio::test]
-async fn every_shape_says_a_refused_key_and_never_shows_it() {
-    for shape in &SHAPES {
+        // Refused key 401 is not retried and never leaks the key.
         let refused = ResponseTemplate::new(401).set_body_string(
             shape.error_body("authentication_error", &format!("invalid key {KEY}")),
         );
@@ -527,10 +489,30 @@ async fn every_shape_says_a_refused_key_and_never_shows_it() {
     }
 }
 
-/// The Haiku 5.5 `between_tools` 400 of 2026-11-12, on every Anthropic-protocol shape:
-/// the turn is sent again without the setting, and the route remembers.
 #[tokio::test]
-async fn a_refused_thinking_setting_is_dropped_and_remembered() {
+async fn every_shape_reports_timeouts_and_malformed_streams() {
+    for shape in &SHAPES {
+        let slow = stream(shape.words(&["late"])).set_delay(Duration::from_millis(1500));
+        let s = server(shape, vec![slow]).await;
+        let e = turn(shape, &s, 0.3).await.expect_err(shape.name);
+        assert!(
+            matches!(e, LlmError::Unreachable { .. }),
+            "{}: {e}",
+            shape.name
+        );
+        says(&e, "too long", shape);
+
+        let s = server(shape, vec![stream(shape.malformed())]).await;
+        let e = turn(shape, &s, 5.0).await.expect_err(shape.name);
+        assert!(matches!(e, LlmError::Stream(_)), "{}: {e}", shape.name);
+        says(&e, "broke off", shape);
+    }
+}
+
+/// Optional fields refused with 400 (`thinking.type` on Anthropic, `reasoning_effort` on OpenAI)
+/// are dropped and remembered; other 400s fail immediately without retry.
+#[tokio::test]
+async fn refused_optional_fields_are_learned_while_other_400s_fail() {
     for shape in SHAPES.iter().filter(|s| s.protocol == Protocol::Anthropic) {
         let refused = ResponseTemplate::new(400).set_body_string(shape.error_body(
             "invalid_request_error",
@@ -572,11 +554,7 @@ async fn a_refused_thinking_setting_is_dropped_and_remembered() {
         assert!(bodies[2].get("thinking").is_none(), "{}", shape.name);
         capabilities::forget(&target);
     }
-}
 
-/// A reasoning model behind a server that doesn't take `reasoning_effort`.
-#[tokio::test]
-async fn a_refused_reasoning_effort_is_dropped_and_remembered() {
     for shape in SHAPES.iter().filter(|s| s.protocol == Protocol::Openai) {
         let mut shape = *shape;
         shape.model = "gpt-5.1";
@@ -596,11 +574,8 @@ async fn a_refused_reasoning_effort_is_dropped_and_remembered() {
         );
         capabilities::forget(&shape.target(&s, 5.0));
     }
-}
 
-/// A 400 about something else is the operator's to see, not a field to drop.
-#[tokio::test]
-async fn another_bad_request_is_not_retried() {
+    // A 400 about something else is the operator's to see, not a field to drop.
     let shape = &SHAPES[0];
     let refused = ResponseTemplate::new(400).set_body_string(shape.error_body(
         "invalid_request_error",

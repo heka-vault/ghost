@@ -1355,15 +1355,13 @@ mod tests {
     }
 
     #[test]
-    fn test_kokoro_is_the_default() {
+    fn engine_selection_validation_and_secret_redaction() {
+        // Default engine is Kokoro.
         let (synth, _) = kokoro();
-        let tts = session(&settings(&[]), synth);
-        assert_eq!(tts.name(), "tts");
+        assert_eq!(session(&settings(&[]), synth).name(), "tts");
         assert_eq!(describe_tts(&settings(&[])), "Kokoro af_heart");
-    }
 
-    #[test]
-    fn test_elevenlabs_is_chosen_with_kokoro_behind_it() {
+        // Configured ElevenLabs uses Kokoro fallback and keeps API key out of Debug and description.
         let s = settings(&[
             ("GHOST_TTS_ENGINE", "ElevenLabs"),
             ("ELEVENLABS_API_KEY", KEY),
@@ -1374,28 +1372,26 @@ mod tests {
             describe_tts(&s),
             "ElevenLabs eleven_flash_v2_5, voice el_default; Kokoro af_heart as the fallback"
         );
+        assert_eq!(s.elevenlabs_api_key.as_str(), KEY);
+        assert!(!format!("{s:?}").contains(KEY));
+        assert!(!describe_tts(&s).contains(KEY));
         let (synth, _) = kokoro();
-        let tts = session(&s, synth);
-        assert_eq!(tts.name(), "tts");
+        assert_eq!(session(&s, synth).name(), "tts");
         let c = cloud("ws://127.0.0.1:1", BTreeMap::new(), None);
         assert_eq!(c.cfg.model, "eleven_flash_v2_5");
         assert_eq!(c.cfg.voice, "el_default");
-        assert_eq!(SAMPLE_RATE, 24000); // pcm_24000, like Kokoro
-        assert_eq!(c.aggregator.pending(), ""); // the clause aggregator, text in whole clauses
-    }
+        assert_eq!(SAMPLE_RATE, 24000);
+        assert_eq!(c.aggregator.pending(), "");
 
-    #[test]
-    fn test_unknown_engine_is_refused() {
+        // Unknown engine is refused.
         let map: HashMap<String, String> =
             [("GHOST_TTS_ENGINE".to_string(), "piper".to_string())].into();
         assert!(VoiceSettings::from_vars(move |n| map.get(n).cloned()).is_err());
-    }
 
-    #[test]
-    fn test_missing_key_or_voice_is_kokoro_logged_once() {
+        // Missing key or missing voice falls back to Kokoro, warns once, and never logs the key.
         for env in [
-            vec![("GHOST_ELEVENLABS_VOICE", "el_default")], // no key
-            vec![("ELEVENLABS_API_KEY", KEY)],              // no voice
+            vec![("GHOST_ELEVENLABS_VOICE", "el_default")],
+            vec![("ELEVENLABS_API_KEY", KEY)],
         ] {
             reset_warned();
             let mut e = vec![("GHOST_TTS_ENGINE", "elevenlabs")];
@@ -1403,8 +1399,7 @@ mod tests {
             let s = settings(&e);
             for _ in 0..3 {
                 let (synth, _) = kokoro();
-                let tts = session(&s, synth);
-                assert_eq!(tts.name(), "tts");
+                assert_eq!(session(&s, synth).name(), "tts");
             }
             let warned = WARNED.lock().unwrap().clone();
             let about_kokoro: Vec<&String> = warned
@@ -1417,34 +1412,18 @@ mod tests {
     }
 
     #[test]
-    fn test_the_key_stays_out_of_the_settings_repr_and_the_description() {
-        let s = settings(&[
-            ("GHOST_TTS_ENGINE", "elevenlabs"),
-            ("ELEVENLABS_API_KEY", KEY),
-            ("GHOST_ELEVENLABS_VOICE", "el_default"),
-        ]);
-        assert_eq!(s.elevenlabs_api_key.as_str(), KEY);
-        assert!(!format!("{s:?}").contains(KEY));
-        assert!(!describe_tts(&s).contains(KEY));
-    }
-
-    #[test]
-    fn test_line_voices_are_read_by_slug() {
+    fn line_voices_mapping_and_unheard_word_tracking() {
         let (voices, bad) = line_voices(" accounting = el_acc ,research=el_res,,oops, =x");
         assert_eq!(
             voices,
             BTreeMap::from([
                 ("accounting".to_string(), "el_acc".to_string()),
-                ("research".to_string(), "el_res".to_string())
+                ("research".to_string(), "el_res".to_string()),
             ])
         );
         assert_eq!(bad, vec!["oops", "=x"]);
-    }
 
-    // --- an agent's voice -------------------------------------------------------------
-
-    #[test]
-    fn test_a_kokoro_voice_name_never_becomes_the_elevenlabs_voice() {
+        // Kokoro voice names never become the ElevenLabs voice; speed clamps to ElevenLabs bounds.
         let active = Arc::new(Mutex::new("ghost".to_string()));
         let a = active.clone();
         let line: LineFn = Arc::new(move || Some(a.lock().unwrap().clone()));
@@ -1459,13 +1438,11 @@ mod tests {
         };
         assert_eq!(c.line_delta(&delta).0, "el_default");
         *active.lock().unwrap() = "accounting".into();
-        let out = c.line_delta(&delta);
-        assert_eq!(out.0, "el_acc");
-        assert_eq!(out.1, None); // 1.0 is ElevenLabs' own default
+        assert_eq!(c.line_delta(&delta), ("el_acc".into(), None));
         assert_eq!(
             c.line_delta(&TtsSettings {
                 voice: "am_adam".into(),
-                speed: 1.6
+                speed: 1.6,
             })
             .1,
             Some(1.2)
@@ -1473,11 +1450,33 @@ mod tests {
         assert_eq!(
             c.line_delta(&TtsSettings {
                 voice: "am_adam".into(),
-                speed: 0.5
+                speed: 0.5,
             })
             .1,
             Some(0.7)
         );
+
+        // Unheard strikes off spoken words as tokens arrive and skips markdown filtered out.
+        let mut u = Unheard::default();
+        for token in ["Three", " iss", "ues are", " waiting, the", " old"] {
+            u.add(token);
+        }
+        for word in ["Three", "issues", "are"] {
+            u.heard(word);
+        }
+        assert_eq!(u.text(), "waiting, the old");
+        assert!(u.partial());
+        u.add("est.");
+        u.end();
+        assert_eq!(u.text(), "waiting, the oldest.");
+        assert!(!u.partial());
+
+        let mut u = Unheard::default();
+        u.add("- **Infra 17**: see [the PR](https://x.y/1) today. Then lunch. ");
+        for word in ["Infra", "17:", "see", "the", "today.", "Then"] {
+            u.heard(word);
+        }
+        assert_eq!(u.text(), "lunch.");
     }
 
     #[tokio::test]
@@ -1498,7 +1497,6 @@ mod tests {
             vec![
                 Step::F(Frame::Speak("Patching you through.".into())),
                 Step::Sleep(0.3),
-                // the runtime's voice frame: Kokoro settings for the agent, and the switch
                 Step::F(Frame::VoiceChange {
                     voice: "am_adam".into(),
                     speed: 1.0,
@@ -1506,7 +1504,7 @@ mod tests {
             ],
         )
         .await;
-        *active.lock().unwrap() = "accounting".into(); // what ConversationRuntime.switch does
+        *active.lock().unwrap() = "accounting".into();
         let down2 = run(
             &mut tts,
             vec![
@@ -1529,11 +1527,10 @@ mod tests {
         assert!(!paths.iter().any(|p| p.contains("am_adam")));
         assert!(paths[0].contains("model_id=eleven_flash_v2_5"));
         assert!(paths[0].contains("output_format=pcm_24000"));
-        // Sent as the header, never in the URL.
         let keys = server.keys();
         assert!(!keys.is_empty() && keys.iter().all(|k| k.as_deref() == Some(KEY)));
         assert!(!paths.iter().any(|p| p.contains(KEY)));
-        assert!(spoken.lock().unwrap().is_empty()); // ElevenLabs spoke; Kokoro only took the voice
+        assert!(spoken.lock().unwrap().is_empty());
         assert_eq!(tts.fallback().lock().await.settings().voice, "am_adam");
         assert!(
             down.iter()
@@ -1545,61 +1542,44 @@ mod tests {
     // --- failing over -------------------------------------------------------------------
 
     #[tokio::test]
-    async fn test_no_network_at_the_start_is_kokoro_for_the_session() {
-        let (synth, spoken) = kokoro();
-        let mut tts = failover(
-            &format!("ws://127.0.0.1:{}", closed_port()),
-            synth,
-            BTreeMap::new(),
-            None,
-        );
-        let down = run(
-            &mut tts,
-            vec![
-                Step::F(Frame::Speak("Ghost here.".into())),
-                Step::Sleep(0.3),
-            ],
-        )
-        .await;
-        assert_eq!(
-            *spoken.lock().unwrap(),
-            vec![("Ghost here.".to_string(), "af_heart".to_string())]
-        );
-        assert!(down.iter().any(|f| matches!(f, Frame::TtsAudio { .. })));
-        assert!(tts.primary().written_off());
-        assert!(tts.on_fallback());
-        assert!(!down.iter().any(|f| matches!(f, Frame::Error(_)))); // kept inside the stage
-        assert!(!tts.primary().failure().contains(KEY));
-    }
-
-    #[tokio::test]
-    async fn test_a_rejected_key_is_kokoro_and_never_printed() {
-        let (synth, spoken) = kokoro();
+    async fn failover_to_kokoro_on_connect_error_or_rejected_key() {
         let server = FakeElevenLabs::start(None, Some(401)).await;
-        let mut tts = failover(&server.url, synth, BTreeMap::new(), None);
-        let down = run(
-            &mut tts,
-            vec![
-                Step::F(Frame::Speak("Ghost here.".into())),
-                Step::Sleep(0.3),
-            ],
-        )
-        .await;
-        assert_eq!(
-            *spoken.lock().unwrap(),
-            vec![("Ghost here.".to_string(), "af_heart".to_string())]
-        );
-        assert!(
-            tts.primary().failure().contains("401"),
-            "{}",
-            tts.primary().failure()
-        );
-        assert!(!down.iter().any(|f| matches!(f, Frame::Error(_))));
-        assert!(!tts.primary().failure().contains(KEY));
+        for (url, expected_err) in [
+            (format!("ws://127.0.0.1:{}", closed_port()), None),
+            (server.url.clone(), Some("401")),
+        ] {
+            let (synth, spoken) = kokoro();
+            let mut tts = failover(&url, synth, BTreeMap::new(), None);
+            let down = run(
+                &mut tts,
+                vec![
+                    Step::F(Frame::Speak("Ghost here.".into())),
+                    Step::Sleep(0.3),
+                ],
+            )
+            .await;
+            assert_eq!(
+                *spoken.lock().unwrap(),
+                vec![("Ghost here.".to_string(), "af_heart".to_string())]
+            );
+            assert!(down.iter().any(|f| matches!(f, Frame::TtsAudio { .. })));
+            assert!(tts.primary().written_off());
+            assert!(tts.on_fallback());
+            assert!(!down.iter().any(|f| matches!(f, Frame::Error(_))));
+            assert!(!tts.primary().failure().contains(KEY));
+            if let Some(code) = expected_err {
+                assert!(
+                    tts.primary().failure().contains(code),
+                    "{}",
+                    tts.primary().failure()
+                );
+            }
+        }
     }
 
     #[tokio::test]
-    async fn test_a_socket_that_drops_mid_reply_hands_kokoro_the_rest() {
+    async fn failover_to_kokoro_on_mid_reply_and_streaming_socket_drop() {
+        // Socket drops after the first clause of a completed reply: Kokoro finishes the rest and subsequent speaks.
         let (synth, spoken) = kokoro();
         let server = FakeElevenLabs::start(Some(1), None).await;
         let mut tts = failover(&server.url, synth, BTreeMap::new(), None);
@@ -1617,7 +1597,6 @@ mod tests {
         )
         .await;
         assert!(server.texts()[0].starts_with("Three issues are waiting,"));
-        // The first clause was heard from ElevenLabs; Kokoro says the rest, then what follows.
         let said: Vec<String> = spoken
             .lock()
             .unwrap()
@@ -1631,10 +1610,8 @@ mod tests {
             down.iter().filter(|f| matches!(f, Frame::LlmEnd)).count(),
             1
         );
-    }
 
-    #[tokio::test]
-    async fn test_a_drop_while_the_reply_is_streaming_continues_it_in_kokoro() {
+        // Socket drops mid-stream: buffered partial word joins with the rest of the stream in Kokoro.
         let (synth, spoken) = kokoro();
         let server = FakeElevenLabs::start(Some(1), None).await;
         let mut tts = failover(&server.url, synth, BTreeMap::new(), None);
@@ -1642,9 +1619,8 @@ mod tests {
             &mut tts,
             vec![
                 Step::F(Frame::LlmStart),
-                // The first clause goes to ElevenLabs; "the old" waits for more.
                 Step::F(Frame::LlmText("Three issues are waiting, the old".into())),
-                Step::Sleep(0.8), // the socket drops here, mid-response
+                Step::Sleep(0.8),
                 Step::F(Frame::LlmText("est is ".into())),
                 Step::F(Frame::LlmText("from Monday.".into())),
                 Step::F(Frame::LlmEnd),
@@ -1653,7 +1629,6 @@ mod tests {
         )
         .await;
         assert_eq!(server.texts(), vec!["Three issues are waiting, "]);
-        // The unheard "the old" and the rest of the stream join up into one sentence.
         let said: Vec<String> = spoken
             .lock()
             .unwrap()
@@ -1661,34 +1636,5 @@ mod tests {
             .map(|(t, _)| t.clone())
             .collect();
         assert_eq!(said, vec!["the oldest is from Monday."]);
-    }
-
-    // --- what was heard -----------------------------------------------------------------
-
-    #[test]
-    fn test_unheard_strikes_off_spoken_words_as_tokens_arrive() {
-        let mut u = Unheard::default();
-        for token in ["Three", " iss", "ues are", " waiting, the", " old"] {
-            u.add(token);
-        }
-        for word in ["Three", "issues", "are"] {
-            u.heard(word);
-        }
-        assert_eq!(u.text(), "waiting, the old");
-        assert!(u.partial());
-        u.add("est.");
-        u.end();
-        assert_eq!(u.text(), "waiting, the oldest.");
-        assert!(!u.partial());
-    }
-
-    #[test]
-    fn test_unheard_steps_over_what_the_filter_dropped() {
-        let mut u = Unheard::default();
-        u.add("- **Infra 17**: see [the PR](https://x.y/1) today. Then lunch. ");
-        for word in ["Infra", "17:", "see", "the", "today.", "Then"] {
-            u.heard(word);
-        }
-        assert_eq!(u.text(), "lunch.");
     }
 }

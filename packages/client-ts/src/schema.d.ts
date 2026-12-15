@@ -646,6 +646,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dictation/key/typing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Allow Ghost to type into apps */
+        post: operations["dictation_key_typing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dictation/start": {
         parameters: {
             query?: never;
@@ -2323,6 +2340,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/thread-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get linked T3 thread
+         * @description Return the stored T3 Code destination and verify it against T3 without reading messages. Includes a sanitized display title when verified. Never auto-selects or clears a broken link.
+         */
+        get: operations["get_thread_link_thread_link_get"];
+        /**
+         * Set linked T3 thread
+         * @description Verify that the chosen thread exists in the chosen project and is writable, then persist its opaque identifiers only (never titles or messages).
+         */
+        put: operations["set_thread_link_thread_link_put"];
+        post?: never;
+        /**
+         * Unlink T3 thread
+         * @description Explicitly clear Ghost's stored T3 Code thread link.
+         */
+        delete: operations["clear_thread_link_thread_link_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/thread-link/choices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List linkable T3 threads
+         * @description List non-subagent threads for an explicit T3 project ID or absolute workspace path. Never guesses a project from cwd and never auto-selects a thread.
+         */
+        post: operations["list_thread_link_choices_thread_link_choices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/uninstall": {
         parameters: {
             query?: never;
@@ -3394,10 +3459,7 @@ export interface components {
             dictionary?: components["schemas"]["DictationTerm"][];
             /** @description Whether Escape stops a dictation. */
             escape: components["schemas"]["DictationEscape"];
-            /**
-             * @description Where the key's words go: typed where the cursor is, or into Ghost's own window and
-             *     then the clipboard.
-             */
+            /** @description Where the key's words go: typed where the cursor is, or into Ghost's message box. */
             into?: components["schemas"]["DictationInto"];
             /** @description The desktop's own words for the key ("Press F9"), once bound. */
             key: string | null;
@@ -3440,11 +3502,11 @@ export interface components {
         DictationLiveView: {
             /**
              * @description Where this dictation's words go: typed where the cursor is (`cursor`), or into the
-             *     message box of Ghost's own window and onto the clipboard (`ghost`). The desktop draws
+             *     message box of Ghost's own window (`ghost`). The desktop draws
              *     either floating beside the work.
              */
             into?: components["schemas"]["DictationInto"];
-            /** @description From the dictation key (true) or a command (`ghostd dictate`, the API). */
+            /** @description True for a recording started with the dictation key. False for voice or a command. */
             key: boolean;
             /**
              * Format: float
@@ -3464,7 +3526,7 @@ export interface components {
             sentence: string | null;
             /**
              * @description The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the
-             *     `writing` scene, the text as it goes to the clipboard.
+             *     `draft` scene, the final draft.
              */
             text: string | null;
         };
@@ -3472,20 +3534,17 @@ export interface components {
          * @description How a dictation, or a request about one, ended.
          * @enum {string}
          */
-        DictationOutcome: "typed" | "on_clipboard" | "nothing_heard" | "not_on_clipboard" | "cancelled" | "refused";
+        DictationOutcome: "typed" | "draft" | "on_clipboard" | "nothing_heard" | "not_on_clipboard" | "cancelled" | "refused";
         /**
          * @description Why, when the outcome needs one.
          * @enum {string}
          */
-        DictationReason: "not_listening" | "busy" | "hearing_test" | "no_speech_model" | "no_microphone" | "microphone_failed" | "already_dictating" | "still_reading" | "not_dictating" | "limit" | "microphone_ended" | "operator" | "listening_turned_off" | "session_opened" | "stopping" | "no_display" | "clipboard_failed" | "too_long" | "failed" | "no_keys" | "typing_failed";
+        DictationReason: "not_listening" | "busy" | "hearing_test" | "no_speech_model" | "no_microphone" | "microphone_failed" | "already_dictating" | "still_reading" | "not_dictating" | "limit" | "microphone_ended" | "operator" | "listening_turned_off" | "session_opened" | "stopping" | "no_display" | "no_desktop" | "clipboard_failed" | "too_long" | "failed" | "no_keys" | "typing_failed";
         /** @description What a dictation, or a request, ended with: kinds and numbers, never words. */
         DictationResult: {
-            /** @description Characters written down (after the cleanup), typed or on the clipboard. */
+            /** @description Characters written down after cleanup, typed or sent to the draft. */
             chars: number;
-            /**
-             * @description The text is on the clipboard: when it was typed too (2026-12-09), and whenever it
-             *     went there instead.
-             */
+            /** @description Always false for new recordings. Kept for compatibility with older daemons. */
             clipboard?: boolean;
             /**
              * Format: int64
@@ -3516,7 +3575,7 @@ export interface components {
          *     2026-11-25). Finer than [`DictationState`]: it also says how it ended.
          * @enum {string}
          */
-        DictationScene: "starting" | "listening" | "writing" | "typed" | "clipboard" | "nothing_heard" | "stopped";
+        DictationScene: "starting" | "listening" | "writing" | "typed" | "draft" | "clipboard" | "nothing_heard" | "stopped";
         /**
          * @description Where a dictation is.
          * @enum {string}
@@ -3534,7 +3593,7 @@ export interface components {
          * @description Whether Ghost may type into the window that has the keyboard.
          * @enum {string}
          */
-        DictationTyping: "unknown" | "allowed" | "refused";
+        DictationTyping: "unknown" | "allowed" | "refused" | "unavailable";
         /** @description The state now, and a result: what this request ended with, or for `GET` the last one. */
         DictationView: {
             /**
@@ -5728,6 +5787,116 @@ export interface components {
          */
         TakeEnding: "hold" | "quiet" | "timed";
         /**
+         * @description One selectable T3 Code thread returned by `POST /thread-link/choices`.
+         *
+         *     Custom `Debug` omits `title` so thread titles never leak into logs.
+         */
+        ThreadChoiceView: {
+            environment_id: string;
+            /** @description True if this choice matches Ghost's currently stored link. */
+            linked: boolean;
+            project_id: string;
+            /** @description Read-only threads cannot be linked as the command destination. */
+            read_only: boolean;
+            /** @description Lifecycle status reported by T3 Code (e.g. `idle`, `running`, `waiting`, `completed`). */
+            status: string;
+            thread_id: string;
+            /** @description Safe single-line display title; never persisted or logged. */
+            title: string | null;
+            /** @description Last update timestamp reported by T3 Code, when present. */
+            updated_at: string | null;
+        };
+        /**
+         * @description Explicit project selector for `POST /thread-link/choices`.
+         *
+         *     Supply exactly one of `project_id` or `project_path`. Ghost never guesses a project from
+         *     its working directory.
+         */
+        ThreadLinkChoicesRequest: {
+            /** @description Canonical T3 project identifier (`projectId`). */
+            project_id?: string | null;
+            /** @description Explicit absolute filesystem path to a T3 project workspace. */
+            project_path?: string | null;
+        };
+        /**
+         * @description Candidate T3 Code threads for an explicit project, in T3's order (newest first).
+         *
+         *     Ghost never auto-selects a thread from this list.
+         */
+        ThreadLinkChoicesView: {
+            /** @description Non-subagent threads returned by T3 Code. */
+            choices: components["schemas"]["ThreadChoiceView"][];
+            /** @description T3 environment queried (e.g. `"local"`). */
+            environment_id: string;
+            /**
+             * @description Canonical T3 `projectId` observed from the returned threads (or the requested
+             *     `project_id`), or null when a `project_path` has zero threads.
+             */
+            project_id: string | null;
+        };
+        /**
+         * @description Explicit operator selection for `PUT /thread-link`.
+         *
+         *     Both `project_id` and `thread_id` are required and verified against T3 Code before saving.
+         */
+        ThreadLinkSelectRequest: {
+            /** @description Target T3 Code environment identifier (defaults to `"local"` when omitted). */
+            environment_id?: string | null;
+            /** @description Stable T3 project identifier (`projectId`). */
+            project_id: string;
+            /** @description Stable T3 thread identifier (`threadId`). */
+            thread_id: string;
+        };
+        /**
+         * @description Verification state of the stored T3 Code thread link.
+         * @enum {string}
+         */
+        ThreadLinkState: "unlinked" | "ready" | "read_only" | "archived" | "broken" | "unreachable";
+        /**
+         * @description Persisted destination identifiers of the linked T3 Code thread.
+         *
+         *     Mirrors `t3-link.json`: opaque identifiers and timestamp only, never titles or messages.
+         */
+        ThreadLinkTarget: {
+            /** @description Target T3 Code environment identifier (e.g. `"local"`). */
+            environment_id: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp recording when the operator explicitly linked this thread.
+             */
+            linked_at: string;
+            /** @description Stable T3 project identifier (`projectId`). */
+            project_id: string;
+            /** @description Stable T3 thread identifier (`threadId`). */
+            thread_id: string;
+        };
+        /** @description Result of `DELETE /thread-link`. */
+        ThreadLinkUnlinkView: {
+            /** @description True if a stored link existed and was removed; false if already unlinked. */
+            removed: boolean;
+        };
+        /**
+         * @description The currently stored T3 Code thread link and its live verification state.
+         *
+         *     Custom `Debug` omits `title` so thread titles never leak into logs.
+         */
+        ThreadLinkView: {
+            link: components["schemas"]["ThreadLinkTarget"] | null;
+            /**
+             * @description Plain-language explanation when the link is read-only, archived, broken, or
+             *     unreachable.
+             */
+            problem: string | null;
+            state: components["schemas"]["ThreadLinkState"];
+            /**
+             * @description Safe single-line display title resolved live from T3 Code when verified; never stored
+             *     on disk or logged.
+             */
+            title: string | null;
+            /** @description True when the stored link was verified against T3 Code on this call. */
+            verified: boolean;
+        };
+        /**
          * @description Where the dictation key's tidy sends the words (Settings › Sound › Dictation, "Tidy with").
          * @enum {string}
          */
@@ -6341,6 +6510,14 @@ export type SchemaSwitchesUpdate = components['schemas']['SwitchesUpdate'];
 export type SchemaSwitchesView = components['schemas']['SwitchesView'];
 export type SchemaSwitchView = components['schemas']['SwitchView'];
 export type SchemaTakeEnding = components['schemas']['TakeEnding'];
+export type SchemaThreadChoiceView = components['schemas']['ThreadChoiceView'];
+export type SchemaThreadLinkChoicesRequest = components['schemas']['ThreadLinkChoicesRequest'];
+export type SchemaThreadLinkChoicesView = components['schemas']['ThreadLinkChoicesView'];
+export type SchemaThreadLinkSelectRequest = components['schemas']['ThreadLinkSelectRequest'];
+export type SchemaThreadLinkState = components['schemas']['ThreadLinkState'];
+export type SchemaThreadLinkTarget = components['schemas']['ThreadLinkTarget'];
+export type SchemaThreadLinkUnlinkView = components['schemas']['ThreadLinkUnlinkView'];
+export type SchemaThreadLinkView = components['schemas']['ThreadLinkView'];
 export type SchemaTidySource = components['schemas']['TidySource'];
 export type SchemaTimingEvent = components['schemas']['TimingEvent'];
 export type SchemaTimingView = components['schemas']['TimingView'];
@@ -7602,6 +7779,26 @@ export interface operations {
         };
     };
     dictation_key_escape: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationKeyView"];
+                };
+            };
+        };
+    };
+    dictation_key_typing: {
         parameters: {
             query?: never;
             header?: never;
@@ -10680,6 +10877,168 @@ export interface operations {
             };
             /** @description Ghost can't use it as its model yet, or it isn't ready */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_thread_link_thread_link_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadLinkView"];
+                };
+            };
+            /** @description Thread linking is not available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_thread_link_thread_link_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThreadLinkSelectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadLinkView"];
+                };
+            };
+            /** @description T3 thread not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Thread belongs to another project, is read-only, or is archived */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description T3 Code is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    clear_thread_link_thread_link_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadLinkUnlinkView"];
+                };
+            };
+            /** @description Refused to remove an invalid link path */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Thread linking is not available */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_thread_link_choices_thread_link_choices_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThreadLinkChoicesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadLinkChoicesView"];
+                };
+            };
+            /** @description T3 project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description T3 Code is unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

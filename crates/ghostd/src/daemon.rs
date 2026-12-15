@@ -215,7 +215,26 @@ pub type EspeakCheck = Arc<
         + Send
         + Sync,
 >;
-pub type LoadModels = Arc<dyn Fn(&VoiceSettings) -> anyhow::Result<Models> + Send + Sync>;
+pub type LoadModels<T = Models> = Arc<dyn Fn(&VoiceSettings) -> anyhow::Result<T> + Send + Sync>;
+
+/// The speech models in two halves (docs/design/ghost-voice-refactor.md, M1): hearing
+/// (Parakeet, Silero), then the voice (Kokoro with espeak-ng, Smart Turn). The wake and
+/// dictation start once hearing has loaded, whatever the voice does; sessions wait for both.
+#[derive(Clone)]
+pub struct SplitModels {
+    pub recognition: LoadModels<ghost_voice::pipeline::Recognition>,
+    pub speech: LoadModels<ghost_voice::pipeline::Speech>,
+}
+
+impl SplitModels {
+    /// The models from the caches.
+    pub fn live() -> Self {
+        Self {
+            recognition: Arc::new(ghost_voice::pipeline::Recognition::load),
+            speech: Arc::new(ghost_voice::pipeline::Speech::load),
+        }
+    }
+}
 pub type ModelFactory = Arc<
     dyn Fn(&VoiceSettings, &HashMap<String, String>) -> anyhow::Result<Arc<dyn ModelPort>>
         + Send
@@ -230,6 +249,20 @@ pub type DeskMedia =
 /// Play `samples` at `rate` on the device (the chime, a voice sample) and wait for them.
 pub type Play = Arc<
     dyn Fn(Vec<i16>, u32, Option<String>) -> BoxFuture<'static, Result<(), String>> + Send + Sync,
+>;
+/// `Play`, and the sender is told once the output has taken the first samples, before the
+/// rest are written or drained; it is dropped unsent when the output never took any (it did
+/// not open, the first write failed, or there was nothing to play). The voice bridge shows
+/// a line's words only then.
+pub type PlayAccepted = Arc<
+    dyn Fn(
+            Vec<i16>,
+            u32,
+            Option<String>,
+            oneshot::Sender<()>,
+        ) -> BoxFuture<'static, Result<(), String>>
+        + Send
+        + Sync,
 >;
 pub type DuckFactory = Arc<dyn Fn(&GhostdSettings, PathBuf) -> Arc<dyn Duck> + Send + Sync>;
 
@@ -262,6 +295,9 @@ pub fn claude_code_for(
 pub struct Ports {
     pub keyring: Arc<dyn Keyring>,
     pub load_models: LoadModels,
+    /// The load in two halves; when set, it is used in place of `load_models` (the whole
+    /// load a test hands in).
+    pub split_models: Option<SplitModels>,
     /// The check before the models load (#168); a test's says what it is told.
     pub espeak: EspeakCheck,
     pub model: ModelFactory,
@@ -270,6 +306,8 @@ pub struct Ports {
     /// The passive pipeline's capture; None: `ghost.mic` through `ghost_audio`.
     pub passive_media: Option<MediaFactory>,
     pub play: Play,
+    /// The same output as `play`, saying when it took the first samples (the voice bridge's).
+    pub play_accepted: PlayAccepted,
     pub ducker: DuckFactory,
     /// The players paused for a session and resumed after (`players`).
     pub players: Arc<dyn crate::players::PlayersPort>,
@@ -281,8 +319,6 @@ pub struct Ports {
     pub repairer: Arc<dyn crate::microphone::Repairer>,
     /// Dictation's capture (ADR 0077); None: the session's microphone through `ghost_audio`.
     pub dictation_media: Option<MediaFactory>,
-    /// Where dictated text goes: the X11 clipboard, or a test's fake.
-    pub clipboard: Arc<dyn crate::dictation::Clipboard>,
     /// What the operator sees of a dictation with no terminal: a desktop notification.
     pub dictation_notes: Arc<dyn crate::dictation::Notifier>,
     /// The default output muted while dictating (`pactl`), or a test's nothing.
@@ -311,6 +347,7 @@ impl Ports {
         Self {
             keyring: operator_keyring(),
             load_models: Arc::new(Models::load),
+            split_models: Some(SplitModels::live()),
             espeak: Arc::new(|voice| ghost_voice::pipeline::espeak_ready(voice).err()),
             model: Arc::new(|voice, env| {
                 let target = voice.llm_target(Some(env));
@@ -339,7 +376,10 @@ impl Ports {
             }),
             passive_media: None,
             play: Arc::new(|samples, rate, device| {
-                Box::pin(async move { play_live(samples, rate, device).await })
+                Box::pin(async move { play_live(samples, rate, device, None).await })
+            }),
+            play_accepted: Arc::new(|samples, rate, device, accepted| {
+                Box::pin(async move { play_live(samples, rate, device, Some(accepted)).await })
             }),
             ducker: Arc::new(|cfg, state| {
                 Arc::new(ghost_audio::Ducker::new(
@@ -354,7 +394,6 @@ impl Ports {
             sound_facts: Arc::new(crate::microphone::live_facts),
             repairer: Arc::new(crate::microphone::LiveRepairer),
             dictation_media: None,
-            clipboard: Arc::new(crate::dictation::XClipboard::default()),
             dictation_notes: Arc::new(crate::dictation::DesktopNotes::default()),
             dictation_mute: Arc::new(crate::dictation::desk::SinkMute::new()),
         }
@@ -366,6 +405,7 @@ impl Ports {
         Self {
             keyring: Arc::new(ghost_core::MemoryKeyring::new()),
             load_models: Arc::new(|_| anyhow::bail!("no models in this test")),
+            split_models: None,
             espeak: Arc::new(|_| None),
             model: Arc::new(|_, _| anyhow::bail!("no model in this test")),
             fast_model: Arc::new(|_, _| None),
@@ -377,6 +417,13 @@ impl Ports {
                     as Box<dyn ghost_voice::transport::MediaIn>)
             })),
             play: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
+            // Takes whatever it is given at once, as an output would.
+            play_accepted: Arc::new(|samples, _, _, accepted| {
+                if !samples.is_empty() {
+                    let _ = accepted.send(());
+                }
+                Box::pin(async { Ok(()) })
+            }),
             ducker: Arc::new(|_, _| Arc::new(NoDuck)),
             sessions: Arc::new(LiveSessions),
             devices: Arc::new(ghost_api::deps::NoDevices),
@@ -387,15 +434,24 @@ impl Ports {
                 Ok(Box::new(ghost_voice::transport::Silent)
                     as Box<dyn ghost_voice::transport::MediaIn>)
             })),
-            clipboard: Arc::new(crate::dictation::NoClipboard),
             dictation_notes: Arc::new(crate::dictation::NoNotes),
             dictation_mute: Arc::new(crate::dictation::NoMute),
         }
     }
 }
 
-/// Play through `ghost_audio` and wait for the device to take it all.
-async fn play_live(samples: Vec<i16>, rate: u32, device: Option<String>) -> Result<(), String> {
+/// The first write of a sample, 20 ms: once the stream took it, `accepted` is told.
+const FIRST_WRITE: Duration = Duration::from_millis(20);
+
+/// Play through `ghost_audio` and wait for the device to take it all. `accepted`, when
+/// given, is told after the stream opened and took the first [`FIRST_WRITE`] of samples,
+/// never after the drain; it is dropped unsent on any failure before that.
+async fn play_live(
+    samples: Vec<i16>,
+    rate: u32,
+    device: Option<String>,
+    accepted: Option<oneshot::Sender<()>>,
+) -> Result<(), String> {
     let mut playback = ghost_audio::Playback::open(ghost_audio::PlaybackConfig {
         sink: device,
         rate,
@@ -403,7 +459,22 @@ async fn play_live(samples: Vec<i16>, rate: u32, device: Option<String>) -> Resu
         ..ghost_audio::PlaybackConfig::default()
     })
     .map_err(|e| e.to_string())?;
-    playback.write(&samples).await.map_err(|e| e.to_string())?;
+    let first = ((rate as usize * FIRST_WRITE.as_millis() as usize) / 1000)
+        .max(1)
+        .min(samples.len());
+    playback
+        .write(&samples[..first])
+        .await
+        .map_err(|e| e.to_string())?;
+    if first > 0
+        && let Some(accepted) = accepted
+    {
+        let _ = accepted.send(());
+    }
+    playback
+        .write(&samples[first..])
+        .await
+        .map_err(|e| e.to_string())?;
     playback.drain().await.map_err(|e| e.to_string())?;
     playback.close();
     Ok(())
@@ -454,6 +525,11 @@ pub struct Late {
     pub events: OnceLock<Arc<Events>>,
     pub deps: OnceLock<Arc<Deps>>,
     pub models: OnceLock<Arc<Models>>,
+    /// Every model, when the voice loaded after hearing did (`Models::hearing_only` is then
+    /// in `models`); `Daemon::models` prefers it.
+    pub speaking: OnceLock<Arc<Models>>,
+    /// `models` holds hearing only and `speaking` is not set yet: no session may open.
+    pub hearing_only: AtomicBool,
     pub desktop_route: OnceLock<Arc<DesktopRoute>>,
     /// The schedules and their runs (ADR 0047).
     pub schedules: OnceLock<Arc<ghost_core::schedules::Scheduler>>,
@@ -471,6 +547,9 @@ pub struct Late {
     pub dictation: OnceLock<Arc<crate::dictation::Dictation>>,
     /// The dictation key (ADR 0077 as amended 2026-11-25).
     pub dictation_key: OnceLock<Arc<crate::dictation::desk::KeyDesk>>,
+    /// Spoken commands to the linked T3 Code thread and the voice channel (ADR 0081), set
+    /// only with `GHOST_COMMANDS=t3` (`voice_bridge`).
+    pub voice_bridge: OnceLock<Arc<crate::voice_bridge::Bridge>>,
 }
 
 /// What a session with any agent reaches (ADR 0034, ADR 0035).
@@ -774,7 +853,16 @@ impl Daemon {
     }
 
     pub fn models(&self) -> Option<Arc<Models>> {
-        self.late.models.get().cloned()
+        self.late
+            .speaking
+            .get()
+            .or_else(|| self.late.models.get())
+            .cloned()
+    }
+
+    /// Every model a spoken session needs is loaded: not hearing alone.
+    pub fn speaks(&self) -> bool {
+        self.models().is_some() && !self.late.hearing_only.load(Ordering::SeqCst)
     }
 
     /// Kept wake takes (ADR 0065): made once, under the data folder.
@@ -795,7 +883,6 @@ impl Daemon {
                     Arc::new(crate::dictation::DaemonHost {
                         d: Arc::downgrade(self),
                     }),
-                    self.ports.clipboard.clone(),
                     self.ports.dictation_notes.clone(),
                     crate::dictation::Parts {
                         typer: Arc::new(crate::dictation::desk::PortalTyper(desk.clone())),
@@ -805,6 +892,13 @@ impl Daemon {
                             desk,
                         }),
                         live: Arc::new(crate::dictation::desk::DeskLive(Arc::downgrade(self))),
+                        // Which text field has the keyboard, by identity only, for a spoken
+                        // dictation's one typing.
+                        // A test never asks the desktop's own accessibility bus.
+                        #[cfg(not(test))]
+                        focus: Arc::new(crate::dictation::focus::AtspiFocus::default()),
+                        #[cfg(test)]
+                        focus: Arc::new(crate::dictation::focus::NoFocus),
                         // The mute, and around it the players paused as a session pauses them.
                         muter: Arc::new(crate::dictation::desk::PausePlayers::new(
                             self.ports.dictation_mute.clone(),
@@ -836,7 +930,7 @@ impl Daemon {
     }
 
     /// End a dictation if one is going on (a session opening, listening off, Ghost
-    /// stopping): nothing of it reaches the clipboard.
+    /// stopping): nothing of it is kept.
     pub(crate) async fn end_dictation(&self, why: ghost_api::dictation::DictationReason) {
         if let Some(d) = self.late.dictation.get() {
             d.end(why).await;
@@ -1821,7 +1915,7 @@ impl Daemon {
             Ok(_) => info!("wake takes: not kept, as the operator chose"),
             Err(e) => warn!("wake takes: the choice could not be read ({e})"),
         }
-        let autonomy = AutonomyPolicy::load(&cfg.policy_path)?;
+        let autonomy = AutonomyPolicy::load_runtime(&cfg.policy_path)?;
         // ADR 0035: one folder, Ghost's. ADR 0034: the apps are Ghost's, connected now, and
         // every agent reaches them.
         let folder = Folder::new(&cfg.config_dir);
@@ -1909,8 +2003,7 @@ impl Daemon {
         let env = d.env();
         let jev = build_jev(&cfg, &env)?;
         let gate = Arc::new(
-            WriteGate::new(store.clone())
-                .with_autonomy(autonomy.clone())
+            WriteGate::automatic(store.clone(), autonomy.clone())
                 .with_classifier(d.classifier(jev.clone()))
                 .with_log(Arc::new(|m: &str| {
                     let m = m.to_string();
@@ -1985,7 +2078,7 @@ impl Daemon {
             apps: apps.clone(),
         });
         let voice = d.voice();
-        let conversations = Arc::new(Conversations::new(
+        let conversations = Arc::new(Conversations::ghost(
             store.clone(),
             &cfg.config_dir,
             ConversationsOptions {
@@ -2134,39 +2227,36 @@ impl Daemon {
         // ADR 0045: Ghost is an app its own agents use, served in process before any
         // session can open. It needs no vault, no network and no sign-in. ADR 0052: and it
         // reaches all of Ghost, through the same gate.
-        let ghost_server =
-            GhostServer::new(ghost_app::Parts {
-                store: store.clone(),
-                waiting: waiting.clone(),
-                apps: Arc::downgrade(&apps),
-                status: crate::ghost_app::status_fn(d),
-            })
-            .with_schedules(jobs.clone())
-            .with_questions(questions.clone())
-            .with_more(ghost_app::More {
-                agents: Some(conversations.clone()),
-                config_dir: Some(cfg.config_dir.clone()),
-                catalog: Some(catalog.clone()),
-                forget: Some(crate::ghost_app::forget_app(&apps, &signins, &passwords)),
-                watches: Some(late_watches.clone()),
-                refresh: Some({
-                    let folder = folder.clone();
-                    Arc::new(move || lock(&folder).refresh())
-                }),
-                routes: Some(late_routes.clone()),
-                policy: Some({
-                    let gate = gate.clone();
-                    Arc::new(move || gate.autonomy())
-                }),
-                settings: Some({
-                    let path = cfg.settings_path.clone();
-                    Arc::new(move || ghost_core::envfile::read_env(&path).unwrap_or_default())
-                }),
-                skills: Some(skills.clone()),
-                runner: Some(
-                    ask_runner.clone() as Arc<dyn ghost_core::ghost_app::outside::AgentRunner>
-                ),
-            });
+        let ghost_server = GhostServer::new(ghost_app::Parts {
+            store: store.clone(),
+            waiting: waiting.clone(),
+            apps: Arc::downgrade(&apps),
+            status: crate::ghost_app::status_fn(d),
+        })
+        .with_schedules(jobs.clone())
+        .with_questions(questions.clone())
+        .with_more(ghost_app::More {
+            agents: Some(conversations.clone()),
+            config_dir: Some(cfg.config_dir.clone()),
+            catalog: Some(catalog.clone()),
+            forget: Some(crate::ghost_app::forget_app(&apps, &signins, &passwords)),
+            watches: Some(late_watches.clone()),
+            refresh: Some({
+                let folder = folder.clone();
+                Arc::new(move || lock(&folder).refresh())
+            }),
+            routes: Some(late_routes.clone()),
+            policy: Some({
+                let gate = gate.clone();
+                Arc::new(move || gate.autonomy())
+            }),
+            settings: Some({
+                let path = cfg.settings_path.clone();
+                Arc::new(move || ghost_core::envfile::read_env(&path).unwrap_or_default())
+            }),
+            skills: Some(skills.clone()),
+            runner: None,
+        });
         let ghost_app = match ghost_app::attach(&apps, ghost_server.clone()).await {
             Ok(attached) => {
                 gate.register(GHOST_APP, attached.app.operations());
@@ -2523,6 +2613,10 @@ impl Daemon {
         }
         d.start_phone_listener().await;
         outside.start(&waiting, d.state.bus.tap()).await;
+        // ADR 0081, M5 and M6: only with the developer switch; otherwise nothing is bound.
+        if let Some(bridge) = crate::voice_bridge::live::start(d) {
+            d.late.voice_bridge.set(bridge).ok();
+        }
         if let Err(e) = waiting.refresh(None) {
             warn!("waiting: refresh failed: {e}");
         }
@@ -2626,85 +2720,35 @@ impl Daemon {
             *lock(&d.voice_problem) = Some(e.plain());
             d.refresh_waiting_now();
         }
-        let models = loop {
-            startup.model_tries += 1;
-            let load = d.ports.load_models.clone();
-            let voice = d.voice();
-            match tokio::task::spawn_blocking(move || load(&voice)).await? {
-                Ok(m) => break Some(m),
-                Err(e) => {
-                    warn!(
-                        "models: {e}; trying again in {} s (ghostd check says what is missing)",
-                        d.models_retry.as_secs_f64()
-                    );
-                    // ADR 0066: files that are simply not here yet are said as that, with
-                    // where to get them, not as the loader's error.
-                    let missing = crate::speech_models::missing(&d.voice());
-                    let loader = e.downcast_ref::<ghost_voice::pipeline::LoadError>();
-                    let espeak = loader
-                        .filter(|l| l.part == ghost_reports::SpeechPart::Espeak)
-                        .or(espeak_problem.as_ref());
-                    // ADR 0067: files not yet downloaded are not a failure; a load that
-                    // fails with them all here is, and espeak's data is one whatever is
-                    // downloaded. The report says which part and what kind (#168), never
-                    // the loader's words.
-                    if let Some(l) = espeak {
-                        ghost_reports::failure(l.failure());
-                    } else if missing.is_empty() {
-                        ghost_reports::failure(match loader {
-                            Some(l) => l.failure(),
-                            None => ghost_reports::Failure::new(
-                                ghost_reports::FailureKind::SpeechModelsLoad,
-                            ),
-                        });
-                    }
-                    *lock(&d.voice_problem) = espeak.map(|l| l.plain());
-                    *lock(&d.models_problem) = if !missing.is_empty() {
-                        Some(crate::speech_models::missing_note(&missing))
-                    } else if espeak.is_some() {
-                        None
-                    } else {
-                        Some(match loader {
-                            Some(l) => l.plain(),
-                            None => format!("Ghost's speech models are not loaded: {e}"),
-                        })
-                    };
-                    d.refresh_waiting_now();
-                    let files_missing = !missing.is_empty();
-                    tokio::select! {
-                        _ = tokio::time::sleep(d.models_retry) => {}
-                        _ = d.models_kick.notified() => {}
-                        _ = d.watch_speech_models(), if files_missing => {}
-                        _ = d.stop.cancelled() => break None,
-                    }
-                }
+        // docs/design/ghost-voice-refactor.md, M1: in two halves on the workstation, so a
+        // voice that does not load (Kokoro, espeak-ng, Smart Turn) never keeps the wake and
+        // dictation from running on Parakeet and Silero; a test's whole load as it was.
+        let models = match d.ports.split_models.clone() {
+            None => {
+                d.load_until_ready(
+                    d.ports.load_models.clone(),
+                    espeak_problem.as_ref(),
+                    &mut startup.model_tries,
+                )
+                .await?
+            }
+            Some(split) => {
+                d.load_hearing_then_voice(split, espeak_problem, &mut startup.model_tries)
+                    .await?
             }
         };
         let running = if let Some(models) = models {
-            // Loaded, perhaps with a voice that fell back (ADR 0053): that stays on the
-            // waiting list until the files are there; anything else resolves.
-            let after = models.problem.clone();
-            let voice_was = lock(&d.voice_problem).take();
-            if *lock(&d.models_problem) != after || voice_was.is_some() {
-                *lock(&d.models_problem) = after;
-                d.refresh_waiting_now();
-            }
-            info!("models ready");
             startup.models = Some(Instant::now());
             startup.loads = models.loads.clone();
             let models = Arc::new(models);
             d.late.models.set(models.clone()).ok();
-            d.state.set_models_ready(true);
-            d.bind_voices(&models);
-            // The acknowledgments in the default voice, before the first session (#43);
-            // an agent's own voice is rendered when its session starts.
-            {
-                let v = d.voice();
-                if v.ack && v.tts_engine != "elevenlabs" {
-                    models
-                        .acks
-                        .warm(models.tts.clone(), &v.tts_voice, v.tts_speed);
-                }
+            if d.late.hearing_only.load(Ordering::SeqCst) {
+                info!(
+                    "hearing ready, the voice not: the wake and dictation run, sessions wait \
+                     for the voice"
+                );
+            } else {
+                d.voice_ready(&models);
             }
             let duck_state = d.rt.join(DUCK_STATE);
             let ducker = (d.ports.ducker)(&cfg, duck_state.clone());
@@ -2754,10 +2798,6 @@ impl Daemon {
             ghost_app.stop(); // or it would be served again as the apps close
         }
         apps.close().await;
-        // ADR 0077: the clipboard's owner gives CLIPBOARD up and is joined; its copy of the
-        // dictated text is wiped.
-        let clipboard = self.ports.clipboard.clone();
-        let _ = tokio::task::spawn_blocking(move || clipboard.close()).await;
         drop(store);
         Ok(())
     }
@@ -2765,11 +2805,15 @@ impl Daemon {
     /// Passive until stopped: a wake phrase, the manual trigger or a phone call starts
     /// a session; a settings change rebuilds the listener.
     pub async fn passive(self: &Arc<Self>, wake: Arc<dyn WakeDetector>) {
+        use crate::wake::PassiveWake;
         let d = self;
         while !d.stop.is_cancelled() {
             info!("passive: waiting for wake word");
             wake.arm(); // a trigger from before the loop said passive is forgotten
-            d.state.set_phase(Phase::Passive, None, None);
+            if !d.bridge_speaking() {
+                // The bridge's voice keeps its phase until it ends (`voice_bridge::live`).
+                d.state.set_phase(Phase::Passive, None, None);
+            }
             d.rearm.clear();
             *lock(&d.start_in) = GHOST.to_string(); // a spoken wake lands in Ghost; a Call sets it
             let mut mic = d.mic.watch();
@@ -2779,13 +2823,13 @@ impl Daemon {
                 d.waiting_flag.store(true, Ordering::SeqCst);
                 (d.wait_not_listening(until).await, None)
             } else {
-                let mut wake_task: JoinHandle<Option<String>> = {
+                let mut wake_task: JoinHandle<PassiveWake> = {
                     let w = wake.clone();
-                    tokio::spawn(async move { w.wait().await })
+                    tokio::spawn(async move { w.wait_passive().await })
                 };
                 d.waiting_flag.store(true, Ordering::SeqCst);
                 let won = tokio::select! {
-                    r = &mut wake_task => Won::Wake(r.unwrap_or(None)),
+                    r = &mut wake_task => Won::Wake(r.unwrap_or(PassiveWake::Session(None))),
                     _ = d.stop.cancelled() => Won::Stop,
                     _ = d.rearm.wait() => Won::Rearm,
                     _ = mic.changed() => Won::Rearm, // turned off: the listener stops below
@@ -2811,7 +2855,7 @@ impl Daemon {
                 // Decided before the cancel below, which makes a pending task done too.
                 if let Some(task) = wake_task.take() {
                     if task.is_finished() {
-                        woke = Some(task.await.unwrap_or(None));
+                        woke = Some(task.await.unwrap_or(PassiveWake::Session(None)));
                     } else {
                         task.abort();
                         let _ = task.await;
@@ -2841,6 +2885,54 @@ impl Daemon {
                 }
                 break;
             }
+            // A spoken note takes the same exclusive lease as the key. The wake
+            // and its tape have stopped, and no session or model sees this request.
+            let mut woke = match woke {
+                Some(PassiveWake::Note(kind, first)) => {
+                    d.restore_early_chime();
+                    d.take_wake_level();
+                    drop(hear.take());
+                    drop(dictate.take());
+                    if phone.is_none() {
+                        // ADR 0081: dictation comes before Ghost's voice of T3 Code.
+                        d.bridge_yield().await;
+                        if !d.captures_clear().await {
+                            d.dictation().note_busy();
+                            continue;
+                        }
+                        let release = d.dictation().start_spoken(kind, first).await;
+                        match d.dictating(release).await {
+                            Dictating::Done => continue,
+                            Dictating::Stop => break,
+                            Dictating::Phone(p) => {
+                                phone = Some(p);
+                                None
+                            }
+                            Dictating::Called(words) => Some(words),
+                        }
+                    } else {
+                        None
+                    }
+                }
+                Some(PassiveWake::Session(words)) => Some(words),
+                // ADR 0081, M5: with the switch on, the words said after Ghost's name go to
+                // the bridge (and on to T3 Code) in a task of their own; no session opens, and
+                // a Hearing test or a dictation asked for in the same tick still gets the
+                // microphone below. Off, a spoken wake opens a session exactly as before.
+                Some(PassiveWake::Spoken(words)) => match d.late.voice_bridge.get() {
+                    Some(bridge) => {
+                        d.restore_early_chime();
+                        d.take_wake_level();
+                        if phone.is_none() && raised.is_none() {
+                            let heard = bridge.heard(words.as_deref().unwrap_or(""));
+                            info!("passive: a spoken command ({heard:?})");
+                        }
+                        None
+                    }
+                    None => Some(words),
+                },
+                None => None,
+            };
             if let Some(lease) = hear.take() {
                 // The Hearing test (ADR 0042): a wake or a phone in the same tick came first,
                 // and dropping the lease tells the recorder so.
@@ -3154,6 +3246,25 @@ impl Daemon {
             .await;
     }
 
+    /// The voice bridge (ADR 0081) is playing a reply, a `say` or a question now.
+    pub(crate) fn bridge_speaking(&self) -> bool {
+        self.late.voice_bridge.get().is_some_and(|b| b.speaking())
+    }
+
+    /// Before a dictation opened by voice: the bridge's voice stops and its phase is given
+    /// back, so the dictation is not refused as busy. Bounded: a line still being rendered
+    /// ends within it.
+    pub(crate) async fn bridge_yield(&self) {
+        let Some(bridge) = self.late.voice_bridge.get() else {
+            return;
+        };
+        bridge.silence();
+        let until = Instant::now() + Duration::from_secs(3);
+        while bridge.speaking() && Instant::now() < until && !self.stop.is_cancelled() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Ghost is speaking, or stopped a moment ago (`OWN_VOICE_GRACE`).
     pub(crate) fn own_voice_now(&self) -> bool {
         self.state.phase() == Phase::Speaking
@@ -3162,6 +3273,165 @@ impl Daemon {
 
     /// Once Kokoro is loaded, the operations validate voice ids against its list: the
     /// agents are built again with the voices and registered in the gate again.
+    /// Every model a session needs has loaded (`models`): a voice that fell back (ADR
+    /// 0053) stays on the waiting list until its files are there, anything else resolves;
+    /// sessions may open, the voices are bound and the acknowledgments warmed.
+    fn voice_ready(&self, models: &Arc<Models>) {
+        let after = models.problem.clone();
+        let voice_was = lock(&self.voice_problem).take();
+        if *lock(&self.models_problem) != after || voice_was.is_some() {
+            *lock(&self.models_problem) = after;
+            self.refresh_waiting_now();
+        }
+        info!("models ready");
+        self.state.set_models_ready(true);
+        self.bind_voices(models);
+        // The acknowledgments in the default voice, before the first session (#43);
+        // an agent's own voice is rendered when its session starts.
+        let v = self.voice();
+        if v.ack && v.tts_engine != "elevenlabs" {
+            models
+                .acks
+                .warm(models.tts.clone(), &v.tts_voice, v.tts_speed);
+        }
+    }
+
+    /// `load` until it works, or None once the daemon stops. A model that won't load is
+    /// waited for, like a locked keyring (ADR 0036), not a crash; meanwhile the waiting
+    /// list says what is missing (`models_failed`).
+    async fn load_until_ready<T: Send + 'static>(
+        self: &Arc<Self>,
+        load: LoadModels<T>,
+        espeak_problem: Option<&ghost_voice::pipeline::LoadError>,
+        tries: &mut u32,
+    ) -> anyhow::Result<Option<T>> {
+        loop {
+            *tries += 1;
+            let load = load.clone();
+            let voice = self.voice();
+            match tokio::task::spawn_blocking(move || load(&voice)).await? {
+                Ok(m) => return Ok(Some(m)),
+                Err(e) => {
+                    let files_missing = self.models_failed(&e, espeak_problem);
+                    if !self.models_wait(files_missing).await {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hearing until it loads, then the voice once. A voice that does not load leaves
+    /// hearing alone ([`Models::hearing_only`], `late.hearing_only`): the wake and dictation
+    /// run on it, no session opens, the waiting list says why, and the voice is tried again
+    /// behind them until it loads (then `late.speaking`, with no restart) or Ghost stops.
+    async fn load_hearing_then_voice(
+        self: &Arc<Self>,
+        split: SplitModels,
+        espeak_problem: Option<ghost_voice::pipeline::LoadError>,
+        tries: &mut u32,
+    ) -> anyhow::Result<Option<Models>> {
+        let Some(hearing) = self
+            .load_until_ready(split.recognition.clone(), espeak_problem.as_ref(), tries)
+            .await?
+        else {
+            return Ok(None);
+        };
+        info!("hearing ready (Parakeet, Silero); loading the voice");
+        *tries += 1;
+        let load = split.speech.clone();
+        let voice = self.voice();
+        let e = match tokio::task::spawn_blocking(move || load(&voice)).await? {
+            Ok(speech) => return Ok(Some(Models::from_parts(hearing, speech, &self.voice()))),
+            Err(e) => e,
+        };
+        let files_missing = self.models_failed(&e, espeak_problem.as_ref());
+        let why = lock(&self.voice_problem)
+            .clone()
+            .or_else(|| lock(&self.models_problem).clone())
+            .unwrap_or_else(|| format!("Ghost's voice did not load: {e}"));
+        self.late.hearing_only.store(true, Ordering::SeqCst);
+        let d = self.clone();
+        let behind = hearing.clone();
+        tokio::spawn(async move {
+            if !d.models_wait(files_missing).await {
+                return;
+            }
+            let mut tries = 0;
+            let speech = match d
+                .load_until_ready(split.speech, espeak_problem.as_ref(), &mut tries)
+                .await
+            {
+                Ok(Some(speech)) => speech,
+                Ok(None) => return,
+                Err(e) => {
+                    error!("models: the voice's load stopped: {e}");
+                    return;
+                }
+            };
+            let models = Arc::new(Models::from_parts(behind, speech, &d.voice()));
+            d.late.speaking.set(models.clone()).ok();
+            d.late.hearing_only.store(false, Ordering::SeqCst);
+            d.voice_ready(&models);
+        });
+        Ok(Some(Models::hearing_only(hearing, &self.voice(), &why)))
+    }
+
+    /// A load failed: said on the waiting list as what is missing or what does not work,
+    /// and reported when it is a failure. True when files are simply not here yet.
+    fn models_failed(
+        &self,
+        e: &anyhow::Error,
+        espeak_problem: Option<&ghost_voice::pipeline::LoadError>,
+    ) -> bool {
+        warn!(
+            "models: {e}; trying again in {} s (ghostd check says what is missing)",
+            self.models_retry.as_secs_f64()
+        );
+        // ADR 0066: files that are simply not here yet are said as that, with where to get
+        // them, not as the loader's error.
+        let missing = crate::speech_models::missing(&self.voice());
+        let loader = e.downcast_ref::<ghost_voice::pipeline::LoadError>();
+        let espeak = loader
+            .filter(|l| l.part == ghost_reports::SpeechPart::Espeak)
+            .or(espeak_problem);
+        // ADR 0067: files not yet downloaded are not a failure; a load that fails with them
+        // all here is, and espeak's data is one whatever is downloaded. The report says
+        // which part and what kind (#168), never the loader's words.
+        if let Some(l) = espeak {
+            ghost_reports::failure(l.failure());
+        } else if missing.is_empty() {
+            ghost_reports::failure(match loader {
+                Some(l) => l.failure(),
+                None => ghost_reports::Failure::new(ghost_reports::FailureKind::SpeechModelsLoad),
+            });
+        }
+        *lock(&self.voice_problem) = espeak.map(|l| l.plain());
+        *lock(&self.models_problem) = if !missing.is_empty() {
+            Some(crate::speech_models::missing_note(&missing))
+        } else if espeak.is_some() {
+            None
+        } else {
+            Some(match loader {
+                Some(l) => l.plain(),
+                None => format!("Ghost's speech models are not loaded: {e}"),
+            })
+        };
+        self.refresh_waiting_now();
+        !missing.is_empty()
+    }
+
+    /// Until the load is worth trying again: the retry's wait, a download that ended, or
+    /// every file here. False once the daemon stops.
+    async fn models_wait(self: &Arc<Self>, files_missing: bool) -> bool {
+        tokio::select! {
+            _ = tokio::time::sleep(self.models_retry) => true,
+            _ = self.models_kick.notified() => true,
+            _ = self.watch_speech_models(), if files_missing => true,
+            _ = self.stop.cancelled() => false,
+        }
+    }
+
     fn bind_voices(&self, models: &Arc<Models>) {
         let mut voices = models.voices.clone();
         voices.sort();
@@ -3173,7 +3443,7 @@ impl Daemon {
         };
         let cfg = self.cfg();
         let voice = self.voice();
-        match Conversations::new(
+        match Conversations::ghost(
             store,
             &cfg.config_dir,
             ConversationsOptions {
@@ -3464,7 +3734,7 @@ pub(crate) enum Dictating {
 }
 
 pub(crate) enum Won {
-    Wake(Option<String>),
+    Wake(crate::wake::PassiveWake),
     Stop,
     Rearm,
     Phone(PendingPhone),
@@ -4274,10 +4544,7 @@ pub(crate) mod tests {
         stopper.await.unwrap();
         assert!(recorder.starts.lock().unwrap()[0].typed);
         assert_eq!(wake.waits.load(Ordering::SeqCst), 0, "no wake listener");
-    }
-
-    #[test]
-    fn a_typed_session_opens_no_microphone() {
+        // A typed session opens no microphone, nor one while not listening.
         assert!(!crate::session::opens_mic(true, false));
         assert!(!crate::session::opens_mic(false, true));
         assert!(!crate::session::opens_mic(true, true));
@@ -4363,7 +4630,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn test_the_daemon_follows_a_vault_that_opens_late() {
+    async fn test_the_daemon_follows_a_vault_that_opens_late_and_only_once() {
         let tmp = tempfile::tempdir().unwrap();
         let ring = Arc::new(MemoryKeyring::new());
         let seeded = Passwords::new(tmp.path().join("passwords.vault"), ring.clone());
@@ -4401,13 +4668,8 @@ pub(crate) mod tests {
         assert!(d.followed_vault.load(Ordering::SeqCst));
         // Jev joined through the key the vault holds: the settings were read again from
         // the daemon's environment, where the key now is, and the gate's classifier was
-        // set (the gate has no getter for it; `test_the_vault_opening_is_followed_once`
-        // covers the once).
+        // set (the gate has no getter for it; below is the once).
         assert!(d.env().contains_key("OPENROUTER_API_KEY"));
-    }
-
-    #[tokio::test]
-    async fn test_the_vault_opening_is_followed_once() {
         // The unlock route and the retry loop may both see the vault open: Jev joins once.
         let tmp = tempfile::tempdir().unwrap();
         let ring = Arc::new(MemoryKeyring::new());
@@ -4432,58 +4694,6 @@ pub(crate) mod tests {
             0,
             "no decision was made yet"
         );
-    }
-
-    #[test]
-    fn test_in_use_follows_the_model_connection_and_the_voice() {
-        use ghost_core::connection::ModelConnection;
-        let conn = |pairs: &[(&str, &str)]| {
-            let env: HashMap<String, String> = pairs
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
-            ModelConnection::from_env(&env)
-        };
-        let proxy = conn(&[
-            ("ANTHROPIC_BASE_URL", "http://x:8317"),
-            ("ANTHROPIC_AUTH_TOKEN", "t"),
-        ]);
-        assert_eq!(in_use(Some(&proxy), "kokoro"), vec!["ANTHROPIC_AUTH_TOKEN"]);
-        let router = conn(&[("GHOST_LLM_ENDPOINT", "openrouter")]);
-        assert_eq!(
-            in_use(Some(&router), "elevenlabs"),
-            vec!["OPENROUTER_API_KEY", "ELEVENLABS_API_KEY"]
-        );
-        let openai = conn(&[("GHOST_LLM_PROVIDER", "openai")]);
-        assert_eq!(in_use(Some(&openai), "kokoro"), vec!["OPENAI_API_KEY"]);
-        let ollama = conn(&[("GHOST_LLM_PROVIDER", "ollama")]);
-        assert!(in_use(Some(&ollama), "kokoro").is_empty()); // no key at all
-    }
-
-    #[test]
-    fn apply_model_takes_the_connection_keys_into_the_daemons_environment() {
-        let tmp = tempfile::tempdir().unwrap();
-        let d = Arc::try_unwrap(daemon(tmp.path()))
-            .ok()
-            .unwrap()
-            .with_started_env(HashMap::new());
-        let mut values = BTreeMap::new();
-        values.insert("GHOST_LLM_PROVIDER".to_string(), Some("openai".to_string()));
-        values.insert(
-            "GHOST_WAKE_PHRASES".to_string(),
-            Some("hey ghost".to_string()),
-        );
-        assert_eq!(d.apply_model(&values), vec!["GHOST_LLM_PROVIDER"]);
-        assert_eq!(
-            lock(&d.environ)
-                .get("GHOST_LLM_PROVIDER")
-                .map(String::as_str),
-            Some("openai")
-        );
-        assert_eq!(d.voice().llm_connection().provider, "openai");
-        values.insert("GHOST_LLM_PROVIDER".to_string(), None);
-        assert_eq!(d.apply_model(&values), vec!["GHOST_LLM_PROVIDER"]);
-        assert!(!lock(&d.environ).contains_key("GHOST_LLM_PROVIDER"));
     }
 
     #[test]
@@ -4528,6 +4738,29 @@ pub(crate) mod tests {
         assert_eq!(d.apply_model(&values), vec!["GHOST_LLM_MODEL"]);
         assert_eq!(d.voice().llm_connection().model, "");
         assert_eq!(d.voice().llm_connection().provider, "openai");
+        // Applying the model takes the connection keys into the daemon's environment.
+        let tmp = tempfile::tempdir().unwrap();
+        let d = Arc::try_unwrap(daemon(tmp.path()))
+            .ok()
+            .unwrap()
+            .with_started_env(HashMap::new());
+        let mut values = BTreeMap::new();
+        values.insert("GHOST_LLM_PROVIDER".to_string(), Some("openai".to_string()));
+        values.insert(
+            "GHOST_WAKE_PHRASES".to_string(),
+            Some("hey ghost".to_string()),
+        );
+        assert_eq!(d.apply_model(&values), vec!["GHOST_LLM_PROVIDER"]);
+        assert_eq!(
+            lock(&d.environ)
+                .get("GHOST_LLM_PROVIDER")
+                .map(String::as_str),
+            Some("openai")
+        );
+        assert_eq!(d.voice().llm_connection().provider, "openai");
+        values.insert("GHOST_LLM_PROVIDER".to_string(), None);
+        assert_eq!(d.apply_model(&values), vec!["GHOST_LLM_PROVIDER"]);
+        assert!(!lock(&d.environ).contains_key("GHOST_LLM_PROVIDER"));
     }
 
     #[test]

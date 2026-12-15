@@ -117,6 +117,9 @@ pub struct DaemonState {
     /// words: its own channel, not the bus, so only the operator's `/events` WebSocket
     /// carries it, and the phone, outside clients and the daemon's taps never see it.
     dictation_live: broadcast::Sender<String>,
+    /// Only the main desktop window can accept an unsent draft. The bubble
+    /// receives the previews and outcome but never the final draft text.
+    dictation_composer: broadcast::Sender<String>,
     provider: RwLock<Option<StatusProvider>>,
     /// The first run's moment is open (ADR 0059 as amended 2026-11-14): the next session
     /// with Ghost at this desk opens with Ghost's own first line. Memory only, taken once.
@@ -167,6 +170,7 @@ impl DaemonState {
             started: Instant::now(),
             bus: EventBus::default(),
             dictation_live: broadcast::channel(BUS_CAPACITY).0,
+            dictation_composer: broadcast::channel(BUS_CAPACITY).0,
             provider: RwLock::new(None),
             first_meeting: std::sync::atomic::AtomicBool::new(false),
         }
@@ -525,11 +529,33 @@ impl DaemonState {
     /// the `/events` WebSocket. Nothing when no desktop is open; never on the bus, never
     /// kept.
     pub fn publish_dictation(&self, view: &crate::dictation::DictationLiveView) {
-        if self.dictation_live.receiver_count() == 0 {
+        let preview = self.dictation_live.receiver_count() > 0;
+        let composer = self.has_dictation_composer();
+        if !preview && !composer {
             return;
         }
-        let payload = serde_json::json!({ "type": "dictation", "dictation": view });
-        let _ = self.dictation_live.send(payload.to_string());
+        let mut payload = serde_json::json!({ "type": "dictation", "dictation": view });
+        let words = payload.to_string();
+        if preview {
+            let event = if view.scene == crate::dictation::DictationScene::Draft {
+                payload["dictation"]["text"] = serde_json::Value::Null;
+                payload.to_string()
+            } else {
+                words.clone()
+            };
+            let _ = self.dictation_live.send(event);
+        }
+        if composer {
+            let _ = self.dictation_composer.send(words);
+        }
+    }
+
+    pub fn has_dictation_composer(&self) -> bool {
+        self.dictation_composer.receiver_count() > 0
+    }
+
+    pub fn dictation_composer(&self) -> broadcast::Receiver<String> {
+        self.dictation_composer.subscribe()
     }
 
     /// Dictation's live views, for the `/events` WebSocket and nothing else.
@@ -657,15 +683,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ending_is_set_in_a_session_and_cleared_after() {
+    fn session_scoped_state_requires_and_clears_with_session() {
         let st = DaemonState::new("test", "file");
+        let mut rx = st.bus.subscribe();
+        // Outside a session: ending, show_app, and turns are ignored.
         st.set_ending();
-        assert!(!st.ending()); // no session, nothing to hang up
-        st.set_phase(Phase::Listening, Some("s1"), Some(SessionOrigin::Phone));
+        assert!(!st.ending());
+        st.publish_show_app();
+        assert!(rx.try_recv().is_err());
+        assert!(st.add_turn(TurnRole::User, "hi", TurnVia::Text).is_none());
+
+        // Inside a session: ending, show_app, and non-blank turns work.
+        st.set_phase(Phase::Listening, Some("s1"), Some(SessionOrigin::Desk));
+        let mut rx = st.bus.subscribe();
         st.set_ending();
         assert!(st.ending());
+        st.publish_show_app();
+        let v: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"type": "show_app", "session_id": "s1"})
+        );
+        assert!(st.add_turn(TurnRole::User, "   ", TurnVia::Text).is_none());
+        let t = st.add_turn(TurnRole::User, " hi ", TurnVia::Text).unwrap();
+        assert_eq!(t.text, "hi");
+        assert_eq!(st.turns().len(), 1);
+
+        // Returning to passive clears session-scoped state.
         st.set_phase(Phase::Passive, None, None);
         assert!(!st.ending());
+        assert!(st.turns().is_empty());
     }
 
     #[test]
@@ -682,35 +729,5 @@ mod tests {
         ));
         let v: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(v["count"], 3);
-    }
-
-    #[test]
-    fn showing_the_app_is_a_sessions_own() {
-        // ADR 0059: "open the app" outside a session is nobody's; inside, it names the session.
-        let st = DaemonState::new("test", "file");
-        let mut rx = st.bus.subscribe();
-        st.publish_show_app();
-        assert!(rx.try_recv().is_err());
-        st.set_phase(Phase::Listening, Some("s1"), Some(SessionOrigin::Desk));
-        let mut rx = st.bus.subscribe();
-        st.publish_show_app();
-        let v: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({"type": "show_app", "session_id": "s1"})
-        );
-    }
-
-    #[test]
-    fn a_turn_needs_a_session_and_words() {
-        let st = DaemonState::new("test", "file");
-        assert!(st.add_turn(TurnRole::User, "hi", TurnVia::Text).is_none());
-        st.set_phase(Phase::Listening, Some("s1"), None);
-        assert!(st.add_turn(TurnRole::User, "   ", TurnVia::Text).is_none());
-        let t = st.add_turn(TurnRole::User, " hi ", TurnVia::Text).unwrap();
-        assert_eq!(t.text, "hi");
-        assert_eq!(st.turns().len(), 1);
-        st.set_phase(Phase::Passive, None, None);
-        assert!(st.turns().is_empty());
     }
 }

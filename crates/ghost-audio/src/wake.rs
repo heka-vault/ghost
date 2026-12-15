@@ -81,7 +81,7 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn a_signal_before_the_wait_is_not_lost() {
+    async fn a_signal_before_the_wait_or_from_another_thread_wakes_once() {
         let (wake, mut waiter) = Wake::pair().unwrap();
         wake.signal();
         wake.signal();
@@ -95,10 +95,7 @@ mod tests {
                 .await
                 .is_err()
         );
-    }
 
-    #[tokio::test]
-    async fn a_signal_from_another_thread_wakes() {
         let (wake, mut waiter) = Wake::pair().unwrap();
         let wake = std::sync::Arc::new(wake);
         let t = std::thread::spawn({

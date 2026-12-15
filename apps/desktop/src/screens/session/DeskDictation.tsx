@@ -5,9 +5,9 @@
  * so far as they are read, then Ghost's sentence for how it ended, for the same moment as the
  * floating view. Shown, never kept. It sat on Today's talk bar until Today was removed (ADR 0079).
  *
- * A dictation into Ghost's message box (ADR 0077 as amended 2026-12-01) always fills the box
- * here (`boxText`), whether this window is in front or behind, for the person to edit after;
- * the card says only the state, and at the end that the text was copied. The floating view
+ * When the composer is already open, it reflects the tray's draft. A dictation leaves
+ * the current page alone. The card shows the state and says when the draft is ready.
+ * The floating view
  * shows the same dictation beside the work, by the posture rule as for any other.
  */
 import type { DictationLiveView } from "@ghost/client-ts";
@@ -27,7 +27,7 @@ export function useDeskDictation(inSession: boolean): DeskDictationView | null {
   const dict = useDictation();
   const floating = useFloating();
   const windowActive = useWindowActive();
-  const posture = postureOf({ deskSession: false, dictation: dict.shown, floating: canFloat(floating.status), windowActive });
+  const posture = postureOf({ deskSession: false, dictation: dict.shown, floating: canFloat(floating.status, true), windowActive });
   if (!dict.shown || !dict.view || inSession) return null;
   // Into Ghost's own window (2026-12-01): always here, the words in the message box itself.
   const inBox = dict.view.into === "ghost";
@@ -44,31 +44,14 @@ export interface DeskDictationView {
   /** The words go in the message box: the card says only the state. */
   inBox: boolean;
   scene: DictationLiveView["scene"];
-  /** In the box: the words so far, then the text as it was copied; null when a view carries none. */
+  /** In the box: the words so far, then the final draft; null when a view carries none. */
   text: string | null;
 }
 
-/** In the box, the end's sentence is what happened to the text: it is there, and copied. */
+/** In the box, the end's sentence is what happened to the text: older daemons also copied automatically. */
 export function boxSentence(view: Pick<DictationLiveView, "into" | "scene">, sentence: string | null): string | null {
   if (view.into === "ghost" && view.scene === "clipboard") return "Copied. It’s in the box below to edit, and on your clipboard to paste.";
   return sentence;
-}
-
-/**
- * The message box's text while a dictation fills it: what was there before (`base`), then the
- * words. A space joins them unless the base ends with one or is empty.
- */
-export function boxText(base: string, words: string): string {
-  if (!base.trim()) return words;
-  return /\s$/.test(base) ? base + words : `${base} ${words}`;
-}
-
-/**
- * What a new dictation starts from: nothing when the box still holds the last dictation
- * untouched (it was copied, and is done with), else what the person wrote or changed there.
- */
-export function boxBase(current: string, lastDictated: string | null): string {
-  return lastDictated != null && current === lastDictated ? "" : current;
 }
 
 /** The dictation's card: its state and level, the words so far, then Ghost's sentence for how it ended. */

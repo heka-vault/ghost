@@ -84,8 +84,6 @@ def _lock(path: str, name: str) -> Copy:
     return Copy(path, rf'^name = "{re.escape(name)}"\nversion = "([^"]*)"$')
 
 
-GRADLE_MODULE = "apps/mobile/modules/ghost-call/android/build.gradle"
-
 COPIES: tuple[Copy, ...] = (
     _project_toml("tools/pyproject.toml"),
     _project_toml("tools/oracle/pyproject.toml"),
@@ -97,19 +95,14 @@ COPIES: tuple[Copy, ...] = (
     _lock("tools/wake-train/uv.lock", WAKE_TRAIN),
     _top_json("package.json"),
     _top_json("apps/desktop/package.json"),
-    _top_json("apps/mobile/package.json"),
     _top_json("packages/client-ts/package.json"),
     _top_json("packages/ui/package.json"),
-    _top_json("apps/mobile/app.json", indent=4),  # expo.version
     # The Cargo workspace (the daemon, ADR 0039): its [workspace.package] version is inherited
     # by the crates under crates/; the shell keeps its own copy; one lock file at the root.
     _project_toml("Cargo.toml"),
     _project_toml("apps/desktop/src-tauri/Cargo.toml"),
     *(_lock("Cargo.lock", name) for name in (*CRATES, SHELL)),
     _top_json("apps/desktop/src-tauri/tauri.conf.json"),
-    # The phone's call module (apps/mobile/android itself is generated and not committed).
-    Copy(GRADLE_MODULE, r"^version = '([^']*)'$"),
-    Copy(GRADLE_MODULE, r"^ +versionName '([^']*)'$"),
 )
 
 

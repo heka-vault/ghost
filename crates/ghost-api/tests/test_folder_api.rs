@@ -45,7 +45,7 @@ fn hook() -> Value {
 }
 
 #[tokio::test]
-async fn the_rules_are_read_and_added_through_the_gate() {
+async fn rules_read_add_and_permission_block() {
     let w = World::new();
     let c = w.client();
     let r = c.get("/rules").await;
@@ -82,18 +82,16 @@ async fn the_rules_are_read_and_added_through_the_gate() {
             .status,
         422
     );
-}
 
-#[tokio::test]
-async fn a_rule_the_permissions_block_is_refused() {
-    let w = World::new();
-    let c = w.client();
-    std::fs::write(&w.policy_path, "[permissions]\nblock = [\"rules\"]\n").unwrap();
-    w.control.reload_policy().unwrap();
-    let r = c.post("/rules", Some(json!({"text": "Be brief."}))).await;
+    // Permissions blocking rules refuse additions and leave AGENTS.md unchanged.
+    let blocked = World::new();
+    let bc = blocked.client();
+    std::fs::write(&blocked.policy_path, "[permissions]\nblock = [\"rules\"]\n").unwrap();
+    blocked.control.reload_policy().unwrap();
+    let r = bc.post("/rules", Some(json!({"text": "Be brief."}))).await;
     assert_eq!(r.status, 409);
     assert!(r.detail().contains("blocked"));
-    assert_eq!(c.get("/rules").await["text"], "");
+    assert_eq!(bc.get("/rules").await["text"], "");
 }
 
 #[tokio::test]
@@ -124,7 +122,7 @@ async fn outputs_are_listed_from_one_folder() {
 }
 
 #[tokio::test]
-async fn watches_lists_the_watches_and_hooks_and_what_is_wrong() {
+async fn watches_and_hooks_list_pause_resume_remove_and_report_problems() {
     // `Watch.app` is the app it reads (ADR 0034); the listing said `server` and failed.
     let mut w = World::new();
     let c = w.client();
@@ -163,36 +161,34 @@ async fn watches_lists_the_watches_and_hooks_and_what_is_wrong() {
     assert_eq!(hooks, vec![(json!("ci"), json!("/hooks/ci"), json!(false))]);
     assert_eq!(v["listening"], json!(["127.0.0.1:8766"]));
     assert_eq!(v["problems"], json!([]));
-    // a broken file, and what an older layout left, are problems to show
-    std::fs::write(config.join("watches.json"), "{nope").unwrap();
+
+    // A watch that acts names the agent it acts through.
     std::fs::write(
-        config.join("department.json"),
-        json!({"title": "Ghost"}).to_string(),
+        config.join("watches.json"),
+        json!({"ci": {
+            "app": "github", "read": "list_workflow_runs", "items": "workflow_runs",
+            "fields": {"id": {"at": "id", "type": "int"}},
+            "key": "{id}", "title": "CI failed: {id}",
+            "response": "act",
+            "act": {"agent": "ledger", "instruction": "Say what broke."},
+        }})
+        .to_string(),
     )
     .unwrap();
-    let v = c.get("/watches").await;
-    assert_eq!(v["watches"], json!([]));
-    let problems = v["problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    let joined = problems
-        .iter()
-        .map(|p| p.as_str().unwrap())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(joined.contains("department.json") && joined.contains("watches.json"));
-}
+    let acting = c.get("/watches").await;
+    assert_eq!(acting.status, 200, "{}", acting.text);
+    assert_eq!(acting["problems"], json!([]));
+    assert_eq!(acting["watches"][0]["acts_through"], "ledger");
+    assert_eq!(acting["watches"][0]["response"], "record");
 
-#[tokio::test]
-async fn the_operator_pauses_resumes_and_removes_an_agents_watch_and_sees_who_made_it() {
-    let w = World::new();
+    // Agent-owned watches can be paused, resumed, and removed; operator watches refuse pause.
     let mut agents = watch();
     agents["made_by"] = json!("agent:ledger");
     std::fs::write(
-        w.config.join("watches.json"),
+        config.join("watches.json"),
         serde_json::to_string_pretty(&json!({"ci": watch(), "books": agents})).unwrap(),
     )
     .unwrap();
-    let c = w.client();
     let row = |v: &Value, name: &str| -> Value {
         v["watches"]
             .as_array()
@@ -211,7 +207,6 @@ async fn the_operator_pauses_resumes_and_removes_an_agents_watch_and_sees_who_ma
     assert_eq!(row(&r.json, "books")["paused"], true);
     let r = c.post("/watches/books/resume", None).await;
     assert_eq!(row(&r.json, "books")["paused"], false);
-    // The operator's own watch is theirs to edit in the file.
     let r = c.post("/watches/ci/pause", None).await;
     assert_eq!(r.status, 409, "{}", r.text);
     assert_eq!(c.post("/watches/nope/pause", None).await.status, 404);
@@ -219,6 +214,24 @@ async fn the_operator_pauses_resumes_and_removes_an_agents_watch_and_sees_who_ma
     assert_eq!(r.status, 200, "{}", r.text);
     assert_eq!(row(&r.json, "books"), Value::Null);
     assert_ne!(row(&r.json, "ci"), Value::Null);
+
+    // A broken file, and what an older layout left, are reported as problems.
+    std::fs::write(config.join("watches.json"), "{nope").unwrap();
+    std::fs::write(
+        config.join("department.json"),
+        json!({"title": "Ghost"}).to_string(),
+    )
+    .unwrap();
+    let v = c.get("/watches").await;
+    assert_eq!(v["watches"], json!([]));
+    let problems = v["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    let joined = problems
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(joined.contains("department.json") && joined.contains("watches.json"));
 }
 
 #[tokio::test]

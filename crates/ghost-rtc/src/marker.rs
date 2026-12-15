@@ -101,7 +101,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tone_marks_once_a_second_at_a_frame_boundary() {
+    fn the_tone_marks_once_a_second_at_a_frame_boundary_and_the_detector_finds_each_onset() {
         let mut tone = MarkerTone::new(48_000);
         let mut onsets = Vec::new();
         for frame in 0..150 {
@@ -115,10 +115,7 @@ mod tests {
         assert_eq!(tone.count, 3);
         let (burst, _) = MarkerTone::new(16_000).frame(320);
         assert!(burst.iter().any(|&s| s > 15_000));
-    }
 
-    #[test]
-    fn the_detector_finds_the_same_onsets_through_frames() {
         let mut tone = MarkerTone::new(16_000);
         let mut det = OnsetDetector::new(16_000);
         let mut found = Vec::new();

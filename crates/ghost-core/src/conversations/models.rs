@@ -226,16 +226,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slugs_are_ascii_lowercase_dashed_and_bounded() {
+    fn slugs_looks_and_agent_json_hold_identity_in_a_known_shape() {
         assert_eq!(slugify("Brand design (EMEA)"), "brand-design-emea");
         assert_eq!(slugify("  Ledger  "), "ledger");
         assert_eq!(slugify("Café Ünïcode"), "cafe-unicode");
         assert_eq!(slugify("!!!"), "agent");
         assert_eq!(slugify(&"x".repeat(100)).len(), MAX_NAME);
-    }
 
-    #[test]
-    fn agent_json_carries_identity_only() {
+        // agent.json carries identity only.
         let mut p = Profile::new("ledger", "Ledger");
         p.job = "the books".into();
         let v = p.agent_json();
@@ -243,15 +241,8 @@ mod tests {
         assert_eq!(v["job"], "the books");
         assert!(v.get("aliases").is_none());
         assert!(v.get("created_at").is_none());
-    }
-}
 
-#[cfg(test)]
-mod look_tests {
-    use super::*;
-
-    #[test]
-    fn a_look_is_a_known_shape_and_a_colour() {
+        // A look is a known shape and a colour.
         assert_eq!(parse_look(" lantern : 3 ").as_deref(), Some("lantern:3"));
         assert_eq!(parse_look("wisp:0").as_deref(), Some("wisp:0"));
         assert_eq!(parse_look("dragon:1"), None);

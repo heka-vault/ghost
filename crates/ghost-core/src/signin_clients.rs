@@ -458,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_is_matched_by_its_issuer_exactly() {
+    fn a_server_and_an_app_are_matched_exactly() {
         assert_eq!(
             known_server("https://github.com/login/oauth").map(|s| s.service),
             Some("GitHub")
@@ -478,10 +478,8 @@ mod tests {
         ] {
             assert!(known_server(not).is_none(), "{not}");
         }
-    }
 
-    #[test]
-    fn ghost_signs_in_only_where_a_row_with_a_client_serves_the_address() {
+        // Ghost signs in only where a row with a client of its own serves the address.
         assert!(ghost_signs_in_at("https://api.githubcopilot.com/mcp/"));
         assert!(ghost_signs_in_at(
             "https://api.githubcopilot.com/mcp/readonly"
@@ -498,47 +496,8 @@ mod tests {
         ] {
             assert!(!ghost_signs_in_at(not), "{not}");
         }
-    }
 
-    #[test]
-    fn the_table_ships_no_invented_client_and_every_row_is_whole() {
-        let mut issuers = std::collections::HashSet::new();
-        for s in KNOWN_SERVERS {
-            assert!(issuers.insert(issuer_key(s.issuer)), "twice: {}", s.issuer);
-            assert!(s.issuer.starts_with("https://"), "{}", s.issuer);
-            assert!(s.make_a_client.starts_with("https://"), "{}", s.service);
-            if let Some(c) = s.ghost_client {
-                assert!(client_id_problem(c.client_id).is_none(), "{}", s.service);
-            }
-        }
-    }
-
-    #[test]
-    fn the_sentences_say_what_to_do_in_the_products_words() {
-        let github = known_server("https://github.com/login/oauth");
-        let said = needs_a_client("GitHub", github);
-        assert!(said.starts_with("GitHub only lets in apps registered with it"));
-        assert!(
-            said.contains("Register one of your own with GitHub"),
-            "{said}"
-        );
-        // no address in a sentence: the app's page links the vendor's own
-        assert!(!said.contains("https://"));
-        assert!(said.contains("client ID and secret"));
-        let slack = needs_a_client("Slack", known_server("https://mcp.slack.com"));
-        assert!(slack.contains("its client ID on Slack's page"), "{slack}");
-        let other = registration_refused("Acme", None);
-        assert!(other.starts_with("Acme refused to let Ghost register"));
-        for s in [said, slack, other, needs_a_client("Acme", None)] {
-            let l = s.to_lowercase();
-            for word in ["mcp", "server", "registrationfailed", "oauth"] {
-                assert!(!l.contains(word), "{word} in {s}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_row_serves_only_the_apps_it_names_exactly() {
+        // A row serves only the apps it names exactly.
         let github = known_server("https://github.com/login/oauth").unwrap();
         assert!(serves(github, "https://api.githubcopilot.com/mcp/"));
         assert!(serves(github, "https://api.githubcopilot.com:443/mcp/"));
@@ -575,7 +534,18 @@ mod tests {
     }
 
     #[test]
-    fn a_client_id_is_checked_before_it_is_kept() {
+    fn the_table_ships_no_invented_client_and_every_row_is_whole() {
+        let mut issuers = std::collections::HashSet::new();
+        for s in KNOWN_SERVERS {
+            assert!(issuers.insert(issuer_key(s.issuer)), "twice: {}", s.issuer);
+            assert!(s.issuer.starts_with("https://"), "{}", s.issuer);
+            assert!(s.make_a_client.starts_with("https://"), "{}", s.service);
+            if let Some(c) = s.ghost_client {
+                assert!(client_id_problem(c.client_id).is_none(), "{}", s.service);
+            }
+        }
+
+        // A client ID is checked before it is kept.
         assert!(client_id_problem("Iv23liABC.apps").is_none());
         assert!(client_id_problem("").is_some());
         assert!(client_id_problem("has space").is_some());
@@ -583,7 +553,29 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_never_reaches_a_debug_line() {
+    fn the_sentences_say_what_to_do_in_the_products_words_and_never_a_secret() {
+        let github = known_server("https://github.com/login/oauth");
+        let said = needs_a_client("GitHub", github);
+        assert!(said.starts_with("GitHub only lets in apps registered with it"));
+        assert!(
+            said.contains("Register one of your own with GitHub"),
+            "{said}"
+        );
+        // no address in a sentence: the app's page links the vendor's own
+        assert!(!said.contains("https://"));
+        assert!(said.contains("client ID and secret"));
+        let slack = needs_a_client("Slack", known_server("https://mcp.slack.com"));
+        assert!(slack.contains("its client ID on Slack's page"), "{slack}");
+        let other = registration_refused("Acme", None);
+        assert!(other.starts_with("Acme refused to let Ghost register"));
+        for s in [said, slack, other, needs_a_client("Acme", None)] {
+            let l = s.to_lowercase();
+            for word in ["mcp", "server", "registrationfailed", "oauth"] {
+                assert!(!l.contains(word), "{word} in {s}");
+            }
+        }
+
+        // A secret never reaches a debug line.
         let c = OwnClient {
             client_id: "id".into(),
             client_secret: Some("very-secret-value".into()),
@@ -594,15 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn the_document_names_its_ways_back() {
-        let ways = document_redirects(CIMD_DOCUMENT);
-        assert!(ways.contains(&"http://127.0.0.1:47823/callback".to_string()));
-        assert!(!ways.contains(&"http://127.0.0.1:50000/callback".to_string()));
-        assert!(document_redirects("not json").is_empty());
-    }
-
-    #[test]
-    fn the_published_document_is_what_the_sign_in_sends() {
+    fn the_published_document_is_what_the_sign_in_sends_and_names_its_ways_back() {
         let doc: Value = serde_json::from_str(CIMD_DOCUMENT).unwrap();
         assert_eq!(doc["client_id"], CIMD_URL);
         assert_eq!(doc["client_name"], crate::signin::CLIENT_NAME);
@@ -636,5 +620,11 @@ mod tests {
         );
         // nothing that looks like a secret is published
         assert!(doc.get("client_secret").is_none());
+
+        // It names its ways back, and only those.
+        let ways = document_redirects(CIMD_DOCUMENT);
+        assert!(ways.contains(&"http://127.0.0.1:47823/callback".to_string()));
+        assert!(!ways.contains(&"http://127.0.0.1:50000/callback".to_string()));
+        assert!(document_redirects("not json").is_empty());
     }
 }

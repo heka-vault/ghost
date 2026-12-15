@@ -251,27 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn the_realtime_check_reads_in_plain_words() {
-        let lines = realtime_report(&json!({
-            "provider": "openai", "model": "gpt-realtime-2.1-mini", "reachable": true,
-            "connect_ms": 420, "first_audio_ms": 610, "tools": true, "usd": 0.0012
-        }))
-        .join("\n");
-        assert!(lines.contains("first audio:   0.61 s"), "{lines}");
-        assert!(lines.contains("handed to Ghost's agent"), "{lines}");
-        let lines = realtime_report(
-            &json!({"provider": "openai", "model": "m", "reachable": false,
-            "error": "refused: HTTP 401"}),
-        )
-        .join("\n");
-        assert!(
-            lines.contains("not reachable: refused: HTTP 401"),
-            "{lines}"
-        );
-    }
-
-    #[test]
-    fn a_report_reads_in_plain_words() {
+    fn a_report_and_the_realtime_check_read_in_plain_words() {
         let check = json!({
             "where": "custom (anthropic, http://proxy:8080)",
             "models": [
@@ -300,6 +280,23 @@ mod tests {
         assert!(lines.contains("fast model: claude-haiku-5-5"), "{lines}");
         assert!(
             lines.contains("not reachable: The model provider doesn't offer that model."),
+            "{lines}"
+        );
+        // So does the realtime check.
+        let lines = realtime_report(&json!({
+            "provider": "openai", "model": "gpt-realtime-2.1-mini", "reachable": true,
+            "connect_ms": 420, "first_audio_ms": 610, "tools": true, "usd": 0.0012
+        }))
+        .join("\n");
+        assert!(lines.contains("first audio:   0.61 s"), "{lines}");
+        assert!(lines.contains("handed to Ghost's agent"), "{lines}");
+        let lines = realtime_report(
+            &json!({"provider": "openai", "model": "m", "reachable": false,
+            "error": "refused: HTTP 401"}),
+        )
+        .join("\n");
+        assert!(
+            lines.contains("not reachable: refused: HTTP 401"),
             "{lines}"
         );
     }

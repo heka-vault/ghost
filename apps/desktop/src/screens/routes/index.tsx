@@ -13,20 +13,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { RouteProps } from "../../app/routes";
 import { Card, Field, Input, Notice, Page, SaveBar, Section, Select, Skeleton, Switch, errorText, useToast } from "../../ui";
+import { ROUTE_CHOICES, type RouteName, toggleRoute } from "./model";
 import "./routes.css";
-
-type Name = RoutesView["enabled"][number];
-
-/** Quietest first, as the engine climbs them. */
-const ROUTES: { name: Name; title: string; help: string; later?: string }[] = [
-  { name: "digest", title: "When you next wake Ghost", help: "Ghost opens with what is waiting. Always on." },
-  { name: "desk", title: "Ghost asks at the desk", help: "A chime and your greeting, then it waits for your reply before it says anything else. Silence moves on." },
-  { name: "desktop", title: "Desktop notification", help: "On this computer. “Got it” in the notification counts as heard." },
-  { name: "phone", title: "The phone app", help: "The list on your phone’s Home, and a notification while the app is open." },
-  { name: "call", title: "Ghost calls your phone", help: "The phone rings; answering opens the agent with the question.", later: "Waits for phone push" },
-  { name: "sms", title: "Text message", help: "Through a carrier app you connect, such as Bird. Carries a count, not titles, unless you say so.", later: "Needs a carrier app" },
-  { name: "whatsapp", title: "WhatsApp", help: "Through a carrier app you connect, such as Bird.", later: "Needs a carrier app" },
-];
 
 const ESCALATE = [5, 10, 15, 30, 60, 120].map((m) => ({ value: String(m), label: m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? "s" : ""}` }));
 const QUIET = /^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/;
@@ -57,8 +45,7 @@ export default function RoutesScreen(_: RouteProps) {
   const dirty = useMemo(() => !!draft && JSON.stringify(draft) !== JSON.stringify(saved), [draft, saved]);
   const quietBad = !!draft?.quiet_hours && !QUIET.test(draft.quiet_hours.replace(/\s/g, ""));
   const set = (patch: Partial<RoutesView>) => setDraft((d) => (d ? { ...d, ...patch } : d));
-  const toggle = (name: Name, on: boolean) =>
-    set({ enabled: ROUTES.map((r) => r.name).filter((n) => (n === name ? on : n === "digest" || draft!.enabled.includes(n))) });
+  const toggle = (name: RouteName, on: boolean) => set({ enabled: toggleRoute(draft!.enabled, name, on) });
 
   const save = async () => {
     if (!draft || quietBad) return;
@@ -109,7 +96,7 @@ export default function RoutesScreen(_: RouteProps) {
         <div className="rt-stack">
           <Section title="Ways to reach you" description="Quietest first. Desk ways are used only when you’re at the desk.">
             <Card list>
-              {ROUTES.map((r) => {
+              {ROUTE_CHOICES.map((r) => {
                 const on = r.name === "digest" || draft.enabled.includes(r.name);
                 const waiting = !!r.later && !draft.available.includes(r.name);
                 return (

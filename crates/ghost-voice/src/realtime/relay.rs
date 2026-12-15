@@ -397,87 +397,89 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_read_as_written_is_verified_in_pieces() {
-        let (_, o) = said(
-            "Three issues need you; the oldest is #412, from Monday.",
-            &[
-                "Three iss",
-                "ues need you. The oldest is 412",
-                ", from Monday.",
-            ],
-        );
-        assert_eq!(o, Outcome::Verified);
-    }
+    fn relay_check_verifies_chunks_numbers_filler_and_catches_divergence() {
+        for (answer, spoken, verified) in [
+            (
+                "Three issues need you; the oldest is #412, from Monday.",
+                &[
+                    "Three iss",
+                    "ues need you. The oldest is 412",
+                    ", from Monday.",
+                ][..],
+                true,
+            ),
+            (
+                "Issue 412 has 3 comments.",
+                &["Issue four hundred twelve has three comments."][..],
+                true,
+            ),
+            (
+                "It's 1,200 dollars.",
+                &["It's twelve hundred dollars."][..],
+                true,
+            ),
+            (
+                "Issue #412 is open.",
+                &["Issue four twelve is open."][..],
+                true,
+            ),
+            (
+                "I closed issue 12.",
+                &["Okay, so I closed issue 12."][..],
+                true,
+            ),
+            // Divergences: contraction mismatch, wrong number, omitted word, softened refusal.
+            ("It is 1,200 dollars.", &["It's 1200 dollars."][..], false),
+            ("Issue 412 is open.", &["Issue 421 is open."][..], false),
+            (
+                "I did not close issue 12.",
+                &["I did close issue 12."][..],
+                false,
+            ),
+            (
+                "That change was blocked by your permissions.",
+                &["That change was made."][..],
+                false,
+            ),
+        ] {
+            let (_, o) = said(answer, spoken);
+            if verified {
+                assert_eq!(o, Outcome::Verified, "{answer:?} vs {spoken:?}");
+            } else {
+                assert!(
+                    matches!(o, Outcome::Diverged { .. }),
+                    "{answer:?} vs {spoken:?}: {o:?}"
+                );
+            }
+        }
 
-    #[test]
-    fn digits_and_words_for_a_number_are_the_same_reading() {
-        let (_, o) = said(
-            "Issue 412 has 3 comments.",
-            &["Issue four hundred twelve has three comments."],
-        );
-        assert_eq!(o, Outcome::Verified);
-        let (_, o) = said("It is 1,200 dollars.", &["It's 1200 dollars."]);
-        assert!(
-            matches!(o, Outcome::Diverged { .. }),
-            "it's is not it is: {o:?}"
-        );
-        let (_, o) = said("It's 1,200 dollars.", &["It's twelve hundred dollars."]);
-        assert_eq!(o, Outcome::Verified);
-        let (_, o) = said("Issue #412 is open.", &["Issue four twelve is open."]);
-        assert_eq!(o, Outcome::Verified);
-        let (_, o) = said("Issue 412 is open.", &["Issue 421 is open."]);
-        assert!(
-            matches!(o, Outcome::Diverged { .. }),
-            "a different number is caught: {o:?}"
-        );
-    }
-
-    #[test]
-    fn a_little_filler_is_allowed_and_a_word_left_out_is_not() {
-        let (_, o) = said("I closed issue 12.", &["Okay, so I closed issue 12."]);
-        assert_eq!(o, Outcome::Verified);
+        // Omitted "not" diverges at exact word index; inserted "don't" flags Verdict::Diverged.
         let (_, o) = said("I did not close issue 12.", &["I did close issue 12."]);
         assert!(matches!(o, Outcome::Diverged { at: 2, .. }), "{o:?}");
-    }
-
-    #[test]
-    fn an_inserted_not_or_a_softened_refusal_is_a_divergence() {
         let (v, _) = said(
             "Your permissions block that.",
             &["Your permissions don't block that."],
         );
         assert!(v.iter().any(|v| matches!(v, Verdict::Diverged { .. })));
-        let (_, o) = said(
-            "That change was blocked by your permissions.",
-            &["That change was made."],
-        );
-        assert!(matches!(o, Outcome::Diverged { .. }), "{o:?}");
-    }
 
-    #[test]
-    fn a_reading_that_stops_short_leaves_the_rest_to_say() {
-        let mut c = RelayCheck::new("The build failed on main, and two tests are red.");
-        c.feed("The build failed on main, ");
-        let o = c.finish(Some("The build failed on main,"));
-        let Outcome::Incomplete { at } = o else {
-            panic!("{o:?}")
-        };
-        assert_eq!(c.rest(at), "and two tests are red.");
-    }
-
-    #[test]
-    fn the_rest_after_a_divergence_starts_at_the_word_that_was_not_said() {
+        // Rest after a divergence starts at the word that was not said.
         let mut c = RelayCheck::new("Ledger says the invoice was paid on Friday.");
-        let v = c.feed("Ledger says the invoice was sent ");
-        let Verdict::Diverged { at, heard } = v else {
-            panic!("{v:?}")
+        let Verdict::Diverged { at, heard } = c.feed("Ledger says the invoice was sent ") else {
+            panic!("expected divergence")
         };
         assert_eq!(heard, "sent");
         assert_eq!(c.rest(at), "paid on Friday.");
     }
 
     #[test]
-    fn audio_may_run_only_a_little_ahead_of_the_words_verified() {
+    fn relay_check_incomplete_remainder_and_audio_lead_budget() {
+        let mut c = RelayCheck::new("The build failed on main, and two tests are red.");
+        c.feed("The build failed on main, ");
+        let Outcome::Incomplete { at } = c.finish(Some("The build failed on main,")) else {
+            panic!("expected incomplete")
+        };
+        assert_eq!(c.rest(at), "and two tests are red.");
+
         let mut c = RelayCheck::new("alpha bravo charlie delta echo foxtrot golf hotel");
         assert!((c.allowed_secs() - LEAD_WORDS as f64 / WORDS_PER_SEC).abs() < 1e-9);
         c.feed("alpha bravo charlie ");

@@ -18,6 +18,8 @@ fn ghostd(home: &Path) -> Command {
     let mut cmd = Command::new(GHOSTD);
     cmd.env_clear()
         .env("HOME", home)
+        // Keep GLib's own dconf state out of the temporary home and runtime directory.
+        .env("GSETTINGS_BACKEND", "memory")
         .env("PATH", "/usr/bin:/bin")
         .env("XDG_RUNTIME_DIR", home.join("rt"))
         .env(

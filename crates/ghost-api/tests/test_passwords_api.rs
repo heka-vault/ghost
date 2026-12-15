@@ -18,9 +18,16 @@ fn rows(view: &Value) -> BTreeMap<String, &Value> {
 }
 
 #[tokio::test]
-async fn the_list_names_ghosts_own_and_never_a_value() {
-    let w = World::new();
+async fn passwords_list_set_delete_and_revive_apps_without_leaking() {
+    let mut w = World::new();
+    let apps = Arc::new(FakeApps::default());
+    let mut proxy = AppSpec::at("proxy", "http://x");
+    proxy.title = "Proxy".into();
+    proxy.headers.insert("A".into(), "${PROXY_KEY}".into());
+    apps.push_spec(proxy);
+    w.apps = Some(apps.clone());
     let c = w.client();
+
     let v = c.get("/passwords").await;
     assert_eq!(v["vault"]["state"], "open");
     assert!(
@@ -29,18 +36,23 @@ async fn the_list_names_ghosts_own_and_never_a_value() {
             .unwrap()
             .ends_with("passwords.vault")
     );
-    let own = rows(&v.json)["ANTHROPIC_AUTH_TOKEN"];
+    let listed_rows = rows(&v.json);
+    let own = listed_rows["ANTHROPIC_AUTH_TOKEN"];
     assert_eq!(own["set"], false);
     assert_eq!(own["ghost"], true);
     assert_eq!(own["used_by"], json!(["The model connection"]));
     assert_eq!(v["importable"], json!([]));
+    let proxy = listed_rows["PROXY_KEY"];
+    assert_eq!(proxy["set"], false);
+    assert_eq!(proxy["used_by"], json!(["Proxy"]));
+    assert_eq!(proxy["ghost"], false);
 
+    // Setting Ghost's model password never echoes the value and needs no restart.
     let r = c
         .put("/passwords/ANTHROPIC_AUTH_TOKEN", json!({"value": TOKEN}))
         .await;
     assert_eq!(r.status, 200, "{}", r.text);
     assert!(!r.text.contains(TOKEN));
-    // The model connection reads its key by name at each session (ADR 0037): no restart.
     assert_eq!(r["restart_required"], false);
     let row = rows(&r["passwords"])["ANTHROPIC_AUTH_TOKEN"];
     assert_eq!(row["set"], true);
@@ -57,30 +69,15 @@ async fn the_list_names_ghosts_own_and_never_a_value() {
         w.vault.value("ANTHROPIC_AUTH_TOKEN").unwrap().as_str(),
         TOKEN
     );
-}
 
-#[tokio::test]
-async fn an_apps_password_and_one_of_the_operators_own() {
-    let mut w = World::new();
-    let apps = Arc::new(FakeApps::default());
-    let mut proxy = AppSpec::at("proxy", "http://x");
-    proxy.title = "Proxy".into();
-    proxy.headers.insert("A".into(), "${PROXY_KEY}".into());
-    apps.push_spec(proxy);
-    w.apps = Some(apps.clone());
-    let c = w.client();
-    let listed = c.get("/passwords").await;
-    let proxy = rows(&listed.json)["PROXY_KEY"];
-    assert_eq!(proxy["set"], false);
-    assert_eq!(proxy["used_by"], json!(["Proxy"]));
-    assert_eq!(proxy["ghost"], false);
+    // Setting an app's password revives the app; custom operator passwords can be deleted.
     let r = c
         .put(
             "/passwords/PROXY_KEY",
             json!({"value": "proxy-key-0123456789"}),
         )
         .await;
-    assert_eq!(r["restart_required"], false); // the app connects again now
+    assert_eq!(r["restart_required"], false);
     assert_eq!(apps.revived(), vec!["proxy".to_string()]);
     let mine = c
         .put(
@@ -98,7 +95,7 @@ async fn an_apps_password_and_one_of_the_operators_own() {
 }
 
 #[tokio::test]
-async fn bad_names_empty_values_and_a_locked_keyring() {
+async fn invalid_password_inputs_and_locked_keyring_unlock_flow() {
     let w = World::new();
     let c = w.client();
     assert_eq!(
@@ -114,27 +111,14 @@ async fn bad_names_empty_values_and_a_locked_keyring() {
     let r = c.put("/passwords/A_TOKEN", json!({"value": long})).await;
     assert_eq!(r.status, 422);
     assert!(!r.text.contains(&long)); // never echoed back
-    w.vault.set("B_TOKEN", "kept-0123456789").unwrap(); // a vault on disk to lock
-    w.keyring.set_locked(true);
-    assert!(!w.vault.open());
-    let r = c
-        .put("/passwords/A_TOKEN", json!({"value": "a-good-value-123"}))
-        .await;
-    assert_eq!(r.status, 423, "{}", r.text);
-    assert!(r.detail().contains("Unlock"));
-}
 
-#[tokio::test]
-async fn unlock_opens_the_vault_and_the_daemon_follows() {
-    let w = World::new();
-    let c = w.client();
+    // Locked keyring: set status is unknown (null), writes/deletes return 423, unlock opens.
     w.vault.set("HF_TOKEN", "hf_0123456789abcdef").unwrap();
     w.keyring.set_locked(true);
     assert!(!w.vault.open());
     let v = c.get("/passwords").await;
     assert_eq!(v["vault"]["state"], "locked");
     assert_eq!(v["vault"]["problem"], "Your keyring is locked");
-    // Whether each is set can't be known while it's locked: unknown, never "not set".
     assert!(
         v["passwords"]
             .as_array()
@@ -142,10 +126,15 @@ async fn unlock_opens_the_vault_and_the_daemon_follows() {
             .iter()
             .all(|p| p["set"] == Value::Null)
     );
+    let r = c
+        .put("/passwords/A_TOKEN", json!({"value": "a-good-value-123"}))
+        .await;
+    assert_eq!(r.status, 423, "{}", r.text);
+    assert!(r.detail().contains("Unlock"));
     let r = c.delete("/passwords/HF_TOKEN").await;
     assert_eq!(r.status, 423);
     assert!(r.detail().contains("Unlock"));
-    w.keyring.set_locked(false); // the keyring's prompt was answered
+    w.keyring.set_locked(false);
     let v = c.post("/passwords/unlock", None).await;
     assert_eq!(v["vault"]["state"], "open", "{}", v.text);
     assert_eq!(rows(&v.json)["HF_TOKEN"]["set"], true);
@@ -221,9 +210,10 @@ async fn import_moves_the_plaintext_files_into_the_vault() {
 }
 
 #[tokio::test]
-async fn settings_never_shows_or_writes_a_password() {
-    // settings.env is plain text: PUT /settings refuses a password under `values` and GET
-    // /settings never returns one, whatever it is called (ADR 0036, ADR 0037).
+async fn settings_and_validation_never_write_or_echo_passwords() {
+    // settings.env is plain text: PUT /settings refuses passwords under `values` (including
+    // naming and writing a password in the same PUT), GET /settings strips them, and no
+    // 422 validation error echoes submitted values.
     let mut w = World::new();
     let apps = Arc::new(FakeApps::default());
     let mut proxy = AppSpec::at("proxy", "http://x");
@@ -234,30 +224,47 @@ async fn settings_never_shows_or_writes_a_password() {
     w.apps = Some(apps);
     let c = w.client();
     std::fs::write(&w.settings_path, "GHOST_LLM_PASSWORD=MY_MODEL\n").unwrap();
+    let value = "sk-the-value-0123456789";
     for name in [
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "LLM_API_KEY",
-        "PROXY_ACCESS",  // an app's ${NAME}, not shaped like a password
-        "MY_MODEL",      // the one the model connection names
-        "MCP_PROXY_KEY", // shaped like one
+        "PROXY_ACCESS",
+        "MY_MODEL",
+        "MCP_PROXY_KEY",
         "GHOST_APP_MOBBIN_KEY",
     ] {
-        let r = c
-            .put(
-                "/settings",
-                json!({"values": {name: "sk-the-value-0123456789"}}),
-            )
-            .await;
+        let r = c.put("/settings", json!({"values": {name: value}})).await;
         assert_eq!(r.status, 422, "{name}");
-        assert!(!r.text.contains("sk-the-value-0123456789"));
+        assert!(!r.text.contains(value));
         assert!(r.detail().contains("Passwords"));
+    }
+    for values in [
+        json!({"GHOST_LLM_PASSWORD": "NEW_ONE", "NEW_ONE": value}),
+        json!({"GHOST_APP_SECRETS": "PLAIN_NAME", "PLAIN_NAME": value}),
+        json!({"openai_api_key": value}),
+        json!({"smtp_pass": value}),
+        json!({"DB_PASSWD": value}),
+        json!({"GOOGLE_CREDENTIALS": value}),
+    ] {
+        let r = c.put("/settings", json!({"values": values})).await;
+        assert_eq!(r.status, 422, "{values}");
+        assert!(!r.text.contains(value));
     }
     let env = read_env(&w.settings_path).unwrap();
     assert_eq!(env.len(), 1);
     assert_eq!(env["GHOST_LLM_PASSWORD"], "MY_MODEL");
 
-    // One already written there by hand never comes back, and may be taken out.
+    // Naming a password variable alone is allowed.
+    let r = c
+        .put(
+            "/settings",
+            json!({"values": {"GHOST_LLM_PASSWORD": "NEW_ONE"}}),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+
+    // Hand-added secrets in settings.env never come back out and can be cleared with null.
     w.vault.set("HAND_ADDED", "hand-added-0123456789").unwrap();
     std::fs::write(
         &w.settings_path,
@@ -291,46 +298,8 @@ async fn settings_never_shows_or_writes_a_password() {
             .contains_key("MCP_PROXY_KEY")
     );
     assert!(!r.text.contains("proxy-access"));
-}
 
-#[tokio::test]
-async fn one_update_cant_name_a_password_and_write_it() {
-    // The check is built from the settings the update leaves behind: naming a password
-    // and writing its value in the same PUT is refused, and names compare without case.
-    let w = World::new();
-    let c = w.client();
-    std::fs::write(&w.settings_path, "GHOST_REPOS=acme/app\n").unwrap();
-    let value = "sk-the-value-0123456789";
-    for values in [
-        json!({"GHOST_LLM_PASSWORD": "NEW_ONE", "NEW_ONE": value}),
-        json!({"GHOST_APP_SECRETS": "PLAIN_NAME", "PLAIN_NAME": value}),
-        json!({"openai_api_key": value}),
-        json!({"smtp_pass": value}),
-        json!({"DB_PASSWD": value}),
-        json!({"GOOGLE_CREDENTIALS": value}),
-    ] {
-        let r = c.put("/settings", json!({"values": values})).await;
-        assert_eq!(r.status, 422, "{values}");
-        assert!(!r.text.contains(value));
-    }
-    let env = read_env(&w.settings_path).unwrap();
-    assert_eq!(env.len(), 1);
-    assert_eq!(env["GHOST_REPOS"], "acme/app");
-    // Naming one alone is a setting like any other.
-    let r = c
-        .put(
-            "/settings",
-            json!({"values": {"GHOST_LLM_PASSWORD": "NEW_ONE"}}),
-        )
-        .await;
-    assert_eq!(r.status, 200);
-}
-
-#[tokio::test]
-async fn no_validation_error_echoes_what_was_sent() {
-    // FastAPI's 422 carries each error's input; Ghost's says where and why only.
-    let w = World::new();
-    let c = w.client();
+    // 422 validation errors report type/loc/msg only, never submitted values.
     let typed = format!("sk-typed-{}", "k".repeat(5000));
     let r = c
         .post(

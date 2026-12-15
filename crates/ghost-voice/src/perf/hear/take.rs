@@ -461,9 +461,10 @@ mod tests {
     }
 
     #[test]
-    fn a_take_keeps_the_half_second_before_the_press_and_after_the_release() {
+    fn tape_pre_post_roll_cap_double_stop_cancel_and_quiet_end() {
+        // Keeps half-second pre-roll and post-roll, drops excess tail.
         let mut tape = Tape::new(1);
-        tape.push(&tone(2.0, 100)); // long before: only the last 0.5 s is kept
+        tape.push(&tone(2.0, 100));
         tape.start();
         assert!((tape.secs() - PRE_SECS).abs() < 1e-9);
         tape.push(&tone(1.0, 200));
@@ -471,16 +472,14 @@ mod tests {
         assert!(!tape.done());
         tape.push(&tone(0.3, 300));
         assert!(!tape.done());
-        tape.push(&tone(0.3, 300)); // more than the tail: the rest is not kept
+        tape.push(&tone(0.3, 300));
         assert!(tape.done());
         let take = tape.finish();
         assert_eq!(take.len(), samples(PRE_SECS + 1.0 + POST_SECS, 1));
         assert_eq!(take[0], 100);
         assert!(!tape.recording());
-    }
 
-    #[test]
-    fn a_take_stops_at_the_cap_and_a_stop_twice_keeps_the_first() {
+        // Caps at MAX_SECS; second stop is ignored; cancel clears pre-roll.
         let mut tape = Tape::new(2);
         tape.start();
         tape.push(&tone(MAX_SECS + 1.0, 1).repeat(2));
@@ -492,13 +491,10 @@ mod tests {
         tape.push(&tone(1.0, 1));
         tape.stop(0.0);
         tape.push(&tone(1.0, 1));
-        tape.stop(5.0); // ignored: the first stop stands
+        tape.stop(5.0);
         assert!(tape.done());
         assert_eq!(tape.finish().len(), samples(1.0, 1));
-    }
 
-    #[test]
-    fn a_cancelled_take_leaves_nothing_and_no_pre_roll() {
         let mut tape = Tape::new(1);
         tape.push(&tone(1.0, 1));
         tape.start();
@@ -506,30 +502,25 @@ mod tests {
         assert!(!tape.recording());
         tape.start();
         assert_eq!(tape.secs(), 0.0);
-    }
 
-    #[test]
-    fn a_take_on_silence_ends_two_seconds_after_the_last_word_and_not_before_any() {
+        // QuietEnd triggers after 2 s of silence following speech, never before speech.
         let mut q = QuietEnd::default();
-        assert!(!q.feed(false, 10.0)); // the operator is still walking over
+        assert!(!q.feed(false, 10.0));
         assert!(!q.feed(true, 1.0));
-        assert!(!q.feed(false, 1.5)); // a pause
+        assert!(!q.feed(false, 1.5));
         assert!(!q.feed(true, 0.5));
         assert!(!q.feed(false, 1.9));
         assert!(q.feed(false, 0.1));
     }
 
     #[test]
-    fn levels_are_dbfs() {
+    fn levels_channel_and_word_alignment() {
         let (rms, peak) = levels(&[16384, -16384]);
         assert!((rms - -6.02).abs() < 0.01, "{rms}");
         assert!((peak - -6.02).abs() < 0.01, "{peak}");
         assert_eq!(levels(&[0, 0]), (-120.0, -120.0));
         assert_eq!(channel(&[1, 2, 3, 4], 2, 1), vec![2, 4]);
-    }
 
-    #[test]
-    fn the_words_line_up_like_the_score() {
         let w = words("Read me issue four oh three.", "read me issue 403 please");
         let ops: Vec<&WordOp> = w.iter().map(|w| &w.op).collect();
         assert_eq!(
@@ -550,36 +541,29 @@ mod tests {
     }
 
     #[test]
-    fn a_take_whose_last_words_were_lost_says_so() {
-        let c = check(
-            Kind::Speech,
-            "Close issue one forty two in the app repo.",
-            &loud(),
-            Some((0.6, 2.95)),
-            "close issue 142 in the",
-        );
-        assert_eq!(c.said, 7);
-        assert_eq!(c.matched, 5);
-        assert!(c.warnings.contains(&Warning::MissedEnd { words: 2 }));
-        assert!(c.warnings.contains(&Warning::CutOff));
-        assert!(c.warnings.iter().any(Warning::redo));
-    }
-
-    #[test]
-    fn a_clean_take_has_no_warnings() {
-        let c = check(
+    fn take_check_flags_clean_missed_end_silence_quiet_early_and_clipping() {
+        let clean = check(
             Kind::Speech,
             "What needs my sign-off today?",
             &loud(),
             Some((0.6, 2.0)),
             "What needs my sign off today?",
         );
-        assert_eq!(c.warnings, vec![]);
-        assert_eq!(c.matched, c.said);
-    }
+        assert_eq!(clean.warnings, vec![]);
+        assert_eq!(clean.matched, clean.said);
 
-    #[test]
-    fn silence_quiet_early_starts_and_clipping_are_flagged() {
+        let cut = check(
+            Kind::Speech,
+            "Close issue one forty two in the app repo.",
+            &loud(),
+            Some((0.6, 2.95)),
+            "close issue 142 in the",
+        );
+        assert_eq!((cut.said, cut.matched), (7, 5));
+        assert!(cut.warnings.contains(&Warning::MissedEnd { words: 2 }));
+        assert!(cut.warnings.contains(&Warning::CutOff));
+        assert!(cut.warnings.iter().any(Warning::redo));
+
         let c = check(
             Kind::Silence,
             "",
@@ -596,18 +580,18 @@ mod tests {
                 .is_empty()
         );
 
-        let c = check(Kind::Reply, "Yes.", &tone(2.0, 30), None, "");
-        assert!(c.warnings.contains(&Warning::NoSpeech));
-        assert!(matches!(c.warnings[0], Warning::TooQuiet { .. }));
+        let quiet = check(Kind::Reply, "Yes.", &tone(2.0, 30), None, "");
+        assert!(quiet.warnings.contains(&Warning::NoSpeech));
+        assert!(matches!(quiet.warnings[0], Warning::TooQuiet { .. }));
 
-        let c = check(
+        let clipped = check(
             Kind::Reply,
             "Yes.",
             &tone(2.0, 32767),
             Some((0.0, 1.0)),
             "yes",
         );
-        assert!(c.warnings.contains(&Warning::Clipping));
-        assert!(c.warnings.contains(&Warning::StartedEarly));
+        assert!(clipped.warnings.contains(&Warning::Clipping));
+        assert!(clipped.warnings.contains(&Warning::StartedEarly));
     }
 }

@@ -97,7 +97,7 @@ export function RealtimeVoiceSection({ onSettings }: { onSettings?: (s: Settings
     <Section
       id="set-voice-mode"
       title="Voice mode"
-      description="Who hears you and speaks for Ghost during a session. Ghost’s agent does the work either way."
+      description="Who hears you and speaks for Ghost during a session. Ghost handles your requests either way."
       className="set-section"
     >
       <RadioGroup<VoiceMode>
@@ -117,7 +117,7 @@ export function RealtimeVoiceSection({ onSettings }: { onSettings?: (s: Settings
           {
             value: "realtime",
             label: "Realtime",
-            description: `${provider.title} hears you and answers within a moment, and hands every real request to Ghost’s agent. Your voice goes to ${provider.title} during a session.`,
+            description: `${provider.title} hears you and answers within a moment, and hands every request to Ghost. Your voice goes to ${provider.title} during a session.`,
           },
         ]}
       />
@@ -136,7 +136,7 @@ export function RealtimeVoiceSection({ onSettings }: { onSettings?: (s: Settings
             </Field>
           </Row>
           <Row>
-            <Field layout="inline" id="rt-voice" label="Its voice" help="An agent’s own voice applies on this machine only.">
+            <Field layout="inline" id="rt-voice" label="Its voice" help="This voice is used in realtime mode.">
               <Select
                 id="rt-voice"
                 value={view.voice}

@@ -22,6 +22,14 @@ export interface Saying {
   exact?: boolean;
 }
 
+/** The daemon emits UTC with up to six fractional digits. Date.parse drops the last three. */
+export function cutDuringReply(cut: string, started: string): boolean {
+  const delta = Date.parse(cut) - Date.parse(started);
+  if (delta !== 0) return delta > 0;
+  const fraction = (stamp: string) => (stamp.match(/\.(\d+)/)?.[1] ?? "").padEnd(6, "0");
+  return fraction(cut) >= fraction(started);
+}
+
 /**
  * How much of each of Ghost's replies in this session was said, by the reply's time
  * (`turn.at`). A reply in progress moves clause by clause with the daemon's `saying` stamps,
@@ -96,14 +104,17 @@ export function useSaying(turns: readonly Turn[], speaking: boolean, activity: r
   }, [reply?.at, reply?.text]);
 
   // The daemon's stamps: which words are heard now.
-  useEffect(
-    () =>
-      said.subscribe((span) => {
-        if (span && span.session_id === session) apply(span);
-      }),
+  useEffect(() => {
+    const receive = (span: Span | null) => {
+      if (span && span.session_id === session) apply(span);
+    };
+    const stop = said.subscribe(receive);
+    // A short reply's first (and only) stamp can arrive with the initial turn
+    // before React mounts the subscription for this session.
+    receive(said.get());
+    return stop;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [said, session],
-  );
+  }, [said, session]);
 
   // Ghost's voice: the estimate, word by word, until a stamp makes it exact.
   useEffect(
@@ -125,7 +136,7 @@ export function useSaying(turns: readonly Turn[], speaking: boolean, activity: r
   const lastCut = [...activity].reverse().find((a) => a.kind === "cut")?.at ?? null;
   useEffect(() => {
     const c = current.current;
-    if (!c || !lastCut || lastCut < c.at) return;
+    if (!c || !lastCut || !cutDuringReply(lastCut, c.at)) return;
     current.current = null;
     setSaying((s) => {
       let chars = s[c.at]?.chars ?? 0;

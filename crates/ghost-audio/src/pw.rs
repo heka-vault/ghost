@@ -449,7 +449,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn channel_volumes_pod_round_trips() {
+    fn the_volume_and_format_pods_round_trip_and_print() {
         let bytes = channel_volumes_pod(&[0.25, 0.5]).unwrap();
         let pod = Pod::from_bytes(&bytes).unwrap();
         assert_eq!(parse_channel_volumes(pod), Some(vec![0.25, 0.5]));
@@ -458,10 +458,7 @@ mod tests {
             parse_channel_volumes(Pod::from_bytes(&empty).unwrap()),
             Some(vec![])
         );
-    }
 
-    #[test]
-    fn format_pod_parses_back() {
         let bytes = s16_mono_format_pod(16_000);
         let pod = Pod::from_bytes(&bytes).unwrap();
         let f = parse_format(pod).unwrap();
@@ -479,10 +476,6 @@ mod tests {
             None,
             "a Format pod has no volumes"
         );
-    }
-
-    #[test]
-    fn node_state_reads() {
         assert_eq!(NodeState::Running.to_string(), "running");
         assert_eq!(NodeState::Error("x".into()).to_string(), "error (x)");
     }

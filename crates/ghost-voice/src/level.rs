@@ -254,79 +254,64 @@ mod tests {
     }
 
     #[test]
-    fn the_mapping_is_linear_in_dbfs_from_minus_50_to_0() {
-        assert_eq!(level_from_dbfs(0.0), 1.0);
-        assert_eq!(level_from_dbfs(-50.0), 0.0);
-        assert!((level_from_dbfs(-25.0) - 0.5).abs() < 1e-6);
-        assert!((level_from_dbfs(-10.0) - 0.8).abs() < 1e-6);
-        assert_eq!(level_from_dbfs(-80.0), 0.0, "below the floor is clamped");
-        assert_eq!(level_from_dbfs(6.0), 1.0, "above full scale is clamped");
-        assert_eq!(level_from_dbfs(f32::NEG_INFINITY), 0.0);
-        assert_eq!(level_from_dbfs(f32::NAN), 0.0);
-    }
-
-    #[test]
-    fn silence_is_zero_and_a_full_scale_sine_is_near_one() {
+    fn dbfs_mapping_and_sample_levels() {
+        for (db, want) in [
+            (0.0, 1.0),
+            (-50.0, 0.0),
+            (-25.0, 0.5),
+            (-10.0, 0.8),
+            (-80.0, 0.0),
+            (6.0, 1.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+        ] {
+            assert!((level_from_dbfs(db) - want).abs() < 1e-6, "{db}");
+        }
         assert_eq!(level_of(&[0; 1200]), 0.0);
         assert_eq!(level_of(&[]), 0.0);
-        // a full-scale sine's RMS is -3 dBFS
+        // Full-scale sine RMS is -3 dBFS; a tenth is 20 dB down.
         let full = level_of(&sine(1.0, 0.05));
         assert!((full - (1.0 - 3.01 / 50.0)).abs() < 0.01, "{full}");
-        // a tenth of full scale is 20 dB down
         let tenth = level_of(&sine(0.1, 0.05));
         assert!((full - tenth - 0.4).abs() < 0.01, "{tenth}");
     }
 
     #[tokio::test(start_paused = true)]
-    async fn windows_go_out_every_50_ms_as_they_play_then_one_zero() {
+    async fn voice_meter_windows_spoken_spans_cuts_silence_and_drop() {
+        let ms = Duration::from_millis;
+
+        // 1. 200 ms written with 300 ms device delay: 4 windows at 50 ms steps + trailing zero after GRACE.
         let (on, heard) = recorder();
         let mut meter = VoiceMeter::new(on);
         let t0 = Instant::now();
-        // 200 ms written at once, the device a further 300 ms behind: heard from 300 ms
-        meter.written(&sine(0.5, 0.2), RATE, Duration::from_millis(500));
+        meter.written(&sine(0.5, 0.2), RATE, ms(500));
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let heard = heard.lock().unwrap().clone();
-        assert_eq!(heard.len(), 5, "{heard:?}");
-        for (k, (at, level)) in heard[..4].iter().enumerate() {
-            let want = t0 + Duration::from_millis(300 + 50 * k as u64);
-            assert_eq!(*at, want, "window {k}");
+        let snap = heard.lock().unwrap().clone();
+        assert_eq!(snap.len(), 5, "{snap:?}");
+        for (k, (at, level)) in snap[..4].iter().enumerate() {
+            assert_eq!(*at, t0 + ms(300 + 50 * k as u64), "window {k}");
             assert!((level - level_from_dbfs(-9.03)).abs() < 0.01, "{level}");
         }
-        let (at, zero) = heard[4];
-        assert_eq!(zero, 0.0);
-        assert_eq!(
-            at,
-            t0 + Duration::from_millis(500) + GRACE,
-            "once it played out"
-        );
-    }
+        assert_eq!(snap[4], (t0 + ms(500) + GRACE, 0.0));
 
-    #[tokio::test(start_paused = true)]
-    async fn windows_span_chunks_and_a_cut_drops_what_has_not_played() {
+        // 2. Windows span 20 ms chunks and barge-in silence() drops unplayed audio with an immediate 0.
         let (on, heard) = recorder();
         let mut meter = VoiceMeter::new(on);
         let t0 = Instant::now();
-        // a second of 20 ms chunks written into an empty queue at once: chunk k is heard
-        // from 20k ms, so each one's lead is 20 ms longer than the last's
         let chunk = sine(0.5, 0.02);
         for k in 0..50 {
-            meter.written(&chunk, RATE, Duration::from_millis(20 * (k + 1)));
+            meter.written(&chunk, RATE, ms(20 * (k + 1)));
         }
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        meter.silence(); // barge-in at 120 ms: the rest never plays
+        tokio::time::sleep(ms(120)).await;
+        meter.silence();
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let heard = heard.lock().unwrap().clone();
-        let at: Vec<Duration> = heard.iter().map(|(t, _)| t.duration_since(t0)).collect();
-        let ms = Duration::from_millis;
-        assert_eq!(at, [ms(0), ms(50), ms(100), ms(120)], "{heard:?}");
-        assert!(heard[..3].iter().all(|(_, l)| *l > 0.5));
-        assert_eq!(heard[3].1, 0.0, "the 0 is sent at the cut");
-    }
+        let snap = heard.lock().unwrap().clone();
+        let at: Vec<Duration> = snap.iter().map(|(t, _)| t.duration_since(t0)).collect();
+        assert_eq!(at, [ms(0), ms(50), ms(100), ms(120)], "{snap:?}");
+        assert!(snap[..3].iter().all(|(_, l)| *l > 0.5));
+        assert_eq!(snap[3].1, 0.0);
 
-    #[tokio::test(start_paused = true)]
-    async fn the_words_heard_are_said_when_they_play_once_each() {
-        // Two clauses written at once, the device 300 ms behind: the second clause's words
-        // are reported when its first window plays, not when it was written (ADR 0058).
+        // 3. Spoken clause spans are reported once each when their first window plays (ADR 0058).
         let (on, _) = recorder();
         let said: Arc<Mutex<Vec<(Instant, Spoken)>>> = Arc::default();
         let s = said.clone();
@@ -345,47 +330,41 @@ mod tests {
             to: 9,
         };
         meter.saying(Some(first));
-        meter.written(&sine(0.5, 0.1), RATE, Duration::from_millis(400));
+        meter.written(&sine(0.5, 0.1), RATE, ms(400));
         meter.saying(Some(second));
-        meter.written(&sine(0.5, 0.1), RATE, Duration::from_millis(500));
+        meter.written(&sine(0.5, 0.1), RATE, ms(500));
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let said = said.lock().unwrap().clone();
-        let ms = Duration::from_millis;
         assert_eq!(
-            said.iter()
+            said.lock()
+                .unwrap()
+                .iter()
                 .map(|(t, w)| (t.duration_since(t0), *w))
                 .collect::<Vec<_>>(),
             vec![(ms(300), first), (ms(400), second)]
         );
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn nothing_is_sent_while_ghost_is_silent() {
+        // 4. Silence/partial windows send nothing; repeated silence() sends one 0; drop mid-word sends 0.
         let (on, heard) = recorder();
         let mut meter = VoiceMeter::new(on);
-        meter.silence(); // a barge-in with nothing playing
-        meter.written(&[0; 600], RATE, Duration::ZERO); // half a window: not a level yet
+        meter.silence();
+        meter.written(&[0; 600], RATE, Duration::ZERO);
         meter.silence();
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(heard.lock().unwrap().is_empty());
-        // one window, then silence twice: one 0 only
         meter.written(&sine(0.5, 0.05), RATE, Duration::ZERO);
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(ms(10)).await;
         meter.silence();
         meter.silence();
         tokio::time::sleep(Duration::from_secs(1)).await;
         let levels: Vec<f32> = heard.lock().unwrap().iter().map(|(_, l)| *l).collect();
         assert_eq!(levels.len(), 2, "{levels:?}");
         assert_eq!(levels[1], 0.0);
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn dropping_the_meter_mid_word_sends_the_last_zero() {
         let (on, heard) = recorder();
         let mut meter = VoiceMeter::new(on);
-        meter.written(&sine(0.5, 0.1), RATE, Duration::from_millis(100));
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        drop(meter); // the session hung up
+        meter.written(&sine(0.5, 0.1), RATE, ms(100));
+        tokio::time::sleep(ms(10)).await;
+        drop(meter);
         tokio::time::sleep(Duration::from_secs(1)).await;
         let levels: Vec<f32> = heard.lock().unwrap().iter().map(|(_, l)| *l).collect();
         assert_eq!(levels.len(), 2, "{levels:?}");

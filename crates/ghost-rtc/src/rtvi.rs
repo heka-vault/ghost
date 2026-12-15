@@ -183,7 +183,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_client_ready_and_disconnect_bot_get_in() {
+    fn only_client_ready_and_disconnect_bot_get_in_and_what_goes_out_is_pipecats() {
         assert_eq!(parse_inbound("ping"), Inbound::Ping);
         assert_eq!(parse_inbound("ping 17"), Inbound::Ping);
         let ready = json!({"label": "rtvi-ai", "type": "client-ready", "id": "1",
@@ -212,10 +212,7 @@ mod tests {
         ] {
             assert_eq!(parse_inbound(text), Inbound::Dropped, "{text}");
         }
-    }
 
-    #[test]
-    fn outbound_shapes_are_pipecats() {
         let ready = Outbound::BotReady {
             id: "7".into(),
             version: bot_ready_version(Some("2.1.0")),

@@ -1241,7 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_process_hears_the_history_without_what_tools_returned() {
+    fn history_omits_tool_results_and_trailing_turns_capture_post_reply_messages() {
         let msgs = vec![
             Message::user("what's on my list?"),
             Message::reply(
@@ -1257,10 +1257,7 @@ mod tests {
         assert!(h.contains("You: Three issues."));
         assert!(!h.contains("app text"), "a tool's result stays out: {h}");
         assert_eq!(history(&[]), "");
-    }
 
-    #[test]
-    fn the_new_turns_are_the_ones_after_the_last_reply() {
         let tail = vec![
             Message::assistant("Sure."),
             Message::user("and then?"),

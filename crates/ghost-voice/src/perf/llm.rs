@@ -798,32 +798,50 @@ mod tests {
     }
 
     #[test]
-    fn custom_is_your_own_address_over_anthropics_api_whatever_the_provider() {
+    fn custom_endpoints_select_the_configured_protocol_and_thinking_mode() {
         let rows = targets(
-            &["custom"],
+            &["custom", "custom+sysbp"],
             &[],
             &[("ANTHROPIC_BASE_URL", "http://proxy.lan:8317")],
         )
         .unwrap();
-        assert_eq!(
-            rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
-            CLAUDE_MODELS
-        );
-        for r in &rows {
-            let t = &r.target;
+        assert_eq!(rows.len(), 2 * CLAUDE_MODELS.len());
+        let (plain, cached) = rows.split_at(CLAUDE_MODELS.len());
+        for (group, sysbp) in [(plain, false), (cached, true)] {
             assert_eq!(
-                (t.provider.as_str(), t.protocol, r.kind),
-                ("custom", Protocol::Anthropic, Protocol::Anthropic)
+                group.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+                CLAUDE_MODELS
             );
-            assert_eq!(t.base_url, "http://proxy.lan:8317");
-            assert_eq!(t.api_key.as_str(), env()["ANTHROPIC_AUTH_TOKEN"]);
-            assert_eq!(r.client.protocol(), Protocol::Anthropic);
-            assert!(!r.sysbp);
+            for r in group {
+                let t = &r.target;
+                assert_eq!(t.provider, "custom");
+                assert_eq!(t.protocol, Protocol::Anthropic);
+                assert_eq!(r.kind, t.protocol);
+                assert_eq!(r.client.protocol(), t.protocol);
+                assert_eq!(t.base_url, "http://proxy.lan:8317");
+                assert_eq!(t.api_key.as_str(), env()["ANTHROPIC_AUTH_TOKEN"]);
+                assert_eq!(r.sysbp, sysbp, "{}", r.ep);
+                let expected = if r.label == "claude-haiku-5-5" {
+                    "disabled"
+                } else {
+                    "between_tools"
+                };
+                assert_eq!(r.thinking.as_deref(), Some(expected), "{}", r.label);
+            }
         }
-    }
+        for (model, requested, expected) in [
+            ("claude-haiku-5-5", None, Some("disabled")),
+            ("claude-haiku-5-5", Some("adaptive"), Some("adaptive")),
+            ("claude-sonnet-5-5", None, None),
+        ] {
+            assert_eq!(
+                thinking_for(model, requested).as_deref(),
+                expected,
+                "{model} {requested:?}"
+            );
+        }
 
-    #[test]
-    fn custom_takes_its_own_address_and_password_first() {
+        // custom+sysbp prefers GHOST_LLM_* over ANTHROPIC_BASE_URL; unset base_url stays empty.
         let t = endpoint_connection(
             "custom+sysbp",
             &voice(&[
@@ -839,112 +857,50 @@ mod tests {
             ("custom", Protocol::Openai, "http://gpu.lan:8000/v1")
         );
         assert_eq!(t.password, "MY_MODEL_KEY");
-        // Without an address it is said, not guessed.
-        let t = endpoint_connection("custom", &voice(&[])).unwrap();
-        assert!(t.base_url.is_empty());
-        let rows = targets(
-            &["custom+sysbp"],
-            &[],
-            &[("ANTHROPIC_BASE_URL", "http://proxy.lan:8317")],
-        )
-        .unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.sysbp));
+        assert!(
+            endpoint_connection("custom", &voice(&[]))
+                .unwrap()
+                .base_url
+                .is_empty()
+        );
     }
 
     #[test]
-    fn openrouter_is_its_anthropic_api_with_its_own_key() {
+    fn endpoint_models_use_the_matching_protocol_key_and_reasoning_budget() {
         let rows = targets(&["openrouter"], &["claude-sonnet-5-5"], &[]).unwrap();
-        let [r] = rows.as_slice() else {
-            panic!("one row, got {}", rows.len());
-        };
-        let t = &r.target;
-        assert_eq!(
-            (t.provider.as_str(), t.protocol),
-            ("openrouter", Protocol::Anthropic)
-        );
-        assert_eq!(t.model, "anthropic/claude-sonnet-5.5");
-        assert_eq!(r.label, "claude-sonnet-5-5");
-        assert_eq!(t.api_key.as_str(), env()["OPENROUTER_API_KEY"]);
-        assert_eq!(r.client.protocol(), Protocol::Anthropic);
-    }
+        assert_eq!(rows.len(), 1);
+        let or = &rows[0];
+        assert_eq!(or.target.provider, "openrouter");
+        assert_eq!(or.target.protocol, Protocol::Anthropic);
+        assert_eq!(or.client.protocol(), Protocol::Anthropic);
+        assert_eq!(or.target.model, "anthropic/claude-sonnet-5.5");
+        assert_eq!(or.label, "claude-sonnet-5-5");
+        assert_eq!(or.target.api_key.as_str(), env()["OPENROUTER_API_KEY"]);
 
-    #[test]
-    fn a_provider_id_speaking_openai_gets_the_openai_client_and_its_default_model() {
-        let rows = targets(&["openai"], &[], &[]).unwrap();
-        let [r] = rows.as_slice() else {
-            panic!("one row, got {}", rows.len());
-        };
-        let t = &r.target;
+        // The named endpoint uses its default. Current uses the operator's model.
+        let rows = targets(&["openai", "current"], &[], &[]).unwrap();
+        assert_eq!(rows.len(), 2);
+        for (r, model) in rows.iter().zip(["gpt-5", "gpt-5.5"]) {
+            assert_eq!(r.target.provider, "openai");
+            assert_eq!(r.target.model, model, "{}", r.ep);
+            assert_eq!(r.target.protocol, Protocol::Openai);
+            assert_eq!(r.kind, r.target.protocol);
+            assert_eq!(r.client.protocol(), r.target.protocol);
+            assert_eq!(r.target.api_key.as_str(), env()["OPENAI_API_KEY"]);
+            assert!(r.thinking.is_none() && !r.sysbp);
+        }
         assert_eq!(
-            (t.protocol, r.kind, t.model.as_str()),
-            (Protocol::Openai, Protocol::Openai, "gpt-5")
-        );
-        assert_eq!(r.client.protocol(), Protocol::Openai);
-        assert_eq!(
-            t.chat_params(2000)["max_completion_tokens"],
+            rows[0].target.chat_params(2000)["max_completion_tokens"],
             json!(2000 + REASONING_HEADROOM)
         );
-        assert!(r.thinking.is_none());
-        assert!(!r.sysbp);
-    }
-
-    #[test]
-    fn current_is_the_configured_connection_on_its_own_protocol() {
-        let rows = targets(&["current"], &[], &[]).unwrap();
-        let [r] = rows.as_slice() else {
-            panic!("one row, got {}", rows.len());
-        };
-        let t = &r.target;
         assert_eq!(
-            (t.provider.as_str(), t.protocol, t.model.as_str()),
-            ("openai", Protocol::Openai, "gpt-5.5")
+            rows[1].target.chat_params(2000)["reasoning_effort"],
+            json!("none")
         );
-        assert_eq!(r.client.protocol(), Protocol::Openai);
-        assert_eq!(t.chat_params(2000)["reasoning_effort"], json!("none"));
-        assert_eq!(t.api_key.as_str(), env()["OPENAI_API_KEY"]);
-    }
 
-    #[test]
-    fn an_endpoint_without_its_key_is_skipped() {
-        let mut env = env();
-        env.remove("ANTHROPIC_API_KEY");
+        // OpenRouter OpenAI-protocol models.
         let mut out = Vec::new();
-        let rows = build_targets(
-            &["anthropic".to_string(), "current".to_string()],
-            &[],
-            &[],
-            "between_tools",
-            &voice(&[]),
-            &env,
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(
-            rows.iter().map(|r| r.ep.as_str()).collect::<Vec<_>>(),
-            ["current"]
-        );
-        let out = String::from_utf8(out).unwrap();
-        assert!(out.contains("skipping anthropic"), "{out}");
-        assert!(!out.contains("sk-"), "{out}");
-    }
-
-    #[test]
-    fn an_unknown_endpoint_says_what_is_known() {
-        let err = targets(&["nope"], &[], &[]).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.starts_with("unknown endpoint 'nope' ("), "{msg}");
-        assert!(
-            msg.contains("current, custom, openrouter, anthropic, openai"),
-            "{msg}"
-        );
-        assert!(msg.ends_with("; a provider takes +sysbp)"), "{msg}");
-    }
-
-    #[test]
-    fn openrouter_models_go_over_its_openai_api() {
-        let mut out = Vec::new();
-        let rows = build_targets(
+        let or_oa = build_targets(
             &[],
             &[],
             &["openai/gpt-5.5".to_string(), "qwen/qwen3-235b".to_string()],
@@ -955,13 +911,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            rows.iter().map(|r| r.ep.as_str()).collect::<Vec<_>>(),
+            or_oa.iter().map(|r| r.ep.as_str()).collect::<Vec<_>>(),
             ["openrouter-openai", "openrouter-openai"]
         );
-        let [a, b] = rows.as_slice() else {
-            panic!("two rows, got {}", rows.len());
-        };
-        let (a, b) = (&a.target, &b.target);
+        let [a, b] = [&or_oa[0].target, &or_oa[1].target];
         assert_eq!(a.protocol, Protocol::Openai);
         assert_eq!(a.base_url, "https://openrouter.ai/api/v1");
         assert_eq!(a.api_key.as_str(), env()["OPENROUTER_API_KEY"]);
@@ -971,34 +924,38 @@ mod tests {
             json!({"max_tokens": 2000})
         );
         assert!(out.is_empty());
-    }
 
-    #[test]
-    fn haiku_gets_thinking_off_unless_a_mode_was_asked_for() {
-        assert_eq!(
-            thinking_for("claude-haiku-5-5", None).as_deref(),
-            Some("disabled")
-        );
-        assert_eq!(
-            thinking_for("claude-haiku-5-5", Some("adaptive")).as_deref(),
-            Some("adaptive")
-        );
-        assert_eq!(thinking_for("claude-sonnet-5-5", None), None);
-        let rows = targets(
-            &["custom"],
+        // Missing key skips without leaking secrets; unknown endpoint lists known ones.
+        let mut no_ant = env();
+        no_ant.remove("ANTHROPIC_API_KEY");
+        let mut out = Vec::new();
+        let kept = build_targets(
+            &["anthropic".to_string(), "current".to_string()],
             &[],
-            &[("ANTHROPIC_BASE_URL", "http://proxy.lan:8317")],
+            &[],
+            "between_tools",
+            &voice(&[]),
+            &no_ant,
+            &mut out,
         )
         .unwrap();
-        let by_label = |l: &str| rows.iter().find(|r| r.label == l).unwrap();
         assert_eq!(
-            by_label("claude-sonnet-5-5").thinking.as_deref(),
-            Some("between_tools")
+            kept.iter().map(|r| r.ep.as_str()).collect::<Vec<_>>(),
+            ["current"]
         );
-        assert_eq!(
-            by_label("claude-haiku-5-5").thinking.as_deref(),
-            Some("disabled")
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("skipping anthropic") && !out.contains("sk-"),
+            "{out}"
         );
+
+        let msg = targets(&["nope"], &[], &[]).unwrap_err().to_string();
+        assert!(msg.starts_with("unknown endpoint 'nope' ("), "{msg}");
+        assert!(
+            msg.contains("current, custom, openrouter, anthropic, openai"),
+            "{msg}"
+        );
+        assert!(msg.ends_with("; a provider takes +sysbp)"), "{msg}");
     }
 
     #[test]

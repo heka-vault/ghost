@@ -157,10 +157,15 @@ fn ctx(turns: &[&str]) -> Context {
 }
 
 #[tokio::test]
-async fn a_text_reply_streams_as_the_events_an_http_model_gives_and_nothing_is_inherited() {
+async fn a_text_reply_streams_cleanly_with_private_prompt_file_and_clean_env() {
+    use std::os::unix::fs::PermissionsExt;
     let fake = Fake::new(json!({"turns": [[{"text": "Hello there, friendly test assistant!"}]]}));
     let model = fake.model();
-    let events = collect(&model, ctx(&["Say hello in five words."])).await;
+    let persona = "You are Ledger. PERSONA-dry-exact. MEMORY-the-operator-banks-at-Halifax. \
+                   RULES-UK-dates-always.";
+    let mut c = Context::new(persona);
+    c.push(Message::user("Say hello in five words."));
+    let events = collect(&model, c).await;
     assert_eq!(text_of(&events), "Hello there, friendly test assistant!");
     assert!(events.iter().any(|e| matches!(e, Ok(Event::Usage(_)))));
     assert_eq!(
@@ -189,21 +194,6 @@ async fn a_text_reply_streams_as_the_events_an_http_model_gives_and_nothing_is_i
         fake.log("turns.jsonl")[0]["text"],
         "Say hello in five words."
     );
-}
-
-#[tokio::test]
-async fn the_prompt_is_a_private_file_never_the_command_line() {
-    use std::os::unix::fs::PermissionsExt;
-    let fake = Fake::new(json!({"turns": [[{"text": "Hello."}]]}));
-    let model = fake.model();
-    let persona = "You are Ledger. PERSONA-dry-exact. MEMORY-the-operator-banks-at-Halifax. \
-                   RULES-UK-dates-always.";
-    let mut c = Context::new(persona);
-    c.push(Message::user("Hi."));
-    let events = collect(&model, c).await;
-    assert_eq!(text_of(&events), "Hello.");
-    let runs = fake.sessions();
-    let argv: Vec<String> = serde_json::from_value(runs[0]["argv"].clone()).unwrap();
     let line = argv.join(" ");
     for part in persona.split_whitespace() {
         assert!(
@@ -233,47 +223,48 @@ async fn the_prompt_is_a_private_file_never_the_command_line() {
 }
 
 #[tokio::test]
-async fn a_process_that_died_leaves_no_prompt_and_a_crashs_leftovers_go_at_the_next_start() {
-    let fake = Fake::new(json!({"turns": [[{"die": true}], [{"text": "Back."}]]}));
-    // What a Ghost killed mid-session left: its process folder, the prompt in it.
-    let left = fake.run_dir().join("p4194999-crashed");
-    std::fs::create_dir_all(&left).unwrap();
-    std::fs::write(left.join("system-prompt.md"), "an older persona").unwrap();
-    let model = fake.model();
-    let mut c = ctx(&["Hi."]);
-    let died = collect(&model, c.clone()).await;
-    assert!(died.iter().any(|e| e.is_err()));
-    assert!(
-        !left.exists(),
-        "a stopped Ghost's leftovers are swept at the next start"
-    );
-    assert!(
-        fake.folders().is_empty(),
-        "the dead process's folder went with it"
-    );
-    c.push_reply("x", vec![]);
-    c.push(Message::user("Again."));
-    let again = collect(&model, c).await;
-    assert_eq!(text_of(&again), "Back.");
-    assert_eq!(fake.folders().len(), 1, "one live process, one folder");
-}
-
-#[tokio::test]
-async fn a_version_without_the_prompt_file_is_refused_rather_than_given_it_on_argv() {
-    let fake = Fake::new(json!({"no_prompt_file": true, "turns": [[{"text": "never"}]]}));
-    let events = collect(&fake.model(), ctx(&["Hi."])).await;
+async fn a_version_without_needed_switches_or_missing_binary_is_refused() {
+    let no_prompt = Fake::new(json!({"no_prompt_file": true, "turns": [[{"text": "never"}]]}));
+    let events = collect(&no_prompt.model(), ctx(&["Hi."])).await;
     assert_eq!(
         events.iter().find_map(|e| e.as_ref().err()),
         Some(&LlmError::Program(ProgramFailure::Unsupported))
     );
-    assert!(fake.sessions().is_empty());
+    assert!(no_prompt.sessions().is_empty());
     let found =
-        ghost_core::other_tools::program::look(&fake.bin, &fake.settings().started_env).await;
+        ghost_core::other_tools::program::look(&no_prompt.bin, &no_prompt.settings().started_env)
+            .await;
     assert_eq!(found.missing, vec!["--system-prompt-file"]);
+
+    let help = std::fs::read_to_string(HELP)
+        .unwrap()
+        .replace("--strict-mcp-config", "--something-else");
+    let no_strict = Fake::with_help(json!({"turns": [[{"text": "never"}]]}), help);
+    let events = collect(&no_strict.model(), ctx(&["Hi."])).await;
+    assert_eq!(
+        events.iter().find_map(|e| e.as_ref().err()),
+        Some(&LlmError::Program(ProgramFailure::Unsupported))
+    );
+    assert!(
+        no_strict.sessions().is_empty(),
+        "never run without its own tools off"
+    );
+
+    let missing = ClaudeCode::new(Settings::new(
+        "/nonexistent/claude".into(),
+        "haiku",
+        HashMap::new(),
+    ));
+    let events = collect(&missing, ctx(&["Hi."])).await;
+    assert_eq!(
+        events.iter().find_map(|e| e.as_ref().err()),
+        Some(&LlmError::Program(ProgramFailure::Missing))
+    );
 }
 
 #[tokio::test]
-async fn a_tool_call_is_parked_for_the_stage_and_its_result_is_the_programs_answer() {
+async fn a_tool_call_is_parked_and_unmade_calls_are_refused() {
+    // Executed tool call: parked at the relay until the stage sends back its result.
     let fake = Fake::new(json!({"turns": [[
         {"tool": "clock_read", "input": {}},
         {"text": "It is noon."}
@@ -298,7 +289,6 @@ async fn a_tool_call_is_parked_for_the_stage_and_its_result_is_the_programs_answ
         fake.log("results.jsonl").is_empty(),
         "nothing ran: the call waits at the relay"
     );
-    // The stage ran it (through the gate) and asks again with the result.
     c.push_reply("", vec![call.clone()]);
     c.push_result(&call.id, &json!({"time": "12:00"}));
     let second = collect(&model, c).await;
@@ -309,6 +299,35 @@ async fn a_tool_call_is_parked_for_the_stage_and_its_result_is_the_programs_answ
     assert_eq!(answer["isError"], false);
     assert_eq!(answer["content"][0]["text"], r#"{"time":"12:00"}"#);
     assert_eq!(fake.sessions().len(), 1, "one process for the whole turn");
+
+    // Unmade tool call: refused with NOT_RUN and the program stopped on it.
+    let fake = Fake::new(json!({"turns": [
+        [{"tool": "github_issue_comment", "input": {"body": "hi"}}, {"text": "Done."}],
+        [{"text": "Okay, I won't."}]
+    ]}));
+    let model = fake.model();
+    let mut c = ctx(&["Comment hi on the issue."]);
+    let first = collect(&model, c.clone()).await;
+    let call = first
+        .iter()
+        .find_map(|e| match e {
+            Ok(Event::ToolCall(c)) => Some(c.clone()),
+            _ => None,
+        })
+        .unwrap();
+    c.push_reply("", vec![]);
+    c.push(Message::user("Actually, don't."));
+    let second = collect(&model, c).await;
+    assert_eq!(text_of(&second), "Okay, I won't.");
+    let results = fake.log("results.jsonl");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["name"], call.name);
+    let answer = &results[0]["answer"]["result"];
+    assert_eq!(
+        answer["isError"], true,
+        "the program is told it was not run"
+    );
+    assert_eq!(answer["content"][0]["text"], NOT_RUN);
 }
 
 #[tokio::test]
@@ -346,47 +365,23 @@ async fn a_reply_dropped_mid_text_interrupts_the_program_and_the_next_turn_is_he
 }
 
 #[tokio::test]
-async fn a_call_the_stage_never_made_is_refused_and_the_program_stopped_on_it() {
-    let fake = Fake::new(json!({"turns": [
-        [{"tool": "github_issue_comment", "input": {"body": "hi"}}, {"text": "Done."}],
-        [{"text": "Okay, I won't."}]
-    ]}));
-    let model = fake.model();
-    let mut c = ctx(&["Comment hi on the issue."]);
-    let first = collect(&model, c.clone()).await;
-    let call = first
-        .iter()
-        .find_map(|e| match e {
-            Ok(Event::ToolCall(c)) => Some(c.clone()),
-            _ => None,
-        })
-        .unwrap();
-    // The operator went on before Ghost acted: the stage keeps the reply without its calls.
-    c.push_reply("", vec![]);
-    c.push(Message::user("Actually, don't."));
-    let second = collect(&model, c).await;
-    assert_eq!(text_of(&second), "Okay, I won't.");
-    let results = fake.log("results.jsonl");
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["name"], call.name);
-    let answer = &results[0]["answer"]["result"];
-    assert_eq!(
-        answer["isError"], true,
-        "the program is told it was not run"
-    );
-    assert_eq!(answer["content"][0]["text"], NOT_RUN);
-}
-
-#[tokio::test]
-async fn a_process_that_dies_mid_turn_is_a_spoken_failure_and_the_next_turn_starts_fresh() {
+async fn a_process_that_dies_sweeps_leftovers_and_restarts_with_history() {
     let fake = Fake::new(json!({"turns": [
         [{"text": "Hello."}],
         [{"die": true}],
         [{"text": "Back again."}]
     ]}));
+    // What a Ghost killed mid-session left: its process folder, the prompt in it.
+    let left = fake.run_dir().join("p4194999-crashed");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("system-prompt.md"), "an older persona").unwrap();
     let model = fake.model();
     let mut c = ctx(&["Hi."]);
     let _ = collect(&model, c.clone()).await;
+    assert!(
+        !left.exists(),
+        "a stopped Ghost's leftovers are swept at the next start"
+    );
     c.push_reply("Hello.", vec![]);
     c.push(Message::user("Tell me a thing."));
     let died = collect(&model, c.clone()).await;
@@ -395,12 +390,17 @@ async fn a_process_that_dies_mid_turn_is_a_spoken_failure_and_the_next_turn_star
         .find_map(|e| e.as_ref().err())
         .expect("an error");
     assert_eq!(err, &LlmError::Program(ProgramFailure::Died));
+    assert!(
+        fake.folders().is_empty(),
+        "the dead process's folder went with it"
+    );
     let said = ghost_llm::spoken_failure(err);
     assert!(said.contains("Claude Code stopped partway"), "{said}");
     c.push_reply(said, vec![]);
     c.push(Message::user("Try again."));
     let again = collect(&model, c).await;
     assert_eq!(text_of(&again), "Back again.");
+    assert_eq!(fake.folders().len(), 1, "one live process, one folder");
     assert_eq!(fake.sessions().len(), 2, "a fresh process");
     let turns = fake.log("turns.jsonl");
     let fresh = turns.last().unwrap()["text"].as_str().unwrap().to_string();
@@ -448,33 +448,6 @@ async fn a_signed_out_program_is_said_as_its_sign_in_and_a_refused_retry_is_not_
     );
 }
 
-#[tokio::test]
-async fn a_version_without_a_needed_switch_is_refused_before_anything_runs() {
-    let help = std::fs::read_to_string(HELP)
-        .unwrap()
-        .replace("--strict-mcp-config", "--something-else");
-    let fake = Fake::with_help(json!({"turns": [[{"text": "never"}]]}), help);
-    let events = collect(&fake.model(), ctx(&["Hi."])).await;
-    assert_eq!(
-        events.iter().find_map(|e| e.as_ref().err()),
-        Some(&LlmError::Program(ProgramFailure::Unsupported))
-    );
-    assert!(
-        fake.sessions().is_empty(),
-        "never run without its own tools off"
-    );
-    let missing = ClaudeCode::new(Settings::new(
-        "/nonexistent/claude".into(),
-        "haiku",
-        HashMap::new(),
-    ));
-    let events = collect(&missing, ctx(&["Hi."])).await;
-    assert_eq!(
-        events.iter().find_map(|e| e.as_ref().err()),
-        Some(&LlmError::Program(ProgramFailure::Missing))
-    );
-}
-
 /// The relay's address and bearer, from the app file the fake was given.
 fn relay_of(fake: &Fake) -> (String, String) {
     let runs = fake.sessions();
@@ -514,13 +487,20 @@ async fn post(url: &str, auth: Option<&str>, origin: Option<&str>, body: Value) 
 }
 
 #[tokio::test]
-async fn the_relay_refuses_a_wrong_bearer_a_browser_an_unoffered_tool_and_a_session_ended() {
+async fn the_relay_enforces_auth_origin_tools_and_models_list_until_session_ends() {
     let fake = Fake::new(json!({"turns": [[{"text": "Hi."}]]}));
     let model = fake.model();
     model
         .warm("You are Ghost, a test.", &tools())
         .await
         .unwrap();
+    let models = model.models().await.unwrap();
+    assert_eq!(
+        models.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(),
+        ["haiku", "sonnet"]
+    );
+    assert!(fake.log("turns.jsonl").is_empty());
+
     let (url, bearer) = relay_of(&fake);
     let call = |name: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}});
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
@@ -569,15 +549,4 @@ async fn the_relay_refuses_a_wrong_bearer_a_browser_an_unoffered_tool_and_a_sess
         .send()
         .await;
     assert!(gone.is_err(), "nothing listens once the session has ended");
-}
-
-#[tokio::test]
-async fn the_models_are_the_programs_own_list_and_asking_them_asks_no_model() {
-    let fake = Fake::new(json!({"turns": []}));
-    let models = fake.model().models().await.unwrap();
-    assert_eq!(
-        models.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(),
-        ["haiku", "sonnet"]
-    );
-    assert!(fake.log("turns.jsonl").is_empty());
 }

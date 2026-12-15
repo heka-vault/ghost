@@ -149,7 +149,7 @@ mod tests {
     // names and distinct values.
 
     #[test]
-    fn every_value_in_a_nested_result_is_replaced() {
+    fn every_value_is_replaced_whole_in_a_nested_result_and_a_short_one_is_not_looked_for() {
         also_redact(
             "test-nested",
             [("GITHUB_TOKEN".into(), "ghp_nestedvalue1234".into())],
@@ -160,10 +160,8 @@ mod tests {
         assert_eq!(out["list"][0], "[password: GITHUB_TOKEN]");
         assert!(out.get("[password: GITHUB_TOKEN]").is_some());
         assert_eq!(redact_text("plain"), "plain");
-    }
 
-    #[test]
-    fn a_value_inside_another_is_replaced_whole_and_schemes_are_stripped() {
+        // A value inside another is replaced whole, and schemes are stripped.
         also_redact(
             "test-whole",
             [
@@ -183,26 +181,23 @@ mod tests {
             redact_text("Bearer insidewhole-and-more"),
             "[password: LONG_KEY]"
         );
-    }
 
-    #[test]
-    fn a_short_value_is_held_but_not_looked_for() {
+        // A short value is held but not looked for.
         also_redact("test-short", [("PIN".into(), "1234".into())]);
         assert!(password_names().contains("PIN"));
         assert_eq!(redact_text("page 1234"), "page 1234");
     }
 
     #[test]
-    fn a_source_registering_again_drops_what_it_no_longer_holds() {
+    fn a_source_registering_again_drops_what_it_no_longer_holds_and_child_env_leaves_every_password_out()
+     {
         also_redact("test-again", [("GONE".into(), "gonevalue9876".into())]);
         assert_eq!(redact_text("gonevalue9876"), "[password: GONE]");
         also_redact("test-again", []);
         assert_eq!(redact_text("gonevalue9876"), "gonevalue9876");
         assert!(!password_names().contains("GONE"));
-    }
 
-    #[test]
-    fn child_env_leaves_every_password_out() {
+        // A child's environment leaves every password out.
         also_redact("test-env", [("ENV_SECRET".into(), "envsecretvalue".into())]);
         let base = vec![
             ("PATH".to_string(), "/bin".to_string()),

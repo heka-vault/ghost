@@ -95,17 +95,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_capacity_is_seconds_at_rate() {
+    fn ring_capacity_is_seconds_at_rate_and_an_overrun_drops_and_counts() {
         let (p, _c) = ring(16_000, 1.0);
         assert_eq!(p.buffer().capacity(), 16_000);
         let (p, _c) = ring(24_000, 0.5);
         assert_eq!(p.buffer().capacity(), 12_000);
         let (p, _c) = ring(16_000, 0.0);
         assert_eq!(p.buffer().capacity(), 1); // never zero
+
+        let (mut p, mut c) = RingBuffer::<i16>::new(4);
+        assert_eq!(push_samples(&mut p, &[1, 2, 3]), (3, 0));
+        assert_eq!(push_samples(&mut p, &[4, 5, 6]), (1, 2));
+        assert_eq!(push_samples(&mut p, &[7]), (0, 1));
+        assert_eq!(pop_frame(&mut c, 4), Some(vec![1, 2, 3, 4]));
+        assert_eq!(push_samples(&mut p, &[]), (0, 0));
+
+        let (mut p, mut c) = RingBuffer::<i16>::new(8);
+        assert_eq!(drop_all(&mut c), 0);
+        push_samples(&mut p, &[1, 2, 3]);
+        assert_eq!(drop_all(&mut c), 3);
+        assert!(c.is_empty());
+        assert_eq!(push_samples(&mut p, &[0; 8]), (8, 0));
     }
 
     #[test]
-    fn bytes_round_trip_little_endian() {
+    fn bytes_round_trip_little_endian_ignoring_an_odd_byte_and_taking_what_fits() {
         let (mut p, mut c) = RingBuffer::<i16>::new(8);
         let samples: [i16; 3] = [1, -2, i16::MIN];
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -118,27 +132,19 @@ mod tests {
             &[0xAA, 0xAA],
             "bytes past the data are untouched"
         );
-    }
-
-    #[test]
-    fn an_odd_trailing_byte_is_ignored() {
-        let (mut p, mut c) = RingBuffer::<i16>::new(8);
+        // An odd trailing byte is ignored.
         assert_eq!(push_le_bytes(&mut p, &[1, 0, 2]), (1, 0));
         assert_eq!(pop_frame(&mut c, 1), Some(vec![1]));
+        // A short output takes what fits.
+        push_samples(&mut p, &[1, 2, 3]);
+        let mut out = [0u8; 3]; // room for one sample and a stray byte
+        assert_eq!(pop_into_le_bytes(&mut c, &mut out), 1);
+        assert_eq!(c.slots(), 2);
+        assert_eq!(pop_into_le_bytes(&mut c, &mut []), 0);
     }
 
     #[test]
-    fn overrun_drops_and_counts() {
-        let (mut p, mut c) = RingBuffer::<i16>::new(4);
-        assert_eq!(push_samples(&mut p, &[1, 2, 3]), (3, 0));
-        assert_eq!(push_samples(&mut p, &[4, 5, 6]), (1, 2));
-        assert_eq!(push_samples(&mut p, &[7]), (0, 1));
-        assert_eq!(pop_frame(&mut c, 4), Some(vec![1, 2, 3, 4]));
-        assert_eq!(push_samples(&mut p, &[]), (0, 0));
-    }
-
-    #[test]
-    fn pop_frame_waits_for_a_whole_frame() {
+    fn pop_frame_waits_for_a_whole_frame_and_crosses_the_wrap() {
         let (mut p, mut c) = RingBuffer::<i16>::new(1000);
         push_samples(&mut p, &[0; 319]);
         assert_eq!(pop_frame(&mut c, 320), None);
@@ -147,10 +153,7 @@ mod tests {
         assert_eq!(f.len(), 320);
         assert_eq!(f[319], 7);
         assert_eq!(pop_frame(&mut c, 320), None);
-    }
 
-    #[test]
-    fn pop_frame_crosses_the_wrap() {
         let (mut p, mut c) = RingBuffer::<i16>::new(6);
         push_samples(&mut p, &[1, 2, 3, 4]);
         pop_frame(&mut c, 4);
@@ -160,25 +163,5 @@ mod tests {
         let mut out = [0u8; 8];
         assert_eq!(pop_into_le_bytes(&mut c, &mut out), 4);
         assert_eq!(out, [9, 0, 10, 0, 11, 0, 12, 0]);
-    }
-
-    #[test]
-    fn drop_all_empties_the_ring() {
-        let (mut p, mut c) = RingBuffer::<i16>::new(8);
-        assert_eq!(drop_all(&mut c), 0);
-        push_samples(&mut p, &[1, 2, 3]);
-        assert_eq!(drop_all(&mut c), 3);
-        assert!(c.is_empty());
-        assert_eq!(push_samples(&mut p, &[0; 8]), (8, 0));
-    }
-
-    #[test]
-    fn pop_into_short_output_takes_what_fits() {
-        let (mut p, mut c) = RingBuffer::<i16>::new(8);
-        push_samples(&mut p, &[1, 2, 3]);
-        let mut out = [0u8; 3]; // room for one sample and a stray byte
-        assert_eq!(pop_into_le_bytes(&mut c, &mut out), 1);
-        assert_eq!(c.slots(), 2);
-        assert_eq!(pop_into_le_bytes(&mut c, &mut []), 0);
     }
 }

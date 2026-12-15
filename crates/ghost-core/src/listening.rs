@@ -178,6 +178,16 @@ mod tests {
         again.on().unwrap();
         let third = Mic::new();
         assert_eq!(third.attach(store).unwrap(), Listening::On);
+
+        // A click before the store opened is kept.
+        let mic = Mic::new();
+        mic.off(None).unwrap();
+        let store = items();
+        assert_eq!(
+            mic.attach(store.clone()).unwrap(),
+            Listening::Off { until: None }
+        );
+        assert_eq!(store.setting(KEY).unwrap().as_deref(), Some(OFF));
     }
 
     #[test]
@@ -193,19 +203,15 @@ mod tests {
         assert!(set.is_off(Utc::now()));
         assert!(!set.is_off(t + Duration::seconds(1)));
         assert_eq!(Mic::new().attach(store).unwrap(), set);
-    }
 
-    #[test]
-    fn an_end_that_passed_while_ghost_was_down_is_listening() {
+        // An end that passed while Ghost was down is listening.
         let store = items();
         store
             .set_setting(KEY, &iso(&(Utc::now() - Duration::minutes(1))))
             .unwrap();
         assert_eq!(Mic::new().attach(store).unwrap(), Listening::On);
-    }
 
-    #[test]
-    fn more_than_a_day_is_a_day_and_an_unreadable_value_is_off() {
+        // More than a day is a day, and an unreadable value is off.
         let mic = Mic::new();
         let Listening::Off { until: Some(t) } = mic.off(Some(100_000)).unwrap() else {
             panic!()
@@ -215,18 +221,6 @@ mod tests {
             Listening::decode(Some("soon")),
             Listening::Off { until: None }
         );
-    }
-
-    #[test]
-    fn a_click_before_the_store_opened_is_kept() {
-        let mic = Mic::new();
-        mic.off(None).unwrap();
-        let store = items();
-        assert_eq!(
-            mic.attach(store.clone()).unwrap(),
-            Listening::Off { until: None }
-        );
-        assert_eq!(store.setting(KEY).unwrap().as_deref(), Some(OFF));
     }
 
     #[tokio::test]

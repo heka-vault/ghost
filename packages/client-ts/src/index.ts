@@ -16,8 +16,6 @@ import createClient, { type Client } from "openapi-fetch";
 
 import type { components, paths } from "./schema";
 
-export { PAIR_LINK, type PairLink, pairLink, parsePairLink } from "./pairLink";
-
 export type Schemas = components["schemas"];
 export type Status = Schemas["Status"];
 export type Build = Schemas["Build"];
@@ -116,11 +114,6 @@ export type ConversationUpdate = Schemas["ConversationUpdate"];
 export type TurnView = Schemas["TurnView"];
 export type CompactionView = Schemas["CompactionView"];
 export type VoiceInfo = Schemas["VoiceInfo"];
-export type PhoneView = Schemas["PhoneView"];
-export type PhoneDevice = Schemas["PhoneDevice"];
-export type PhonePairing = Schemas["PhonePairing"];
-/** One phone listen address and whether it is on the home network or the tunnel (ADR 0020). */
-export type PhoneAddress = Schemas["PhoneAddress"];
 /** An outside tool the operator connected to Ghost (ADR 0048). Never its token. */
 export type ClientView = Schemas["ClientView"];
 export type ClientsView = Schemas["ClientsView"];
@@ -229,11 +222,22 @@ export type DictationScene = Schemas["DictationScene"];
 /** The dictation key in Settings › Sound: the switch, where it stands, GNOME's words for the key, the tidy. */
 export type DictationKeyView = Schemas["DictationKeyView"];
 export type DictationKeyBody = Schemas["DictationKeyBody"];
+export type DictationTyping = Schemas["DictationTyping"];
 export type TidySource = Schemas["TidySource"];
 /** A run started or ended (ADR 0060). */
 export type RunPhase = Schemas["RunEvent"]["phase"];
 /** `aec` is ghost.mic, after the echo canceller; `raw` the array under it. */
 export type HearChannel = "aec" | "raw";
+
+/** Ghost's explicitly linked T3 Code destination (ADR 0081). */
+export type ThreadLinkState = Schemas["ThreadLinkState"];
+export type ThreadLinkTarget = Schemas["ThreadLinkTarget"];
+export type ThreadLinkView = Schemas["ThreadLinkView"];
+export type ThreadLinkChoicesRequest = Schemas["ThreadLinkChoicesRequest"];
+export type ThreadChoiceView = Schemas["ThreadChoiceView"];
+export type ThreadLinkChoicesView = Schemas["ThreadLinkChoicesView"];
+export type ThreadLinkSelectRequest = Schemas["ThreadLinkSelectRequest"];
+export type ThreadLinkUnlinkView = Schemas["ThreadLinkUnlinkView"];
 
 /** Payloads on the /events WebSocket (first message is a plain Status snapshot). */
 export type GhostEvent =
@@ -705,20 +709,6 @@ export class GhostClient {
     return unwrap(this.api.POST("/runs/{run_id}/cancel", { params: { path: { run_id: id } } }));
   }
 
-  // --- phone (ADR 0016) ----------------------------------------------------------------
-  /** The phone listener's address (null when GHOST_PHONE_LISTEN is unset) and the paired phone. */
-  phone() {
-    return unwrap(this.api.GET("/phone"));
-  }
-  /** A new six-digit pairing code; replaces the last one. 409 when the listener is off. */
-  pairPhone() {
-    return unwrap(this.api.POST("/phone/pairing"));
-  }
-  /** Forget the paired phone. Its signatures stop working and a running phone session ends. */
-  forgetPhone() {
-    return unwrap(this.api.DELETE("/phone"));
-  }
-
   // --- outside tools (ADR 0048) ----------------------------------------------------------
   /** The tools connected to Ghost, when each was last used, and where Ghost listens for them. */
   clients() {
@@ -988,9 +978,30 @@ export class GhostClient {
   allowDictationEscape() {
     return unwrap(this.api.POST("/dictation/key/escape"));
   }
+  /** Ask GNOME to let Ghost type into apps (keyboard-only access, without enabling the key); answers once it is settled. */
+  allowDictationTyping() {
+    return unwrap(this.api.POST("/dictation/key/typing"));
+  }
   /** Stop the dictation going on and read it: answers once the text is typed or on the clipboard. The words are never in the answer. */
   stopDictation() {
     return unwrap(this.api.POST("/dictation/stop"));
+  }
+  // ------------------------------------------------------------------ linked T3 thread (ADR 0081, M5)
+  /** The stored T3 Code destination and its live verification state (never reads messages or clears a broken link). */
+  threadLink() {
+    return unwrap(this.api.GET("/thread-link"));
+  }
+  /** Non-subagent T3 threads for an explicit project ID or absolute workspace path. Never guesses cwd. */
+  threadLinkChoices(body: ThreadLinkChoicesRequest) {
+    return unwrap(this.api.POST("/thread-link/choices", { body }));
+  }
+  /** Verify and save an operator-chosen T3 Code thread destination. */
+  setThreadLink(body: ThreadLinkSelectRequest) {
+    return unwrap(this.api.PUT("/thread-link", { body }));
+  }
+  /** Explicitly clear the stored T3 Code thread link. */
+  clearThreadLink() {
+    return unwrap(this.api.DELETE("/thread-link"));
   }
   // ------------------------------------------------------------------ removing Ghost (#147)
   /** What Ghost left on this computer, by kind, with sizes. The removal is the app's (`remove_ghost`). */

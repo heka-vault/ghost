@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn install_status_and_remove_from_an_appimage() {
+    fn install_status_and_remove_from_an_appimage_and_nothing_from_a_deb() {
         let t = tempfile::tempdir().unwrap();
         let app = t.path().join("Ghost.AppImage");
         std::fs::write(&app, b"ELF").unwrap();
@@ -158,10 +158,7 @@ mod tests {
         assert_eq!(v["on_path"], false);
         let (code, out, _) = run(&["remove"], &env);
         assert_eq!((code, out.contains("removed")), (0, true));
-    }
-
-    #[test]
-    fn a_deb_has_nothing_to_install() {
+        // A .deb has nothing to install.
         let t = tempfile::tempdir().unwrap();
         let env = Env {
             home: Some(t.path().to_path_buf()),

@@ -5,15 +5,19 @@
  * `&covered=1` (a full-screen app has the only monitor), `&side=left|right`,
  * `&placement=beside|centre|corner`, `&captions=off|muted|always`, `&sound=muted`,
  * `&sharing=hidden|shown|asking` (with `&capture=yes`: what the operator chose for the share),
+ * `&floating=off&bubble=on` exercises just the speech bubble over the synthetic session.
  * `&first=1` (the first run's wake beat is open: its moment floats over the main window).
  */
 import { useEffect, useState } from "react";
 
 import type { FloatingCaptions, FloatingPlacement } from "../app/floating";
 import { inTauri } from "../transport";
+import { watchShell } from "./watchShell";
 import { type Capture, type Sharing, sharingOf } from "./scene";
 
 export interface ShellWord {
+  room: boolean;
+  bubble: boolean;
   mainActive: boolean;
   capture: Capture | null;
   /** What to do about a share now (the shell's `share.rs`). */
@@ -30,6 +34,7 @@ export interface Sound {
 }
 
 export interface Summoned {
+  anchor: [number, number] | null;
   choice: { monitor: number; side: "centre" | "left" | "right"; why: string; covered: boolean } | null;
   monitor: { name: string } | null;
   workspace: number | null;
@@ -54,13 +59,14 @@ export function setRegion(rects: [number, number, number, number][]): void {
   void invoke("floating_region", { rects });
 }
 
-/** The wake: the shell picks the monitor from what it knows now and moves there. */
-export async function summon(): Promise<Summoned> {
-  const got = await invoke<Summoned>("floating_summon");
+/** Both bubbles use the caret or pointer. Keep the existing native argument name. */
+export async function summon(atCursor = false): Promise<Summoned> {
+  const got = await invoke<Summoned>("floating_summon", { dictating: atCursor });
   if (got) return got;
   const p = params();
   const side = p.get("side");
   return {
+    anchor: null,
     choice: { monitor: 0, side: side === "left" || side === "right" ? side : "centre", why: "only", covered: p.get("covered") === "1" },
     monitor: null,
     workspace: null,
@@ -108,6 +114,9 @@ export function useShellWord(): ShellWord {
     const sh = p.get("sharing");
     const capture: Capture | null = c === "yes" || c === "no" || c === "unknown" ? c : null;
     return {
+      // Wait for the actual switches and sharing policy before drawing.
+      room: !inTauri && p.get("floating") !== "off",
+      bubble: !inTauri && p.get("bubble") !== "off",
       mainActive: p.get("main") === "active",
       capture,
       sharing: sharingOf(capture, sh === "hidden" || sh === "shown" || sh === "asking" ? sh : null),
@@ -118,35 +127,28 @@ export function useShellWord(): ShellWord {
   });
   useEffect(() => {
     if (!inTauri) return;
-    let stop: (() => void) | null = null;
-    let live = true;
-    void (async () => {
-      type Settings = { placement?: FloatingPlacement; captions?: FloatingCaptions };
-      const first = await invoke<{ main_active: boolean; capture: Capture | null; sharing?: Sharing; settings: Settings; first_meeting?: boolean }>("floating_shell");
-      if (live && first)
-        setWord({
-          mainActive: first.main_active,
-          capture: first.capture,
-          sharing: sharingOf(first.capture, first.sharing),
-          placement: first.settings?.placement ?? "beside",
-          captions: first.settings?.captions ?? "off",
-          firstMeeting: !!first.first_meeting,
-        });
-      const { listen } = await import("@tauri-apps/api/event");
-      const un = await listen<{ t: string; active?: boolean; on?: boolean; capture?: Capture; sharing?: Sharing; settings?: Settings }>("floating://shell", (e) => {
-        const m = e.payload;
-        if (m.t === "main_active") setWord((w) => ({ ...w, mainActive: !!m.active }));
-        else if (m.t === "first_meeting") setWord((w) => ({ ...w, firstMeeting: !!m.on }));
-        else if (m.t === "capture" && m.capture) setWord((w) => ({ ...w, capture: m.capture!, sharing: sharingOf(m.capture!, m.sharing) }));
-        else if (m.t === "settings" && m.settings) setWord((w) => ({ ...w, placement: m.settings!.placement ?? "beside", captions: m.settings!.captions ?? "off" }));
-      });
-      if (live) stop = un;
-      else un();
-    })();
-    return () => {
-      live = false;
-      stop?.();
+    type Snapshot = {
+      settings: { on: boolean; bubble: boolean; placement: FloatingPlacement; captions: FloatingCaptions };
+      main_active: boolean;
+      capture: Capture | null;
+      sharing: Sharing;
+      first_meeting: boolean;
     };
+    return watchShell<Snapshot>("floating://shell", "floating_shell", (s) => {
+      // The shell sends preferences and then the initial sharing decision.
+      // Until both arrive, keep all text off the screen.
+      if (s.capture === null) return;
+      setWord({
+        room: s.settings.on,
+        bubble: s.settings.bubble,
+        mainActive: s.main_active,
+        capture: s.capture,
+        sharing: sharingOf(s.capture, s.sharing),
+        placement: s.settings.placement,
+        captions: s.settings.captions,
+        firstMeeting: s.first_meeting,
+      });
+    });
   }, []);
   return word;
 }

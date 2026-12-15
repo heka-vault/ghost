@@ -388,7 +388,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_signature_header_with_a_high_byte_is_refused_not_a_crash() {
+    async fn a_high_byte_signature_or_an_unknown_hook_is_refused_before_the_body_is_read() {
         let w = wired();
         let app = hooks_app(w.intake.clone());
         let body = serde_json::to_vec(&json!({"job": "backup", "ok": false})).unwrap();
@@ -401,12 +401,7 @@ pub(crate) mod tests {
         req = req.header(H_SIG, HeaderValue::from_bytes(b"sha256=\xff").unwrap());
         let r = send(&app, req.body(Body::from(body)).unwrap()).await;
         assert_eq!(r, (StatusCode::UNAUTHORIZED, json!({"error": "refused"})));
-    }
-
-    #[tokio::test]
-    async fn an_unknown_hook_is_not_found_before_its_body_is_read() {
-        let w = wired();
-        let app = hooks_app(w.intake.clone());
+        // An unknown hook is not found before its body is read.
         let unread = Body::from_stream(futures::stream::poll_fn(
             |_| -> Poll<Option<Result<Bytes, Infallible>>> { panic!("the body was read") },
         ));

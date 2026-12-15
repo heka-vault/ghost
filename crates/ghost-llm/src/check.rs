@@ -555,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_connection_needs_no_advice() {
+    fn advice_covers_quick_slow_and_live_connections() {
         let over = SLOW_FIRST_WORD_SECS;
         assert_eq!(
             advice(&[quick("main", "s", 0.8)], false, None, &[], over),
@@ -564,11 +564,7 @@ mod tests {
         // The fast model answers first: a slow main model behind a quick one is fine.
         let both = [quick("main", "s", 2.0), quick("fast", "h", 0.6)];
         assert_eq!(advice(&both, true, None, &[], over), None);
-    }
 
-    #[test]
-    fn a_slow_connection_says_what_would_help_in_one_line_and_never_switches() {
-        let over = SLOW_FIRST_WORD_SECS;
         let tried = [
             Tried {
                 label: "claude-haiku-5-5 via openrouter".into(),
@@ -613,11 +609,8 @@ mod tests {
         ));
         assert!(!a.contains('\n'));
         assert!(a.chars().count() <= 200, "{} chars: {a}", a.chars().count());
-    }
 
-    #[test]
-    fn the_operators_own_turns_say_it_too() {
-        let over = SLOW_FIRST_WORD_SECS;
+        // The operator's own live turns trigger advice too, including under the hold bar.
         let a = advice(&[quick("main", "s", 0.9)], true, Some((1.8, 10)), &[], over).unwrap();
         assert_eq!(a.secs, 1.8);
         assert_eq!(
@@ -625,7 +618,6 @@ mod tests {
             "Replies are starting slowly on this connection: about 1.8 s to the first word. \
              Test it in Settings › Model."
         );
-        // No check yet: the operator's turns alone say it.
         assert!(advice(&[], true, Some((2.0, 6)), &[], over).is_some());
         assert_eq!(
             advice(
@@ -637,24 +629,20 @@ mod tests {
             ),
             None
         );
-        // Under a lower bar (a note that holds), 1.4 s is still slow.
         assert!(advice(&[], true, Some((1.4, 10)), &[], QUICK_AGAIN_SECS).is_some());
     }
 
     #[test]
-    fn a_median_and_the_worst() {
+    fn timing_stats_and_cache_text_invariants() {
         let t = Timing::of(&[0.9, 0.5, 2.0]);
         assert_eq!(t.median, Some(0.9));
         assert_eq!(t.worst, Some(2.0));
         assert_eq!(Timing::of(&[1.0, 2.0]).median, Some(1.5));
         assert_eq!(Timing::of(&[]), Timing::default());
-    }
 
-    #[test]
-    fn the_cache_text_is_long_enough_and_fixed() {
-        let t = cache_text();
-        assert!(t.len() > 19_000, "{} chars", t.len());
-        assert_eq!(t, cache_text());
+        let text = cache_text();
+        assert!(text.len() > 19_000, "{} chars", text.len());
+        assert_eq!(text, cache_text());
     }
 
     #[test]

@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ratios_match_cpython() {
+    fn ratios_and_their_blocks_match_cpython() {
         // Values from `difflib.SequenceMatcher(None, a, b).ratio()`.
         assert_eq!(ratio("", ""), 1.0);
         assert_eq!(ratio("abc", "abc"), 1.0);
@@ -127,10 +127,7 @@ mod tests {
         assert!((ratio("gst", "gs") - 0.8).abs() < 1e-12);
         assert!((ratio("kst", "gst") - 2.0 / 3.0).abs() < 1e-12);
         assert_eq!(ratio("abc", "xyz"), 0.0);
-    }
-
-    #[test]
-    fn blocks_are_leftmost_and_merged() {
+        // The blocks under them are leftmost and merged.
         let a: Vec<char> = "abxcd".chars().collect();
         let b: Vec<char> = "abcd".chars().collect();
         assert_eq!(matching_blocks(&a, &b), vec![(0, 0, 2), (3, 2, 2)]);

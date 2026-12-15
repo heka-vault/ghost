@@ -276,20 +276,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_quoted_value_is_dropped_from_a_message() {
-        assert_eq!(
-            scrub("invalid type: string \"sk-typed-key\", expected a map"),
-            "invalid type: string, expected a map"
-        );
-        assert_eq!(
-            scrub("unknown variant `yolo`, expected one of `open`, `ask`"),
-            "unknown variant, expected one of,"
-        );
-        assert_eq!(scrub("missing field password"), "missing field password");
-    }
+    fn body_errors_say_where_and_why_without_leaking_values() {
+        for (input, expected) in [
+            (
+                "invalid type: string \"sk-typed-key\", expected a map",
+                "invalid type: string, expected a map",
+            ),
+            (
+                "unknown variant `yolo`, expected one of `open`, `ask`",
+                "unknown variant, expected one of,",
+            ),
+            ("missing field password", "missing field password"),
+        ] {
+            assert_eq!(scrub(input), expected, "{input}");
+        }
 
-    #[test]
-    fn a_body_error_says_where_and_why() {
         let e = parse_body::<crate::models::PasswordSet>(br#"{"value": {"nested": "ghp_x"}}"#)
             .unwrap_err();
         assert_eq!(e.status, StatusCode::UNPROCESSABLE_ENTITY);

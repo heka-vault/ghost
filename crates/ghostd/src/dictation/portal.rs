@@ -76,6 +76,17 @@ pub enum PortalError {
     Failed(&'static str),
 }
 
+/// How a typing failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeysFailed {
+    /// The session didn't start: no key was sent.
+    NotStarted(PortalError),
+    /// The check before the first key said no: no key was sent. The next restore token.
+    Declined(Option<String>),
+    /// Keys were being sent: some may have reached the window.
+    Stopped(PortalError),
+}
+
 impl From<zbus::Error> for PortalError {
     fn from(e: zbus::Error) -> Self {
         match e {
@@ -453,7 +464,31 @@ impl Portal {
         keysyms: &[i32],
         restore: Option<&str>,
     ) -> Result<Option<String>, PortalError> {
-        let (session, next) = self.typing_session(restore).await?;
+        self.type_keysyms_if(keysyms, restore, async { true })
+            .await
+            .map_err(|e| match e {
+                KeysFailed::NotStarted(e) | KeysFailed::Stopped(e) => e,
+                KeysFailed::Declined(_) => PortalError::Failed("declined"),
+            })
+    }
+
+    /// [`Portal::type_keysyms`], with `before` asked once the session has started (after any
+    /// dialog GNOME showed) and before the first key: false sends nothing. A failure says
+    /// whether any key may have reached the window.
+    pub async fn type_keysyms_if(
+        &self,
+        keysyms: &[i32],
+        restore: Option<&str>,
+        before: impl std::future::Future<Output = bool>,
+    ) -> Result<Option<String>, KeysFailed> {
+        let (session, next) = self
+            .typing_session(restore)
+            .await
+            .map_err(KeysFailed::NotStarted)?;
+        if !before.await {
+            self.close(&session).await;
+            return Err(KeysFailed::Declined(next));
+        }
         let mut result = Ok(());
         'keys: for &k in keysyms {
             for state in [1u32, 0u32] {
@@ -462,7 +497,7 @@ impl Portal {
                         // The press may have landed: release it before giving up.
                         let _ = self.key(&session, k, 0).await;
                     }
-                    result = Err(PortalError::from(e));
+                    result = Err(KeysFailed::Stopped(PortalError::from(e)));
                     break 'keys;
                 }
             }

@@ -576,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn spoken_numbers_and_digits_normalize_alike() {
+    fn normalization_numbers_oh_corrections_and_fillers() {
         for (said, heard) in [
             ("Read me issue four oh three.", "Read me issue 403."),
             ("Close issue one forty two", "close issue 142"),
@@ -594,120 +594,95 @@ mod tests {
         ] {
             assert_eq!(n(said), n(heard), "{said:?} against {heard:?}");
         }
-    }
 
-    #[test]
-    fn oh_is_a_zero_only_inside_a_number() {
-        assert_eq!(n("Oh, close it."), w("oh close it"));
-        assert_eq!(n("four oh nine"), w("409"));
-        assert_eq!(n("O, close it."), w("o close it"));
-        assert_eq!(n("issue four, oh"), w("issue 4 oh"));
-        assert_eq!(
-            n("close 60, oh, and leave it"),
-            w("close 60 oh and leave it")
-        );
-        assert_eq!(n("one oh oh one"), w("1001"));
-    }
-
-    #[test]
-    fn a_zero_written_as_the_letter_o_is_a_zero() {
-        // #167: the full-precision model often writes a spoken zero as the letter
-        for heard in ["seven o one", "Seven-O-one", "7 o 1", "7 oh 1", "7-0-1"] {
-            assert_eq!(n(heard), w("701"), "{heard:?}");
+        // "oh" / letter "o" as zero inside numbers (#167), literal outside; corrections stay separate.
+        for (input, want) in [
+            ("Oh, close it.", "oh close it"),
+            ("four oh nine", "409"),
+            ("O, close it.", "o close it"),
+            ("issue four, oh", "issue 4 oh"),
+            ("close 60, oh, and leave it", "close 60 oh and leave it"),
+            ("one oh oh one", "1001"),
+            ("seven o one", "701"),
+            ("Seven-O-one", "701"),
+            ("7 o 1", "701"),
+            ("7 oh 1", "701"),
+            ("7-0-1", "701"),
+            (
+                "Close issue twelve, no wait, thirteen.",
+                "close issue 12 no wait 13",
+            ),
+            ("forty, sorry, forty one", "40 sorry 41"),
+            (
+                "Um, what's waiting for, uh, triage?",
+                "whats waiting for triage",
+            ),
+            ("sign-off", "sign off"),
+            ("OK.", "okay"),
+        ] {
+            assert_eq!(n(input), w(want), "{input:?}");
         }
-        let s = score("Close issue seven oh one.", "Close issue seven o one.", &[]);
-        assert_eq!(s.errors(), 0);
-    }
-
-    #[test]
-    fn a_correction_keeps_both_numbers_apart() {
         assert_eq!(
-            n("Close issue twelve, no wait, thirteen."),
-            w("close issue 12 no wait 13")
+            score("Close issue seven oh one.", "Close issue seven o one.", &[]).errors(),
+            0
         );
-        assert_eq!(n("forty, sorry, forty one"), w("40 sorry 41"));
-    }
-
-    #[test]
-    fn fillers_punctuation_and_case_go() {
-        assert_eq!(
-            n("Um, what's waiting for, uh, triage?"),
-            w("whats waiting for triage")
-        );
-        assert_eq!(n("sign-off"), w("sign off"));
-        assert_eq!(n("OK."), w("okay"));
         assert_eq!(fillers("Um, what's waiting for, uh, triage?"), 2);
     }
 
     #[test]
-    fn alignment_counts_each_kind_of_edit() {
+    fn alignment_edits_empty_reads_and_term_classes() {
         let s = score("read me issue four oh three", "read issue 404 now", &[]);
-        assert_eq!((s.sub, s.del, s.ins), (1, 1, 1));
-        assert_eq!(s.ref_words, 4);
+        assert_eq!((s.sub, s.del, s.ins, s.ref_words), (1, 1, 1, 4));
         assert_eq!(s.class(Class::Number).sub, 1);
-        assert_eq!(s.class(Class::Function).del, 1); // "me"
-        assert_eq!(s.class(Class::Content).ins, 1); // "now"
-    }
+        assert_eq!(s.class(Class::Function).del, 1);
+        assert_eq!(s.class(Class::Content).ins, 1);
 
-    #[test]
-    fn a_perfect_read_has_no_errors() {
-        let s = score(
+        let perfect = score(
             "What needs my sign-off today?",
             "what needs my sign off today",
             &[],
         );
-        assert_eq!(s.errors(), 0);
-        assert_eq!(s.ref_words, 6);
-    }
+        assert_eq!((perfect.errors(), perfect.ref_words), (0, 6));
 
-    #[test]
-    fn an_empty_read_deletes_every_word_and_silence_counts_inserts() {
-        let s = score("Yes.", "", &[]);
-        assert_eq!((s.del, s.ref_words, s.hyp_words), (1, 1, 0));
-        let s = score("", "Thank you.", &[]);
-        assert_eq!((s.ins, s.ref_words, s.hyp_words), (2, 0, 2));
-    }
+        let del = score("Yes.", "", &[]);
+        assert_eq!((del.del, del.ref_words, del.hyp_words), (1, 1, 0));
+        let ins = score("", "Thank you.", &[]);
+        assert_eq!((ins.ins, ins.ref_words, ins.hyp_words), (2, 0, 2));
 
-    #[test]
-    fn terms_are_their_own_class_with_hits_and_insertions() {
         let terms = vec!["heka vault".to_string(), "GitHub".to_string()];
-        let s = score(
+        let miss = score(
             "Any new issues on heka vault ghost?",
             "any new issues on hekavault ghost",
             &terms,
         );
-        assert_eq!(s.terms_said, 1);
-        assert_eq!(s.terms_heard, 0);
-        assert_eq!(s.class(Class::Term).words, 2);
-        assert!(s.class(Class::Term).errors() >= 2);
-        let s = score("open the repo", "open the GitHub repo", &terms);
-        assert_eq!(s.terms_inserted, 1);
-        assert_eq!(s.class(Class::Term).ins, 1);
+        assert_eq!((miss.terms_said, miss.terms_heard), (1, 0));
+        assert_eq!(miss.class(Class::Term).words, 2);
+        assert!(miss.class(Class::Term).errors() >= 2);
+        let extra = score("open the repo", "open the GitHub repo", &terms);
+        assert_eq!((extra.terms_inserted, extra.class(Class::Term).ins), (1, 1));
     }
 
     #[test]
-    fn the_bootstrap_is_deterministic_and_calls_a_clear_change() {
+    fn bootstrap_delta_is_deterministic_and_ignores_single_take_noise() {
         let a: Vec<(f64, f64)> = (0..40)
             .map(|i| (if i % 2 == 0 { 2.0 } else { 1.0 }, 8.0))
             .collect();
         let b: Vec<(f64, f64)> = (0..40).map(|_| (0.0, 8.0)).collect();
         let d1 = paired_delta(&a, &b, 2000, 7);
-        let d2 = paired_delta(&a, &b, 2000, 7);
-        assert_eq!(d1, d2);
+        assert_eq!(d1, paired_delta(&a, &b, 2000, 7));
         assert!(d1.delta < 0.0);
         assert_eq!(d1.verdict(), Verdict::Better);
         assert_eq!(paired_delta(&b, &a, 2000, 7).verdict(), Verdict::Worse);
         let same = paired_delta(&a, &a, 2000, 7);
-        assert_eq!(same.verdict(), Verdict::Same);
-        assert_eq!(same.delta, 0.0);
-    }
+        assert_eq!((same.verdict(), same.delta), (Verdict::Same, 0.0));
 
-    #[test]
-    fn noise_is_not_a_change() {
-        // one take of forty differs by one word: not a measured change
-        let a: Vec<(f64, f64)> = (0..40).map(|_| (1.0, 8.0)).collect();
-        let mut b = a.clone();
-        b[3].0 = 0.0;
-        assert_eq!(paired_delta(&a, &b, 2000, 7).verdict(), Verdict::Same);
+        // One take of forty differing by one word is not a measured change.
+        let base: Vec<(f64, f64)> = (0..40).map(|_| (1.0, 8.0)).collect();
+        let mut noisy = base.clone();
+        noisy[3].0 = 0.0;
+        assert_eq!(
+            paired_delta(&base, &noisy, 2000, 7).verdict(),
+            Verdict::Same
+        );
     }
 }

@@ -237,10 +237,7 @@ mod tests {
                 assert_eq!(got, None, "{answer:?}");
             }
         }
-    }
-
-    #[tokio::test]
-    async fn no_model_connection_is_none_without_a_call() {
+        // No model connection is none, without a call.
         let d = model_decider(|| None);
         assert_eq!(d.decide("q", &fields(), &choices()).await, None);
     }

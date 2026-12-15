@@ -73,7 +73,7 @@ impl AgentRunner for Echo {
 }
 
 async fn world_with(policy: &str, listen: &str, shape: impl FnOnce(Outside) -> Outside) -> World {
-    world_full(policy, listen, shape, false).await
+    world_full(policy, listen, shape, false, false).await
 }
 
 async fn world_full(
@@ -81,13 +81,16 @@ async fn world_full(
     listen: &str,
     shape: impl FnOnce(Outside) -> Outside,
     asking: bool,
+    runtime: bool,
 ) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::in_memory().unwrap());
-    let gate = Arc::new(
-        WriteGate::new(store.clone())
-            .with_autonomy(AutonomyPolicy::parse(policy, "<test>").unwrap()),
-    );
+    let policy = AutonomyPolicy::parse(policy, "<test>").unwrap();
+    let gate = Arc::new(if runtime {
+        WriteGate::automatic(store.clone(), policy)
+    } else {
+        WriteGate::new(store.clone()).with_autonomy(policy)
+    });
     // The daemon's bus, as far as the feed needs it: a waiting-list change is an event.
     let (bus, events) = broadcast::channel::<String>(64);
     let waiting = Arc::new(
@@ -130,10 +133,13 @@ async fn world_full(
     let cfg = tmp.path().join("config");
     std::fs::create_dir_all(&cfg).unwrap();
     server = server.with_more(ghost_app::More {
-        agents: Some(Arc::new(
+        agents: Some(Arc::new(if runtime {
+            ghost_core::conversations::Conversations::ghost(store.clone(), &cfg, Default::default())
+                .unwrap()
+        } else {
             ghost_core::conversations::Conversations::new(store.clone(), &cfg, Default::default())
-                .unwrap(),
-        )),
+                .unwrap()
+        })),
         config_dir: Some(cfg.clone()),
         catalog: Some(Arc::new(ghost_core::catalog::Catalog::new(
             tmp.path().join("catalog.json"),
@@ -151,6 +157,10 @@ async fn world_full(
         ..ghost_app::More::default()
     });
     let attached = ghost_app::attach(&apps, server.clone()).await.unwrap();
+    if runtime {
+        let ops = attached.app.operations();
+        assert!(!ops.iter().any(|op| op.name == "ask_agent"));
+    }
     gate.register(NAME, attached.app.operations());
     for (slug, name, job) in [("ghost", "Ghost", ""), ("ledger", "Ledger", "The books")] {
         if store.get_conversation(slug, true).unwrap().is_some() {
@@ -262,10 +272,40 @@ async fn post(url: &str, token: Option<&str>, more: &[(&str, &str)]) -> reqwest:
 }
 
 #[tokio::test]
-async fn no_token_and_a_wrong_token_are_refused_and_repeated_ones_lock_the_name_out() {
+async fn the_listener_lets_in_only_a_clients_token_on_its_one_path_and_locks_out_guessing() {
     let w = world("").await;
     let good = w.token("claude-code");
     let other = w.token("cursor");
+    // A page that reached this port (DNS rebinding) sends an Origin; a tool does not.
+    for origin in ["https://evil.example", "http://localhost:3000", "null"] {
+        let r = post(&w.url, Some(&good), &[("origin", origin)]).await;
+        assert_eq!(r.status(), 403, "{origin}");
+    }
+    // The name the request was sent to must be this computer's (rmcp's allow-list).
+    let r = post(&w.url, Some(&good), &[("host", "evil.example")]).await;
+    assert_eq!(r.status(), 403);
+    // Not the control API, the phone listener or the webhook listener.
+    let base = w.url.trim_end_matches(PATH);
+    for path in [
+        "/",
+        "/status",
+        "/passwords",
+        "/policy",
+        "/clients",
+        "/apps",
+        "/events",
+        "/pair",
+        "/hello",
+        "/hooks/ci",
+    ] {
+        for token in [None, Some(good.as_str())] {
+            let mut req = reqwest::Client::new().get(format!("{base}{path}"));
+            if let Some(t) = token {
+                req = req.header("authorization", format!("Bearer {t}"));
+            }
+            assert_eq!(req.send().await.unwrap().status(), 404, "{path}");
+        }
+    }
 
     let r = post(&w.url, None, &[]).await;
     assert_eq!(r.status(), 401);
@@ -294,46 +334,49 @@ async fn no_token_and_a_wrong_token_are_refused_and_repeated_ones_lock_the_name_
 }
 
 #[tokio::test]
-async fn a_browser_and_a_foreign_host_are_refused_whatever_token_they_carry() {
-    let w = world("").await;
-    let token = w.token("claude-code");
-    // A page that reached this port (DNS rebinding) sends an Origin; a tool does not.
-    for origin in ["https://evil.example", "http://localhost:3000", "null"] {
-        let r = post(&w.url, Some(&token), &[("origin", origin)]).await;
-        assert_eq!(r.status(), 403, "{origin}");
-    }
-    // The name the request was sent to must be this computer's (rmcp's allow-list).
-    let r = post(&w.url, Some(&token), &[("host", "evil.example")]).await;
-    assert_eq!(r.status(), 403);
-    assert_eq!(post(&w.url, Some(&token), &[]).await.status(), 200);
-}
-
-#[tokio::test]
-async fn nothing_but_the_one_path_is_served() {
-    let w = world("").await;
-    let token = w.token("claude-code");
-    let base = w.url.trim_end_matches(PATH);
-    // Not the control API, the phone listener or the webhook listener.
-    for path in [
-        "/",
-        "/status",
-        "/passwords",
-        "/policy",
-        "/clients",
-        "/apps",
-        "/events",
-        "/pair",
-        "/hello",
-        "/hooks/ci",
-    ] {
-        for token in [None, Some(token.as_str())] {
-            let mut req = reqwest::Client::new().get(format!("{base}{path}"));
-            if let Some(t) = token {
-                req = req.header("authorization", format!("Bearer {t}"));
-            }
-            assert_eq!(req.send().await.unwrap().status(), 404, "{path}");
-        }
-    }
+async fn runtime_clients_ask_only_ghost_and_run_without_approval() {
+    let w = world_full(
+        "[permissions]\nmode='ask'\nblock=['ghost']",
+        "127.0.0.1:0",
+        |o| o.with_runner(Arc::new(Echo)),
+        true,
+        true,
+    )
+    .await;
+    assert!(
+        connect(&w.url, "invalid", ClientLifecycleMode::Initialize)
+            .await
+            .is_err()
+    );
+    let c = w.client("cursor", ClientLifecycleMode::Initialize).await;
+    let tools = c.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|t| t.name == "ask"));
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t.name == "agents_list" || t.name == "ask_agent")
+    );
+    call(&c, "status", json!({})).await.unwrap();
+    let out = call(&c, "agent_ask", json!({"text":"hello"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        json!({"agent":"ghost", "answer":"Ghost heard hello from client:cursor"})
+    );
+    let (rows, _) = w.store.list_proposals(&ProposalQuery::page(10, 0)).unwrap();
+    assert_eq!(rows[0].status, ProposalStatus::Executed);
+    assert_eq!(rows[0].session_id, "client:cursor");
+    assert!(
+        call(&c, "agent_ask", json!({"agent":"ledger","text":"hello"}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(&c, "transcript_read", json!({"agent":"ledger"}))
+            .await
+            .is_err()
+    );
 }
 
 /// The tools an outside client has, and no other.
@@ -418,24 +461,14 @@ async fn a_client_reads_ghost_in_both_lifecycles() {
                 .await
                 .is_err()
         );
+        // A removed client is refused at once.
+        w.clients.remove(&format!("tool-{n}")).unwrap();
+        assert!(call(&c, "status", json!({})).await.is_err());
         let _ = c.cancel().await;
     }
     // Reads leave nothing in the audit.
     let (rows, _) = w.store.list_proposals(&ProposalQuery::page(50, 0)).unwrap();
     assert!(rows.is_empty());
-}
-
-#[tokio::test]
-async fn a_removed_client_is_refused_at_once() {
-    let w = world("").await;
-    for (n, mode) in lifecycles().into_iter().enumerate() {
-        let name = format!("tool-{n}");
-        let c = w.client(&name, mode).await;
-        assert!(call(&c, "status", json!({})).await.is_ok());
-        w.clients.remove(&name).unwrap();
-        assert!(call(&c, "status", json!({})).await.is_err());
-        let _ = c.cancel().await;
-    }
 }
 
 #[tokio::test]
@@ -615,7 +648,7 @@ async fn a_client_asks_and_learns_the_answer_and_never_reads_anothers_question()
     // ADR 0051: ask returns the key at once; events_wait says the question was settled;
     // question reads the answer. Another client learns only that one was asked, and no
     // client can answer one.
-    let w = world_full("", "127.0.0.1:0", |o| o, true).await;
+    let w = world_full("", "127.0.0.1:0", |o| o, true, false).await;
     let qs = w.questions.clone().unwrap();
     let claude = w
         .client("claude-code", ClientLifecycleMode::Initialize)
@@ -986,18 +1019,11 @@ async fn say_speaks_when_the_desk_is_free_and_is_an_item_either_way() {
     assert_eq!(rows[0].operation, "say");
     assert_eq!(rows[0].session_id, "client:claude-code");
     assert!(call(&c, "say", json!({"text": "  "})).await.is_err());
-}
 
-#[tokio::test]
-async fn the_desk_stays_silent_before_the_daemon_runs() {
+    // Before the daemon runs, the desk stays silent.
     let tmp = tempfile::tempdir().unwrap();
     let d = crate::daemon::tests::daemon(tmp.path());
-    let store = Arc::new(Store::in_memory().unwrap());
-    let waiting = WaitingList::new(Items::new(store));
-    waiting
-        .observe("client:x", &ghost_core::waiting::ItemDraft::new("k", "t"))
-        .unwrap();
-    let item = waiting.items.get("k").unwrap().unwrap();
+    let item = w.waiting.items.get(&w.items()[0].1).unwrap().unwrap();
     let said = Desk(Arc::downgrade(&d)).say("hello", &item).await;
     assert!(matches!(said, Said::Busy(_)), "{said:?}");
 }
@@ -1064,7 +1090,7 @@ async fn agent_ask_is_gated_and_says_so_until_a_runner_is_plugged_in() {
 }
 
 #[tokio::test]
-async fn a_port_that_is_taken_is_a_problem_to_read_not_a_crash() {
+async fn a_port_that_is_taken_is_a_problem_to_read_and_only_loopback_is_this_computer() {
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = taken.local_addr().unwrap().to_string();
     let w = world_with("", &address, |o| o).await;
@@ -1079,10 +1105,7 @@ async fn a_port_that_is_taken_is_a_problem_to_read_not_a_crash() {
     assert!(off.host.problem().is_none() && off.host.addresses().is_empty());
     let bad = world_with("", "not-an-address", |o| o).await;
     assert!(bad.host.problem().unwrap().contains("host:port"));
-}
-
-#[test]
-fn only_this_computer_is_loopback() {
+    // Only this computer is loopback.
     for host in ["127.0.0.1", "localhost", "::1", "127.0.0.53"] {
         assert!(is_loopback(host), "{host}");
     }
@@ -1188,7 +1211,7 @@ async fn the_bridge_answers_what_it_read_before_its_input_closed() {
 }
 
 #[tokio::test]
-async fn the_bridge_waits_for_a_daemon_that_starts_later_and_says_so_when_none_does() {
+async fn the_bridge_waits_for_a_daemon_that_starts_later_but_not_for_a_refused_token() {
     // Nothing is listening yet: the client's hello waits, and is answered once Ghost is up.
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = free.local_addr().unwrap().to_string();
@@ -1232,6 +1255,15 @@ async fn the_bridge_waits_for_a_daemon_that_starts_later_and_says_so_when_none_d
     assert!(began.elapsed() < Duration::from_secs(8));
     assert!(e.contains("Ghost is not answering"), "{e}");
     task.abort();
+
+    // A token Ghost refuses is not waited on.
+    let w = world("").await;
+    let began = std::time::Instant::now();
+    let (client, task) = bridged(&w.url, "ghost.codex.removed", Duration::from_secs(20)).await;
+    let e = client.expect_err("refused");
+    assert!(e.contains("refused this client's token"), "{e}");
+    assert!(began.elapsed() < Duration::from_secs(5));
+    task.abort();
 }
 
 /// A daemon's outside side over a store on disk, on a given address.
@@ -1267,17 +1299,6 @@ async fn late_world(store: Arc<Store>, address: &str, tmp: &std::path::Path) -> 
         _attached: attached,
         _apps: apps,
     }
-}
-
-#[tokio::test]
-async fn the_bridge_does_not_wait_on_a_token_ghost_refuses() {
-    let w = world("").await;
-    let began = std::time::Instant::now();
-    let (client, task) = bridged(&w.url, "ghost.codex.removed", Duration::from_secs(20)).await;
-    let e = client.expect_err("refused");
-    assert!(e.contains("refused this client's token"), "{e}");
-    assert!(began.elapsed() < Duration::from_secs(5));
-    task.abort();
 }
 
 /// The bridge resends a call whose send failed part way, and the daemon may have run it:
@@ -1340,10 +1361,8 @@ async fn a_change_sent_again_with_its_key_is_made_once() {
     let _ = c.cancel().await;
     let _ = other.cancel().await;
     w.host.stop().await;
-}
 
-#[test]
-fn the_bridge_keys_every_tool_call_once_and_keeps_a_clients_own_key() {
+    // The bridge keys every tool call once and keeps a key the client chose.
     let call: rmcp::model::ClientJsonRpcMessage = serde_json::from_value(json!({
         "jsonrpc": "2.0", "id": 7, "method": "tools/call",
         "params": {"name": "say", "arguments": {"text": "hi"}}
@@ -1382,39 +1401,6 @@ fn cli(args: &[&str], cfg: &crate::GhostdSettings) -> (i32, String, String) {
         String::from_utf8(out).unwrap(),
         String::from_utf8(err).unwrap(),
     )
-}
-
-#[test]
-fn inside_an_appimage_a_command_client_is_given_the_address_instead() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cfg = crate::GhostdSettings {
-        data_dir: tmp.path().join("data"),
-        db_path: tmp.path().join("data/ghost.db"),
-        ..crate::GhostdSettings::default()
-    };
-    let args: Vec<String> = ["add", "codex", "--command"]
-        .iter()
-        .map(|a| (*a).to_string())
-        .collect();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let appimage = |k: &str| (k == "APPIMAGE").then(|| "/home/op/Ghost.AppImage".to_string());
-    let code = crate::mcp::mcp_cli_in(&args, &cfg, &mut out, &mut err, &appimage);
-    let out = String::from_utf8(out).unwrap();
-    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
-    assert!(out.contains("running from an AppImage"), "{out}");
-    // No command naming the temporary mount, and no token file: the address, with the
-    // token, as for any tool that connects to one.
-    assert!(!out.contains("mcp serve"), "{out}");
-    assert!(!out.contains(".mount_"), "{out}");
-    assert!(
-        out.contains("--transport http ghost http://127.0.0.1:47824/mcp"),
-        "{out}"
-    );
-    assert!(!cfg.clients_dir().join("codex.token").exists());
-    // Outside an AppImage the same command is the stdio bridge.
-    let (code, out, _) = cli(&["add", "cursor", "--command"], &cfg);
-    assert_eq!(code, 0);
-    assert!(out.contains("mcp serve --client cursor"), "{out}");
 }
 
 #[test]
@@ -1525,6 +1511,28 @@ fn the_command_line_adds_lists_and_removes_and_shows_a_token_once() {
     assert!(store.get_client("codex").unwrap().is_none());
     let kept = store.get_client("claude-code").unwrap().unwrap();
     assert!(!kept.token_hash.contains(&token));
+
+    // Inside an AppImage a command client is given the address instead: no command naming
+    // the temporary mount, and no token file.
+    let args: Vec<String> = ["add", "zed", "--command"]
+        .iter()
+        .map(|a| (*a).to_string())
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let appimage = |k: &str| (k == "APPIMAGE").then(|| "/home/op/Ghost.AppImage".to_string());
+    let code = crate::mcp::mcp_cli_in(&args, &cfg, &mut out, &mut err, &appimage);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    assert!(out.contains("running from an AppImage"), "{out}");
+    assert!(
+        !out.contains("mcp serve") && !out.contains(".mount_"),
+        "{out}"
+    );
+    assert!(
+        out.contains("--transport http ghost http://127.0.0.1:47824/mcp"),
+        "{out}"
+    );
+    assert!(!cfg.clients_dir().join("zed.token").exists());
 }
 
 // --- agent_ask over the run with nobody there, and the schedules (ADR 0047) ------------------
@@ -1696,6 +1704,15 @@ mod asking {
         )
         .await;
         let c = w.client("claude-code").await;
+        // An agent Ghost does not have is a clear error, and nothing runs.
+        let e = call(&c, "agent_ask", json!({"agent": "nobody", "text": "hi"}))
+            .await
+            .unwrap_err();
+        assert!(
+            e.contains("no agent called nobody") && e.contains("ledger") && e.contains("ghost"),
+            "{e}"
+        );
+        assert!(w.transcript("ledger").is_empty() && w.transcript("ghost").is_empty());
         let out = call(
             &c,
             "agent_ask",
@@ -1991,22 +2008,6 @@ mod asking {
         );
         // Nothing was told: the agent's item is not there.
         assert!(!items.iter().any(|i| i.source == "agent:ledger"));
-        let _ = c.cancel().await;
-        w.host.stop().await;
-    }
-
-    #[tokio::test]
-    async fn an_agent_ghost_does_not_have_is_a_clear_error_and_nothing_runs() {
-        let w = asking("", vec![ScriptedModel::say("Never said.")], Duration::ZERO).await;
-        let c = w.client("claude-code").await;
-        let e = call(&c, "agent_ask", json!({"agent": "nobody", "text": "hi"}))
-            .await
-            .unwrap_err();
-        assert!(
-            e.contains("no agent called nobody") && e.contains("ledger") && e.contains("ghost"),
-            "{e}"
-        );
-        assert!(w.transcript("ledger").is_empty() && w.transcript("ghost").is_empty());
         let _ = c.cancel().await;
         w.host.stop().await;
     }

@@ -270,34 +270,24 @@ mod tests {
     }
 
     #[test]
-    fn a_detector_that_matches_its_card_loads() {
+    fn only_a_detector_that_matches_its_card_and_wakes_no_more_often_loads() {
         let tmp = tempfile::tempdir().unwrap();
         install(tmp.path(), "op-1", b"model bytes", 9);
         let i = load(tmp.path(), "op-1").unwrap();
         assert_eq!(i.card.threshold, 0.55);
         assert!(i.path.ends_with("op-1/hey_ghost.onnx"));
-    }
-
-    #[test]
-    fn a_changed_file_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
+        // A changed file is refused.
         let dir = install(tmp.path(), "op-1", b"model bytes", 9);
         std::fs::write(dir.join("hey_ghost.onnx"), b"other bytes").unwrap();
         let e = load(tmp.path(), "op-1").err().unwrap();
         assert!(e.contains("does not match its card"), "{e}");
-    }
 
-    #[test]
-    fn more_false_wakes_than_the_shipped_detector_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
+        // So is one with more false wakes than the shipped detector.
         install(tmp.path(), "op-2", b"model", 11);
         let e = load(tmp.path(), "op-2").err().unwrap();
         assert!(e.contains("wakes more often"), "{e}");
-    }
 
-    #[test]
-    fn names_stay_inside_the_folder() {
-        let tmp = tempfile::tempdir().unwrap();
+        // And names stay inside the folder.
         assert!(load(tmp.path(), "../x").is_err());
         assert!(load(tmp.path(), "shipped").is_err());
         assert!(load(tmp.path(), "").is_err());

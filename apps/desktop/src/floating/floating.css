@@ -311,43 +311,116 @@ body {
   overflow: hidden;
 }
 
-/* A dictation's words so far (ADR 0077 as amended 2026-11-25): the captions' band, the newest
-   words kept, its edge in the dictation's light so it never reads as Ghost's own words. */
-.flt-dictation__said {
-  margin: 0;
-  width: max-content;
-  max-width: calc(380px * max(var(--flt-s), 0.85));
-  text-align: center;
-  font: 600 calc(15px * max(var(--flt-s), 0.85)) / 1.35 var(--flt-display);
-  color: var(--flt-ink);
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.9), 0 0 6px rgb(0 0 0 / 0.8);
-  animation: flt-arrive 150ms cubic-bezier(.16,.84,.24,1) both;
+/* A small pin and a speech balloon. The overlay stays transparent and
+   click-through, including the visible words. */
+.flt-root[data-scene="dictation"] .flt-field { display: none; }
+.flt-bubble {
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  pointer-events: none;
+  filter: drop-shadow(0 4px 10px rgb(0 0 0 / 0.28));
 }
-/* A dictation's words so far (ADR 0077 as amended 2026-11-25, the operator's choice of the
-   same day): under Wisp, in its glow, no box. Two lines at most, anchored at the bottom so the
-   newest stay and the oldest leave at the top, fading out there; the phrase just read fades
-   in, what was shown before is dimmer. A soft glow of the dictation's light behind the ink. */
-.flt-dictation__words {
-  margin: calc(14px * max(var(--flt-s), 0.85)) 0 0;
-  width: calc(520px * max(var(--flt-s), 0.85));
-  height: calc(2 * 1.35em);
+.flt-bubble[data-right="true"] { flex-direction: row-reverse; }
+.flt-bubble[data-above="true"] { align-items: flex-end; }
+.flt-bubble[data-above="true"] .flt-balloon::before { top: auto; bottom: 16px; }
+.flt-pin {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 45% 28%, #253c5b, #101828);
+  box-shadow: inset 0 0 0 1.5px var(--flt-tint);
+}
+.flt-balloon {
+  --edge: color-mix(in srgb, var(--flt-tint) 45%, #1a1a1e);
+  background: #1a1a1e;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  position: relative;
+  min-width: 0;
+  padding: 12px 15px;
+}
+.flt-balloon::before {
+  content: "";
+  position: absolute;
+  top: 16px;
+  left: -6px;
+  width: 10px;
+  height: 10px;
+  background: inherit;
+  border: solid var(--edge);
+  border-width: 0 0 1px 1px;
+  transform: rotate(45deg);
+}
+.flt-bubble[data-right="true"] .flt-balloon::before { left: auto; right: -6px; transform: rotate(225deg); }
+.flt-balloon__status {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--flt-tint);
+  font: 550 13px/18px var(--flt-display);
+}
+.flt-meter { width: 52px; height: 5px; border-radius: 5px; overflow: hidden; background: #09090c; }
+.flt-meter::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--flt-tint);
+  transform: scaleX(max(0.08, var(--level, 0)));
+  transform-origin: left;
+  transition: transform 65ms linear;
+}
+.flt-balloon p {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  margin: 6px 0 0;
+  max-height: 60px;
   overflow: hidden;
-  text-align: center;
-  font: 500 calc(21px * max(var(--flt-s), 0.85)) / 1.35 var(--flt-display);
-  color: var(--flt-ink);
-  text-shadow: 0 0 18px color-mix(in srgb, var(--flt-tint) 55%, transparent), 0 1px 2px rgb(0 0 0 / 0.85), 0 0 8px rgb(0 0 0 / 0.6);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 55%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 55%);
+  font: 450 14px/20px var(--flt-display);
+  color: #f3f4f8;
+  overflow-wrap: anywhere;
 }
+.flt-balloon p > span { flex: none; }
 .flt-dictation__older { opacity: 0.6; }
 .flt-dictation__newest { animation: flt-word-in 260ms cubic-bezier(.16,.84,.24,1) both; }
 @keyframes flt-word-in {
   from { opacity: 0; filter: blur(6px); }
   to { opacity: 1; filter: blur(0); }
 }
+
+/* Ghost's reply as it is said: the same small balloon in Ghost's own colours, a light comic
+   speech bubble with dark ink so it never reads as the operator's dictated words. Three lines
+   at most, anchored at the bottom so the newest words stay; the oldest leave at the top. */
+.flt-root[data-reply="1"] .flt-field { display: none; }
+.flt-bubble--reply { --flt-tint: var(--flt-cyan); }
+.flt-balloon--reply {
+  --edge: color-mix(in srgb, var(--flt-tint) 55%, #ffffff);
+  background: #f7fbfd;
+  border-width: 1.5px;
+  border-radius: 18px;
+  padding: 9px 14px 11px;
+}
+.flt-balloon--reply::before { border-width: 0 0 1.5px 1.5px; }
+.flt-balloon--reply .flt-balloon__status {
+  color: #0a6b82;
+  font: 600 11px/15px var(--flt-display);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.flt-balloon--reply p {
+  margin-top: 3px;
+  max-height: 63px;
+  font: 400 15px/21px var(--flt-display);
+  color: #15171c;
+}
+.flt-bubble--reply[data-done="1"] .flt-balloon--reply { --edge: color-mix(in srgb, var(--flt-tint) 30%, #ffffff); }
+.flt-bubble--reply .flt-shared { font-size: 11px; }
 
 /* ---------------------------------------------------------------- while the screen is shared (2026-11-13) */
 /* The mark Ghost wears when the operator chose to show it in a share: the recording dot everyone
@@ -416,104 +489,22 @@ body {
   box-shadow: 0 0 22px rgb(95 227 255 / 0.45);
 }
 
-/* ---------------------------------------------------------------- on stage (2026-11-13) */
-/* The same room in an ordinary window, for showing Ghost to people: an opaque backdrop so a
-   shared window or a recording of it alone looks finished. Deep black with the scene's light
-   rising from the middle, a floor of faint lines running to the horizon, and the corners
-   falling away. Nothing on it is sized from what is said. */
-.flt-root[data-stage="1"] {
-  background:
-    radial-gradient(ellipse 70% 60% at 50% 46%, color-mix(in srgb, var(--flt-tint) 13%, transparent), transparent 70%),
-    radial-gradient(ellipse 120% 90% at 50% 50%, #0a0e18 0%, #05060a 62%, #020203 100%);
-  transition: background 600ms;
-}
-.flt-root[data-stage="1"]::before {
-  content: "";
-  position: absolute;
-  left: -50%;
-  right: -50%;
-  bottom: 0;
-  height: 42%;
-  background:
-    repeating-linear-gradient(90deg, color-mix(in srgb, var(--flt-tint) 22%, transparent) 0 1px, transparent 1px 64px),
-    repeating-linear-gradient(0deg, color-mix(in srgb, var(--flt-tint) 16%, transparent) 0 1px, transparent 1px 48px);
-  transform: perspective(420px) rotateX(62deg);
-  transform-origin: 50% 100%;
-  -webkit-mask-image: linear-gradient(to top, rgb(0 0 0 / 0.55), transparent 85%);
-  mask-image: linear-gradient(to top, rgb(0 0 0 / 0.55), transparent 85%);
-  pointer-events: none;
-}
-.flt-root[data-stage="1"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(ellipse 85% 80% at 50% 50%, transparent 55%, rgb(0 0 0 / 0.65) 100%);
-  pointer-events: none;
-}
-.flt-root[data-stage="1"] .flt-field,
-.flt-root[data-stage="1"] .flt-stage,
-.flt-root[data-stage="1"] .flt-node,
-.flt-root[data-stage="1"] .flt-more,
-.flt-root[data-stage="1"] .flt-card,
-.flt-root[data-stage="1"] .flt-captions,
-.flt-root[data-stage="1"] .flt-line,
-.flt-root[data-stage="1"] .flt-rest,
-.flt-root[data-stage="1"] .flt-brand { z-index: 1; }
-.flt-root[data-stage="1"] .flt-line { opacity: 0; }
-.flt-rest {
-  position: absolute;
-  /* Where Ghost comes forward (left and top set from the layout's core), so it doesn't jump. */
-  translate: -50% calc(var(--flt-wisp) * -0.4);
-  display: grid;
-  justify-items: center;
-  gap: 18px;
-  animation: flt-arrive 350ms cubic-bezier(.16,.84,.24,1) both;
-}
-.flt-rest__wisp { opacity: 0.9; filter: drop-shadow(0 0 28px rgb(95 227 255 / 0.35)); }
-.flt-rest__say {
-  margin: 0;
-  font: 600 13px/1 var(--flt-mono);
-  letter-spacing: 0.32em;
-  text-transform: uppercase;
-  color: var(--flt-dim-text);
-}
-.flt-brand {
-  position: absolute;
-  left: 28px;
-  top: 24px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font: 800 18px/1 var(--flt-display);
-  letter-spacing: -0.02em;
-  color: var(--flt-ink);
-  opacity: 0.85;
-}
-.flt-brand__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--flt-tint);
-  box-shadow: 0 0 12px var(--flt-tint);
-}
-.flt-brand__dot[data-live="0"] { background: rgb(234 252 255 / 0.3); box-shadow: none; }
-
 @keyframes flt-arrive {
   from { opacity: 0; transform: translateY(18px) scale(0.98); filter: blur(6px); }
   to { opacity: 1; transform: none; filter: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .flt-ask, .flt-acts, .flt-node, .flt-sharecard, .flt-rest, .flt-shared__dot, .flt-dictation__said, .flt-dictation__newest { animation: none; }
+  .flt-ask, .flt-acts, .flt-node, .flt-sharecard, .flt-shared__dot, .flt-dictation__newest { animation: none; }
   .flt-line { transition: none; }
 }
 @media (forced-colors: active) {
-  .flt-ask__q, .flt-node__name, .flt-node__word, .flt-label, .flt-hint, .flt-dictation__said { text-shadow: none; }
+  .flt-ask__q, .flt-node__name, .flt-node__word, .flt-label, .flt-hint { text-shadow: none; }
   .flt-card::before, .flt-captions, .flt-pill, .flt-shared, .flt-sharecard { background: Canvas; }
   .flt-shared__dot { background: Mark; box-shadow: none; }
 }
 
-/* Debug mode (ADR 0074): worn like “Screen shared”, amber. */
+/* Debug mode (ADR 0074): worn like “Screen or input access”, amber. */
 .flt-shared--debug { border-color: rgb(255 184 77 / 0.75); box-shadow: 0 0 16px rgb(255 184 77 / 0.3); }
 .flt-shared--debug .flt-shared__dot { background: var(--flt-amber); box-shadow: 0 0 10px var(--flt-amber); }
 

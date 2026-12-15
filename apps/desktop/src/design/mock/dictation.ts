@@ -25,7 +25,8 @@ export type DictationDesign = "loop" | "listening" | "writing" | "typed" | "clip
 
 const WORDS = "Let's move the design review to Thursday afternoon and ask Dana to bring the new onboarding numbers, then send the notes to the whole team before Friday.";
 const SENTENCES: Partial<Record<DictationScene, string>> = {
-  typed: "Typed 152 characters, and they're on your clipboard.",
+  typed: "Typed 152 characters.",
+  draft: "Open Ghost to edit or copy your draft.",
   clipboard: "Some characters can't be typed here. On your clipboard: 152 characters. Press Ctrl+V.",
   nothing_heard: "Nothing heard.",
   stopped: "Stopped: a session opened.",
@@ -36,11 +37,13 @@ const LIMIT = 600;
 export function keyViewFor(params: URLSearchParams): DictationKeyView {
   const k = params.get("dictkey");
   const state = k === "ready" || k === "unavailable" || k === "refused" || k === "failed" ? k : "off";
+  const t = params.get("typing");
+  const typing = t === "allowed" || t === "refused" || t === "unavailable" || t === "unknown" ? t : state === "ready" ? "allowed" : "unknown";
   return {
     on: state !== "off" && state !== "unavailable",
     state,
     key: state === "ready" ? "Press F9" : null,
-    typing: params.get("typing") === "refused" ? "refused" : state === "ready" ? "allowed" : "unknown",
+    typing,
     // The daemon's default is polished (80); `&level=` sets another for a screenshot.
     tidy_level: Math.max(0, Math.min(100, Number(params.get("level") ?? 80) || 0)),
     // `&into=ghost`: the key's words go into Ghost's own window (ADR 0077 as amended 2026-12-01).
@@ -92,6 +95,11 @@ export class MockDictation {
     if (method === "GET" && path === "/dictation/key") return this.current();
     if (method === "PUT" && path === "/dictation/key") return this.set(body as DictationKeyBody);
     if (method === "POST" && path === "/dictation/key/escape") return this.wait(900).then(() => (this.key = { ...this.key, escape: "allowed" }));
+    if (method === "POST" && path === "/dictation/key/typing")
+      return this.wait(900).then(() => {
+        if (this.key.typing !== "unavailable") this.key = { ...this.key, typing: "allowed" };
+        return this.current();
+      });
     if (method === "POST" && path === "/dictation/key/change") return this.wait(900).then(() => (this.key = { ...this.key, key: this.key.key === "Press F9" ? "Press Ctrl+Alt+D" : "Press F9" }));
     return undefined;
   }
@@ -112,7 +120,12 @@ export class MockDictation {
       // GNOME's two dialogs: the key, then typing. The switch waits for both.
       this.key = { ...this.key, on: true, state: "binding" };
       await this.wait(2600);
-      this.key = { ...this.key, state: "ready", key: "Press F9", typing: this.key.typing === "refused" ? "refused" : "allowed" };
+      this.key = {
+        ...this.key,
+        state: "ready",
+        key: "Press F9",
+        typing: this.key.typing === "refused" || this.key.typing === "unavailable" ? this.key.typing : "allowed",
+      };
     }
     return this.current();
   }
@@ -135,10 +148,9 @@ export class MockDictation {
   /** One dictation that ends as `end` (null: held listening, or held writing). Its length in ms, or null when held. */
   private dictate(end: DictationScene | null, holdWriting: boolean): number | null {
     const key = true;
-    // Into Ghost's own window nothing is typed: the end is the clipboard, with the text sent
-    // once as it is copied (the `writing` view) and not again.
+    // The final draft arrives with the last event.
     const inBox = this.key.into === "ghost";
-    if (inBox && end === "typed") end = "clipboard";
+    if (inBox && end === "typed") end = "draft";
     const view = (scene: DictationScene, o: Partial<DictationLiveView> = {}): DictationLiveView => ({
       scene,
       key,
@@ -179,8 +191,8 @@ export class MockDictation {
     this.after(t, () => send(view("writing", { text, seconds: listenMs / 1000 })));
     if (holdWriting) return null;
     t += end === "nothing_heard" ? 400 : 900;
-    const scene = end ?? (inBox ? "clipboard" : "typed");
-    this.after(t, () => send(view(scene, { text: inBox ? null : text, seconds: listenMs / 1000, sentence: SENTENCES[scene] ?? null })));
+    const scene = end ?? (inBox ? "draft" : "typed");
+    this.after(t, () => send(view(scene, { text, seconds: listenMs / 1000, sentence: SENTENCES[scene] ?? null })));
     return t + (scene === "typed" || scene === "nothing_heard" ? 1000 : 3000);
   }
 

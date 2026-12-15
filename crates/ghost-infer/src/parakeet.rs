@@ -484,7 +484,9 @@ mod english_only_tests {
         let allowed = [true, false, true, true];
         assert_eq!(argmax(&values), 1);
         assert_eq!(argmax_of(&values, &allowed), 3);
-        // Ties keep the first, as np.argmax does.
+        // Ties keep the first, as np.argmax does, in both.
+        assert_eq!(argmax(&[1.0, 3.0, 3.0, 2.0]), 1);
+        assert_eq!(argmax(&[0.0]), 0);
         assert_eq!(argmax_of(&[1.0, 1.0, 1.0], &[false, true, true]), 1);
         // Nothing allowed: the plain argmax rather than a panic.
         assert_eq!(argmax_of(&[0.0, 2.0], &[false, false]), 1);
@@ -583,12 +585,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn argmax_takes_the_first_of_equals() {
-        assert_eq!(argmax(&[1.0, 3.0, 3.0, 2.0]), 1);
-        assert_eq!(argmax(&[0.0]), 0);
-    }
-
-    #[test]
     fn the_space_pattern_joins_tokens_like_onnx_asr() {
         let re = Regex::new(r"\A\s|\s\B|(\s)\b").unwrap();
         let join = |s: &str| {
@@ -623,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn interim_schedule_runs_an_interval_in_and_skips_when_busy() {
+    fn interim_reads_run_an_interval_in_skip_when_busy_and_take_the_last_four_seconds() {
         let mut s = InterimSchedule::new(0.3);
         assert_eq!(s.tick(0.0, false), None); // nobody speaking
         s.bot_started();
@@ -641,10 +637,7 @@ mod tests {
         s.bot_stopped();
         assert_eq!(s.tick(3.0, false), None);
         assert!(!s.is_current(3));
-    }
 
-    #[test]
-    fn interim_audio_takes_the_last_four_seconds() {
         let segment = vec![1i16; 16_000 * 6];
         let out = interim_audio(&segment, &[0; 160]);
         assert_eq!(out.len(), 16_000 * 4 + 160);

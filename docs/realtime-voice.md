@@ -3,7 +3,7 @@
 Ghost's voice runs on this computer by default: Parakeet hears you, your model connection
 answers, Kokoro speaks, and your voice never leaves the machine. You can choose a realtime
 voice instead, in **Settings › Sound › Voice mode**. It answers within a moment, like the
-voice assistants on phones, and hands every real request to Ghost's agent. It is off until
+voice assistants on phones, and hands requests to Ghost. It is off until
 you turn it on, and Ghost never turns it on by itself.
 
 ## What changes when it is on
@@ -15,9 +15,7 @@ Settings shows this before it is on:
 - Before the wake nothing changes: the wake word and everything Ghost hears while it waits
   stay on this machine. The phone's calls, typed turns and scheduled runs keep the voice on
   this machine.
-- Ghost's agent still does every lookup and every change, under your permissions. The
-  realtime voice only talks: it hands your requests to the agent and says its answers word
-  for word, and Ghost checks what it says.
+- Ghost handles lookups and changes immediately. The realtime voice hands your requests to Ghost and reads back the answers. Ghost checks what it says.
 - It costs about 1 to 5 US cents a minute of conversation with the mini model and 5 to 15
   with the full one, growing as a session gets long, on top of what the model connection
   already costs, billed by OpenAI Realtime to the key you give it. You can set a daily cap,
@@ -30,16 +28,12 @@ A few more things to know:
 - **On hold** ("hang on, Ghost") nothing goes to the realtime voice. **While Ghost speaks**,
   what the microphone hears is kept back on this machine and sent only if you are talking
   over Ghost.
-- **Your yes to a change** is heard by Ghost on this machine, never by the realtime voice,
-  and the realtime voice doesn't answer on its own while a change waits for it.
 - **What is said is checked.** If the realtime voice starts saying something other than the
   agent's answer, Ghost stops it and says the rest in its own voice.
 - **"Ghost, stop listening"**, "hang on", a goodbye and Ghost's other quick phrases work as
   before. With listening off no realtime session opens.
 - Ghost keeps none of the session's audio. The transcript keeps your words as Ghost heard
   them and what was said back.
-- An agent's own voice applies on this machine only: in a realtime session every agent speaks
-  in the realtime voice.
 
 ## Turning it on
 

@@ -376,7 +376,7 @@ mod tests {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
-    async fn it_turns_itself_off_when_its_time_is_up() {
+    async fn it_turns_itself_off_when_its_time_is_up_and_not_on_an_earlier_switchs_timer() {
         let _one = ONE.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let st = state();
@@ -392,11 +392,7 @@ mod tests {
         assert!(!ghost_voice::debug::enabled());
         assert!(st.debug_audio().is_none());
         assert!(d.note().is_none());
-    }
-
-    #[tokio::test]
-    async fn a_timer_from_an_earlier_switch_does_not_end_a_later_one() {
-        let _one = ONE.lock().await;
+        // A timer from an earlier switch does not end a later one.
         let tmp = tempfile::tempdir().unwrap();
         let d = DebugAudio::new(false, Capture::new(), tmp.path(), state());
         d.switch_at(true, Utc::now(), Duration::milliseconds(50));
@@ -408,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_turns_it_off_and_nothing_persists_it() {
+    fn a_restart_turns_it_off_and_nothing_persists_it_but_the_variable() {
         let _one = ONE.blocking_lock();
         let tmp = tempfile::tempdir().unwrap();
         let settings = tmp.path().join("settings.env");
@@ -431,11 +427,7 @@ mod tests {
         let again = DebugAudio::new(false, Capture::new(), tmp.path(), state());
         assert!(!again.is_on() && !ghost_voice::debug::enabled());
         assert!(!tmp.path().join(CAPTURE_FILE).exists());
-    }
-
-    #[test]
-    fn started_with_the_variable_it_stays_on_and_the_switch_says_so() {
-        let _one = ONE.blocking_lock();
+        // Started with the variable, it stays on and the switch says so.
         let tmp = tempfile::tempdir().unwrap();
         let st = state();
         let d = DebugAudio::new(true, Capture::new(), tmp.path(), st.clone());

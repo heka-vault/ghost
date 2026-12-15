@@ -236,7 +236,8 @@ mod tests {
     }
 
     #[test]
-    fn marks_are_found_with_their_spaces_and_decimals_are_kept() {
+    fn a_line_is_split_at_its_marks_like_phonemizer() {
+        // The marks are found with their spaces, and decimals are kept.
         assert_eq!(
             runs("hello, my world!"),
             vec![", ".to_string(), "!".to_string()]
@@ -255,10 +256,7 @@ mod tests {
             runs("one, two,three"),
             vec![", ".to_string(), ",".to_string()]
         );
-    }
 
-    #[test]
-    fn preserve_splits_like_phonemizer() {
         let (pieces, marks) = preserve_line("hello, my world!", 0);
         assert_eq!(pieces, vec!["hello", "my world", ""]);
         assert_eq!(
@@ -283,14 +281,11 @@ mod tests {
     }
 
     #[test]
-    fn postprocess_drops_phone_separators_and_ends_words_with_a_space() {
+    fn espeaks_output_loses_its_phone_separators_and_gets_its_marks_back() {
         assert_eq!(postprocess_line("h_ə_l_ˈoʊ w_ˈɜː_l_d"), "həlˈoʊ wˈɜːld ");
         assert_eq!(postprocess_line(""), "");
         assert_eq!(postprocess_line(" a__b_ c "), "ab c ");
-    }
 
-    #[test]
-    fn restore_puts_the_marks_back() {
         let marks = vec![
             Mark {
                 index: 0,

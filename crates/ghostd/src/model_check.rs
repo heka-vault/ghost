@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn the_live_measure_reads_the_first_call_of_recent_spoken_turns() {
+    fn the_live_measure_reads_the_first_call_of_recent_spoken_turns_and_nothing_beside_them() {
         let rec =
             |ttfb: f64| json!({"kind": "voice", "llm": {"calls": [{"ttfb": ttfb}, {"ttfb": 9.0}]}});
         let mut records = vec![json!({"kind": "typed", "llm": {"calls": [{"ttfb": 9.0}]}})];
@@ -399,10 +399,6 @@ mod tests {
         assert_eq!(live_first_token(&records[..4]), None);
         records.push(json!({"kind": "voice", "llm": null}));
         assert_eq!(live_first_token(&records), Some((1.6, 5)));
-    }
-
-    #[test]
-    fn the_live_measure_is_unchanged_by_the_records_beside_the_turns() {
         // #197: a startup, a wake, a dictation and a run between the turns, each shaped as
         // if it had a first call, change nothing.
         let rec = |ttfb: f64| json!({"kind": "voice", "llm": {"calls": [{"ttfb": ttfb}]}});

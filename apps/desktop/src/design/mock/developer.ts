@@ -22,6 +22,7 @@ const sw = (name: string, title: string, sentence: string, kind: SwitchView["kin
 
 function switches(): SwitchView[] {
   return [
+    sw("GHOST_COMMANDS", "Commands to T3 Code", "Choose t3 to send spoken commands to your linked thread and hear its replies. Dictation stays local.", "choice", "ghost", { choices: ["ghost", "t3"] }),
     sw("GHOST_TTS_STREAM", "Windowed voice", "Kokoro renders a piece whole, or a window of frames at a time and plays each as it is made (ADR 0053).", "choice", "whole", { choices: ["whole", "windowed"], value: "windowed", file_value: "windowed", source: "file" }),
     sw("GHOST_STT_EARLY_READ", "Speculative answers", "Reads a segment's words at its first quiet; speculate starts the held answer from them while the stop's read still makes the transcript (ADR 0054).", "choice", "off", { choices: ["off", "verify", "speculate"] }),
     sw("GHOST_LLM_RACE", "Race the main model", "With a fast model set, asks the main model beside every fast call and uses its reply when the fast model hands over (ADR 0062).", "flag", "on"),

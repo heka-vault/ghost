@@ -356,8 +356,8 @@ mod tests {
     /// The help text of the version measured (2.1.325), cut to the switches' lines.
     const HELP: &str = include_str!("fixtures/claude-help.txt");
 
-    #[test]
-    fn the_clean_environment_carries_nothing_inherited_but_four_names() {
+    #[tokio::test]
+    async fn look_asks_three_questions_as_argv_in_a_clean_environment_of_four_names() {
         let started: HashMap<String, String> = [
             ("HOME", "/home/op"),
             ("PATH", "/usr/bin"),
@@ -392,90 +392,9 @@ mod tests {
             env.keys()
                 .all(|k| !k.starts_with("ANTHROPIC") && !k.starts_with("CLAUDE"))
         );
-    }
 
-    #[test]
-    fn the_measured_version_has_every_switch_and_one_without_is_refused() {
-        assert_eq!(missing_switches(HELP), Vec::<&str>::new());
-        let old = HELP.replace("--strict-mcp-config", "--other-thing");
-        assert_eq!(missing_switches(&old), vec!["--strict-mcp-config"]);
-        let found = Found {
-            binary: "/usr/bin/claude".into(),
-            version: Some("1.0.0".into()),
-            missing: missing_switches(&old),
-            sign_in: SignIn::Plan(None),
-        };
-        assert!(!found.usable());
-        let p = found.problem().unwrap();
-        assert!(
-            p.contains("--strict-mcp-config") && p.contains("won't use it"),
-            "{p}"
-        );
-    }
-
-    #[test]
-    fn versions_read_and_another_minor_is_noted_not_refused() {
-        assert_eq!(parse_version("2.1.325 (Claude Code)"), Some((2, 1, 325)));
-        assert_eq!(parse_version("garbage"), None);
-        let mut f = Found {
-            binary: "/usr/bin/claude".into(),
-            version: Some("2.1.325".into()),
-            missing: vec![],
-            sign_in: SignIn::ApiKey,
-        };
-        assert_eq!(f.version_note(), None);
-        f.version = Some("2.4.0".into());
-        assert!(
-            f.version_note()
-                .unwrap()
-                .contains("tested with Claude Code 2.1")
-        );
-        assert!(f.usable());
-    }
-
-    #[test]
-    fn the_status_is_read_for_four_fields_and_never_the_account() {
-        // Recorded with the clean environment on 2026-11-14 (the paths are the fixture's).
-        let out = r#"{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty",
-            "configDirectory": "/home/op/.claude", "loginExpiresAt": null}"#;
-        assert_eq!(parse_status(out), SignIn::SignedOut);
-        let key =
-            r#"{"loggedIn": true, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}"#;
-        assert_eq!(parse_status(key), SignIn::ApiKey);
-        let plan = r#"{"loggedIn": true, "authMethod": "claude.ai", "apiKeySource": "none",
-            "subscriptionType": "claude_max_subscription", "email": "op@example.com"}"#;
-        assert_eq!(parse_status(plan), SignIn::Plan(Some("Max".into())));
-        let unnamed = r#"{"loggedIn": true, "authMethod": "claude.ai"}"#;
-        assert_eq!(parse_status(unnamed), SignIn::Plan(None));
-        assert_eq!(parse_status("not json"), SignIn::SignedOut);
-        let f = Found {
-            binary: "/usr/bin/claude".into(),
-            version: None,
-            missing: vec![],
-            sign_in: parse_status(plan),
-        };
-        let line = f.sign_in_line().unwrap();
-        assert!(!line.contains("example.com"));
-        assert!(line.contains("Max plan"), "{line}");
-    }
-
-    #[test]
-    fn signed_out_points_at_the_programs_own_sign_in_never_ghosts() {
-        let f = Found {
-            binary: "/usr/bin/claude".into(),
-            version: Some("2.1.325".into()),
-            missing: vec![],
-            sign_in: SignIn::SignedOut,
-        };
-        assert_eq!(f.problem().as_deref(), Some(SIGNED_OUT));
-        assert!(SIGNED_OUT.contains("claude auth login"));
-        assert!(!SIGNED_OUT.to_lowercase().contains("sign in with"));
-    }
-
-    /// A fake `claude` that writes each argv it is given to a file and answers like the
-    /// signed-out program: the three questions are asked as argv, and nothing else is run.
-    #[tokio::test]
-    async fn look_asks_three_questions_as_argv_in_the_clean_environment() {
+        // Look asks three questions, as argv, in that environment: a fake `claude` writes each
+        // argv it is given to a file and answers like the signed-out program; nothing else runs.
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("argv.log");
@@ -518,5 +437,79 @@ mod tests {
                 "auth status --json | none none"
             ]
         );
+    }
+
+    #[test]
+    fn the_measured_version_has_every_switch_and_another_minor_is_noted_not_refused() {
+        assert_eq!(missing_switches(HELP), Vec::<&str>::new());
+        let old = HELP.replace("--strict-mcp-config", "--other-thing");
+        assert_eq!(missing_switches(&old), vec!["--strict-mcp-config"]);
+        let found = Found {
+            binary: "/usr/bin/claude".into(),
+            version: Some("1.0.0".into()),
+            missing: missing_switches(&old),
+            sign_in: SignIn::Plan(None),
+        };
+        assert!(!found.usable());
+        let p = found.problem().unwrap();
+        assert!(
+            p.contains("--strict-mcp-config") && p.contains("won't use it"),
+            "{p}"
+        );
+
+        // Versions read, and another minor is noted, not refused.
+        assert_eq!(parse_version("2.1.325 (Claude Code)"), Some((2, 1, 325)));
+        assert_eq!(parse_version("garbage"), None);
+        let mut f = Found {
+            binary: "/usr/bin/claude".into(),
+            version: Some("2.1.325".into()),
+            missing: vec![],
+            sign_in: SignIn::ApiKey,
+        };
+        assert_eq!(f.version_note(), None);
+        f.version = Some("2.4.0".into());
+        assert!(
+            f.version_note()
+                .unwrap()
+                .contains("tested with Claude Code 2.1")
+        );
+        assert!(f.usable());
+    }
+
+    #[test]
+    fn the_status_is_read_for_four_fields_and_signed_out_points_at_the_programs_own_sign_in() {
+        // Recorded with the clean environment on 2026-11-14 (the paths are the fixture's).
+        let out = r#"{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty",
+            "configDirectory": "/home/op/.claude", "loginExpiresAt": null}"#;
+        assert_eq!(parse_status(out), SignIn::SignedOut);
+        let key =
+            r#"{"loggedIn": true, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}"#;
+        assert_eq!(parse_status(key), SignIn::ApiKey);
+        let plan = r#"{"loggedIn": true, "authMethod": "claude.ai", "apiKeySource": "none",
+            "subscriptionType": "claude_max_subscription", "email": "op@example.com"}"#;
+        assert_eq!(parse_status(plan), SignIn::Plan(Some("Max".into())));
+        let unnamed = r#"{"loggedIn": true, "authMethod": "claude.ai"}"#;
+        assert_eq!(parse_status(unnamed), SignIn::Plan(None));
+        assert_eq!(parse_status("not json"), SignIn::SignedOut);
+        let f = Found {
+            binary: "/usr/bin/claude".into(),
+            version: None,
+            missing: vec![],
+            sign_in: parse_status(plan),
+        };
+        let line = f.sign_in_line().unwrap();
+        assert!(!line.contains("example.com"));
+        assert!(line.contains("Max plan"), "{line}");
+
+        // Signed out points at the program's own sign-in, never Ghost's.
+        let f = Found {
+            binary: "/usr/bin/claude".into(),
+            version: Some("2.1.325".into()),
+            missing: vec![],
+            sign_in: SignIn::SignedOut,
+        };
+        assert_eq!(f.problem().as_deref(), Some(SIGNED_OUT));
+        assert!(SIGNED_OUT.contains("claude auth login"));
+        assert!(!SIGNED_OUT.to_lowercase().contains("sign in with"));
     }
 }

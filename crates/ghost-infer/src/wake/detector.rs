@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_weak_score_is_a_hit_only_with_a_checked_floor_and_then_waits_for_parakeet() {
+    fn pick_hit_takes_the_highest_over_its_threshold_and_a_weak_score_only_over_a_checked_floor() {
         let plain = model("hey_ghost", 0.7);
         let scores = vec![("hey_ghost".to_string(), 0.4)];
         assert_eq!(pick_hit(&scores, std::slice::from_ref(&plain)), None);
@@ -442,10 +442,7 @@ mod tests {
         assert!(tiered.needs_check(0.8, true));
         // a floor above the threshold changes nothing
         assert_eq!(model("hey_ghost", 0.3).checked_from(Some(0.5)).floor(), 0.3);
-    }
 
-    #[test]
-    fn pick_hit_takes_the_highest_over_its_threshold() {
         let models = vec![model("hey_ghost", 0.5), model("ghost_address", 0.7)];
         let scores = vec![
             ("hey_ghost".to_string(), 0.6),

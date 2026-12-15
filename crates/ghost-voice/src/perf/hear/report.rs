@@ -875,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clearly_better_turn_read_shows_as_better() {
+    fn report_rendering_wer_better_and_silence_hallucinations() {
         let r = results(
             (0..30)
                 .map(|i| {
@@ -895,75 +895,10 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("| better |"));
-    }
 
-    #[test]
-    fn the_pass_rule_fails_on_a_worse_stage_and_passes_on_the_same() {
-        let before = results(
-            (0..30)
-                .map(|i| {
-                    take(
-                        &format!("A{i:02}"),
-                        Kind::Speech,
-                        read(0, 6, 0.1),
-                        read(0, 6, 0.1),
-                    )
-                })
-                .collect(),
-        );
-        let worse = results(
-            (0..30)
-                .map(|i| {
-                    take(
-                        &format!("A{i:02}"),
-                        Kind::Speech,
-                        read(2, 6, 0.1),
-                        read(0, 6, 0.1),
-                    )
-                })
-                .collect(),
-        );
-        assert_eq!(render(&worse, Some(&before), 0.15).1, Some(false));
-        assert_eq!(render(&before, Some(&before), 0.15).1, Some(true));
-    }
-
-    #[test]
-    fn the_pass_rule_fails_when_the_close_slows_past_the_budget() {
-        let before = results(
-            (0..30)
-                .map(|i| {
-                    take(
-                        &format!("A{i:02}"),
-                        Kind::Speech,
-                        read(0, 6, 0.1),
-                        read(0, 6, 0.1),
-                    )
-                })
-                .collect(),
-        );
-        let slow = results(
-            (0..30)
-                .map(|i| {
-                    take(
-                        &format!("A{i:02}"),
-                        Kind::Speech,
-                        read(0, 6, 0.5),
-                        read(0, 6, 0.1),
-                    )
-                })
-                .collect(),
-        );
-        let (text, verdict) = render(&slow, Some(&before), 0.15);
-        assert_eq!(verdict, Some(false));
-        assert!(text.contains("over the budget"));
-    }
-
-    #[test]
-    fn silence_counts_made_up_words_not_errors() {
         let mut t = take("H01", Kind::Silence, read(0, 2, 0.1), read(0, 0, 0.1));
         t.ref_words = 0;
-        let r = results(vec![t]);
-        let (text, _) = render(&r, None, 0.15);
+        let (text, _) = render(&results(vec![t]), None, 0.15);
         assert!(
             text.contains("| silent takes with words | 1 of 1 | 0 of 1 | 0 of 1 |"),
             "{text}"
@@ -972,5 +907,29 @@ mod tests {
             text.contains("| made-up words in silent takes | 2 | 0 | 0 |"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn report_pass_rule_on_regression_and_close_budget() {
+        let batch = |stage_err: usize, stage_close: f64| {
+            results(
+                (0..30)
+                    .map(|i| {
+                        take(
+                            &format!("A{i:02}"),
+                            Kind::Speech,
+                            read(stage_err, 6, stage_close),
+                            read(0, 6, 0.1),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let before = batch(0, 0.1);
+        assert_eq!(render(&before, Some(&before), 0.15).1, Some(true));
+        assert_eq!(render(&batch(2, 0.1), Some(&before), 0.15).1, Some(false));
+        let (text, verdict) = render(&batch(0, 0.5), Some(&before), 0.15);
+        assert_eq!(verdict, Some(false));
+        assert!(text.contains("over the budget"));
     }
 }

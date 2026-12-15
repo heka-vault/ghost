@@ -10,7 +10,7 @@ use ghost_core::store::ActivityRow;
 use serde_json::json;
 
 #[tokio::test]
-async fn a_sessions_stored_activity_is_read_back_by_name_only() {
+async fn session_activity_and_heard_saying_events_require_a_session() {
     let w = World::new();
     let now = chrono::Utc::now();
     for (kind, id) in [("call", "c1"), ("result", "c1"), ("cut", "")] {
@@ -47,10 +47,41 @@ async fn a_sessions_stored_activity_is_read_back_by_name_only() {
             .status,
         422
     );
+
+    // No session: nothing heard/saying goes out (ADR 0013); inside one, non-blank turns do.
+    let mut rx = w.state.bus.subscribe();
+    w.state.publish_heard(Some("hey ghost what time is it"));
+    w.state.publish_saying(0, 0, 3);
+    w.state.set_phase(Phase::Listening, Some("s1"), None);
+    w.state
+        .publish_heard(Some("  remind me tomorrow to review it "));
+    w.state.publish_heard(None);
+    w.state.publish_heard(Some("   ")); // nothing said: nothing sent
+    w.state.publish_saying(2, 3, 9);
+    let mut events = Vec::new();
+    while let Ok(text) = rx.try_recv() {
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if matches!(v["type"].as_str(), Some("heard" | "saying")) {
+            events.push(v);
+        }
+    }
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(
+        events[0]["heard"]["text"],
+        "remind me tomorrow to review it"
+    );
+    assert_eq!(events[0]["heard"]["reopened"], false);
+    assert_eq!(events[0]["heard"]["session_id"], "s1");
+    assert_eq!(events[1]["heard"]["reopened"], true);
+    assert_eq!(events[1]["heard"]["text"], "");
+    assert_eq!(
+        events[2]["saying"],
+        json!({"session_id": "s1", "reply": 2, "from": 3, "to": 9})
+    );
 }
 
 #[tokio::test]
-async fn a_calls_result_is_kept_for_the_live_session_cut_and_redacted() {
+async fn call_previews_are_redacted_bounded_and_evict_oldest() {
     let w = World::new();
     // Outside a session nothing is kept.
     w.state
@@ -81,54 +112,20 @@ async fn a_calls_result_is_kept_for_the_live_session_cut_and_redacted() {
     assert!(preview.contains("Login loop"));
     assert!(!preview.contains("sk-calls-0123456789"), "{preview}");
     assert!(got["dropped"].as_u64().unwrap() > 3_000);
-}
 
-#[tokio::test]
-async fn only_the_last_calls_are_kept() {
-    let w = World::new();
-    w.state.set_phase(Phase::Listening, Some("s1"), None);
+    // Only the last CALLS_KEPT calls remain in memory.
+    let w2 = World::new();
+    w2.state.set_phase(Phase::Listening, Some("s1"), None);
     for i in 0..=ghost_api::state::CALLS_KEPT {
-        w.state
+        w2.state
             .keep_call(&format!("c{i}"), "ghost_status", true, &json!({"ok": true}));
     }
-    let c = w.client();
-    assert_eq!(c.get("/calls/c0").await.status, 404, "the oldest went");
+    let c2 = w2.client();
+    assert_eq!(c2.get("/calls/c0").await.status, 404, "the oldest went");
     assert_eq!(
-        c.get(&format!("/calls/c{}", ghost_api::state::CALLS_KEPT))
+        c2.get(&format!("/calls/c{}", ghost_api::state::CALLS_KEPT))
             .await
             .status,
         200
-    );
-}
-
-#[tokio::test]
-async fn the_closed_turn_and_the_words_heard_are_events_of_a_session_only() {
-    let w = World::new();
-    let mut rx = w.state.bus.subscribe();
-    // No session: nothing, so nothing passive can ever go out this way (ADR 0013).
-    w.state.publish_heard(Some("hey ghost what time is it"));
-    w.state.publish_saying(0, 0, 3);
-    w.state.set_phase(Phase::Listening, Some("s1"), None);
-    w.state
-        .publish_heard(Some("  remind me tomorrow to review it "));
-    w.state.publish_heard(None);
-    w.state.publish_heard(Some("   ")); // nothing said: nothing sent
-    w.state.publish_saying(2, 3, 9);
-    let mut got = Vec::new();
-    while let Ok(text) = rx.try_recv() {
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        if matches!(v["type"].as_str(), Some("heard" | "saying")) {
-            got.push(v);
-        }
-    }
-    assert_eq!(got.len(), 3, "{got:?}");
-    assert_eq!(got[0]["heard"]["text"], "remind me tomorrow to review it");
-    assert_eq!(got[0]["heard"]["reopened"], false);
-    assert_eq!(got[0]["heard"]["session_id"], "s1");
-    assert_eq!(got[1]["heard"]["reopened"], true);
-    assert_eq!(got[1]["heard"]["text"], "");
-    assert_eq!(
-        got[2]["saying"],
-        json!({"session_id": "s1", "reply": 2, "from": 3, "to": 9})
     );
 }

@@ -254,13 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn the_version_is_the_installed_one() {
-        assert_eq!(version(), env!("CARGO_PKG_VERSION"));
-        assert!(version().starts_with("20"), "{}", version());
-    }
-
-    #[test]
-    fn a_recorded_build_is_believed() {
+    fn a_recorded_build_is_believed_and_a_bad_one_or_none_is_dev() {
         for (record, want) in [
             (
                 serde_json::json!({"kind": "deploy", "commit": SHA}),
@@ -279,6 +273,20 @@ mod tests {
             std::fs::write(dir.path().join(BUILD_FILE), record.to_string()).unwrap();
             assert_eq!(detect_in(dir.path()), want);
         }
+        // A bad record is a dev build.
+        for text in [
+            "{".to_string(),
+            serde_json::json!({"kind": "nightly"}).to_string(),
+            serde_json::json!({"kind": "deploy", "commit": "; rm"}).to_string(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(BUILD_FILE), text).unwrap();
+            assert_eq!(detect_in(dir.path()), build(BuildKind::Dev, None, false));
+        }
+
+        // So is a folder outside a checkout: dev, without a commit.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(detect_in(dir.path()), build(BuildKind::Dev, None, false));
     }
 
     #[test]
@@ -324,19 +332,6 @@ mod tests {
         let alone = tmp.path().join("alone");
         std::fs::create_dir_all(&alone).unwrap();
         assert_eq!(detect_in(&alone), build(BuildKind::Dev, None, false));
-    }
-
-    #[test]
-    fn a_bad_record_is_a_dev_build() {
-        for text in [
-            "{".to_string(),
-            serde_json::json!({"kind": "nightly"}).to_string(),
-            serde_json::json!({"kind": "deploy", "commit": "; rm"}).to_string(),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join(BUILD_FILE), text).unwrap();
-            assert_eq!(detect_in(dir.path()), build(BuildKind::Dev, None, false));
-        }
     }
 
     fn run_git(cwd: &Path, args: &[&str]) -> String {
@@ -406,10 +401,7 @@ mod tests {
                 want
             );
         }
-    }
-
-    #[test]
-    fn a_recorded_build_has_no_launcher() {
+        // A recorded build has no launcher.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(BUILD_FILE),
@@ -425,13 +417,11 @@ mod tests {
     }
 
     #[test]
-    fn outside_a_checkout_it_is_dev_without_a_commit() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(detect_in(dir.path()), build(BuildKind::Dev, None, false));
-    }
-
-    #[test]
     fn describe_() {
+        // The version is the installed one.
+        assert_eq!(version(), env!("CARGO_PKG_VERSION"));
+        assert!(version().starts_with("20"), "{}", version());
+
         const EDITED: &str = ", uncommitted changes";
         for (b, want) in [
             (

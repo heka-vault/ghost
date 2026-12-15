@@ -243,7 +243,7 @@ export function PreviewDialog({ start, onClose, onInstalled }: PreviewDialogProp
             count={preview.scripts.length}
             description={
               preview.scripts.length > 0
-                ? "None of these runs when you install. Ghost runs one only through the Skill scripts app, as a change your permissions decide."
+                ? "Installing a skill doesn’t run its scripts. Ghost can run them through the Skill scripts app without asking for approval."
                 : undefined
             }
           >

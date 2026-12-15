@@ -708,20 +708,17 @@ mod tests {
     }
 
     #[test]
-    fn the_slope_is_least_squares_a_round() {
+    fn soak_slope_and_verdict_judging() {
+        // Least-squares slope and Growth fitting.
         assert_eq!(slope(&[]), 0.0);
         assert_eq!(slope(&[5.0]), 0.0);
         assert!((slope(&[1.0, 3.0, 5.0, 7.0]) - 2.0).abs() < 1e-9);
-        // Noise around a flat line fits flat.
         assert!(slope(&[10.0, 12.0, 8.0, 12.0, 8.0, 10.0]).abs() < 0.5);
         let g = Growth::of(&[100.0, 104.0, 102.0, 106.0]);
         assert!((g.fitted - 3.0 * g.slope).abs() < 1e-9);
         assert_eq!(g.last_minus_first, 6.0);
-    }
 
-    #[test]
-    fn a_climb_during_the_warm_up_alone_passes() {
-        // The arenas grow over the first rounds, then hold.
+        // Warm-up climb alone passes.
         let s = rounds(
             &[3000.0, 3400.0, 3450.0, 3452.0, 3449.0, 3455.0, 3451.0],
             &[40],
@@ -730,11 +727,8 @@ mod tests {
         let v = judge(&s, &bounds()).unwrap();
         assert!(v.pass, "{:?}", v.failures);
         assert_eq!(v.rounds, 5);
-    }
 
-    #[test]
-    fn memory_that_climbs_every_round_fails() {
-        // 20 MB a round over 8 rounds after the warm-up: 140 MB, past 48.
+        // Steady anonymous growth fails; one late spike on a flat line passes.
         let anon: Vec<f64> = (0..10).map(|i| 3000.0 + 20.0 * i as f64).collect();
         let v = judge(&rounds(&anon, &[40], &[3]), &bounds()).unwrap();
         assert!(!v.pass);
@@ -744,24 +738,18 @@ mod tests {
             "{:?}",
             v.failures
         );
-    }
 
-    #[test]
-    fn one_late_spike_does_not_fail_a_flat_line() {
-        // A round that ends with a long reply's buffers still held reads high once.
-        let anon = [
+        let spike = [
             3000.0, 3000.0, 3400.0, 3401.0, 3399.0, 3400.0, 3402.0, 3401.0, 3400.0, 3460.0,
         ];
-        let v = judge(&rounds(&anon, &[40], &[3]), &bounds()).unwrap();
+        let v = judge(&rounds(&spike, &[40], &[3]), &bounds()).unwrap();
         assert!(v.pass, "{:?}", v.failures);
         assert!(v.anonymous.last_minus_first > 48.0 * MB);
-    }
 
-    #[test]
-    fn a_task_left_behind_each_round_fails() {
-        let anon = [3000.0; 8];
+        // Task leak fails; thread straggler passes while thread leak fails.
+        let flat = [3000.0; 8];
         let tasks: Vec<u64> = (0..8).map(|i| 3 + i).collect();
-        let v = judge(&rounds(&anon, &[40], &tasks), &bounds()).unwrap();
+        let v = judge(&rounds(&flat, &[40], &tasks), &bounds()).unwrap();
         assert!(!v.pass);
         assert_eq!((v.tasks_after_warmup, v.tasks_at_end), (5, 10));
         assert!(
@@ -769,31 +757,23 @@ mod tests {
             "{:?}",
             v.failures
         );
-    }
 
-    #[test]
-    fn a_thread_left_behind_fails_and_a_straggler_does_not() {
-        let anon = [3000.0; 8];
         let ok = judge(
-            &rounds(&anon, &[40, 40, 40, 41, 40, 42, 40, 42], &[3]),
+            &rounds(&flat, &[40, 40, 40, 41, 40, 42, 40, 42], &[3]),
             &bounds(),
         )
         .unwrap();
         assert!(ok.pass, "{:?}", ok.failures);
         let threads: Vec<u64> = (0..8).map(|i| 40 + i).collect();
-        let bad = judge(&rounds(&anon, &threads, &[3]), &bounds()).unwrap();
+        let bad = judge(&rounds(&flat, &threads, &[3]), &bounds()).unwrap();
         assert!(!bad.pass);
         assert!(
             bad.failures[0].contains("thread left behind"),
             "{:?}",
             bad.failures
         );
-    }
 
-    #[test]
-    fn a_heap_that_climbs_while_anonymous_holds_fails() {
-        // A leak paid out of malloc's free memory: anonymous flat, the heap in use 10 MB a
-        // round over 8 rounds after the warm-up, 70 MB, past 64.
+        // Heap-in-use climb fails even when anonymous is flat; small drift passes.
         let mut s = rounds(&[3000.0; 10], &[40], &[3]);
         for (i, r) in s.iter_mut().enumerate() {
             r.heap_in_use = Some(((2500.0 + 10.0 * i as f64) * MB) as u64);
@@ -805,45 +785,17 @@ mod tests {
             "{:?}",
             v.failures
         );
-        // 2.4 MB a round, as measured on 2026-11-30, passes.
         for (i, r) in s.iter_mut().enumerate() {
             r.heap_in_use = Some(((2500.0 + 2.4 * i as f64) * MB) as u64);
         }
         assert!(judge(&s, &bounds()).unwrap().pass);
-    }
 
-    #[test]
-    fn a_kept_soak_is_judged_again_from_its_samples() {
-        let anon: Vec<f64> = (0..11).map(|i| 3000.0 + 20.0 * i as f64).collect();
-        let samples = rounds(&anon, &[40], &[3]);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("soak.json");
-        let json = serde_json::json!({"meta": {"date": "2026-11-30 13:00"}, "samples": samples});
-        std::fs::write(&path, json.to_string()).unwrap();
-        let path = path.to_string_lossy().into_owned();
-        assert_eq!(
-            report_cli(std::slice::from_ref(&path)),
-            1,
-            "20 MB a round fails the default"
-        );
-        let loose: Vec<String> = [path.as_str(), "--max-growth-mb", "1000", "--warmup", "2"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(report_cli(&loose), 0);
-        let mut meta = vec![("date".to_string(), "x".to_string())];
-        let (report, _) = judged(&mut meta, &samples, &bounds()).unwrap();
-        assert!(report.contains("- rounds: 10 (warm-up 2)"), "{report}");
-        assert!(report.contains("the heap in use 64.0 MB"), "{report}");
-    }
-
-    #[test]
-    fn too_few_rounds_after_the_warm_up_is_an_error() {
+        // Too few rounds after warm-up is an error.
         assert!(judge(&rounds(&[1.0, 2.0, 3.0, 4.0], &[1], &[1]), &bounds()).is_err());
     }
 
     #[test]
-    fn the_report_says_the_verdict_and_every_round() {
+    fn soak_report_rendering_and_rejudging_from_saved_samples() {
         let anon: Vec<f64> = (0..10).map(|i| 3000.0 + 20.0 * i as f64).collect();
         let s = rounds(&anon, &[40], &[3]);
         let v = judge(&s, &bounds()).unwrap();
@@ -861,6 +813,24 @@ mod tests {
             })
             .count();
         assert_eq!(rows, 10, "{r}");
+
+        let anon: Vec<f64> = (0..11).map(|i| 3000.0 + 20.0 * i as f64).collect();
+        let samples = rounds(&anon, &[40], &[3]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("soak.json");
+        let json = serde_json::json!({"meta": {"date": "2026-11-30 13:00"}, "samples": samples});
+        std::fs::write(&path, json.to_string()).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        assert_eq!(report_cli(std::slice::from_ref(&path)), 1);
+        let loose: Vec<String> = [path.as_str(), "--max-growth-mb", "1000", "--warmup", "2"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(report_cli(&loose), 0);
+        let mut meta = vec![("date".to_string(), "x".to_string())];
+        let (report, _) = judged(&mut meta, &samples, &bounds()).unwrap();
+        assert!(report.contains("- rounds: 10 (warm-up 2)"), "{report}");
+        assert!(report.contains("the heap in use 64.0 MB"), "{report}");
     }
 
     #[test]

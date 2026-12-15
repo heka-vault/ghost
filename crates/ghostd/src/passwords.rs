@@ -872,7 +872,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_daemon_follows_a_vault_that_opens_late() {
+    async fn the_daemon_follows_a_vault_that_opens_late_once_and_stops_waiting_when_it_stops() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("passwords.vault");
         let ring: Arc<MemoryKeyring> = Arc::new(MemoryKeyring::new());
@@ -903,10 +903,17 @@ mod tests {
         assert!(env.lock().unwrap()["OPENROUTER_API_KEY"].starts_with("sk-or-"));
         assert_eq!(*followed.lock().unwrap(), 1);
         assert!(opened.followed());
-    }
+        // The unlock route and the retry loop may both see the vault open: what follows runs once.
+        let count = Arc::new(Mutex::new(0));
+        let opened = {
+            let count = count.clone();
+            Opened::new(move || *count.lock().unwrap() += 1)
+        };
+        assert!(opened.opened());
+        assert!(!opened.opened());
+        assert_eq!(*count.lock().unwrap(), 1);
 
-    #[tokio::test]
-    async fn the_wait_ends_when_the_daemon_stops() {
+        // The wait ends when the daemon stops, the vault still locked.
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("passwords.vault");
         let ring: Arc<MemoryKeyring> = Arc::new(MemoryKeyring::new());
@@ -972,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn no_log_line_carries_a_password() {
+    fn no_log_line_or_error_chain_carries_a_password() {
         let tmp = tempfile::tempdir().unwrap();
         let vault = Passwords::new(
             tmp.path().join("passwords.vault"),
@@ -988,19 +995,8 @@ mod tests {
             out.contains("bad token [password: ANTHROPIC_AUTH_TOKEN]"),
             "{out}"
         );
-    }
-
-    #[test]
-    fn no_exception_in_the_log_carries_a_password() {
         // An error chain logged whole (`{:#}`), the cause included, is redacted as the
         // message is; an ordinary failure is written as it is.
-        let tmp = tempfile::tempdir().unwrap();
-        let vault = Passwords::new(
-            tmp.path().join("passwords.vault"),
-            Arc::new(MemoryKeyring::new()),
-        );
-        assert!(vault.open());
-        vault.set("ANTHROPIC_AUTH_TOKEN", TOKEN).unwrap();
         let sink = Sink::default();
         logged(&sink, || {
             let cause = anyhow::anyhow!("KeyError: no such key {TOKEN}");
@@ -1038,19 +1034,6 @@ mod tests {
         assert!(!uses["WORK_TOKEN"][0].is_empty());
         // and Ghost's own still are
         assert!(uses.contains_key("HF_TOKEN"));
-    }
-
-    #[test]
-    fn the_vault_opening_is_followed_once() {
-        // The unlock route and the retry loop may both see the vault open: what follows runs once.
-        let count = Arc::new(Mutex::new(0));
-        let opened = {
-            let count = count.clone();
-            Opened::new(move || *count.lock().unwrap() += 1)
-        };
-        assert!(opened.opened());
-        assert!(!opened.opened());
-        assert_eq!(*count.lock().unwrap(), 1);
     }
 
     #[test]

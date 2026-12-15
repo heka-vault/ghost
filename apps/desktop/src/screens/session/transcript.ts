@@ -1,16 +1,12 @@
-/**
- * Owner: session. Turns the flat turn list into what the transcript shows: groups of
- * consecutive turns by one speaker, transfer markers between agents, and system notes.
- *
- * Who spoke an assistant turn is worked out by walking the session: it starts with Ghost
- * (every wake lands there, ADR 0014), and each transfer sentence the old agent speaks
- * ("Transferring you to Accounting.", "Back to Ghost.", and after a move "Moved to
- * Infra.") hands the voice to the new one. A switch seen only as a status change (no
- * spoken sentence yet) is placed where it happened, so a transfer never goes unmarked.
- */
+/** Group the live session by speaker. Only archived turns can describe a transfer. */
 import type { Turn } from "@ghost/client-ts";
 
 import type { ExtraItem } from "./timeline";
+
+/** Ignore stale events at a session boundary, including a reconnect while idle. */
+export function currentTurns(turns: readonly Turn[], sessionId: string | null): Turn[] {
+  return sessionId ? turns.filter((turn) => turn.session_id === sessionId) : [];
+}
 
 export interface LineInfo {
   slug: string;
@@ -21,12 +17,6 @@ export interface LineInfo {
   /** The agent's voice and speed, for hearing a reply again. */
   voice?: string;
   speed?: number;
-}
-
-/** A switch observed on the status stream: after the turn at `afterAt` (null: before any). */
-export interface ObservedSwitch {
-  afterAt: string | null;
-  to: string;
 }
 
 /**
@@ -79,20 +69,7 @@ export function resolveLine(spoken: string, lines: LineInfo[]): string {
   return hit?.slug ?? want.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-export function buildTranscript(turns: Turn[], current: string, lines: LineInfo[], observed: ObservedSwitch[], decisions: Decision[] = []): Item[] {
-  const spokenAt = turns.map((t) => (t.role === "assistant" ? transferTarget(t.text, lines) : null));
-  // An observed switch is dropped when the agent's own transfer sentence sits within two
-  // turns of it (the status event and the spoken line arrive in either order).
-  const extra = observed.filter((s) => {
-    const i = s.afterAt == null ? -1 : turns.findIndex((t) => t.at === s.afterAt);
-    if (s.afterAt != null && i < 0) return false;
-    for (let j = Math.max(0, i - 2); j <= Math.min(turns.length - 1, i + 3); j++) if (spokenAt[j] === s.to) return false;
-    return true;
-  });
-  const anyTransfer = extra.length > 0 || spokenAt.some((s) => s != null);
-  // Without a transfer in view, every reply is the current line's (a session that began there).
-  let speaker = anyTransfer ? "ghost" : current;
-
+export function buildTranscript(turns: Turn[], decisions: Decision[] = []): Item[] {
   const items: Item[] = [];
   if (turns.length) items.push({ kind: "started", key: "started", at: turns[0].at });
 
@@ -100,39 +77,29 @@ export function buildTranscript(turns: Turn[], current: string, lines: LineInfo[
   const known = new Set(turns.map((t) => t.at));
   // Two turns can share a timestamp; each decision is placed once.
   const placed = new Set<string>();
-  const switchAfter = (at: string | null) => {
-    // A switch with no spoken line takes the time of the next turn, the new line's first words.
-    const next = at == null ? turns[0] : turns[turns.findIndex((t) => t.at === at) + 1];
-    for (const s of extra.filter((x) => x.afterAt === at)) {
-      items.push({ kind: "transfer", key: `sw-${at}-${s.to}`, to: s.to, text: "", at: next?.at ?? null });
-      speaker = s.to;
-    }
+  const decisionsAfter = (at: string | null) => {
     for (const d of decisions.filter((x) => (at == null ? x.afterAt == null || !known.has(x.afterAt) : x.afterAt === at))) {
       if (placed.has(d.key)) continue;
       placed.add(d.key);
       items.push({ kind: "decision", key: `dc-${d.key}`, decision: d });
     }
   };
-  switchAfter(null);
+  decisionsAfter(null);
 
   turns.forEach((t, i) => {
     const key = `${i}-${t.at}`;
-    const to = spokenAt[i];
     const last = items[items.length - 1];
-    if (to != null) {
-      items.push({ kind: "transfer", key, to, text: t.text.trim().replace(/[.!]$/, ""), at: t.at });
-      speaker = to;
-    } else if (t.role === "system") {
+    if (t.role === "system") {
       items.push({ kind: "note", key, text: t.text, at: t.at });
     } else if (t.role === "assistant") {
-      if (last?.kind === "ghost" && last.slug === speaker) last.turns.push(t);
-      else items.push({ kind: "ghost", key, slug: speaker, turns: [t] });
+      if (last?.kind === "ghost") last.turns.push(t);
+      else items.push({ kind: "ghost", key, slug: "ghost", turns: [t] });
     } else {
       const typed = t.via === "text";
       if (last?.kind === "you" && last.typed === typed) last.turns.push(t);
       else items.push({ kind: "you", key, typed, turns: [t] });
     }
-    switchAfter(t.at);
+    decisionsAfter(t.at);
   });
   return items;
 }

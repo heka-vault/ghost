@@ -360,7 +360,8 @@ impl ConversationRuntime {
     }
 
     pub fn switch_allowed(&self) -> bool {
-        self.gate.autonomy().resolve(SOURCE, "switch", None) != Autonomy::Deny
+        !self.conversations.ghost_only()
+            && self.gate.autonomy().resolve(SOURCE, "switch", None) != Autonomy::Deny
     }
 
     fn turn_token(&self) -> CancellationToken {

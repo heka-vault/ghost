@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn number_mentions_cover_how_stt_writes_them() {
+    fn number_mentions_cover_how_stt_writes_them_and_sentences_split_after_punctuation() {
         let n17 = number_mentions(17);
         assert!(n17.contains("17") && n17.contains("seventeen"));
         let n142 = number_mentions(142);
@@ -236,10 +236,21 @@ mod tests {
         assert!(number_mentions(105).contains("one oh five"));
         assert!(number_mentions(300).contains("three hundred"));
         assert_eq!(number_mentions(1234).len(), 1);
+
+        // Sentences split after punctuation and a space.
+        assert_eq!(
+            sentences("Okay. Close 17, please?"),
+            vec!["Okay.", "Close 17, please?"]
+        );
+        assert_eq!(sentences("one sentence"), vec!["one sentence"]);
+        assert_eq!(
+            sentences("v1.2 is out. close 17."),
+            vec!["v1.2 is out.", "close 17."]
+        );
     }
 
     #[test]
-    fn asked_for_follows_the_operators_words() {
+    fn asked_for_follows_the_operators_words_and_an_operation_without_words_never_asks() {
         let cases: &[(&str, &str, bool)] = &[
             ("Close infra 17.", "", true),
             (
@@ -293,10 +304,8 @@ mod tests {
             let got = asked_for(request, CLOSE, mentions.iter().map(String::as_str), context);
             assert_eq!(got, *expect, "{request:?} with context {context:?}");
         }
-    }
 
-    #[test]
-    fn an_operation_without_words_never_asks_for_itself() {
+        // An operation without words never asks for itself.
         let mentions = n17();
         assert!(!asked_for(
             "close 17",
@@ -304,18 +313,5 @@ mod tests {
             mentions.iter().map(String::as_str),
             ""
         ));
-    }
-
-    #[test]
-    fn sentences_split_after_punctuation_and_space() {
-        assert_eq!(
-            sentences("Okay. Close 17, please?"),
-            vec!["Okay.", "Close 17, please?"]
-        );
-        assert_eq!(sentences("one sentence"), vec!["one sentence"]);
-        assert_eq!(
-            sentences("v1.2 is out. close 17."),
-            vec!["v1.2 is out.", "close 17."]
-        );
     }
 }

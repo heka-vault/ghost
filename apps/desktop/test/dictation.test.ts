@@ -12,7 +12,7 @@ import { composeFixtures } from "../src/design/mock/fixtures";
 import { scenarioByName } from "../src/design/mock/scenarios";
 import { labelOf, sceneOf } from "../src/floating/scene";
 import { DictationRows } from "../src/screens/settings/Dictation";
-import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, OPENROUTER_MODELS, TIDY_BANDS, escapeRow, keyBusy, keyName, keyNotes, keyShown, tidyBand, tidyBody, tidyOptions, tidyValue, tidyWhere } from "../src/screens/settings/dictation";
+import { ANOTHER_OPENROUTER, BINDING, HOLD_OR_TAP, OPENROUTER_MODELS, TIDY_BANDS, TYPING_ASKING, escapeRow, keyBusy, keyName, keyNotes, keyShown, tidyBand, tidyBody, tidyOptions, tidyValue, tidyWhere, typingRow } from "../src/screens/settings/dictation";
 
 // settings/model.ts reads the address at load (its draft's key); Node has no window.
 vi.hoisted(() => {
@@ -24,9 +24,12 @@ const view = (o: Partial<DictationLiveView> = {}): DictationLiveView => ({ scene
 
 describe("a dictation's words (ADR 0077 as amended 2026-11-25)", () => {
   it("says its state in a few words, then how it ended", () => {
-    expect(dictationTitle(view({ scene: "starting" }))).toBe("Listening");
+    expect(dictationTitle(view({ scene: "starting" }))).toBe("Getting ready");
     expect(dictationTitle(view({ scene: "listening" }))).toBe("Listening");
-    expect(dictationTitle(view({ scene: "writing" }))).toBe("Writing it down");
+    expect(dictationTitle(view({ into: "ghost", key: false }))).toBe("Taking a note");
+    expect(dictationTitle(view({ into: "cursor", key: true }))).toBe("Dictating to app");
+    expect(dictationTitle(view({ into: "cursor", key: false }))).toBe("Dictating to app");
+    expect(dictationTitle(view({ scene: "writing", into: "cursor" }))).toBe("Writing it down");
     expect(dictationTitle(view({ scene: "typed", sentence: "Typed 42 characters." }))).toBe("Typed");
     expect(dictationTitle(view({ scene: "clipboard" }))).toBe("On your clipboard");
     expect(dictationTitle(view({ scene: "nothing_heard" }))).toBe("Nothing heard");
@@ -84,6 +87,8 @@ describe("how long a dictation stays on screen", () => {
     expect(dictationShown(seen, 1e9)).toBe(true);
     seen = nextSeen(seen, view({ scene: "clipboard" }), 6_000);
     expect(goneAt(seen)).toBe(9_000);
+    expect(seen?.startedAt).toBe(0);
+    expect(nextSeen(seen, view({ scene: "starting" }), 6100)?.startedAt).toBe(6100);
     // The same end again doesn't restart the clock.
     seen = nextSeen(seen, view({ scene: "clipboard" }), 8_000);
     expect(goneAt(seen)).toBe(9_000);
@@ -160,10 +165,20 @@ describe("Settings › Sound › Dictation", () => {
     tidy_level: 80,
     escape: "allowed",
   };
-  const rows = (v: DictationKeyView, pending: "on" | "off" | "tidy" | "change" | "escape" | null = null, keyControl: string | null = null) =>
+  const rows = (v: DictationKeyView, pending: "on" | "off" | "tidy" | "change" | "escape" | "typing" | null = null, keyControl: string | null = null) =>
     renderToStaticMarkup(
-      createElement(DictationRows, { view: v, pending, online: true, onTurn: () => undefined, onTidy: () => undefined, onChange: () => undefined, onAllowEscape: () => undefined, keyControl: keyControl && createElement("p", null, keyControl) }),
+      createElement(DictationRows, { view: v, pending, online: true, onTurn: () => undefined, onTidy: () => undefined, onChange: () => undefined, onAllowEscape: () => undefined, onAllowTyping: () => undefined, keyControl: keyControl && createElement("p", null, keyControl) }),
     );
+
+  it("explains both spoken destinations and how to finish or cancel with the key off", () => {
+    const html = rows({ ...ready, on: false, state: "off", key: null });
+    expect(html).toContain("Hey Ghost, dictate this for me");
+    expect(html).toContain("Hey Ghost, write this down for me");
+    expect(html).toContain("Ghost, stop dictating");
+    expect(html).toContain("Ghost, cancel dictation");
+    expect(html).toContain("Copy draft");
+    expect(html).toContain("Quitting Ghost clears the draft");
+  });
 
   it("says Escape stops a dictation, and offers Allow until GNOME has said yes", () => {
     const allowed = rows(ready);
@@ -174,8 +189,44 @@ describe("Settings › Sound › Dictation", () => {
     expect(escapeRow({ escape: "refused" })?.allow).toBe(true);
     expect(escapeRow({ escape: "unavailable" })).toBeNull();
     expect(rows({ ...ready, escape: "unavailable" })).not.toContain("Stop and keep nothing");
-    // Only with the key: a switch that is off shows no Escape.
-    expect(rows({ ...ready, on: false, state: "off", key: null })).not.toContain("Stop and keep nothing");
+    // Voice notes need Escape even without a shortcut.
+    expect(rows({ ...ready, on: false, state: "off", key: null })).toContain("Stop and keep nothing");
+  });
+
+  it("shows typing readiness, indicator/draft fallback explanation, and Allow typing or retry independent of the key", () => {
+    const keyOffUnknown = rows({ ...ready, on: false, state: "off", key: null, typing: "unknown" });
+    expect(keyOffUnknown).toContain("Typing in other apps");
+    expect(keyOffUnknown).toContain("Not allowed yet");
+    expect(keyOffUnknown).toContain(">Allow typing<");
+    expect(keyOffUnknown).toContain("remote-input indicator");
+    expect(keyOffUnknown).toContain("falls back to a draft");
+    expect(keyOffUnknown).toContain("no screen images");
+
+    const keyOffReady = rows({ ...ready, on: false, state: "off", key: null, typing: "allowed" });
+    expect(keyOffReady).toContain("Ready");
+    expect(keyOffReady).not.toContain(">Allow typing<");
+    expect(keyOffReady).not.toContain(">Try again<");
+    expect(keyOffReady).toContain("remote-input indicator");
+    expect(keyOffReady).toContain("keeps a draft");
+
+    const refused = rows({ ...ready, on: false, state: "off", key: null, typing: "refused" });
+    expect(refused).toContain("Refused");
+    expect(refused).toContain(">Try again<");
+    expect(refused).toContain("falls back to a draft");
+
+    const unavailable = rows({ ...ready, on: false, state: "off", key: null, typing: "unavailable" });
+    expect(unavailable).toContain("Unavailable");
+    expect(unavailable).not.toContain(">Allow typing<");
+    expect(unavailable).not.toContain(">Try again<");
+    expect(unavailable).toContain("falls back to a draft");
+
+    const askingTyping = rows({ ...ready, on: false, state: "off", key: null, typing: "unknown" }, "typing");
+    expect(askingTyping).toContain(TYPING_ASKING);
+
+    expect(typingRow({ typing: "unknown" })).toMatchObject({ label: "Not allowed yet", action: "Allow typing" });
+    expect(typingRow({ typing: "allowed" })).toMatchObject({ label: "Ready", tone: "ok", action: null });
+    expect(typingRow({ typing: "refused" })).toMatchObject({ label: "Refused", tone: "warn", action: "Try again" });
+    expect(typingRow({ typing: "unavailable" })).toMatchObject({ label: "Unavailable", action: null });
   });
 
   it("shows the key in GNOME's words, short, with Change key, and hold or tap", () => {
@@ -272,14 +323,17 @@ describe("Settings › Sound › Dictation", () => {
   it("has a line for each state that needs one, in Ghost's words", () => {
     expect(keyNotes(ready)).toEqual([]);
     const unavailable = keyNotes({ on: false, state: "unavailable", typing: "unknown" });
-    expect(unavailable[0].text).toBe("This desktop doesn’t let apps use a key this way. Make a keyboard shortcut of your own that runs ghostd dictate toggle; the text then goes to your clipboard.");
+    expect(unavailable[0].text).toContain("ghostd dictate toggle");
+    expect(unavailable[0].text).toContain("tray to receive the draft");
+    expect(unavailable[0].text).not.toContain("clipboard");
     expect(rows({ ...ready, on: false, state: "unavailable", key: null })).toContain("<code");
     expect(keyNotes({ on: true, state: "refused", typing: "unknown" })[0].text).toBe("GNOME said no to the key. Turn the switch off and on to be asked again.");
     expect(keyNotes({ on: true, state: "failed", typing: "unknown" })[0].text).toBe("Ghost couldn’t ask GNOME for the key.");
-    expect(keyNotes({ ...ready, typing: "refused" })[0].text).toBe("Ghost isn’t allowed to type, so the text goes to your clipboard. Press Ctrl+V to paste it.");
+    expect(keyNotes({ ...ready, typing: "refused" })[0].text).toBe("Ghost can’t type here. Open Ghost to edit or copy the draft.");
+    expect(keyNotes({ ...ready, typing: "unavailable" })[0].text).toBe("Ghost can’t type here. Open Ghost to edit or copy the draft.");
     // Never the plumbing's words.
     for (const state of ["off", "binding", "ready", "unavailable", "refused", "failed"] as const)
-      for (const typing of ["unknown", "allowed", "refused"] as const) {
+      for (const typing of ["unknown", "allowed", "refused", "unavailable"] as const) {
         const html = rows({ ...ready, state, typing }).toLowerCase();
         for (const word of ["mcp", "server", "portal"]) expect(html).not.toContain(word);
       }
@@ -298,12 +352,14 @@ describe("Settings › Sound › Dictation", () => {
     await client.setDictationKey({ tidy: false });
     await client.setDictationTidy("subscription", "sonnet");
     await client.changeDictationKey();
+    await client.allowDictationTyping();
     expect(calls.map((c) => [c.method, c.path, c.body])).toEqual([
       ["GET", "/dictation/key", ""],
       ["PUT", "/dictation/key", '{"on":true}'],
       ["PUT", "/dictation/key", '{"tidy":false}'],
       ["PUT", "/dictation/key", '{"tidy_source":"subscription","tidy_model":"sonnet"}'],
       ["POST", "/dictation/key/change", ""],
+      ["POST", "/dictation/key/typing", ""],
     ]);
   });
 
@@ -325,8 +381,27 @@ describe("Settings › Sound › Dictation", () => {
     }
     expect(keyViewFor(new URLSearchParams("dictkey=unavailable")).on).toBe(false);
     expect(keyViewFor(new URLSearchParams("dictkey=ready&typing=refused&tidy=none"))).toMatchObject({ key: "Press F9", typing: "refused", tidy_with: null, subscription: false });
+    expect(keyViewFor(new URLSearchParams("dictkey=off&typing=allowed"))).toMatchObject({ on: false, state: "off", typing: "allowed" });
+    expect(keyViewFor(new URLSearchParams("typing=unavailable"))).toMatchObject({ on: false, state: "off", typing: "unavailable" });
     expect(keyViewFor(new URLSearchParams(""))).toMatchObject({ tidy_source: "subscription", tidy_model: "haiku", tidy_with: "Claude Code" });
     expect(keyViewFor(new URLSearchParams("tidy=another"))).toMatchObject({ tidy_source: "openrouter", openrouter: true });
+  });
+
+  it("allows typing in the mock without enabling the dictation key or changing target", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = scenarioByName("passive");
+      const d = new MockDaemon(s, composeFixtures(s), {});
+      const q = new URLSearchParams();
+      const before = (await d.handle("GET", "/dictation/key", q, null)) as DictationKeyView;
+      expect(before).toMatchObject({ on: false, state: "off", key: null, typing: "unknown", into: "cursor" });
+      const allow = d.handle("POST", "/dictation/key/typing", q, null) as Promise<DictationKeyView>;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await allow).toMatchObject({ on: false, state: "off", key: null, typing: "allowed", into: "cursor" });
+      d.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("follows Tidy with in the mock, OpenRouter's key from the vault", async () => {
@@ -378,6 +453,10 @@ describe("the words in the glow", () => {
     expect(splitWords("Same", "Same")).toEqual({ older: "", newest: "Same" });
   });
 
+  it("keeps only the end of a single long phrase", () => {
+    expect(splitWords("Hello", "Hello one two three four five", 12)).toEqual({ older: "", newest: "…four five" });
+  });
+
   it("cuts the older words from the front to keep two lines", () => {
     const before = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
     const { older, newest } = splitWords(before, `${before} and the newest phrase`, 50);
@@ -402,29 +481,29 @@ describe("how much to tidy (2026-12-01)", () => {
 });
 
 describe("dictating into Ghost's own window (ADR 0077 as amended 2026-12-01)", () => {
-  it("fills the message box after what was there, and starts over from an untouched last dictation", async () => {
-    const { boxBase, boxText, boxSentence } = await import("../src/screens/session/DeskDictation");
+  it("preserves unsent drafts and appends only finished notes", async () => {
+    const { boxSentence } = await import("../src/screens/session/DeskDictation");
+    const { boxText, withDictation } = await import("../src/app/draft");
     expect(boxText("", "Hello there.")).toBe("Hello there.");
     expect(boxText("  ", "Hello there.")).toBe("Hello there.");
     expect(boxText("Dear Dana,", "see you Thursday.")).toBe("Dear Dana, see you Thursday.");
     expect(boxText("Dear Dana,\n", "see you Thursday.")).toBe("Dear Dana,\nsee you Thursday.");
-    // The last dictation, untouched, was copied and is done with; an edit or a draft is kept.
-    expect(boxBase("Hello there.", "Hello there.")).toBe("");
-    expect(boxBase("Hello there, Dana.", "Hello there.")).toBe("Hello there, Dana.");
-    expect(boxBase("A draft", null)).toBe("A draft");
+    for (const scene of ["starting", "listening", "writing", "stopped", "nothing_heard"] as const)
+      expect(withDictation("A draft", view({ into: "ghost", scene, text: "Preview" }))).toBe("A draft");
+    expect(withDictation("A draft", view({ into: "ghost", scene: "draft", text: "Final." }))).toBe("A draft Final.");
+    // Typing that couldn't be checked leaves a draft too, wherever it was meant to go.
+    expect(withDictation("A draft", view({ into: "cursor", scene: "draft", text: "Kept." }))).toBe("A draft Kept.");
+    expect(withDictation("A draft", view({ into: "ghost", scene: "clipboard", text: "Copied." }))).toBe("A draft");
+    const live = createDictationLive();
+    live.push(view({ scene: "listening", text: "Discard me" }));
+    live.push(view({ scene: "stopped", text: null }));
+    expect(live.get()?.text).toBeNull();
+    expect(lingerMs("draft")).toBe(3000);
+    expect(dictationTitle(view({ scene: "draft" }))).toBe("Draft ready");
     // The end says where the text is, in the box's own words; elsewhere Ghost's sentence stands.
     expect(boxSentence({ into: "ghost", scene: "clipboard" }, "On your clipboard: 12 characters. Press Ctrl+V.")).toMatch(/^Copied\./);
     expect(boxSentence({ into: "cursor", scene: "clipboard" }, "Press Ctrl+V.")).toBe("Press Ctrl+V.");
     expect(boxSentence({ into: "ghost", scene: "stopped" }, "Stopped: a session opened.")).toBe("Stopped: a session opened.");
-  });
-
-  it("goes to Ghost's conversation only as such a dictation starts", async () => {
-    const { opensHome } = await import("../src/app/dictation");
-    expect(opensHome({ into: "ghost", scene: "starting" })).toBe(true);
-    expect(opensHome({ into: "ghost", scene: "listening" })).toBe(false);
-    expect(opensHome({ into: "cursor", scene: "starting" })).toBe(false);
-    expect(opensHome({ scene: "starting" })).toBe(false);
-    expect(opensHome(null)).toBe(false);
   });
 
   it("names where the key's words go, the cursor until chosen", async () => {
@@ -450,5 +529,14 @@ describe("dictating into Ghost's own window (ADR 0077 as amended 2026-12-01)", (
     expect(parseDictionary("x".repeat(51)).problem).toMatch(/too long/);
     expect(parseDictionary("A: 1, 2, 3, 4, 5, 6").problem).toMatch(/more than 5/);
     expect(parseDictionary(Array.from({ length: DICTIONARY_MAX + 1 }, (_, i) => `w${i}`).join("\n")).problem).toMatch(/more than 200/);
+  });
+});
+
+describe("the dictation bubble", () => {
+  it("sits by the cursor, flips near the edges and stays on screen", async () => {
+    const { bubblePosition } = await import("../src/floating/bubble");
+    expect(bubblePosition(1200, 800, [200, 150])).toMatchObject({ right: false, style: { left: 177, top: 162 } });
+    expect(bubblePosition(1200, 800, [1199, 795])).toMatchObject({ right: true, above: true, style: { left: 772, bottom: 41 } });
+    expect(bubblePosition(320, 300, null).style).toEqual({ left: 12, bottom: 52, width: 296 });
   });
 });

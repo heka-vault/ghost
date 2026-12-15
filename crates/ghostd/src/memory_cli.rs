@@ -171,7 +171,7 @@ mod tests {
     const MB: u64 = 1 << 20;
 
     #[test]
-    fn now_reads_as_parts_that_add_up() {
+    fn now_reads_as_parts_that_add_up_and_history_as_how_each_moved() {
         let v = json!({
             "process": {"resident": 4 * GB, "anonymous": 3 * GB + 600 * MB, "file": 300 * MB,
                         "swapped": 0, "peak_resident": 4 * GB, "threads": 41, "open_files": 50},
@@ -187,10 +187,7 @@ mod tests {
         assert!(text.contains("other           100 MB"), "{text}");
         assert!(text.contains("parakeet            2.1 GB  1.9 s"), "{text}");
         assert!(text.contains("230 tasks on 8 workers"), "{text}");
-    }
-
-    #[test]
-    fn history_says_how_much_each_part_moved() {
+        // History says how much each part moved.
         let v = json!({"every_secs": 900, "samples": [
             {"at": "2026-11-30T10:00:00Z", "resident": 4 * GB, "anonymous": 3 * GB,
              "swapped": 0, "heap_free": 10 * MB, "rust_heap": 80 * MB, "threads": 41,

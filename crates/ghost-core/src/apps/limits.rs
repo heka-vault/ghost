@@ -150,7 +150,7 @@ mod unit {
     use super::*;
 
     #[test]
-    fn the_defaults_are_the_leaders_and_a_setting_moves_one() {
+    fn the_defaults_are_the_leaders_and_the_wait_doubles_to_the_cap_then_parks() {
         let l = Limits::from_vars(|_| None);
         assert_eq!(l, Limits::default());
         assert_eq!(
@@ -172,10 +172,8 @@ mod unit {
         assert_eq!(l.result_chars, 8_000);
         assert_eq!(l.connect_timeout, CONNECT_TIMEOUT);
         assert_eq!(l.tools_max, TOOLS_MAX);
-    }
 
-    #[test]
-    fn the_wait_doubles_to_the_cap_then_parks() {
+        // The wait doubles to the cap, then parks.
         let b = Backoff::default();
         let secs: Vec<u64> = (0..7).map(|n| b.wait(n).as_secs()).collect();
         assert_eq!(secs, vec![1, 2, 4, 8, 16, 300, 300]);

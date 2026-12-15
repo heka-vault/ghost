@@ -274,18 +274,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_unit_does_not_start_once_ghost_is_gone() {
-        // #147: the unit is conditioned on a link Ghost keeps pointing at itself.
+    fn unit_matches_infra_and_refreshes_only_ghosts_own() {
+        // #147: the unit is conditioned on a link Ghost keeps pointing at itself and matches infra/.
         assert!(UNIT_TEXT.starts_with(UNIT_MARKER));
         assert!(UNIT_TEXT.contains("\nConditionPathExists=%S/ghost/installed\n"));
         assert!(
             UNIT_TEXT.contains("ExecStart=/usr/bin/pipewire -c %h/.config/ghost/echo-cancel.conf")
         );
         assert!(!UNIT_FORM_1.contains("Condition"));
-    }
+        let file = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../infra/pipewire/ghost-echo-cancel.service"),
+        )
+        .unwrap();
+        assert_eq!(file, UNIT_TEXT);
+        let installer = include_str!("../../../infra/pipewire/install.sh");
+        assert!(
+            installer.contains(r#"ln -sfn "${GHOST_INSTALLED:-$HERE/install.sh}" "$INSTALLED""#)
+        );
+        assert!(
+            installer
+                .contains(r#"INSTALLED="${XDG_STATE_HOME:-$HOME/.local/state}/ghost/installed""#)
+        );
 
-    #[test]
-    fn ghosts_own_unit_is_rewritten_and_no_one_elses() {
         let tmp = tempfile::tempdir().unwrap();
         let unit = tmp.path().join("ghost-echo-cancel.service");
         assert_eq!(refresh_unit(&unit).unwrap(), UnitRefresh::Absent);
@@ -333,96 +344,40 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_unit_is_the_one_in_infra() {
-        let file = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../infra/pipewire/ghost-echo-cancel.service"),
-        )
-        .unwrap();
-        assert_eq!(file, UNIT_TEXT);
-        let installer = include_str!("../../../infra/pipewire/install.sh");
-        assert!(
-            installer.contains(r#"ln -sfn "${GHOST_INSTALLED:-$HERE/install.sh}" "$INSTALLED""#)
-        );
-        assert!(
-            installer
-                .contains(r#"INSTALLED="${XDG_STATE_HOME:-$HOME/.local/state}/ghost/installed""#)
-        );
-    }
-
-    #[test]
-    fn the_sound_server_is_read_from_pactl() {
-        let pw = "Server String: /run/user/1000/pulse/native\nServer Name: PulseAudio (on PipeWire 1.0.5)\n";
-        assert_eq!(sound_server(Some(pw)), SoundServer::PipeWire);
-        assert_eq!(refusal(&sound_server(Some(pw))), None);
-        let pa = "Server Name: pulseaudio\nServer Version: 16.1\n";
-        assert_eq!(sound_server(Some(pa)), SoundServer::PulseAudio);
-        assert!(
-            refusal(&SoundServer::PulseAudio)
-                .unwrap()
-                .contains("PulseAudio")
-        );
-        let none = "Connection failure: Connection refused\npa_context_connect() failed: Connection refused\n";
-        assert_eq!(sound_server(Some(none)), SoundServer::None);
-        assert!(
-            refusal(&SoundServer::None)
-                .unwrap()
-                .contains("no sound server")
-        );
-        assert_eq!(sound_server(None), SoundServer::NoPactl);
-        assert!(
-            refusal(&SoundServer::NoPactl)
-                .unwrap()
-                .contains("pulseaudio-utils")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_missing_installer_is_said_in_words() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (ok, why) = run(tmp.path(), false, SoundServer::PipeWire).await;
-        assert!(!ok);
-        assert!(
-            why.starts_with("Ghost's echo canceller installer is missing"),
-            "{why}"
-        );
-    }
-
-    #[test]
-    fn a_daemon_with_no_sound_stack_of_its_own_lets_the_installer_speak() {
+    fn sound_server_detection_refusals_and_status_lines() {
+        let cases = [
+            (
+                Some(
+                    "Server String: /run/user/1000/pulse/native\nServer Name: PulseAudio (on PipeWire 1.0.5)\n",
+                ),
+                SoundServer::PipeWire,
+                None,
+            ),
+            (
+                Some("Server Name: pulseaudio\nServer Version: 16.1\n"),
+                SoundServer::PulseAudio,
+                Some("PulseAudio"),
+            ),
+            (
+                Some(
+                    "Connection failure: Connection refused\npa_context_connect() failed: Connection refused\n",
+                ),
+                SoundServer::None,
+                Some("no sound server"),
+            ),
+            (None, SoundServer::NoPactl, Some("pulseaudio-utils")),
+        ];
+        for (input, expected, refuse_sub) in cases {
+            let got = sound_server(input);
+            assert_eq!(got, expected);
+            match refuse_sub {
+                None => assert_eq!(refusal(&got), None),
+                Some(sub) => assert!(refusal(&got).unwrap().contains(sub)),
+            }
+        }
         assert_eq!(refusal(&SoundServer::Unknown), None);
-    }
 
-    /// No host involved: the installer is a script in a temp folder, and the sound server
-    /// is what the caller says.
-    #[tokio::test]
-    async fn a_pulseaudio_machine_is_told_why_and_the_installer_never_runs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pw = tmp.path().join("pipewire");
-        std::fs::create_dir_all(&pw).unwrap();
-        let ran = tmp.path().join("ran");
-        std::fs::write(
-            pw.join("install.sh"),
-            format!("touch {}\necho installed\n", ran.display()),
-        )
-        .unwrap();
-        let (ok, why) = run(tmp.path(), false, SoundServer::PulseAudio).await;
-        assert!(!ok);
-        assert!(why.contains("PulseAudio"), "{why}");
-        assert!(!ran.exists(), "the installer must not run");
-        let (ok, why) = run(tmp.path(), false, SoundServer::PipeWire).await;
-        assert!(ok && why == "installed", "{why}");
-        assert!(ran.exists());
-        // Removing never asks the sound server.
-        std::fs::remove_file(&ran).unwrap();
-        let (ok, _) = run(tmp.path(), true, SoundServer::NoPactl).await;
-        assert!(ok && ran.exists());
-    }
-
-    /// #138: `status` makes the check `on` makes, and does not suggest `on` where it
-    /// cannot work.
-    #[test]
-    fn status_says_why_the_canceller_cannot_be_set_up_here() {
+        // #138: `status` makes the check `on` makes, and does not suggest `on` where it cannot work.
         let tmp = tempfile::tempdir().unwrap();
         let script = installer(tmp.path());
         let joined = |r: bool, s: SoundServer| status_lines(r, &script, &s).join("\n");
@@ -447,5 +402,38 @@ mod tests {
         let running = joined(true, SoundServer::PipeWire);
         assert!(running.starts_with("echo canceller: running"), "{running}");
         assert_eq!(running.lines().count(), 2);
+    }
+
+    /// No host involved: the installer is a script in a temp folder, and the sound server
+    /// is what the caller says.
+    #[tokio::test]
+    async fn installer_run_checks_presence_and_sound_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ok, why) = run(tmp.path(), false, SoundServer::PipeWire).await;
+        assert!(!ok);
+        assert!(
+            why.starts_with("Ghost's echo canceller installer is missing"),
+            "{why}"
+        );
+
+        let pw = tmp.path().join("pipewire");
+        std::fs::create_dir_all(&pw).unwrap();
+        let ran = tmp.path().join("ran");
+        std::fs::write(
+            pw.join("install.sh"),
+            format!("touch {}\necho installed\n", ran.display()),
+        )
+        .unwrap();
+        let (ok, why) = run(tmp.path(), false, SoundServer::PulseAudio).await;
+        assert!(!ok);
+        assert!(why.contains("PulseAudio"), "{why}");
+        assert!(!ran.exists(), "the installer must not run");
+        let (ok, why) = run(tmp.path(), false, SoundServer::PipeWire).await;
+        assert!(ok && why == "installed", "{why}");
+        assert!(ran.exists());
+        // Removing never asks the sound server.
+        std::fs::remove_file(&ran).unwrap();
+        let (ok, _) = run(tmp.path(), true, SoundServer::NoPactl).await;
+        assert!(ok && ran.exists());
     }
 }

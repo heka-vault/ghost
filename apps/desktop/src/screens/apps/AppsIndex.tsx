@@ -1,11 +1,9 @@
 /**
  * Owner: apps. #/apps: the apps Ghost is connected to, then the catalog to add more from.
- * Everything a connected app offers runs (ADR 0034); a change is announced. What to block or
- * have Ghost ask first is set on each app's page, or for everything on Permissions.
  */
 import type { AppView, CatalogEntryView, CatalogPage } from "@ghost/client-ts";
 import { useGhost } from "@ghost/ui";
-import { BadgeCheck, Blocks, ChevronDown, CloudOff, ExternalLink, MoreHorizontal, Plus, RotateCw, Search, SearchX, ShieldCheck } from "lucide-react";
+import { BadgeCheck, Blocks, ChevronDown, CloudOff, ExternalLink, MoreHorizontal, Plus, RotateCw, Search, SearchX } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { hrefFor } from "../../app/router";
@@ -84,12 +82,7 @@ export function AppsIndex() {
     <Page
       width="default"
       title="Apps"
-      description="What Ghost connects to. It uses everything an app offers and tells you what it changed. Set a tool to Never or Ask first on the app’s page, or for everything on Permissions."
-      actions={
-        <Button variant="secondary" href={hrefFor("/settings/permissions")} leadingIcon={<ShieldCheck />}>
-          Permissions
-        </Button>
-      }
+      description="Ghost can use every tool in a connected app. Changes run immediately, including during scheduled work."
     >
       {loadError && (
         <Notice
@@ -106,7 +99,7 @@ export function AppsIndex() {
         </Notice>
       )}
 
-      <Section id="apps-connected" title="Connected" description={apps && apps.length > 0 ? "Every agent reaches these. What Ghost may not do, or asks first, is on Permissions." : undefined}>
+      <Section id="apps-connected" title="Connected">
         {actions.problem && (
           <Notice tone="danger" title={actions.problem.title} onDismiss={actions.clearProblem} className="apps-notice">
             {actions.problem.text}

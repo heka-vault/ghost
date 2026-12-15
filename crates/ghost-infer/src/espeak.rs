@@ -586,26 +586,24 @@ mod tests {
     }
 
     #[test]
-    fn the_bundles_library_reads_the_bundles_data_where_the_system_keeps_its_own_elsewhere() {
-        // #168: the AppImage's Ubuntu library on Arch, whose data is at /usr/share.
+    fn each_library_reads_its_own_data_wherever_the_other_keeps_its() {
         let t = tempfile::tempdir().unwrap();
+        // #168: the AppImage's Ubuntu library on Arch, whose data is at /usr/share.
         let bundle = data(&t.path().join("bundle/espeak-ng-data"), Some("1.51"));
         let arch = data(&t.path().join("usr/share/espeak-ng-data"), None);
         let ubuntu_path = t.path().join("usr/lib/x86_64-linux-gnu/espeak-ng-data");
-        let c = choose(None, Some(&bundle), &[ubuntu_path, arch], &bundled("1.51")).unwrap();
+        let c = choose(
+            None,
+            Some(&bundle),
+            &[ubuntu_path.clone(), arch],
+            &bundled("1.51"),
+        )
+        .unwrap();
         assert_eq!(c.dir.as_deref(), Some(bundle.as_path()));
         assert_eq!(c.source, Source::Bundle);
-    }
 
-    #[test]
-    fn the_systems_library_reads_the_systems_data_and_skips_a_bundle_copy_for_another_version() {
         // The .deb on Ubuntu 26.04: the system's 1.52 library; a 1.51 copy is not its.
-        let t = tempfile::tempdir().unwrap();
-        let bundle = data(&t.path().join("bundle/espeak-ng-data"), Some("1.51"));
-        let debian = data(
-            &t.path().join("usr/lib/x86_64-linux-gnu/espeak-ng-data"),
-            None,
-        );
+        let debian = data(&ubuntu_path, None);
         let c = choose(
             None,
             Some(&bundle),
@@ -625,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_comes_first_and_a_stamp_for_another_version_is_said_with_both() {
+    fn the_setting_comes_first_and_a_bundled_library_never_takes_the_systems_data_saying_why() {
         let t = tempfile::tempdir().unwrap();
         let own = data(&t.path().join("own"), None);
         let bundle = data(&t.path().join("bundle/espeak-ng-data"), Some("1.51"));
@@ -652,10 +650,7 @@ mod tests {
             e.contains(ENV_VAR) && e.contains("not an espeak-ng-data folder"),
             "{e}"
         );
-    }
 
-    #[test]
-    fn a_bundled_library_never_takes_the_systems_data_and_says_why() {
         let t = tempfile::tempdir().unwrap();
         let arch = data(&t.path().join("usr/share/espeak-ng-data"), None);
         // No bundle copy at all.
@@ -712,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn the_loaded_library_is_found_and_named() {
+    fn the_loaded_library_is_named_and_phonemizes_english_with_stress_and_underscores() {
         let lib = library();
         assert!(!lib.version.is_empty());
         let path = lib.path.expect("libespeak-ng in /proc/self/maps");
@@ -721,10 +716,7 @@ mod tests {
             "{}",
             path.display()
         );
-    }
 
-    #[test]
-    fn phonemizes_english_with_stress_and_underscores() {
         let espeak = Espeak::init(None).expect("libespeak-ng with its data");
         assert!(!espeak.version().is_empty());
         let out = espeak.text_to_phonemes("hello world", "en-us").unwrap();
@@ -733,11 +725,7 @@ mod tests {
         assert_eq!(out.split(' ').count(), 2, "{out}");
         let again = espeak.text_to_phonemes("hello world", "en-us").unwrap();
         assert_eq!(out, again);
-    }
-
-    #[test]
-    fn an_unknown_language_is_an_error() {
-        let espeak = Espeak::init(None).expect("libespeak-ng with its data");
+        // An unknown language is an error.
         assert!(espeak.text_to_phonemes("x", "zz-nowhere").is_err());
     }
 }

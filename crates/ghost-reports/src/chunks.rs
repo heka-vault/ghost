@@ -77,7 +77,7 @@ mod tests {
     const ID: &str = "1b7a3c6e-2f1d-5e8a-9b0c-4d3e2f1a0b9c";
 
     #[test]
-    fn the_manifest_the_build_writes_is_read() {
+    fn manifest_parses_valid_entries_and_refuses_invalid_shapes() {
         let c = PageChunks::parse(
             format!(
                 r#"{{"assets/index-AbC12_-x.js": "{ID}", "assets/floating-Zz9.js": "{}"}}"#,
@@ -94,10 +94,7 @@ mod tests {
             "kept lower-case, as the map has it"
         );
         assert_eq!(c.get("assets/other.js"), None);
-    }
 
-    #[test]
-    fn anything_but_the_shape_is_refused_whole() {
         for bad in [
             "[]".to_string(),
             "not json".to_string(),

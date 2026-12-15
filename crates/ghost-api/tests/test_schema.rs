@@ -22,12 +22,38 @@ fn the_committed_document_is_current() {
 }
 
 #[test]
-fn every_field_the_daemon_always_writes_is_required() {
-    // A field with a serde default is still always serialized, and the TypeScript apps
-    // read it without a check; the schema must say `required` for it (`#[schema(required)]`
-    // beside `#[serde(default)]`), or the generated client turns it optional. The event
-    // envelopes carry a `default`, which the generator reads the same way.
+fn openapi_contract_enforces_required_fields_routes_and_terminology() {
     let doc = ghost_api::openapi::document();
+    // Every key route and event schema is present.
+    let paths: Vec<&str> = doc["paths"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for p in [
+        "/status",
+        "/wake",
+        "/sleep",
+        "/listening",
+        "/session/say",
+        "/proposals/pending/confirm",
+        "/audit",
+        "/sources",
+        "/apps",
+        "/catalog",
+        "/permissions",
+        "/policy",
+        "/settings",
+        "/devices",
+        "/events/schema",
+    ] {
+        assert!(paths.contains(&p), "{p}");
+    }
+    let schemas = doc["components"]["schemas"].as_object().unwrap();
+    assert!(schemas.contains_key("StatusEvent") && schemas.contains_key("LogEvent"));
+
+    // Fields the daemon always writes stay required in the schema.
     for (name, field) in [
         ("Status", "apps"),
         ("Status", "build"),
@@ -45,13 +71,8 @@ fn every_field_the_daemon_always_writes_is_required() {
             "{name}.{field} must be required"
         );
     }
-}
 
-#[test]
-fn the_contract_says_app_not_the_retired_words() {
-    // There is no mcp.json (ADR 0034), a proposal's origin is its `source`, not an ability
-    // (ADR 0022), and there are no departments (ADR 0035).
-    let doc = ghost_api::openapi::document();
+    // No retired words (ADR 0022, ADR 0034, ADR 0035) in the contract or generated TS client.
     let text = serde_json::to_string(&doc).unwrap();
     assert!(!text.contains("mcp.json"));
     assert!(!text.to_lowercase().contains("ability"));

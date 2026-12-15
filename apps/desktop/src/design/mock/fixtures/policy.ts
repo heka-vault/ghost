@@ -13,9 +13,9 @@ export const POLICY_PATH = "~/.config/ghost/policy.toml";
 /** ghost_core::policy's first line. */
 const HEADER = "# Ghost's policy (ADR 0034): what it may not do, what it asks first, and how it reaches you.";
 
-/** [routes] as the daemon reports it (ADR 0031): the digest, desk voice and the phone. */
+/** [routes] as the daemon reports it (ADR 0031): the digest, desk voice and desktop notifications. */
 export const ROUTES: NonNullable<PolicyView["routes"]> = {
-  enabled: ["digest", "desk", "phone"],
+  enabled: ["digest", "desk", "desktop"],
   escalate_after: 15,
   quiet_hours: "22:00-07:00",
   batch_secs: 60,
@@ -66,7 +66,7 @@ export default function policy(s: Scenario): PolicyView {
   const perms = permissions(s);
   if (s.data === "empty") {
     // No file yet: the daemon reports empty text and the defaults.
-    return { path: POLICY_PATH, exists: false, text: "", permissions: perms, routes: { ...ROUTES, enabled: ["digest", "phone"], quiet_hours: null } };
+    return { path: POLICY_PATH, exists: false, text: "", permissions: perms, routes: { ...ROUTES, enabled: ["digest", "desktop"], quiet_hours: null } };
   }
   return { path: POLICY_PATH, exists: true, text: renderPolicy(perms, ROUTES, true), permissions: perms, routes: ROUTES };
 }

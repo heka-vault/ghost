@@ -743,7 +743,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confident_affirm_and_deny() {
+    async fn jev_decides_only_when_confident_and_directed_and_the_regex_otherwise() {
         let ctx = ctx();
         let affirm = classifier(ans("affirm", 0.95, 0.99));
         assert_eq!(affirm.classify("mm hm", &ctx).await, Verdict::Affirmative);
@@ -764,27 +764,19 @@ mod tests {
         assert_eq!(cancel.classify("forget it", &ctx).await, Verdict::Negative);
         let sleep = classifier(ans("hang_up", 0.95, 0.99));
         assert_eq!(sleep.classify("that's it", &ctx).await, Verdict::Unclear);
-    }
 
-    #[tokio::test]
-    async fn low_confidence_defers_to_regex() {
-        let ctx = ctx();
+        // Low confidence (the default threshold is 0.95) defers to the regex.
         let c = classifier(ans("affirm", 0.85, 0.99)); // the default threshold is 0.95
         assert_eq!(c.classify("confirm", &ctx).await, Verdict::Affirmative); // regex says yes
         assert_eq!(c.last_source().as_deref(), Some("regex-unsure"));
         assert_eq!(c.classify("mm hm", &ctx).await, Verdict::Unclear); // regex says unclear
-    }
 
-    #[tokio::test]
-    async fn not_directed_defers_to_regex() {
+        // Not directed at Ghost defers to the regex too.
         let c = classifier(ans("affirm", 0.95, 0.2));
-        assert_eq!(c.classify("mm hm", &ctx()).await, Verdict::Unclear);
+        assert_eq!(c.classify("mm hm", &ctx).await, Verdict::Unclear);
         assert_eq!(c.last_source().as_deref(), Some("regex-unsure"));
-    }
 
-    #[tokio::test]
-    async fn error_and_timeout_fall_back() {
-        let ctx = ctx();
+        // An error or a timeout falls back to it.
         let log = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = log.clone();
         let c = JevClassifier::new(FakeJev::new(Planned::Error(JevError::Status(529))))
@@ -799,16 +791,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn negation_guard_runs_before_jev() {
+    async fn negation_guard_runs_before_jev_and_the_regex_classifier_is_the_function() {
         let fake = FakeJev::answering(ans("affirm", 0.95, 0.99));
         let c = JevClassifier::new(fake.clone());
         assert_eq!(c.classify("yes but wait", &ctx()).await, Verdict::Negative);
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
         assert_eq!(c.last_source().as_deref(), Some("guard"));
-    }
-
-    #[test]
-    fn has_negation() {
         for (text, neg) in [
             ("no", true),
             ("yes wait", true),
@@ -817,6 +805,9 @@ mod tests {
         ] {
             assert_eq!(confirmation::has_negation(text), neg, "{text:?}");
         }
+        let r = RegexClassifier;
+        assert_eq!(r.classify("go ahead", &ctx()).await, Verdict::Affirmative);
+        assert_eq!(r.classify("hold on", &ctx()).await, Verdict::Negative);
     }
 
     #[test]
@@ -868,7 +859,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_posts_state_and_questions() {
+    async fn the_client_posts_state_and_questions_and_its_errors_never_include_a_body() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/api/v1/systemone"))
@@ -928,10 +919,7 @@ mod tests {
             BTreeMap::from([("affirm".to_string(), 0.95)])
         );
         assert!(a.seconds > 0.0);
-    }
 
-    #[tokio::test]
-    async fn client_errors_never_include_body() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(422).set_body_json(json!({"echo": "secret state"})))
@@ -987,13 +975,6 @@ mod tests {
         assert_eq!(e, JevError::Transport("ConnectError"));
         assert!(matches!(e, JevError::Transport(_)), "{e}");
         assert!(!e.to_string().contains("very-secret"), "{e}");
-    }
-
-    #[tokio::test]
-    async fn regex_classifier_matches_function() {
-        let r = RegexClassifier;
-        assert_eq!(r.classify("go ahead", &ctx()).await, Verdict::Affirmative);
-        assert_eq!(r.classify("hold on", &ctx()).await, Verdict::Negative);
     }
 
     /// From `test_watches.py`: the decider a watch's Jev step calls.

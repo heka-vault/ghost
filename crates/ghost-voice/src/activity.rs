@@ -134,7 +134,8 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_with_a_call_reports_names_and_ids_only() {
+    fn activity_observer_tracks_turns_calls_cuts_handovers_errors_and_fan_out() {
+        // Turn lifecycle, tool calls/results (names & ids only), handovers, errors.
         let (obs, seen) = recorder();
         feed(
             &obs,
@@ -153,6 +154,11 @@ mod tests {
                     id: "c1".into(),
                 },
                 Frame::LlmEnd,
+                Frame::HandOver {
+                    names: vec!["github_issue_write".into()],
+                    secs: 0.4,
+                },
+                Frame::Error("model: 529 overloaded".into()),
             ],
         );
         assert_eq!(
@@ -162,14 +168,43 @@ mod tests {
                 Activity::YouStopped,
                 Activity::Call {
                     name: "github_issue_read".into(),
-                    id: "c1".into()
+                    id: "c1".into(),
                 },
                 Activity::Result {
                     name: "github_issue_read".into(),
-                    id: "c1".into()
+                    id: "c1".into(),
                 },
+                Activity::HandOver {
+                    names: vec!["github_issue_write".into()],
+                    secs: 0.4,
+                },
+                Activity::Error,
             ]
         );
+
+        // Cut counts only once while Ghost is heard, never when silent or played out.
+        let (obs, seen) = recorder();
+        feed(
+            &obs,
+            vec![
+                Frame::Interruption,
+                Frame::BotStarted,
+                Frame::Interruption,
+                Frame::Interruption,
+                Frame::BotStarted,
+                Frame::BotStopped,
+                Frame::Interruption,
+            ],
+        );
+        assert_eq!(*seen.lock().unwrap(), vec![Activity::Cut]);
+
+        // Observers fan out to every attached observer.
+        let (a, seen_a) = recorder();
+        let (b, seen_b) = recorder();
+        let both = Observers(vec![Arc::new(a), Arc::new(b)]);
+        both.on_frame(&Frame::UserStarted, "test", 0.0, Direction::Down);
+        assert_eq!(seen_a.lock().unwrap().len(), 1);
+        assert_eq!(seen_b.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -187,57 +222,5 @@ mod tests {
             ],
         );
         assert!(seen.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_cut_counts_only_while_ghost_is_heard_and_once() {
-        let (obs, seen) = recorder();
-        feed(&obs, vec![Frame::Interruption]);
-        assert!(seen.lock().unwrap().is_empty(), "silent: nothing was cut");
-        feed(
-            &obs,
-            vec![Frame::BotStarted, Frame::Interruption, Frame::Interruption],
-        );
-        assert_eq!(*seen.lock().unwrap(), vec![Activity::Cut]);
-        feed(
-            &obs,
-            vec![Frame::BotStarted, Frame::BotStopped, Frame::Interruption],
-        );
-        assert_eq!(seen.lock().unwrap().len(), 1, "played out: nothing was cut");
-    }
-
-    #[test]
-    fn a_handover_and_an_error_are_reported() {
-        let (obs, seen) = recorder();
-        feed(
-            &obs,
-            vec![
-                Frame::HandOver {
-                    names: vec!["github_issue_write".into()],
-                    secs: 0.4,
-                },
-                Frame::Error("model: 529 overloaded".into()),
-            ],
-        );
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![
-                Activity::HandOver {
-                    names: vec!["github_issue_write".into()],
-                    secs: 0.4
-                },
-                Activity::Error
-            ]
-        );
-    }
-
-    #[test]
-    fn observers_fan_out() {
-        let (a, seen_a) = recorder();
-        let (b, seen_b) = recorder();
-        let both = Observers(vec![Arc::new(a), Arc::new(b)]);
-        both.on_frame(&Frame::UserStarted, "test", 0.0, Direction::Down);
-        assert_eq!(seen_a.lock().unwrap().len(), 1);
-        assert_eq!(seen_b.lock().unwrap().len(), 1);
     }
 }

@@ -51,7 +51,7 @@ export function checkLine(c: RealtimeCheckView): string {
   if (!c.reachable) return `Didn’t connect: ${c.error ?? "no answer"}.`;
   const parts: string[] = [];
   if (c.first_audio_ms != null) parts.push(`first audio ${(c.first_audio_ms / 1000).toFixed(2)} s`);
-  if (c.tools === true) parts.push("hands requests to Ghost’s agent");
+  if (c.tools === true) parts.push("hands requests to Ghost");
   if (c.tools === false) parts.push("answered a request itself instead of handing it on");
   return `Connected: ${parts.join(", ")}.`;
 }

@@ -334,17 +334,8 @@ mod tests {
     const STATUS: &str = r#"{"phase":"starting","session_id":null,"models_ready":false,"uptime_secs":1.5,"version":"2026.10.0","build":{"kind":"dev"},"api_version":"1","wake_mode":"transcript","apps":[],"pending":null,"conversation":null,"session_origin":null,"ending":false,"waiting":0}"#;
 
     #[test]
-    fn probe_adopts_a_daemon_that_answers_status() {
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("api.sock");
-        let t = serve_once(&sock, STATUS, true);
-        let st = probe(&sock).expect("a status");
-        assert_eq!(st.version, "2026.10.0");
-        t.join().unwrap();
-    }
-
-    #[test]
-    fn probe_refuses_a_stale_socket_and_a_foreign_listener() {
+    fn probe_adopts_a_daemon_that_answers_status_and_refuses_a_stale_socket_or_a_foreign_listener()
+    {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("api.sock");
         assert!(probe(&sock).is_none(), "no file");
@@ -357,6 +348,11 @@ mod tests {
         let _ = std::fs::remove_file(&sock);
         let t = serve_once(&sock, STATUS, false);
         assert!(probe(&sock).is_none(), "not a 200");
+        t.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
+        let t = serve_once(&sock, STATUS, true);
+        let st = probe(&sock).expect("a status");
+        assert_eq!(st.version, "2026.10.0");
         t.join().unwrap();
     }
 
@@ -464,18 +460,14 @@ while :; do sleep 0.1; done"#,
     }
 
     #[test]
-    fn restore_volumes_tolerates_a_daemon_without_the_subcommand() {
+    fn a_daemon_without_the_subcommand_is_tolerated_and_a_missing_one_is_an_error_not_a_panic() {
         let dir = tempfile::tempdir().unwrap();
         let ghostd = script(dir.path(), r#"echo "unknown command $1" >&2; exit 2"#);
         let sys = system(dir.path(), ghostd);
         sys.restore_volumes(); // logs, returns
         let log = std::fs::read_to_string(dir.path().join("ghostd.log")).unwrap();
         assert!(log.contains("unknown command restore-volumes"), "{log}");
-    }
 
-    #[test]
-    fn a_missing_daemon_is_an_error_not_a_panic() {
-        let dir = tempfile::tempdir().unwrap();
         let sys = system(dir.path(), dir.path().join("nope"));
         let err = sys.spawn().err().expect("an error");
         assert!(err.contains("no daemon at"), "{err}");

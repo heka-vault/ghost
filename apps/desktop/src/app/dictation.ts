@@ -12,7 +12,7 @@ import { useGhost } from "@ghost/ui";
 import { useEffect, useState } from "react";
 
 /** The scenes that say how a dictation ended. */
-export const ENDED: readonly DictationScene[] = ["typed", "clipboard", "nothing_heard", "stopped"];
+export const ENDED: readonly DictationScene[] = ["typed", "draft", "clipboard", "nothing_heard", "stopped"];
 
 export function isEnded(scene: DictationScene): boolean {
   return ENDED.includes(scene);
@@ -28,6 +28,7 @@ export function lingerMs(scene: DictationScene): number | null {
     case "typed":
     case "nothing_heard":
       return 1_000;
+    case "draft":
     case "clipboard":
     case "stopped":
       return 3_000;
@@ -50,15 +51,20 @@ export function toneOf(scene: DictationScene): DictationTone {
  * types, then how it ended (“Typed”, “On your clipboard”, “Nothing heard”, “Stopped”). Short
  * enough for the floating label; Ghost's own sentence goes under it (`dictationSentence`).
  */
-export function dictationTitle(v: Pick<DictationLiveView, "scene">): string {
+export function dictationTitle(v: Pick<DictationLiveView, "scene"> & Partial<Pick<DictationLiveView, "into">>): string {
   switch (v.scene) {
     case "starting":
+      return "Getting ready";
     case "listening":
+      if (v.into === "ghost") return "Taking a note";
+      if (v.into === "cursor") return "Dictating to app";
       return "Listening";
     case "writing":
       return "Writing it down";
     case "typed":
       return "Typed";
+    case "draft":
+      return "Draft ready";
     case "clipboard":
       return "On your clipboard";
     case "nothing_heard":
@@ -106,11 +112,12 @@ export function splitWords(before: string | null | undefined, text: string | nul
   const newest = continues ? said.slice(prev.length).trim() : said;
   const older = continues ? prev : "";
   const room = Math.max(0, max - newest.length - 1);
-  return { older: older ? wordsShown(older, room) : "", newest };
+  return { older: older && room ? wordsShown(older, room) : "", newest: wordsShown(newest, max) };
 }
 
 /** A dictation as the page holds it: the last view, and when its end arrived (performance.now()). */
 export interface DictationSeen {
+  startedAt: number;
   view: DictationLiveView;
   endedAt: number | null;
 }
@@ -118,9 +125,10 @@ export interface DictationSeen {
 /** The next held state from a new view: the end's clock starts at the first end scene seen. */
 export function nextSeen(prev: DictationSeen | null, view: DictationLiveView | null, now: number): DictationSeen | null {
   if (!view) return null;
-  if (!isEnded(view.scene)) return { view, endedAt: null };
+  const startedAt = !prev || view.scene === "starting" || (prev.endedAt != null && !isEnded(view.scene)) ? now : prev.startedAt;
+  if (!isEnded(view.scene)) return { view, startedAt, endedAt: null };
   const sameEnd = prev && prev.endedAt != null && prev.view.scene === view.scene;
-  return { view, endedAt: sameEnd ? prev.endedAt : now };
+  return { view, startedAt, endedAt: sameEnd ? prev.endedAt : now };
 }
 
 /** When the scene goes (performance.now()), or null while the dictation is still going on. */
@@ -146,7 +154,7 @@ const clock = () => (typeof performance !== "undefined" ? performance.now() : Da
  * The end goes after its moment by a timer and by `check(now)`, which the floating surface
  * calls from its frame loop: WebKit throttles a page's timers in a window that never has focus.
  */
-export function useDictation(): { view: DictationLiveView | null; shown: boolean; title: string; sentence: string | null; tone: DictationTone; check: (now: number) => void } {
+export function useDictation(): { startedAt: number | undefined; view: DictationLiveView | null; shown: boolean; title: string; sentence: string | null; tone: DictationTone; check: (now: number) => void } {
   const { dictation } = useGhost();
   // A view already there when this mounts: shown if it is still going on, never an old end again.
   const [seen, setSeen] = useState<DictationSeen | null>(() => {
@@ -164,6 +172,7 @@ export function useDictation(): { view: DictationLiveView | null; shown: boolean
   const shown = dictationShown(seen, clock());
   const view = shown ? (seen?.view ?? null) : null;
   return {
+    startedAt: seen?.startedAt,
     view,
     shown,
     title: view ? dictationTitle(view) : "",
@@ -173,27 +182,4 @@ export function useDictation(): { view: DictationLiveView | null; shown: boolean
       if (gone != null && now >= gone && shown) bump((n) => n + 1);
     },
   };
-}
-
-/**
- * A dictation into Ghost's message box (ADR 0077 as amended 2026-12-01) fills the box on
- * Ghost's conversation: as one starts, the page goes there from wherever it was, so the box
- * is there to fill. The window itself is never brought forward (the operator, 2026-12-01).
- * Subscribed, never rendered: the level's events cost nothing here.
- */
-export function useDictationHome(go: (path: string) => void, at: () => string) {
-  const { dictation } = useGhost();
-  useEffect(
-    () =>
-      dictation.subscribe(() => {
-        const v = dictation.get();
-        if (opensHome(v) && at() !== "/") go("/");
-      }),
-    [dictation, go, at],
-  );
-}
-
-/** Whether a view is a dictation starting into Ghost's own window. */
-export function opensHome(v: Pick<DictationLiveView, "into" | "scene"> | null | undefined): boolean {
-  return !!v && v.into === "ghost" && v.scene === "starting";
 }

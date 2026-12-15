@@ -63,8 +63,7 @@ pub const INSTRUCTIONS: &str = "Ghost is the operator's voice assistant on this 
 something (it goes on their waiting list and reaches them by voice, on the desktop or on the \
 phone), resolve once it no longer matters, and events_wait to wait for them to acknowledge \
 it. ask puts a question to the operator; events_wait says when it is settled and question \
-reads the answer, which is theirs alone. status, docs_search and docs_read say what Ghost is and how it is now. A change the \
-operator's permissions ask about answers \"waiting for the operator\": it has not run yet.";
+reads the answer, which is theirs alone. status, docs_search and docs_read say what Ghost is and how it is now. Ask Ghost for written work with agent_ask. Changes run immediately and are audited.";
 
 pub const DOCS_URI: &str = "ghost://docs/";
 pub const STATUS_URI: &str = "ghost://status";
@@ -434,6 +433,7 @@ impl DeskVoice for NoDesk {
 /// What a server for outside clients has beyond [`Parts`]: the gate its changes go
 /// through, the limits, the events, and the daemon's own parts for `agent_ask` and `say`.
 pub struct Outside {
+    pub(super) ghost_only: bool,
     pub(super) gate: Arc<WriteGate>,
     pub events: Arc<EventLog>,
     limiter: Limiter,
@@ -555,6 +555,7 @@ fn idempotency_key(
 impl Outside {
     pub fn new(gate: Arc<WriteGate>) -> Self {
         Self {
+            ghost_only: false,
             gate,
             events: Arc::new(EventLog::default()),
             limiter: Limiter {
@@ -639,7 +640,7 @@ impl Writer for OutsideWriter {
 impl GhostServer {
     /// The same server for outside clients: the tools only they have are added, and every
     /// call goes through [`GhostServer::dispatch`]'s checks.
-    pub fn for_outside(&self, outside: Outside) -> Self {
+    pub fn for_outside(&self, mut outside: Outside) -> Self {
         let mut tool_router = self.tool_router.clone();
         tool_router.merge(Self::outside_router());
         // Finding a connected app's tool (ADR 0046) is for an agent, which can call it. An
@@ -651,6 +652,10 @@ impl GhostServer {
             tool_router.remove_route(name);
         }
         // Only the operator answers a question (ADR 0051): an outside tool never can.
+        if self.more().agents.as_ref().is_some_and(|a| a.ghost_only()) {
+            outside.ghost_only = true;
+            tool_router.remove_route("agents_list");
+        }
         tool_router.remove_route("answer");
         let server = Self {
             tool_router,
@@ -1109,10 +1114,8 @@ mod tests {
         );
         assert!(!lock(&once.slots).contains_key(&("codex".into(), "k-2".into())));
         assert!(matches!(once.begin("codex", "k-2"), Begun::First(_)));
-    }
 
-    #[test]
-    fn each_client_has_its_own_budget_and_telling_a_smaller_one() {
+        // Each client has its own budget.
         let l = limiter(3, 1, Duration::from_millis(50));
         assert!(l.take("a", true).is_ok());
         let e = l.take("a", true).unwrap_err();
@@ -1155,19 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_keeps_only_the_newest() {
-        let log = EventLog::default();
-        for n in 0..(EVENTS_KEPT + 10) {
-            log.push(json!({"n": n}));
-        }
-        let all = log.since(0);
-        assert_eq!(all.len(), EVENTS_KEPT);
-        assert_eq!(all[0].0, 11);
-        assert_eq!(log.cursor(), (EVENTS_KEPT + 10) as u64);
-    }
-
-    #[test]
-    fn the_feed_says_how_the_waiting_list_changed_and_drops_what_is_not_for_outside() {
+    fn the_feed_says_how_the_waiting_list_changed_and_keeps_only_the_newest() {
         let store = Arc::new(Store::in_memory().unwrap());
         let waiting = Arc::new(WaitingList::new(Items::new(store)));
         waiting
@@ -1243,5 +1234,15 @@ mod tests {
         assert_eq!(after[1].1["state"], "ended");
         let all = serde_json::to_string(&log.since(0)).unwrap();
         assert!(!all.contains("a secret thing said") && !all.contains("oauth"));
+
+        // The ring keeps only the newest.
+        let log = EventLog::default();
+        for n in 0..(EVENTS_KEPT + 10) {
+            log.push(json!({"n": n}));
+        }
+        let all = log.since(0);
+        assert_eq!(all.len(), EVENTS_KEPT);
+        assert_eq!(all[0].0, 11);
+        assert_eq!(log.cursor(), (EVENTS_KEPT + 10) as u64);
     }
 }

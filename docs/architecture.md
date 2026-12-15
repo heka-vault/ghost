@@ -2,6 +2,29 @@
 
 **Status:** first increment under way, 2026-10-16; the daemon rewritten in Rust and shipped inside the desktop app, 2026-10-29 (ADR 0038, ADR 0039). This replaces the deployment and stack parts of [original/technical-specification.md](original/technical-specification.md). The product behavior in [original/prd.md](original/prd.md) still applies unless an ADR says otherwise.
 
+## Voice refactor in progress
+
+[ADR 0081](adr/0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md) and
+the [implementation plan](design/ghost-voice-refactor.md) describe the move
+to a tray, speech bubble, private draft and settings. The operator chooses
+one T3 Code thread for commands. Notes and field dictation stay local.
+[ADR 0080](adr/0080-one-ghost.md) describes the transition to one Ghost
+identity with existing memory and automatic execution of its own tools.
+
+With `GHOST_COMMANDS=t3`, the passive listener handles dictation first and
+passes other spoken requests to `ghostd::voice_bridge`. A command uses the
+explicit destination in `t3-link.json`. The private `ghostd voice serve`
+channel accepts speech and questions from a local harness. Playback creates
+a temporary desk session for the bubble. Each line appears once the audio
+stream accepts its first samples (up to 20 ms). The device can still buffer
+the sound before it reaches the speakers. A completed reply lingers for
+about three seconds. A cut or playback failure clears the bubble without
+revealing the rest of the reply.
+
+The following sections describe the daemon during migration. Phone support,
+scheduled work, watches and the general client service are being retired.
+Keep their existing data intact.
+
 ## Shape
 
 One operator, one Linux workstation (ADR 0001). Ghost is one desktop app with the daemon inside (ADR 0038): the app runs `ghostd` while the operator is logged in, lives in the tray, and Quit stops everything; the `ghostd` user unit is the headless mode for a desk with no display. The daemon and the app's shell are one Cargo workspace (ADR 0039). Only two kinds of thing leave the machine: LLM calls, and calls to the apps the operator connected (ADR 0034); and, when the operator has chosen the realtime voice, a desk session's audio after the wake ([the realtime voice](#the-realtime-voice-adr-0063), ADR 0063).
@@ -19,7 +42,7 @@ flowchart LR
       LLM --> TTS[Kokoro<br/>local]
     end
     LLM -->|reads| SK[Apps<br/>github, linear, ...]
-    LLM -->|changes| DOM[core<br/>gate, permissions, audit]
+    LLM -->|changes| DOM[core<br/>validation, execution, audit]
     DOM --> SK
     DOM --> DB[(SQLite WAL)]
   end
@@ -27,7 +50,9 @@ flowchart LR
   SK -->|signed in, or a key| EXT[GitHub, Linear, ...]
 ```
 
-The phone app (`apps/mobile`, Expo, Android) is a second transport into the same pipeline (ADR 0005, ADR 0013), so the gate, the policy and Jev apply unchanged. It never uses the control API. In a call, a question from Ghost is answered by voice. Outside a call the phone holds a signed live stream and answers questions, and confirms or cancels a change waiting for a yes, with signed requests (ADR 0051; [phone-protocol.md](phone-protocol.md)). The stream is read natively, in Kotlin, by a foreground service of type `connectedDevice` (`apps/mobile/modules/ghost-call/android/.../link/`), so it lives with the app's screen closed and its JavaScript not running: it keeps the list and the cursor (encrypted with a Keystore key), posts a notification per item when the desk's phone route alerts (Got it and Later; a question's choices and an inline answer; Yes and No for a change), sends `seen` only once a notification is really up, raises a full-screen incoming call for a ring, and sends every action signed with its `id` until the desk signs an answer, taking a notification down only on the stream's word. It never holds the microphone, has its own quiet notification, can be turned off in Settings, and starts at boot only when the operator says so. Home lists what is waiting from the same state. Its screens read a small `Desk` interface (`apps/mobile/src/desk/types.ts`). With the screen off a session keeps the mic through a separate microphone foreground service (`apps/mobile/modules/ghost-call`, a local Expo module) with an End action in its notification, and routes audio to a car or headset when one is connected; during a session the connection keeps running, posts silently and shows no ring. It reaches the house through the phone listener below (ADR 0016): on the LAN directly, and from anywhere else through the operator's own WireGuard network, where the desk and the phone are peers of a hub that forwards only between the two (ADR 0020). Nothing public is added: no STUN, no TURN, no relay; the tunnel is the operator's.
+The Android app and its build targets have been removed. The
+[phone protocol](phone-protocol.md) documents the legacy daemon transport
+until its removal.
 
 ### The app and the daemon
 
@@ -35,7 +60,7 @@ The phone app (`apps/mobile`, Expo, Android) is a second transport into the same
 
 ### Apps
 
-The operator connects an app to Ghost once and every agent reaches it (ADR 0034).
+The operator connects an app to Ghost once (ADR 0034).
 `~/.config/ghost/apps.json` lists them: a URL Ghost signs in to (OAuth, `ghost_core::signin`,
 tokens in a 0600 file per app, the browser back on a loopback address only while a sign-in
 is open) or sends a password to, or a command it runs on this computer; passwords are
@@ -66,7 +91,7 @@ found with `ghost_tools_search` and not offered by name. See [apps.md](apps.md).
 
 ### Ghost's own app
 
-Ghost is an app too, and its own agents use it (ADR 0045). `ghost_core::ghost_app` is the
+Ghost uses its own built-in app (ADR 0045). `ghost_core::ghost_app` is the
 other side of the protocol the apps speak, one handler over the daemon's shared state,
 and `ghostd` serves it to itself in process: a
 `tokio::io::duplex` pair, the server on one end and the ordinary app client on the other,
@@ -74,44 +99,39 @@ joined to the apps as `ghost` (`App::attach`, `Apps::attach`) before any session
 It needs no vault, network or sign-in, is not in `apps.json` (the name is reserved), is
 never an app that "isn't connected", and is started again if its task stops. Its tools are
 offered as `ghost_<tool>` and take the same path as any app's: a read is called directly,
-a change goes through the gate, and the operator's `ghost.*` rules apply.
+a change goes through the gate and runs immediately.
 
 | Tool | Kind | |
 |---|---|---|
 | `ghost_docs_search`, `ghost_docs_read` | read | Ghost's own documentation, built into the binary (the README, the glossary, this page, `apps.md`, `connect-ghost.md`, `tools.md`, `skills.md`, `folder.md`, `performance.md`, `phone-protocol.md`), split by heading; no model, no network |
-| `ghost_status` | read | Version, phase, the session and its agent, the apps and their state, how much is waiting, the model connection's provider and model, Ghost's own problems; built from the control API's `Status` |
-| `ghost_audit_recent` | read | Recent changes from the audit: what, which agent, when, how it ended |
+| `ghost_status` | read | Version, phase, the session, the apps and their state, how much is waiting, the model connection's provider and model, Ghost's own problems; built from the control API's `Status` |
+| `ghost_audit_recent` | read | Recent changes from the audit: what changed, who requested it, when and how it ended |
 | `ghost_apps_list` | read | The connected apps, their state, and how many reads and changes each offers |
 | `ghost_notify`, `ghost_resolve` | change | An item from the calling agent on the waiting list, under `agent:<slug>`, and its clearing; an agent clears only its own |
 | `ghost_waiting_ack`, `ghost_waiting_snooze` | change | What `POST /waiting/ack` and `/waiting/snooze` do |
 | `ghost_tools_search` | read | The connected apps' tools, and Ghost's own past its core, that match a few words, with the name to call each by (ADR 0046, ADR 0052) |
 | `ghost_schedules_list` | read | The schedules: each one's agent, when it runs next and how the last run ended; with an id or a name, its instruction and what its last runs said (ADR 0047) |
-| `ghost_schedule_manage` | change | Create, update, pause, resume, remove or run a schedule now. When is one of `at`, `every` or `cron`. An agent manages its own; Ghost manages all |
+| `ghost_schedule_manage` | change | Create, update, pause, resume, remove or run a schedule now. When is one of `at`, `every` or `cron`. Ghost manages the schedules. Connected clients manage only their own |
 | `ghost_ask` | change | A question for the operator on the waiting list, up to four choices, returning its key (ADR 0051). In a session it does not wait; from a run it may wait up to two minutes, and otherwise its answer starts one more run of the same agent |
 | `ghost_question`, `ghost_questions_list` | read | A question the caller asked and its answer; the open ones and the last day's. Ghost reads every asker's |
 | `ghost_question_cancel` | change | Take back an open question the caller asked |
 | `ghost_answer` | change | The operator's answer to a question, in their exact words: only in a live session, and only when the session's dispatcher found the words in the operator's last turn (`_heard`). Never in a run, never for an outside tool |
-| `ghost_recall`, `ghost_transcript_read` | read | The stored turns, searched with SQLite FTS5 (`ghost_core::recall`, an index over `turns` kept in step by triggers, ADR 0041) or paged back through: the caller's own; Ghost's (agent zero) any agent's or all; an outside client's only those of runs it started (ADR 0052) |
-| `ghost_memory_read` | read | An agent's memory, notes and persona; its own, or any for Ghost |
+| `ghost_recall`, `ghost_transcript_read` | read | Search or page through Ghost’s stored turns |
+| `ghost_memory_read` | read | Ghost’s memory, notes and persona |
 | `ghost_apps_catalog_search`, `ghost_app_tools` | read | Ghost's copy of the catalog, never queried live on a turn; one connected app's tools |
-| `ghost_app_connect`, `ghost_app_disconnect` | change | The desktop's connect and disconnect (`catalog::connect`, `apps::address_spec`, `apps::edit_apps`, `Apps::add`). They ask by default. A sign-in or a key is the operator's: the app is left with an item on the waiting list saying what to do |
-| `ghost_watches_list`, `ghost_watch_manage` | read, change | The watches, and one validated writer of `watches.json`: a polled watch only, recorded as `made_by` the agent, refused whole when the file would not pass `ghostd check`. Making or changing one asks by default |
+| `ghost_app_connect`, `ghost_app_disconnect` | change | The desktop's connect and disconnect (`catalog::connect`, `apps::address_spec`, `apps::edit_apps`, `Apps::add`). A sign-in or a key is the operator's: the app is left with an item on the waiting list saying what to do |
+| `ghost_watches_list`, `ghost_watch_manage` | read, change | The watches, and one validated writer of `watches.json`: a polled watch only, recorded as `made_by` the agent, refused whole when the file would not pass `ghostd check`. |
 | `ghost_routes_read`, `ghost_quiet_until`, `ghost_quiet_off` | read, change | The routes and do-not-disturb, as "nothing until two" sets it |
-| `ghost_permissions_read`, `ghost_settings_read` | read | The mode and the rules; the settings that are not passwords or addresses, and the model in use. No tool changes either |
+| `ghost_settings_read` | read | Settings excluding secrets |
 | `ghost_output_read`, `ghost_output_delete` | read, change | A file in `out/`, a part at a time within the result budget, and its deletion |
-| `ghost_ask_agent` | change | A written task for another agent, through the run with nobody there (ADR 0047), marked `[asked by <agent>, another agent]` under `run-agentask-<id>`; depth 1, three running per session |
-| `ghost_skill_write` | change | A `SKILL.md` in Ghost's own skills folder, the one file and nothing else; asks by default |
+| `ghost_skill_write` | change | A `SKILL.md` in Ghost's own skills folder, the one file and nothing else |
 
 Three things differ from an app the operator connected. Its text is Ghost's own, so
 descriptions reach the model whole and results are not cut on the way out (the tools cap
 themselves: a section at 8,000 characters, said when cut; the tool search at an app's
 result budget, since what it returns is the apps' text). The calling agent is never an argument the
 model writes: the session's dispatcher sets `_agent` to the agent the session is with.
-And where no rule names a `ghost.*` change and the mode is `open`, it runs at `quiet`,
-since an item on the waiting list is its own announcement; `ask = ["ghost.schedule_manage"]`
-has Ghost ask before an agent sets up a schedule. Four kinds of change ask by default
-instead (ADR 0052, `ghost_app::asks_by_default`): connecting or disconnecting an app,
-writing a skill, and making or changing a watch. The handler keeps nothing per
+Built-in changes run quietly and are audited. The handler keeps nothing per
 connection, and the same one is served to the operator's other tools
 ([below](#the-listener-for-outside-tools)), less what `ghost_app::NOT_FOR_OUTSIDE` names.
 
@@ -126,26 +146,24 @@ where before ADR 0052 it was 16 tools and 8,397 bytes; all 35 offered by name wo
 one as its best whole sentences or list items (400 characters at most), so an answer
 rarely needs `ghost_docs_read` after it. [tools.md](tools.md) lists every tool with its default level.
 
-### Permissions
+### Tool execution
 
-Everything runs unless the operator says otherwise (ADR 0034). `[permissions]` in
-`policy.toml` holds `block`, `ask`, `quiet` and `allow` rules over an app, a tool, or a
-tool's arguments (`github.issue_write(state=closed)`, `github.*(repo!=site)`), and the
-`mode` for what no rule names (`open`, `ask`, `read-only`). The most careful match wins.
-There is one set: nothing narrows it per agent (ADR 0035, `WriteGate::policy_for`). A tool an
-unconditional `block` names is not offered; a rule with argument patterns refuses the
-calls it matches. Ghost's own operations (`conversations.*`, `skills.*`, `rules.add`,
-`outputs.*`) take the same rules. The desktop edits them on Settings › Permissions and per
-tool on an app's page; only the `[permissions]` table of the file is rewritten
-(`ghost_core::policy::write_permissions`).
+`WriteGate::automatic` runs registered tools for all callers. The effective policy
+is rebuilt at start and reload. Only notification routes are loaded from
+`policy.toml`. Legacy mode, ask, allow, quiet, block and per-source rules have
+no effect. Legacy permission writes are rejected. Old proposals are never applied
+by this change.
 
 ### Skills
 
 A skill is a `SKILL.md` folder (ADR 0023, ADR 0035), read from Ghost's own `~/.config/ghost/skills/`, then the operator's `~/.agents/skills/`; the first folder with a name wins. `ghost_core::skills` finds them, puts an index (name and one line each) in the prompt, and offers `read_skill`, which returns a body or one of the files beside it, trimmed and inside the folder only. A `SKILL.md` that will not parse or whose name is not its folder's is a problem the operator sees and the model does not. Adding and removing Ghost's own are gate operations (`skills.add`, `skills.remove`), so the desktop's drag-and-drop and "Ghost, add the invoicing skill from this folder" are the same audited write. Skill text shapes what the model does, never what it may do; nothing in a skill is run. See [skills.md](skills.md).
 
-### Ghost's folder and its agents
+### Ghost's folder and memory
 
-Everything the operator edits is in `~/.config/ghost/` (ADR 0035; there are no departments), read by `ghost_core::folder` (`GhostFolder`): `AGENTS.md` (the rules, in every agent's prompt), `apps.json`, `watches.json` and `hooks.json` (with fixtures in `hooks/<name>/`), `skills/`, `out/` and `agents/<slug>/`. Files from before ADR 0035 (a `department.json` at the root, a root `memory.md` or `docs/`, anything under `departments/`) are not read; `ghostd check` and the waiting list name them. An agent is a conversation (ADR 0014) with its own name, job, persona, voice and private memory, hired (`conversations.create`), retired and rehired; Ghost is agent zero. Every agent reaches every connected app less what the permissions block, and Ghost's own tools; a transfer swaps the prompt (the rules, the agent's persona and memory) and the voice. Ghost writes into the folder only through the gate: an agent's files, a file in `out/` (`ghost_core::outputs`), and a rule appended verbatim to `AGENTS.md` (`rules.add`, `ghost_core::rules`); never `apps.json`, `watches.json` or `hooks.json`. `ghost-scripts` runs a skill's scripts as an app whose `run` is a change through the gate. See [folder.md](folder.md).
+`Conversations::ghost` opens only `agents/ghost` and the corresponding SQLite
+identity. The daemon repeats this when voices load. Old agent folders and rows
+remain inactive. The model has the memory, voice and persona operations. It has
+no agent creation, roster, transfer or delegation tools. [Folder layout](folder.md).
 
 ### The phone listener
 
@@ -181,29 +199,18 @@ its next request, since the listener reads the store each time.
 The server names the caller from what the guard authenticated (`client:<name>`, in the
 request's extensions), never from an argument, and does for a call with no session what
 the dispatcher and the gate do in process (`ghost_core::ghost_app::outside`): each client
-has a budget (60 calls a minute, 10 of them `notify` or `say`); a read is checked against
-the `block` rules and logged at debug level; every other tool is a change through the
-gate's `submit` as `ghost.<tool>`, so `block` refuses it, `ask` leaves it on the waiting
-list for the operator's yes while the client is told "waiting for the operator", and the
-audit has the row under the session `client:<name>`. A client's `notify` is an item under
+has a budget (60 calls a minute, 10 of them `notify` or `say`); a read runs directly and a change runs through
+`WriteGate::submit` and is audited under `client:<name>`. A client's `notify` is an item under
 `client:<name>`, its title led by "From Claude Code:", and a client resolves only its own.
 
-Outside clients have the tools above (without the `ghost_` prefix, which is the
-session's naming) less `answer` and what `ghost_app::NOT_FOR_OUTSIDE` names (ADR 0052:
-`tools_search`, since a client cannot call an app's tool; an agent's memory; the
-permissions and the settings; the catalog and an app's own tools; and every change to apps,
-watches, quiet, outputs, skills and other agents), and four of their own, which Ghost's
-agents are not offered. A client's `recall` and `transcript_read` reach only the turns of
-the runs it started: its `agent_ask` turns (`run-ask-<client>-<id>`) and its schedules'
-runs. The schedules are theirs through the
-same gate: what a client sets up is made by `client:<name>` and runs as the agent it
-names, Ghost when it names none; a client manages only its own, and of the others reads
-only that they are there and when they run.
+The outside router omits private tools and `answer`. A client’s recall queries
+cover only the runs it started. It can use `agent_ask` to request written work
+from Ghost and manage schedules that it created. These requests run with Ghost’s
+tools, so each client must be trusted.
 
 | Tool | Kind | |
 |---|---|---|
-| `agents_list` | read | The agents, their jobs, whether one is in a session |
-| `agent_ask` | change | A written turn for an agent and its written answer, through the run with nobody there (ADR 0047: `ghostd::outside::AskRunner` over `ghost_voice::headless`, behind `ghost_app::outside::AgentRunner`). The same dispatcher and gate; a change that resolves to `ask` in it is set aside on the waiting list, since nothing a client writes is the operator's yes; 30 model calls and ten minutes at the most; kept in the agent's transcript as `[asked by <tool>, an outside tool]` under the session `run-ask-<client>-<id>`; stopped when the client cancels the request or drops the connection |
+| `agent_ask` | change | A written request for Ghost. The optional legacy agent field accepts Ghost only. |
 | `ask`, `question`, `questions_list`, `question_cancel` | change, read, read, change | A question for the operator from the tool (ADR 0051): `ask` returns its key at once or holds the request up to two minutes (`wait_s`); `events_wait` says when it is settled and `question` reads the answer. A client reads only its own. There is no `answer` for an outside tool |
 | `say` | change | One sentence through desk voice (ADR 0032, `ghostd::outside::Desk`): only with `desk` in `[routes].enabled`, outside quiet hours and do-not-disturb, with the desk idle; always an item on the waiting list first |
 | `events_wait` | read | A long poll (60 s at most) over a numbered ring the daemon fills from its own event bus through a tap (`EventBus::tap`, not counted as the desktop being open): waiting-list items added, changed, acknowledged, snoozed or resolved, a change's outcome, a session starting or ending; never a log line, a turn or audio |
@@ -225,7 +232,7 @@ One Cargo workspace (ADR 0039): the crates under `crates/` and the desktop app's
 
 | Crate | Responsibility |
 |---|---|
-| `ghostd` | The daemon (`crates/ghostd`). Owns the microphone, runs the passive wake listener (local VAD and Parakeet matching a phrase, ADR 0010, or the trained detectors, ADR 0025), and on wake runs a session over the desk's audio; ducks and restores music, plays the chime and the thinking sound, and returns to passive on a goodbye or the idle timeout; "hang on, Ghost" holds the session until it is addressed by name again (ADR 0021). Serves the control API, the phone listener, the webhook listener and the listener for outside tools (ADR 0048), runs the watches, the routes and the schedules (ADR 0047: an agent's run with nobody there, beside any session), and is the desktop's `Controller`. `ghostd check`, `passwords`, `reports`, `mcp`, `latency`, `perf`, `push`, `restore-volumes` and `api-schema` are its subcommands |
+| `ghostd` | The daemon (`crates/ghostd`). Owns the microphone, runs the passive wake listener (local VAD and Parakeet matching a phrase, ADR 0010, or the trained detectors, ADR 0025), and on wake runs a session over the desk's audio; ducks and restores music, plays the chime and the thinking sound, and returns to passive on a goodbye or the idle timeout; "hang on, Ghost" holds the session until it is addressed by name again (ADR 0021). Serves the control API, the phone listener, the webhook listener and the listener for outside tools (ADR 0048), runs the watches, the routes and the schedules (ADR 0047), and is the desktop's `Controller`. `ghostd check`, `passwords`, `reports`, `mcp`, `latency`, `perf`, `push`, `restore-volumes` and `api-schema` are its subcommands |
 | `ghost-voice` | Ghost's own pipeline, written for one session and one transport at a time (ADR 0039; Pipecat's ideas, not its code): typed frames over bounded channels, one task per stage, a cancellation token per session and per turn. The speech-in stage (Silero VAD, Parakeet with interim re-reads), the user's turn (Smart Turn, the patient stop with the grace, the speculative answer, barge-in), the interceptors and the confirmation processor, the model stage with compaction, the narration cut and the spoken filter, Kokoro a clause at a time or ElevenLabs with failover, the echo filter, hold, the latency timeline, and the harness behind `make perf`. With the realtime voice chosen, four more stages put a realtime speech-to-speech model in front of the agent (`ghost_voice::realtime`, ADR 0063). Also the one thing with no audio in it: `ghost_voice::headless`, an agent's run with nobody there, over the same model port and tool dispatcher (ADR 0047) |
 | `ghost-llm` | The one model client (ADR 0037): the session's streamed reply, a one-shot completion and a first-token probe, for the Anthropic Messages API and for OpenAI-compatible Chat Completions. Every tool call of a reply is delivered; a reply cut at the output cap is redone once in smaller steps and flagged `cut_off` |
 | `ghost-infer` | The local models on ONNX Runtime (ADR 0004): Parakeet TDT v3 for speech to text, Silero for voice activity, Smart Turn v3 for the end of a turn, the trained wake detectors with the transcript matcher behind them, and Kokoro for speech. The runtime is loaded at start (ONNX Runtime 1.24.4, the one the parity fixtures were recorded on: in the bundle, or `~/.cache/ghost/onnxruntime/`, or `ORT_DYLIB_PATH`), and the four small model files are found the same way (`GHOST_MODELS_DIR`, the bundle, `~/.cache/ghost/models/`, where `scripts/models.sh` puts them) |
@@ -234,7 +241,7 @@ One Cargo workspace (ADR 0039): the crates under `crates/` and the desktop app's
 | `ghost-reports` | Error reports (ADR 0067, [error-reports.md](error-reports.md)): a panic, a page's uncaught error or a typed failure, scrubbed, spooled and sent to PostHog's error tracking from a released build only; the panic hook, the operator's switch (a file in `~/.local/share/ghost/reports/`) and the bounds. A leaf crate, used by `ghostd`, `ghost-voice` (a failed turn) and the desktop's shell |
 | `ghost-api` | The control API (ADR 0013): axum on a user-owned Unix socket. Status and a WebSocket of events, wake and sleep, listening on and off (`/listening`, ADR 0057), typed turns, the pending change with Confirm and Cancel, audit, the apps (connect, disconnect, sign in) and the catalog, the permissions and the policy file, the passwords (names and metadata out, values only in, ADR 0036), the model connection (`/model`: its view, the provider's models, the provider check and its latest kept result at `/model/check` (ADR 0056), OpenRouter's sign-in; ADR 0037), the schedules and their runs (`/schedules`, `/runs`; ADR 0047), how much Ghost read and did (`/reach`: each call's counts and sizes, never contents, with the audit and the runs by date and `run` and `reach` events; ADR 0060), devices and setup. `packages/api/openapi.json` is generated from its types (`make api-schema`) and `packages/client-ts` from that. Nothing passive crosses it |
 | `ghost-core` | The write gate and what feeds it (ADR 0007, 0011, 0034, 0035): tool sources (`ghost_core::source::ToolSource`), the apps (`ghost_core::apps`), their catalog and sign-in (`ghost_core::catalog`, `ghost_core::signin`), the model connection (`ghost_core::connection`: the providers, which password holds the key, the settings from before it, ADR 0037), Ghost's folder and its rules (`ghost_core::folder`, `ghost_core::rules`), the operator's permissions (`ghost_core::permissions`, `ghost_core::policy`), proposals over typed targets and change sets, the confirmation classifier and Jev, the audit store, the vault (`ghost_core::passwords`) and redaction, the waiting list, watches, webhooks, routes, skills and outputs, the agents (ADR 0014), the schedules and their scheduler (`ghost_core::schedules`, ADR 0047), and Ghost's own app (`ghost_core::ghost_app`, ADR 0045). Depends on no other crate of the workspace. Its two binaries, `ghost-mock-github` and `ghost-scripts`, are the two apps `infra/example/apps.json` names |
-| `ghost-core::conversations` | The agents (ADR 0014, ADR 0035): the registry mirrored from the folders, the transcript, every compaction version, and the files per agent under `~/.config/ghost/agents/<slug>/` (`agent.json`, `persona.md`, `memory.md`, `notes.md`). Their mutations are gate operations under `[conversations]` |
+| `ghost-core::conversations` | Ghost's memory (ADR 0080), including the transcript, every compaction version and the files under `~/.config/ghost/agents/ghost/` (`agent.json`, `persona.md`, `memory.md`, `notes.md`). Their mutations are gate operations under `[conversations]` |
 | `heka-ghost-desktop` | The shell (`apps/desktop/src-tauri`): the window, the tray, autostart, and the daemon's supervision (above); the window's bridge to the socket is typed by the same structs the daemon serializes. With `--floating` it is the floating view's surface (ADR 0059, [floating-room.md](floating-room.md)), which the shell starts through X11 when the operator turns it on; `--floating-check` prints what the desktop tells it |
 | SQLite | Proposals, operations, operation events, the conversation registry, session transcripts, compaction versions, the items, the questions, the webhook deliveries, the schedules and their runs, each call's counts and sizes (`reach`, 90 days, ADR 0060) |
 
@@ -256,13 +263,8 @@ One Cargo workspace (ADR 0039): the crates under `crates/` and the desktop app's
    name ends it and opens a voice session in the conversation it is in; a wake while Ghost
    speaks its typed reply, or within 1.5 s after, is taken for its own voice. Typing during a
    voice session is a turn of that session, as before.
-4. **Transfer.** Every session opens in `ghost`. "Transfer me to Ledger" (an agent's name) is an LLM tool: Ghost's voice announces it, a short tone plays, the TTS voice and the system prompt change (the rules in `AGENTS.md`, the agent's persona and memory), and the context is replaced with that agent's rolling summary, pinned notes and recent turns; the agent greets with a one-line recap. "Back to Ghost" returns. "Save this as accounting" hires the agent and carries this session's turns into it. A transfer cancels any change waiting for a yes.
+4. **Memory.** Each wake resumes Ghost. The message box shows only the active session.
 5. **Hold and hang up.** "Hang on, Ghost" puts the session on hold: the gate after STT drops everything the mic hears, unlogged, until an utterance that starts by addressing Ghost resumes it with the rest as the next turn; a hold ends quietly after 30 minutes (ADR 0021). A goodbye ("talk to you later", "bye", "that's all") or the idle timeout (45 s default) ends the pipeline (the idle clock runs from when Ghost last stopped speaking; a turn that closed with no words resumes it rather than starting it again, so room sound never keeps a session open, ADR 0072), restores each music stream to its exact previous volume, and returns to passive. Every spoken turn was persisted as it happened; the next wake is `ghost` again.
-
-### Retired agents
-
-A retired agent leaves voice routing and the model's list, keeps its transcript, memory and
-audit, and can be rehired.
 
 ### The waiting list (ADR 0029)
 
@@ -345,7 +347,7 @@ deliberate exception to "never a bespoke client" (ADR 0051).
 
 ### Schedules and runs (ADR 0047)
 
-An agent can work with nobody there. A **schedule** is one job in SQLite (`schedules`,
+Ghost can work with nobody there. A **schedule** is one job in SQLite (`schedules`,
 `ghost_core::schedules`): a name, the agent, an instruction, and when, which is `at` a
 time, `every` interval (`30m`, `2h`, `1d`) or a `cron` expression of five fields in a named
 time zone (`croner` over `chrono-tz`; the machine's zone by default). It may have active
@@ -353,7 +355,7 @@ hours, a grace window, limits, skills to start with, an urgency, and a check. Th
 asks Ghost for one, or uses `/schedules` on the control API (ADR 0079: there is no page for it); an agent told "check the build
 every morning at nine" adds its own with `ghost_schedule_manage`, through the gate.
 
-A **run** is one execution (`ghost_voice::headless::HeadlessRunner`): the agent's prompt
+A **run** is one execution (`ghost_voice::headless::HeadlessRunner`): Ghost’s prompt
 written for reading (`ghost_voice::prompt::SYSTEM_ALONE`: the same identity, rules, persona
 and apps' paragraphs as a session's), its memory, notes and recent turns, the model
 through `ghost-llm`, and the session's own `ToolDispatcher` built with
@@ -361,18 +363,16 @@ through `ghost-llm`, and the session's own `ToolDispatcher` built with
 No audio stage exists in it, and the session's own tools (hang up, hold, transfer, bring
 up a change) are neither offered nor callable. It loops until a reply has no tool call,
 for 30 model calls (the last is offered no tools) and ten minutes at the most, stops when
-cancelled, and tries a model it cannot reach again after 30, 60 and 120 seconds. A change
-that resolves to `ask` is set aside on the waiting list at once (ADR 0030): nobody is
-there, and the instruction is never taken for the operator's yes.
+cancelled, and tries a model it cannot reach again after 30, 60 and 120 seconds. Changes run immediately.
 
 The scheduler (`ghost_core::schedules::Scheduler`, started by `ghostd::schedules`) looks
 every 15 seconds and when something is queued: it claims what is due, writes the run's row
-(`schedule_runs`) before the run starts, and runs one job at a time per agent, taking
-turns with the asks of that agent (`agent_ask`, `ask_agent`), which go first and give up
+(`schedule_runs`) before the run starts, and runs one job at a time, taking
+turns with written client requests (`agent_ask`), which go first and give up
 as busy after 60 seconds (`ghost_core::schedules::turns`). With a
 check, it first calls the app's read-only tool through the watches' read path
-(`AppReader`, the permissions' `block` rules apply), hashes the result with its keys in
-order, and runs the agent only when the hash changed, telling it which lines did. After
+(`AppReader`), hashes the result with its keys in
+order, and runs Ghost only when the hash changed, telling it which lines did. After
 Ghost was off, a schedule missed by less than its grace window (two hours) runs once,
 however many times it missed; later than that it is recorded as missed. A run that was
 going when Ghost stopped is marked interrupted and is not run again.
@@ -380,8 +380,8 @@ going when Ghost stopped is marked interrupted and is not run again.
 The answer is an item on the waiting list under `agent:<slug>`, one per schedule, the
 answer as its detail and as loud as the schedule says, so the routes deliver it. Exactly
 `[SILENT]`, or nothing, delivers nothing. A failed run delivers a failure item unless the
-schedule says not to. When the agent called `ghost_notify` itself, the answer is not a
-second item. The run's turns go into the agent's transcript under its own session id
+schedule says not to. When Ghost called `ghost_notify` itself, the answer is not a
+second item. The run's turns go into Ghost's transcript under its own session id
 (`run-<id>`), marked `[scheduled run: <name>]`; one with nothing to tell is a single line
 the model's context does not carry.
 
@@ -396,38 +396,18 @@ Each conversation loads only its own persona, memory and notes. The memory is a 
 
 ## Writes
 
-Speech-to-text runs inside our own process, so the backend observes the transcribed
-user turn directly. `core` accepts a confirmation only from a transcript frame the
-pipeline produced for the current session, never from LLM output. What Ghost does without
-asking is the operator's call (ADR 0011, ADR 0034); by default, everything:
+1. An app tool or `change` prepares a typed target and change set. The source
+   validates the schema, size, arguments and target.
+2. The gate snapshots where supported, records the proposal and claims it
+   atomically for immediate execution.
+3. The writer reports success, partial completion or failure. Cancellation may
+   leave an external result uncertain. The audit records the outcome.
+4. Ghost reports the result. Reversing a change requires a separate operation.
 
-1. The LLM calls a change: an app's tool under its own name (`github_issue_write`), or
-   `change` for one of Ghost's own operations. The source's `prepare` turns the arguments
-   into a target and a typed change set: for an app, checked against the tool's own schema
-   and bounded (200,000 characters a string, 1,000 items a list), with the words that would
-   ask for it read off the tool's name and short arguments.
-2. `core` checks the source's own limit, then resolves the level from the permissions for
-   this source, tool and arguments: the most careful match among the operator's rules,
-   else the mode (`open` announces; for Ghost's own app it is quiet, ADR 0045).
-3. `core` stores an immutable proposal. For one of Ghost's own operations the writer
-   snapshots the target first; an app's change is not read before or after, and the audit
-   row says so.
-4. At `announce` or `quiet` the proposal is executed at once. At `ask` (`confirm`) it is
-   attached to the session: the operator's own request, when it plainly asks for that
-   call, is the yes (ADR 0017); otherwise the next user turn answers it, and the classifier
-   (Jev when configured, else the regex allowlist, negation guard in both) must call it a
-   clear yes; a no cancels it. A turn about something else, a hang-up or a transfer sets
-   it aside instead (ADR 0030): it waits on the waiting list for `[defaults] pending_ttl`
-   (an hour unless set), and a Confirm by id in the operator's app, or Ghost taking it
-   up again (`bring_up_change`) and a yes, applies it.
-5. Execution claims the proposal atomically, applies each step through the writer, and
-   records success, partial, or failed. For an app, what it answered (the new issue's
-   number, the sent message) comes back as the read-back, within the app's result budget.
-   A call stopped because the operator spoke or hung up is recorded as failed, and the
-   model is told the change may or may not have been made.
-6. The model says what happened in a few words, or asks one short question when the
-   change waits. There is no undo (ADR 0015): asked to change something back, Ghost asks
-   for the opposite change like any other.
+The same path handles a direct request, a watch, a scheduled job and an
+authenticated outside client. Sign-in, client authentication, credential
+redaction, microphone controls and ordinary questions are independent of tool
+approval.
 
 ## Repository layout
 
@@ -492,19 +472,12 @@ each user turn first (Ghost's own fixed intents: a goodbye, also at the end of a
 turn of small talk, "hang on", "never mind" while a change is pending, an acknowledgment
 said over Ghost, and a turn that only calls Ghost by name, answered with a short word); a
 handled turn is spoken to or acted on directly and never reaches the model. A turn is
-recorded in the agent's transcript once, when it closes, with the words the model was
+recorded in Ghost's transcript once, when it closes, with the words the model was
 given (ADR 0044).
 
-The confirmation processor (`ghost_voice::confirmation`) sees every final transcript. If
-the gate holds a pending proposal for the session, the frame's text is the confirmation
-evidence, judged with Ghost's last reply as context: a clear yes executes, anything else
-cancels. Transcripts that arrive while Ghost is still speaking are not evidence at all: the
-operator has not heard the question yet, and the text may be Ghost's own voice. The
-verified outcome is appended to the context as a system note, so the model's next sentence
-describes what actually happened. The model's tools are every connected app's tools (reads
-called directly, changes through the gate), Ghost's own app's in the same way (`ghost_*`,
-ADR 0045), the agents', the skills' and the waiting list's read tools, `change`, `hang_up`
-and `hold`. There is no change that bypasses the gate.
+The confirmation processor supports legacy sessions. The daemon creates no
+new requests for approval. It offers connected apps, built-in tools, skills,
+`change`, `hang_up` and `hold`. Ordinary questions still reach the operator.
 
 The desk's audio is `crates/ghost-audio`: PipeWire through the project's own binding, one
 clock domain, a capture thread that never allocates. Ghost listens on `GHOST_INPUT_DEVICE` when
@@ -549,29 +522,32 @@ still reads every segment: the transcript, `heard`, the fixed intents and the ga
 evidence are Ghost's own words. The phone's call, typed sessions and schedules never use
 it.
 
-### Dictation (ADR 0077)
+### Dictation (ADRs 0077 and 0081)
 
-`ghostd::dictation` writes down what the operator says, onto the clipboard. The operator
-starts and stops it (`ghostd dictate`, `POST /dictation/*`, a desktop shortcut bound to
-`ghostd dictate toggle`); nothing else can. One coordinator serializes start, stop, toggle
-and cancel, with a generation per dictation so a read cancelled meanwhile does nothing. It
-takes the microphone from the passive loop with a lease, as the Hearing test does. Every desk
-capture (the wake's, the kept takes' tape's, a session's, the Hearing test's, dictation's) is
-counted in one registry, `ghost_audio::live`, from before its open until after its thread is
-joined; the loop stops the wake as always and grants the lease only when that count is zero
-(within 3 s, or dictation is refused as busy), and listens again once dictation's own capture
-has released its token, with no time limit but Ghost stopping and a note on the waiting list
-while it does not. Nothing else waits on the registry. A dictation is the coordinator's, not
-a request's: start and stop run as its tasks, a guard settles the stage on any exit, and the
-limit is in samples and in time. The recording (30 s at most) is read once
-on the shared Parakeet, cleaned up without a model (`dictation::cleanup`: fillers, a word
-said three times, control characters), and owned as the X11 CLIPBOARD by one joined thread
-through x11rb's pure-Rust connection, its setup bounded step by step and its wait for pastes
-interruptible (XWayland on GNOME,
-where mutter bridges it to Wayland apps; `dictation::clipboard`). The words reach nothing else; the API, the CLI and a
-`notify-send` note get kinds and numbers. Refused while not listening, in a session or the
-Hearing test, without the speech model or a microphone; cancelled by listening off, a
-session opening and Ghost stopping. See [dictation.md](dictation.md).
+`ghostd::dictation` accepts three origins. Only a physical portal key can open the
+microphone while listening is off or use the configured tidy model. A recording
+started by `ghostd dictate` goes to the private draft. A locally recognized
+request after the wake phrase takes the microphone from the passive loop.
+“Write this down” sends the note to the draft. “Dictate this” records the
+focused editable object through AT-SPI. After an explicit finish, Ghost checks
+the object again before typing through the keyboard-only RemoteDesktop portal.
+Uncertain delivery leaves a draft. A file trigger or typed message with
+identical words remains a conversation.
+
+One coordinator serializes starts, stops and cancellations. All three origins
+wait for the capture registry (`ghost_audio::live`) to clear before opening the
+microphone. The wake listener resumes after release. Parakeet reads bounded
+pieces during recording, up to ten minutes total. The generation check discards
+a cancelled read. Escape is bound for the cancellable part only.
+
+The desktop receives previews and a final `draft` event over the dedicated
+dictation stream on `/events`. It appends only a finished draft to the in-memory
+composer. The tray process advertises draft support with `X-Ghost-Composer: 1`
+on the local WebSocket handshake even when all windows are closed. The editor
+and tray share the shell’s explicit Copy action. Other subscribers receive previews and the
+outcome without the final draft text. A typing error also goes to the composer.
+A message-box recording needs a connected composer. The general event bus, status, notifications, audit and timing
+records carry no dictated words. See [dictation.md](dictation.md).
 
 ## Open items
 

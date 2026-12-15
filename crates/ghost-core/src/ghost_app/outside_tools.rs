@@ -24,7 +24,8 @@ pub const ASK_MAX: usize = 4_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AgentAsk {
-    /// The agent, by the name agents_list gives.
+    /// Omit to ask Ghost.
+    #[serde(default)]
     pub agent: String,
     /// What to ask it.
     pub text: String,
@@ -84,10 +85,14 @@ impl Outside {
             return Err(format!("a question is {ASK_MAX} characters at most"));
         }
         let wanted = p.agent.trim().to_lowercase();
-        let agents = parts
+        let wanted = if wanted.is_empty() { "ghost" } else { &wanted };
+        let mut agents = parts
             .store
             .list_conversations(false, false)
             .map_err(|e| e.to_string())?;
+        if self.ghost_only {
+            agents.retain(|a| a.is_ghost());
+        }
         let agent = agents
             .iter()
             .find(|a| a.slug == wanted || a.name.to_lowercase() == wanted)
@@ -179,7 +184,7 @@ impl GhostServer {
     }
 
     #[tool(
-        description = "Give one of Ghost's agents a written turn and get its written answer. Nothing is spoken at the desk."
+        description = "Ask Ghost a question and get a written answer. Nothing is spoken at the desk."
     )]
     async fn agent_ask(&self, Parameters(p): Parameters<AgentAsk>) -> CallToolResult {
         reply(

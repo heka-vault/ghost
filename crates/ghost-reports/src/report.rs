@@ -698,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn the_event_has_posthogs_exception_shape() {
+    fn panic_reports_have_posthog_shape_and_scrub_messages() {
         let b = build(
             &panic("index out of bounds", "crates/ghostd/src/x.rs"),
             &ctx(),
@@ -738,11 +738,9 @@ mod tests {
         }
         // No key in what is spooled or kept: the sender adds it.
         assert!(e.get("api_key").is_none());
-    }
 
-    #[test]
-    fn a_panic_message_with_a_home_path_and_a_value_keeps_neither() {
-        let b = build(
+        // Own-code panic drops home paths and formatted values after ": ".
+        let scrubbed = build(
             &panic(
                 "can't read /home/alice/.config/ghost/apps.json: the app said \"Billing notice\"",
                 "crates/ghostd/src/x.rs",
@@ -752,18 +750,15 @@ mod tests {
             at(),
             &s(),
         );
-        let all = b.event.to_string();
-        assert!(!all.contains("alice"), "{all}");
-        assert!(!all.contains("Billing"), "{all}");
+        let all = scrubbed.event.to_string();
+        assert!(!all.contains("alice") && !all.contains("Billing"), "{all}");
         assert_eq!(
-            b.event["properties"]["$exception_list"][0]["value"],
+            scrubbed.event["properties"]["$exception_list"][0]["value"],
             "can't read ~/.config/ghost/apps.json"
         );
-    }
 
-    #[test]
-    fn a_panic_in_a_dependency_is_reduced_to_its_type() {
-        let b = build(
+        // Dependency panic is reduced to its type only.
+        let dep = build(
             &panic(
                 "the server said: your token xyz is wrong",
                 "/home/runner/.cargo/registry/src/index.crates.io-1/reqwest-0.13.0/src/a.rs",
@@ -773,45 +768,39 @@ mod tests {
             at(),
             &s(),
         );
-        assert_eq!(b.event["properties"]["$exception_list"][0]["value"], "");
-        assert!(!b.event.to_string().contains("server said"));
+        assert_eq!(dep.event["properties"]["$exception_list"][0]["value"], "");
+        assert!(!dep.event.to_string().contains("server said"));
     }
 
     #[test]
-    fn a_page_error_not_of_the_engines_keeps_only_its_type() {
-        let p = PageError {
+    fn page_errors_validate_shape_and_keep_only_engine_heads() {
+        let non_engine = PageError {
             page: "main".into(),
             source: PageSource::Rejection,
             error_type: "Error".into(),
             message: "github said: Bad credentials for alice@example.com".into(),
             stack: String::new(),
         };
-        let b = build(&What::Page(p), &ctx(), "id", at(), &s());
+        let b = build(&What::Page(non_engine), &ctx(), "id", at(), &s());
         let x = &b.event["properties"]["$exception_list"][0];
         assert_eq!(x["type"], "Error");
         assert_eq!(x["value"], "");
         assert!(!b.event.to_string().contains("credentials"));
-    }
 
-    #[test]
-    fn an_engine_error_keeps_its_head_scrubbed() {
-        let p = PageError {
+        let engine = PageError {
             page: "floating".into(),
             source: PageSource::Error,
             error_type: "SyntaxError".into(),
             message: "JSON Parse error: Unexpected identifier \"transcript words\"".into(),
             stack: String::new(),
         };
-        let b = build(&What::Page(p), &ctx(), "id", at(), &s());
+        let b = build(&What::Page(engine), &ctx(), "id", at(), &s());
         assert_eq!(
             b.event["properties"]["$exception_list"][0]["value"],
             "JSON Parse error"
         );
         assert_eq!(b.event["properties"]["ghost_facts"]["page"], "floating");
-    }
 
-    #[test]
-    fn a_page_error_of_the_wrong_shape_is_refused() {
         let ok = PageError {
             page: "main".into(),
             source: PageSource::Error,
@@ -820,18 +809,26 @@ mod tests {
             stack: String::new(),
         };
         assert!(ok.check().is_ok());
-        let mut bad = ok.clone();
-        bad.page = "phone".into();
-        assert!(bad.check().is_err());
-        let mut bad = ok.clone();
-        bad.error_type = "Type Error <script>".into();
-        assert!(bad.check().is_err());
-        let mut bad = ok.clone();
-        bad.message = "x".repeat(PAGE_MESSAGE_CHARS + 1);
-        assert!(bad.check().is_err());
-        let mut bad = ok.clone();
-        bad.stack = "x".repeat(PAGE_STACK_CHARS + 1);
-        assert!(bad.check().is_err());
+        for bad in [
+            PageError {
+                page: "phone".into(),
+                ..ok.clone()
+            },
+            PageError {
+                error_type: "Type Error <script>".into(),
+                ..ok.clone()
+            },
+            PageError {
+                message: "x".repeat(PAGE_MESSAGE_CHARS + 1),
+                ..ok.clone()
+            },
+            PageError {
+                stack: "x".repeat(PAGE_STACK_CHARS + 1),
+                ..ok.clone()
+            },
+        ] {
+            assert!(bad.check().is_err());
+        }
         // A page cannot add fields of its own.
         let extra: Result<PageError, _> = serde_json::from_value(serde_json::json!({
             "page": "main", "source": "error", "type": "Error", "distinct_id": "x"
@@ -840,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_carries_its_kind_and_coarse_facts_only() {
+    fn failure_reports_carry_closed_coarse_facts_only() {
         let f = Failure::new(FailureKind::TurnFailed)
             .error("ghost_llm::LlmError::Status")
             .fact("provider", "openrouter")
@@ -857,10 +854,47 @@ mod tests {
         assert_eq!(p["ghost_facts"]["status"], "5xx");
         assert_eq!(p["ghost_facts"]["detail"], "other");
         assert_eq!(p["ghost_facts"]["error"], "ghost_llm::LlmError::Status");
+
+        // Speech-load failures reject loader paths and text, keeping closed words only.
+        let hostile = "/home/alice/.cache/ghost/kokoro: Wrong version of espeak-ng-data at \
+                       '/home/alice/espeak-ng-data' (call me at 555-0100, alice@example.com)";
+        let f = Failure::new(FailureKind::SpeechModelsLoad)
+            .error("EspeakData")
+            .speech_part(SpeechPart::Espeak)
+            .espeak(EspeakKind::DataVersionMismatch)
+            .fact("detail", hostile)
+            .fact("path", "/home/alice");
+        let b = build(&What::Failure(f), &ctx(), "id", at(), &s());
+        let p = &b.event["properties"];
+        let text = b.event.to_string();
+        for leak in [
+            "alice",
+            "/home",
+            "espeak-ng-data'",
+            "555-0100",
+            "Wrong version",
+        ] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+        assert_eq!(p["ghost_facts"]["part"], "espeak");
+        assert_eq!(p["ghost_facts"]["espeak"], "data_version_mismatch");
+        assert_eq!(p["ghost_facts"]["error"], "EspeakData");
+        assert_eq!(p["ghost_facts"]["detail"], "other");
+        assert_eq!(
+            p["$exception_list"][0]["value"],
+            "The speech models did not load"
+        );
+        // Every closed word is a fact the filter would pass on its own.
+        for part in SpeechPart::ALL {
+            assert!(FACT.is_match(part.as_str()) && !part.as_str().contains('/'));
+        }
+        for kind in EspeakKind::ALL {
+            assert!(FACT.is_match(kind.as_str()) && !kind.as_str().contains('/'));
+        }
     }
 
     #[test]
-    fn the_same_failure_has_the_same_fingerprint() {
+    fn fingerprints_group_matching_failures_and_separate_distinct_parts() {
         let a = build(&What::Test, &ctx(), "a", at(), &s());
         let b = build(&What::Test, &ctx(), "b", at(), &s());
         assert_eq!(a.fingerprint, b.fingerprint);
@@ -872,10 +906,7 @@ mod tests {
             &s(),
         );
         assert_ne!(a.fingerprint, c.fingerprint);
-    }
 
-    #[test]
-    fn a_speech_load_failure_is_grouped_by_its_part_and_kind() {
         // #168: an espeak failure, a Parakeet one and ONNX Runtime's are separate issues.
         let print = |f: Failure| build(&What::Failure(f), &ctx(), "id", at(), &s()).fingerprint;
         let load = || Failure::new(FailureKind::SpeechModelsLoad);
@@ -918,47 +949,6 @@ mod tests {
             h.update([0]);
         }
         assert_eq!(plain, hex::encode(&h.finalize()[..8]));
-    }
-
-    #[test]
-    fn a_speech_load_failure_carries_closed_words_only_whatever_the_loader_said() {
-        // The loader's text names paths, a home folder and anything a file held; none of it
-        // may ride in a fact, the error or the value.
-        let hostile = "/home/alice/.cache/ghost/kokoro: Wrong version of espeak-ng-data at \
-                       '/home/alice/espeak-ng-data' (call me at 555-0100, alice@example.com)";
-        let f = Failure::new(FailureKind::SpeechModelsLoad)
-            .error("EspeakData")
-            .speech_part(SpeechPart::Espeak)
-            .espeak(EspeakKind::DataVersionMismatch)
-            .fact("detail", hostile)
-            .fact("path", "/home/alice");
-        let b = build(&What::Failure(f), &ctx(), "id", at(), &s());
-        let p = &b.event["properties"];
-        let text = b.event.to_string();
-        for leak in [
-            "alice",
-            "/home",
-            "espeak-ng-data'",
-            "555-0100",
-            "Wrong version",
-        ] {
-            assert!(!text.contains(leak), "{leak} in {text}");
-        }
-        assert_eq!(p["ghost_facts"]["part"], "espeak");
-        assert_eq!(p["ghost_facts"]["espeak"], "data_version_mismatch");
-        assert_eq!(p["ghost_facts"]["error"], "EspeakData");
-        assert_eq!(p["ghost_facts"]["detail"], "other");
-        assert_eq!(
-            p["$exception_list"][0]["value"],
-            "The speech models did not load"
-        );
-        // Every closed word is a fact the filter would pass on its own.
-        for part in SpeechPart::ALL {
-            assert!(FACT.is_match(part.as_str()) && !part.as_str().contains('/'));
-        }
-        for kind in EspeakKind::ALL {
-            assert!(FACT.is_match(kind.as_str()) && !kind.as_str().contains('/'));
-        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ import { useDesign } from "../../design/context";
 import { expectSignIn, openSignIn } from "../apps/signin";
 import { hrefFor } from "../../app/router";
 import { nameOf, useToday } from "../../app/today";
-import { Button, IconButton, Input, LineGlyph, Menu, PendingChange, alwaysDone, cx, errorText, relativeTime, useLive, useToast } from "../../ui";
+import { Button, IconButton, Input, LineGlyph, Menu, PendingChange, cx, errorText, relativeTime, useLive, useToast } from "../../ui";
 import { appWords } from "../../ui/always";
 import { needLine, runReason, took } from "../../app/day/model";
 import { actionFailure, canSend, expiresIn, sourceLabel, untilTomorrowMorning } from "../../app/day/needs";
@@ -261,8 +261,6 @@ function Decide({ item, busy, act, online, many }: { item: WaitingItemView; busy
         disabled={!online}
         onConfirm={() => void act(item.key, () => client.confirmProposal(change.id), "Done")}
         onCancel={() => void act(item.key, () => client.cancelProposal(change.id), "Left alone; nothing changed")}
-        always={change.always}
-        onAlways={(choice) => void act(item.key, async () => (await client.decideAlways(change.id, choice)).outcome ?? null, alwaysDone(choice, change.always))}
       />
       {item.link && (
         <p className="waiting-decide__link">

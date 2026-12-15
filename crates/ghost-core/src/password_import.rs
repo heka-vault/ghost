@@ -685,9 +685,18 @@ mod tests {
     fn test_env_files_move_into_the_vault_and_are_removed() {
         let tmp = TempDir::new().unwrap();
         let (config, vault) = world(&tmp);
+        // Both files are read for what they hold before anything moves.
+        let values = legacy_values(&config, FILES).unwrap();
+        assert_eq!(values["MCP_PROXY_KEY"], "proxy-key-0123456789");
+        assert_eq!(values["GHOST_APP_MOBBIN_KEY"], "Bearer mob-0123456789");
         assert_eq!(
             names(&sources(&config, None, FILES).unwrap()),
             BTreeSet::from(["env".to_string(), "apps.env".to_string()])
+        );
+        // A password written into settings.env goes too, and leaves the file.
+        write(
+            &config.join("settings.env"),
+            "GHOST_INPUT_DEVICE=ghost.mic\nGHOST_JEV=auto\nTYPESAFE_API_KEY=ts_0123456789\n",
         );
         let report = import(&vault, &config);
         assert_eq!(
@@ -695,7 +704,8 @@ mod tests {
             vec![
                 "ANTHROPIC_AUTH_TOKEN",
                 "GHOST_APP_MOBBIN_KEY",
-                "MCP_PROXY_KEY"
+                "MCP_PROXY_KEY",
+                "TYPESAFE_API_KEY"
             ]
         );
         assert_eq!(report.settings, vec!["ANTHROPIC_BASE_URL"]);
@@ -724,6 +734,18 @@ mod tests {
         assert!(sources(&config, None, FILES).unwrap().is_empty());
         // Nothing in the report is a value.
         assert!(!format!("{report:?}").contains("sk-ant-from-env-file-123"));
+
+        // Nothing to import says so.
+        let tmp = TempDir::new().unwrap();
+        let config = tmp.path().join("config");
+        fs::create_dir(&config).unwrap();
+        let vault = Passwords::new(
+            tmp.path().join("passwords.vault"),
+            Arc::new(MemoryKeyring::new()),
+        );
+        assert!(vault.open());
+        let report = import(&vault, &config);
+        assert_eq!(report.notes, vec!["There was nothing to import."]);
     }
 
     #[test]
@@ -798,8 +820,11 @@ mod tests {
         assert!(heka.exists()); // heka-vault's own file is the operator's to delete
     }
 
+    /// A password already in the vault: the vault's copy wins. With the same value the files
+    /// go; with another, the file's value may be the only copy of it, so the files stay, and
+    /// the note names the password, never either value.
     #[test]
-    fn test_a_password_already_in_the_vault_with_the_same_value_lets_the_files_go() {
+    fn test_a_password_already_in_the_vault_keeps_the_files_only_when_its_value_differs() {
         let tmp = TempDir::new().unwrap();
         let (config, vault) = world(&tmp);
         vault
@@ -809,12 +834,7 @@ mod tests {
         assert_eq!(report.kept, vec!["ANTHROPIC_AUTH_TOKEN"]);
         assert!(report.differ.is_empty());
         assert!(!config.join("env").exists() && !config.join("apps.env").exists());
-    }
 
-    /// The vault's copy wins, but the file's other value may be the only copy of it: the
-    /// files stay, and the note names the password, never either value.
-    #[test]
-    fn test_a_password_already_in_the_vault_with_another_value_keeps_the_files() {
         let tmp = TempDir::new().unwrap();
         let (config, vault) = world(&tmp);
         vault
@@ -864,59 +884,11 @@ mod tests {
         assert!(again.differ.is_empty() && !config.join("env").exists());
     }
 
+    /// A value or a name the vault refuses may be the only copy: the files holding it stay.
+    /// A lowercase name shaped like a password counts as one, but the vault's names are
+    /// capitals.
     #[test]
-    fn test_a_password_written_into_settings_env_leaves_it() {
-        let tmp = TempDir::new().unwrap();
-        let (config, vault) = world(&tmp);
-        write(
-            &config.join("settings.env"),
-            "GHOST_JEV=auto\nTYPESAFE_API_KEY=ts_0123456789\n",
-        );
-        let report = import(&vault, &config);
-        assert!(report.imported.iter().any(|n| n == "TYPESAFE_API_KEY"));
-        assert!(!read_env(&config.join("settings.env")).contains_key("TYPESAFE_API_KEY"));
-    }
-
-    #[test]
-    fn test_a_locked_vault_touches_nothing() {
-        let tmp = TempDir::new().unwrap();
-        let (config, _) = world(&tmp);
-        let ring = Arc::new(MemoryKeyring::locked());
-        let vault = Passwords::new(tmp.path().join("data").join("passwords.vault"), ring);
-        assert!(vault.open()); // no file yet: open, but saving needs the keyring
-        assert!(matches!(
-            import_passwords(&vault, &config, FILES, ImportOptions::default()),
-            Err(PasswordsError::VaultClosed(_))
-        ));
-        assert!(config.join("env").exists() && config.join("apps.env").exists());
-    }
-
-    #[test]
-    fn test_nothing_to_import() {
-        let tmp = TempDir::new().unwrap();
-        let config = tmp.path().join("config");
-        fs::create_dir(&config).unwrap();
-        let vault = Passwords::new(
-            tmp.path().join("passwords.vault"),
-            Arc::new(MemoryKeyring::new()),
-        );
-        assert!(vault.open());
-        let report = import(&vault, &config);
-        assert_eq!(report.notes, vec!["There was nothing to import."]);
-    }
-
-    #[test]
-    fn test_legacy_values_read_both_files() {
-        let tmp = TempDir::new().unwrap();
-        let (config, _) = world(&tmp);
-        let values = legacy_values(&config, FILES).unwrap();
-        assert_eq!(values["MCP_PROXY_KEY"], "proxy-key-0123456789");
-        assert_eq!(values["GHOST_APP_MOBBIN_KEY"], "Bearer mob-0123456789");
-    }
-
-    /// A value the vault refuses may be the only copy: the files holding it stay.
-    #[test]
-    fn test_a_value_that_cant_be_imported_keeps_the_files() {
+    fn test_a_value_or_name_that_cant_be_imported_keeps_the_files() {
         for bad in ["x".repeat(16_001), "nul\0inside-0123456".to_string()] {
             let tmp = TempDir::new().unwrap();
             let (config, vault) = world(&tmp);
@@ -959,12 +931,7 @@ mod tests {
             assert!(!third.kept.iter().any(|n| n == "GHOST_APP_HUGE_KEY"));
             assert!(!config.join("env").exists() && !config.join("apps.env").exists());
         }
-    }
 
-    /// A lowercase name shaped like a password counts as one, but the vault names are
-    /// capitals: it is skipped, and the files stay.
-    #[test]
-    fn test_a_name_the_vault_cant_take_keeps_the_files() {
         let tmp = TempDir::new().unwrap();
         let (config, vault) = world(&tmp);
         write(
@@ -1007,7 +974,19 @@ mod tests {
     }
 
     #[test]
-    fn test_the_read_back_compares_values_not_names() {
+    fn test_a_locked_vault_or_a_read_back_that_differs_touches_no_file() {
+        let tmp = TempDir::new().unwrap();
+        let (config, _) = world(&tmp);
+        let ring = Arc::new(MemoryKeyring::locked());
+        let vault = Passwords::new(tmp.path().join("data").join("passwords.vault"), ring);
+        assert!(vault.open()); // no file yet: open, but saving needs the keyring
+        assert!(matches!(
+            import_passwords(&vault, &config, FILES, ImportOptions::default()),
+            Err(PasswordsError::VaultClosed(_))
+        ));
+        assert!(config.join("env").exists() && config.join("apps.env").exists());
+
+        // The read-back compares values, not names.
         let tmp = TempDir::new().unwrap();
         let (config, _) = world(&tmp);
         let path = tmp.path().join("data").join("passwords.vault");

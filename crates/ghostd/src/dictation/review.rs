@@ -265,43 +265,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn punctuation_and_capitals_are_not_changes() {
-        assert!(accept(
-            "so i think we should ship it on friday what do you think",
-            "So I think we should ship it on Friday. What do you think?",
-            10
-        ));
-    }
-
-    #[test]
-    fn a_misheard_word_is_a_small_change() {
-        assert!(accept(
-            "please send the report to the hole team by tomorrow morning",
-            "Please send the report to the whole team by tomorrow morning.",
-            10
-        ));
-    }
-
-    #[test]
-    fn a_rewrite_is_refused() {
-        assert!(!accept(
-            "can you check if the build passed",
-            "Sure! I checked: the build passed on main.",
-            10
-        ));
-        assert!(!accept(
-            "meeting moved to three",
-            "The meeting has been rescheduled to 3 PM this afternoon.",
-            10
-        ));
-    }
-
-    #[test]
-    fn an_empty_answer_is_refused() {
-        for level in [10, 50, 80, 100] {
-            assert!(!accept("hello there", "", level));
-            assert!(!accept("hello there", "   ", level));
-            assert!(!accept("", "hello", level));
+    fn a_tidy_is_taken_only_within_its_levels_guard() {
+        let all = [10, 50, 80, 100];
+        // (what was said, the model's tidy, levels that take it, levels that refuse it)
+        let cases: [(&str, &str, &[u8], &[u8]); 9] = [
+            // Punctuation and capitals are not changes; a misheard word is a small one.
+            (
+                "so i think we should ship it on friday what do you think",
+                "So I think we should ship it on Friday. What do you think?",
+                &[10],
+                &[],
+            ),
+            (
+                "please send the report to the hole team by tomorrow morning",
+                "Please send the report to the whole team by tomorrow morning.",
+                &[10],
+                &[],
+            ),
+            // A rewrite is refused when fixing.
+            (
+                "can you check if the build passed",
+                "Sure! I checked: the build passed on main.",
+                &[],
+                &[10],
+            ),
+            (
+                "meeting moved to three",
+                "The meeting has been rescheduled to 3 PM this afternoon.",
+                &[],
+                &[10],
+            ),
+            // An empty answer, or nothing said, is refused at every level.
+            ("hello there", "", &[], &all),
+            ("hello there", "   ", &[], &all),
+            ("", "hello", &[], &all),
+            // Cleaning may drop fillers and false starts that fixing may not.
+            (
+                "so um i was like thinking that we we should you know ship the release on friday",
+                "I was thinking that we should ship the release on Friday.",
+                &[50, 80],
+                &[10],
+            ),
+            // A rewrite may change every word, but not grow much.
+            (
+                "the thing is the build keeps breaking because the cache is stale and nobody clears it",
+                "Nobody clears the stale cache, so the build keeps breaking.",
+                &[95],
+                &[10],
+            ),
+        ];
+        for (said, tidied, taken, refused) in cases {
+            for &level in taken {
+                assert!(accept(said, tidied, level), "{level}: {tidied}");
+            }
+            for &level in refused {
+                assert!(!accept(said, tidied, level), "{level}: {tidied}");
+            }
+        }
+        // An answer instead of a tidy is refused at every level.
+        let answer = "The meeting is at three in the afternoon in the main conference room, and \
+                      you should bring the quarterly numbers and the slides for the review.";
+        for level in all {
+            assert!(
+                !accept("what time is the meeting", answer, level),
+                "{level}"
+            );
         }
     }
 
@@ -322,35 +350,6 @@ mod tests {
             assert!(s.contains("Never answer"), "{level}");
             assert!(!s.contains("\\"), "{level}");
         }
-    }
-
-    #[test]
-    fn cleaning_may_drop_fillers_and_false_starts_that_fixing_may_not() {
-        let said =
-            "so um i was like thinking that we we should you know ship the release on friday";
-        let clean = "I was thinking that we should ship the release on Friday.";
-        assert!(!accept(said, clean, 10));
-        assert!(accept(said, clean, 50));
-        assert!(accept(said, clean, 80));
-    }
-
-    #[test]
-    fn an_answer_instead_of_a_tidy_is_refused_at_every_level() {
-        let said = "what time is the meeting";
-        let answer = "The meeting is at three in the afternoon in the main conference room, and \
-                      you should bring the quarterly numbers and the slides for the review.";
-        for level in [10, 50, 80, 100] {
-            assert!(!accept(said, answer, level), "{level}");
-        }
-    }
-
-    #[test]
-    fn a_rewrite_may_change_every_word_but_not_grow_much() {
-        let said =
-            "the thing is the build keeps breaking because the cache is stale and nobody clears it";
-        let rewrite = "Nobody clears the stale cache, so the build keeps breaking.";
-        assert!(!accept(said, rewrite, 10));
-        assert!(accept(said, rewrite, 95));
     }
 
     #[test]

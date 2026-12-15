@@ -286,8 +286,8 @@ mod tests {
         std::fs::read_to_string(cfg.join("AGENTS.md")).unwrap()
     }
 
-    #[test]
-    fn one_operation_and_no_words_that_ask_for_it() {
+    #[tokio::test]
+    async fn one_operation_added_and_announced_by_default_and_no_words_that_ask_for_it() {
         let w = world();
         let ops = w.rules.operations();
         assert_eq!(ops.len(), 1);
@@ -295,10 +295,8 @@ mod tests {
         assert!(op.name == "add" && op.asked_by.is_empty() && op.required == ["text"]);
         let keys: Vec<&String> = op.properties.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["text"]); // no department, no file: Ghost's AGENTS.md only
-    }
 
-    #[tokio::test]
-    async fn by_default_a_rule_is_added_and_announced() {
+        // By default a rule is added and announced.
         let w = world();
         let gate = WriteGate::new(Arc::new(Store::in_memory().unwrap()));
         gate.register(SOURCE, w.rules.operations());
@@ -314,7 +312,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rule_is_appended_verbatim_at_confirm_after_a_spoken_yes() {
+    async fn a_rule_is_the_operators_words_appended_verbatim() {
         let w = world();
         let sub = submit(&w.gate, &w.rules, json!({"text": "Always use UK dates."}))
             .await
@@ -339,10 +337,8 @@ mod tests {
             agents_md(&w.cfg),
             "# Ghost\n\nBe warm.\n\nAlways use UK dates.\n"
         );
-    }
 
-    #[tokio::test]
-    async fn by_voice_the_rule_is_the_operators_words() {
+        // By voice, the rule is the operator's words.
         let w = world();
         let err = submit(
             &w.gate,
@@ -379,10 +375,8 @@ mod tests {
             .unwrap();
         w.gate.confirm_pending("s1", "ui", None).await.unwrap();
         assert_eq!(agents_md(&w.cfg), "# Ghost\n\nStart again.\n");
-    }
 
-    #[tokio::test]
-    async fn never_written_through_a_link() {
+        // Never written through a link.
         let tmp = tempfile::tempdir().unwrap();
         let shared = tmp.path().join("CLAUDE.md");
         std::fs::write(&shared, "# Project rules\n").unwrap();

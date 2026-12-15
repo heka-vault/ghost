@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn the_service_is_the_host_or_the_program() {
+    fn the_service_is_the_host_or_the_program_and_others_are_not_twins() {
         assert_eq!(
             service_of(Some("https://api.githubcopilot.com/mcp/"), None),
             "api.githubcopilot.com"
@@ -134,10 +134,21 @@ mod tests {
             "ghost-mock-github"
         );
         assert_eq!(service_of(None, None), "");
+
+        // Other tools, or another service, are not twins.
+        let apps = [
+            seen("a", "api.githubcopilot.com", &["issue_read"]),
+            seen("b", "api.githubcopilot.com", &["issue_read", "list_issues"]),
+            seen("c", "gitlab.com", &["issue_read"]),
+            seen("d", "", &["issue_read"]),
+            seen("e", "", &["issue_read"]),
+        ];
+        assert!(twins(&apps).is_empty());
+        assert!(sets(&apps).is_empty());
     }
 
     #[test]
-    fn a_second_connection_to_the_same_service_names_the_first() {
+    fn a_second_connection_names_the_first_and_each_twin_knows_its_set() {
         let gh = ["issue_read", "list_issues"];
         let apps = [
             seen("github", "api.githubcopilot.com", &gh),
@@ -155,10 +166,8 @@ mod tests {
         assert!(line.contains("Ghost reads it through the other"), "{line}");
         assert!(t["github_other"].contains("else github;"));
         assert!(!t.contains_key("github"), "the first says nothing");
-    }
 
-    #[test]
-    fn each_twin_knows_the_others_of_its_set() {
+        // Each twin knows the others of its set.
         let gh = ["issue_read", "list_issues"];
         let apps = [
             seen("github", "api.githubcopilot.com", &gh),
@@ -169,18 +178,5 @@ mod tests {
         assert_eq!(s["github"], ["github_acme"]);
         assert_eq!(s["github_acme"], ["github"]);
         assert!(!s.contains_key("mobbin"));
-    }
-
-    #[test]
-    fn other_tools_or_another_service_are_not_twins() {
-        let apps = [
-            seen("a", "api.githubcopilot.com", &["issue_read"]),
-            seen("b", "api.githubcopilot.com", &["issue_read", "list_issues"]),
-            seen("c", "gitlab.com", &["issue_read"]),
-            seen("d", "", &["issue_read"]),
-            seen("e", "", &["issue_read"]),
-        ];
-        assert!(twins(&apps).is_empty());
-        assert!(sets(&apps).is_empty());
     }
 }

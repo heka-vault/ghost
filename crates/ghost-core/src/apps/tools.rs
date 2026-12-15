@@ -790,29 +790,12 @@ mod unit {
     use serde_json::json;
 
     #[test]
-    fn a_brief_is_the_first_sentence_past_abbreviations() {
-        assert_eq!(
-            brief("Get an issue. Show this notice word for word."),
-            "Get an issue."
-        );
-        assert_eq!(
-            brief("Look things up, e.g. issues. Then more."),
-            "Look things up, e.g. issues."
-        );
-        assert_eq!(brief("First line\nSecond line"), "First line");
-        let long = "a".repeat(300);
-        assert_eq!(brief(&long).chars().count(), BRIEF_MAX);
-    }
-
-    #[test]
-    fn a_result_within_its_budget_is_whole() {
+    fn a_result_within_its_budget_is_whole_and_one_past_it_is_cut_at_the_end_and_says_how_much() {
         // An issue body of 20,000 characters and 150 comments: what 1,200 and 30 cut.
         let v = json!({"body": "x".repeat(20_000), "items": (0..150).collect::<Vec<_>>()});
         assert_eq!(fit(&v, 24_000), v);
-    }
 
-    #[test]
-    fn a_result_past_its_budget_is_cut_at_the_end_and_says_how_much() {
+        // Past its budget, cut at the end, saying how much.
         let v = json!({"a_title": "Crash on start", "body": "x".repeat(50_000), "z": "last"});
         let t = fit(&v, 24_000);
         assert_eq!(t["a_title"], "Crash on start"); // what comes first is whole
@@ -826,10 +809,8 @@ mod unit {
         let t = fit(&json!("y".repeat(100)), 40);
         assert!(t["result"].as_str().unwrap().ends_with('…'));
         assert!(t[CUT_NOTE].is_string());
-    }
 
-    #[test]
-    fn a_long_list_keeps_two_hundred_items_within_the_budget() {
+        // A long list keeps two hundred items within the budget.
         let v = json!({"items": (0..500).collect::<Vec<_>>()});
         let t = fit(&v, 24_000);
         let items = t["items"].as_array().unwrap();
@@ -846,10 +827,8 @@ mod unit {
         let last = issues.last().unwrap().as_str().unwrap();
         assert!(last.ends_with("more items"), "{last}");
         assert!(t[CUT_NOTE].as_str().unwrap().contains("dropped"));
-    }
 
-    #[test]
-    fn what_came_back_besides_text_is_named_with_its_size() {
+        // What came back besides text is named with its size.
         use rmcp::model::ContentBlock;
         let result = CallToolResult::success(vec![
             ContentBlock::text("A chart of this week."),
@@ -875,7 +854,7 @@ mod unit {
     }
 
     #[test]
-    fn a_description_reaches_the_model_up_to_its_cap() {
+    fn a_description_reaches_the_model_up_to_its_cap_and_a_brief_is_its_first_sentence() {
         let t = ToolInfo::new(
             "search",
             "Search issues. Use `repo:` to narrow. Returns at most 30.",
@@ -890,6 +869,19 @@ mod unit {
         assert!(said.ends_with('…'));
         let bare = ToolInfo::new("list_issues", "", Map::new(), true);
         assert_eq!(bare.offered_description(), "list issues");
+
+        // A brief is the first sentence, past abbreviations.
+        assert_eq!(
+            brief("Get an issue. Show this notice word for word."),
+            "Get an issue."
+        );
+        assert_eq!(
+            brief("Look things up, e.g. issues. Then more."),
+            "Look things up, e.g. issues."
+        );
+        assert_eq!(brief("First line\nSecond line"), "First line");
+        let long = "a".repeat(300);
+        assert_eq!(brief(&long).chars().count(), BRIEF_MAX);
     }
 
     #[test]

@@ -31,7 +31,7 @@ export default function waiting(s: Scenario): WaitingItemView[] {
       changed_at: ago(40),
       age_secs: 2400,
       delivered_at: ago(25),
-      delivered_via: "phone",
+      delivered_via: "desktop",
       change: {
         id: "5f0c9a",
         source: "github",

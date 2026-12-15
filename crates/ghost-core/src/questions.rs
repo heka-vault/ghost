@@ -1183,7 +1183,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_survives_a_restart_open_and_answered() {
+    fn a_question_open_or_answered_survives_a_restart_and_an_apps_is_declined_by_it() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("ghost.db");
         let key = {
@@ -1212,6 +1212,16 @@ mod tests {
         let again = Questions::new(store, waiting).get(&key).unwrap().unwrap();
         assert_eq!(again.state, QState::Answered);
         assert_eq!(again.choice.as_deref(), Some("No"));
+
+        // An app's question open at a restart is declined: the app that asked is gone; an agent's stays open.
+        let (_, _, qs) = world();
+        let app = qs
+            .ask(Ask::new("app:github", "GitHub", "Which branch?"), None)
+            .unwrap();
+        let agent = qs.ask(invoice(), None).unwrap();
+        assert_eq!(qs.recover(None).unwrap(), 1);
+        assert_eq!(qs.get(&app.key).unwrap().unwrap().state, QState::Declined);
+        assert!(qs.get(&agent.key).unwrap().unwrap().is_open());
     }
 
     #[test]
@@ -1259,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn choices_are_matched_by_fixed_rules() {
+    fn choices_are_matched_by_fixed_rules_and_read_as_a_spoken_line() {
         let yn = vec!["Yes".to_string(), "No".to_string()];
         assert_eq!(match_choice("yes", &yn).as_deref(), Some("Yes"));
         assert_eq!(match_choice("Ghost, no.", &yn).as_deref(), Some("No"));
@@ -1273,10 +1283,8 @@ mod tests {
         );
         assert_eq!(match_choice("the other one", &envs), None);
         assert_eq!(match_choice("anything", &[]), None);
-    }
 
-    #[test]
-    fn choices_only_refuses_an_answer_that_is_none_of_them() {
+        // Choices only refuses an answer that is none of them.
         let (_, _, qs) = world();
         let mut a = invoice();
         a.choices_only = true;
@@ -1290,10 +1298,8 @@ mod tests {
         let mut many = invoice();
         many.choices = (0..5).map(|n| n.to_string()).collect();
         assert!(qs.ask(many, None).is_err());
-    }
 
-    #[test]
-    fn the_spoken_line_reads_its_choices() {
+        // The spoken line reads its choices.
         let three = vec!["Staging".into(), "Production".into(), "Both".into()];
         assert_eq!(
             spoken_line("GitHub", "Which environment", &three),
@@ -1306,7 +1312,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_waiter_hears_the_answer_at_once_and_a_timeout_returns_it_open() {
+    async fn a_waiter_hears_the_answer_at_once_and_a_wait_that_ends_any_way_leaves_nothing_behind()
+    {
         let (_, _, qs) = world();
         let qs = Arc::new(qs);
         let q = qs.ask(invoice(), None).unwrap();
@@ -1324,10 +1331,8 @@ mod tests {
             .unwrap();
         assert_eq!(got.state, QState::Answered);
         assert!(lock(&qs.waiters).is_empty());
-    }
 
-    #[tokio::test]
-    async fn a_wait_that_ends_any_way_leaves_nothing_behind() {
+        // A wait that ends any way leaves nothing behind.
         let (_, _, qs) = world();
         let qs = Arc::new(qs);
         let none = qs.wait("question:nope", StdDuration::from_secs(1)).await;
@@ -1408,17 +1413,5 @@ mod tests {
         let b = qs.ask(b, None).unwrap();
         qs.decline(&b.key, via::PHONE, None).unwrap();
         assert_eq!(jobs.queued().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn an_apps_question_open_at_a_restart_is_declined() {
-        let (_, _, qs) = world();
-        let app = qs
-            .ask(Ask::new("app:github", "GitHub", "Which branch?"), None)
-            .unwrap();
-        let agent = qs.ask(invoice(), None).unwrap();
-        assert_eq!(qs.recover(None).unwrap(), 1);
-        assert_eq!(qs.get(&app.key).unwrap().unwrap().state, QState::Declined);
-        assert!(qs.get(&agent.key).unwrap().unwrap().is_open());
     }
 }

@@ -1588,15 +1588,25 @@ impl Store {
         summarized_before: Option<DateTime<Utc>>,
         hidden_before: DateTime<Utc>,
     ) -> Result<usize> {
+        self.prune_conversation_turns(None, summarized_before, hidden_before)
+    }
+
+    /// A dormant profile's transcript is outside the active assistant's retention window.
+    pub(crate) fn prune_conversation_turns(
+        &self,
+        conversation: Option<&str>,
+        summarized_before: Option<DateTime<Utc>>,
+        hidden_before: DateTime<Utc>,
+    ) -> Result<usize> {
         let conn = self.conn();
         let mut n = conn.execute(
-            "DELETE FROM turns WHERE at < ? AND hidden_by IS NOT NULL",
-            [iso(&hidden_before)],
+            "DELETE FROM turns WHERE at < ?1 AND hidden_by IS NOT NULL AND (?2 IS NULL OR conversation = ?2)",
+            params![iso(&hidden_before), conversation],
         )?;
         if let Some(before) = summarized_before {
             n += conn.execute(
-                "DELETE FROM turns WHERE at < ? AND compaction_id IS NOT NULL",
-                [iso(&before)],
+                "DELETE FROM turns WHERE at < ?1 AND compaction_id IS NOT NULL AND (?2 IS NULL OR conversation = ?2)",
+                params![iso(&before), conversation],
             )?;
         }
         // A session's activity goes with the last of its turns (ADR 0058). Only past the
@@ -1810,9 +1820,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_activity_is_kept_and_read_back_in_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = Store::open(dir.path().join("ghost.db")).unwrap();
+    fn a_sessions_activity_is_kept_in_order_and_goes_with_the_last_of_its_turns() {
+        let s = Store::in_memory().unwrap();
         let now = utcnow();
         s.add_activity(&activity("s1", "call", now)).unwrap();
         s.add_activity(&activity("s2", "cut", now)).unwrap();
@@ -1833,12 +1842,8 @@ mod tests {
             s.session_activity(&["s3".into()]).unwrap().len() as i64,
             ACTIVITY_PER_SESSION
         );
-    }
 
-    #[test]
-    fn a_sessions_activity_goes_with_the_last_of_its_turns() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = Store::open(dir.path().join("ghost.db")).unwrap();
+        // It goes with the last of its turns.
         let old = utcnow() - Duration::days(400);
         s.add_activity(&activity("kept", "call", old)).unwrap();
         s.add_activity(&activity("gone", "call", old)).unwrap();
@@ -1917,7 +1922,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_round_trips_and_its_status_comes_from_the_column() {
+    fn a_proposal_round_trips_is_claimed_once_and_moves_between_the_session_and_the_list() {
         let store = Store::in_memory().unwrap();
         let p = proposal("s1");
         store.insert_proposal(&p).unwrap();
@@ -1933,10 +1938,8 @@ mod tests {
             "only a pending row changes"
         );
         assert!(store.pending_for_session("s1").unwrap().is_none());
-    }
 
-    #[test]
-    fn claim_is_atomic_and_finishes_once() {
+        // A claim is atomic and finishes once.
         let store = Store::in_memory().unwrap();
         let p = proposal("s1");
         store.insert_proposal(&p).unwrap();
@@ -1969,10 +1972,8 @@ mod tests {
             !store.claim(&expired.id, None).unwrap(),
             "an expired proposal cannot be claimed"
         );
-    }
 
-    #[test]
-    fn detach_and_attach_move_a_pending_change_between_the_session_and_the_list() {
+        // Detach and attach move a pending change between the session and the list.
         let store = Store::in_memory().unwrap();
         let p = proposal("s1");
         store.insert_proposal(&p).unwrap();
@@ -1990,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn the_audit_lists_newest_first_with_filters_and_redacts_details() {
+    fn the_audit_lists_newest_first_with_filters_by_range_and_redacts_details() {
         let store = Store::in_memory().unwrap();
         let a = proposal("s1");
         let mut b = proposal("s2");
@@ -2035,38 +2036,8 @@ mod tests {
             "say [password: STORE_TOKEN]"
         );
         assert_eq!(events[1].detail, None);
-    }
 
-    #[test]
-    fn an_older_database_gains_the_agents_look() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("old.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE conversations (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, department TEXT NOT NULL, \
-                 name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '[]', job TEXT NOT NULL DEFAULT '', voice TEXT, speed REAL, \
-                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_active_at TEXT, retired_at TEXT, deleted_at TEXT);",
-            )
-            .unwrap();
-        }
-        let store = Store::open(&path).unwrap();
-        let mut p = Profile::new("ledger", "Ledger");
-        p.look = Some("bell:2".into());
-        store.upsert_conversation(&p).unwrap();
-        assert_eq!(
-            store
-                .get_conversation("ledger", false)
-                .unwrap()
-                .unwrap()
-                .look
-                .as_deref(),
-            Some("bell:2")
-        );
-    }
-
-    #[test]
-    fn the_audit_reads_one_day_by_its_range() {
+        // It reads one day by its range.
         let store = Store::in_memory().unwrap();
         let day = parse_iso("2026-11-11T05:00:00+00:00").unwrap();
         for (i, hours) in [-1i64, 0, 5, 23, 24].iter().enumerate() {
@@ -2088,7 +2059,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_samples_are_kept_read_from_a_time_and_pruned() {
+    fn memory_samples_and_reach_are_kept_read_by_range_and_pruned() {
         use crate::memory::{Heap, Process, Sample, Snapshot};
         let store = Store::in_memory().unwrap();
         let t0 = parse_iso("2026-11-30T10:00:00+00:00").unwrap();
@@ -2128,10 +2099,8 @@ mod tests {
             2
         );
         assert_eq!(store.memory_samples_since(t0).unwrap().len(), 1);
-    }
 
-    #[test]
-    fn reach_is_kept_read_by_range_and_session_and_pruned() {
+        // Reach is kept, read by range and session, and pruned.
         use crate::reach::ReachRow;
         let store = Store::in_memory().unwrap();
         let t0 = parse_iso("2026-11-11T10:00:00+00:00").unwrap();
@@ -2172,31 +2141,6 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    #[test]
-    fn legacy_rows_read_back() {
-        let store = Store::in_memory().unwrap();
-        let p = proposal("s1");
-        store.insert_proposal(&p).unwrap();
-        store
-            .conn()
-            .execute(
-                "UPDATE proposals SET status = 'undone' WHERE id = ?",
-                [&p.id],
-            )
-            .unwrap();
-        assert_eq!(
-            store.get_proposal(&p.id).unwrap().unwrap().status,
-            ProposalStatus::Executed
-        );
-        let (rows, _) = store
-            .list_proposals(&ProposalQuery {
-                status: Some("executed"),
-                ..ProposalQuery::page(10, 0)
-            })
-            .unwrap();
-        assert_eq!(rows.len(), 1);
     }
 
     #[test]
@@ -2303,64 +2247,6 @@ mod tests {
         assert_eq!(store.get_checkpoint("s1", "nope").unwrap(), None);
     }
 
-    /// ADR 0041's retention: summarized turns are kept unless a window is set, hidden ones
-    /// go after their own window, and a turn no summary covers is never pruned.
-    #[test]
-    fn retention_keeps_summaries_for_recall_and_drops_hidden_turns_after_their_window() {
-        let store = Store::in_memory().unwrap();
-        let ledger = Profile::new("ledger", "Ledger");
-        store.upsert_conversation(&ledger).unwrap();
-        let now = utcnow();
-        let turn = |text: &str, days_ago: i64| {
-            let id = store.add_turn(&ledger.id, "s1", Role::User, text).unwrap();
-            store
-                .conn()
-                .execute(
-                    "UPDATE turns SET at = ? WHERE id = ?",
-                    params![iso(&(now - Duration::days(days_ago))), id],
-                )
-                .unwrap();
-            id
-        };
-        let summarized = turn("old and summarized", 400);
-        let open = turn("old, no summary yet", 400);
-        let hidden_old = turn("reset a month ago", 30);
-        let hidden_new = turn("reset yesterday", 1);
-        store
-            .conn()
-            .execute(
-                "UPDATE turns SET compaction_id = 'c1' WHERE id = ?",
-                [summarized],
-            )
-            .unwrap();
-        store
-            .conn()
-            .execute(
-                "UPDATE turns SET hidden_by = 'reset' WHERE id IN (?, ?)",
-                params![hidden_old, hidden_new],
-            )
-            .unwrap();
-        let left = |store: &Store| -> Vec<i64> {
-            let conn = store.conn();
-            let mut st = conn.prepare("SELECT id FROM turns ORDER BY id").unwrap();
-            st.query_map([], |r| r.get(0))
-                .unwrap()
-                .map(|r| r.unwrap())
-                .collect()
-        };
-        // The default: no window for summarized turns, a week for hidden ones.
-        assert_eq!(store.prune_turns(None, now - Duration::days(7)).unwrap(), 1);
-        assert_eq!(left(&store), vec![summarized, open, hidden_new]);
-        // The operator set a year: the summarized turn goes, the open one never does.
-        assert_eq!(
-            store
-                .prune_turns(Some(now - Duration::days(365)), now - Duration::days(7))
-                .unwrap(),
-            1
-        );
-        assert_eq!(left(&store), vec![open, hidden_new]);
-    }
-
     #[test]
     fn agents_turns_and_compactions_keep_their_history() {
         let store = Store::in_memory().unwrap();
@@ -2457,10 +2343,65 @@ mod tests {
         );
         store.delete_conversation_row(&ghost.id).unwrap();
         assert!(store.get_conversation("ghost", true).unwrap().is_none());
+
+        // ADR 0041's retention: summarized turns are kept unless a window is set, hidden ones go
+        // after their own window, and a turn no summary covers is never pruned.
+        let store = Store::in_memory().unwrap();
+        let ledger = Profile::new("ledger", "Ledger");
+        store.upsert_conversation(&ledger).unwrap();
+        let now = utcnow();
+        let turn = |text: &str, days_ago: i64| {
+            let id = store.add_turn(&ledger.id, "s1", Role::User, text).unwrap();
+            store
+                .conn()
+                .execute(
+                    "UPDATE turns SET at = ? WHERE id = ?",
+                    params![iso(&(now - Duration::days(days_ago))), id],
+                )
+                .unwrap();
+            id
+        };
+        let summarized = turn("old and summarized", 400);
+        let open = turn("old, no summary yet", 400);
+        let hidden_old = turn("reset a month ago", 30);
+        let hidden_new = turn("reset yesterday", 1);
+        store
+            .conn()
+            .execute(
+                "UPDATE turns SET compaction_id = 'c1' WHERE id = ?",
+                [summarized],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE turns SET hidden_by = 'reset' WHERE id IN (?, ?)",
+                params![hidden_old, hidden_new],
+            )
+            .unwrap();
+        let left = |store: &Store| -> Vec<i64> {
+            let conn = store.conn();
+            let mut st = conn.prepare("SELECT id FROM turns ORDER BY id").unwrap();
+            st.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        // The default: no window for summarized turns, a week for hidden ones.
+        assert_eq!(store.prune_turns(None, now - Duration::days(7)).unwrap(), 1);
+        assert_eq!(left(&store), vec![summarized, open, hidden_new]);
+        // The operator set a year: the summarized turn goes, the open one never does.
+        assert_eq!(
+            store
+                .prune_turns(Some(now - Duration::days(365)), now - Duration::days(7))
+                .unwrap(),
+            1
+        );
+        assert_eq!(left(&store), vec![open, hidden_new]);
     }
 
     #[test]
-    fn a_database_from_before_the_agents_layout_is_moved_aside_and_migrated() {
+    fn an_older_database_is_migrated_and_its_legacy_rows_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ghost.db");
         {
@@ -2502,5 +2443,54 @@ mod tests {
                 .iter()
                 .any(|c| c == "readback_version")
         );
+
+        // An older database gains the agents' look.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("old.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE conversations (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, department TEXT NOT NULL, \
+                 name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '[]', job TEXT NOT NULL DEFAULT '', voice TEXT, speed REAL, \
+                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_active_at TEXT, retired_at TEXT, deleted_at TEXT);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let mut p = Profile::new("ledger", "Ledger");
+        p.look = Some("bell:2".into());
+        store.upsert_conversation(&p).unwrap();
+        assert_eq!(
+            store
+                .get_conversation("ledger", false)
+                .unwrap()
+                .unwrap()
+                .look
+                .as_deref(),
+            Some("bell:2")
+        );
+
+        // Legacy rows read back.
+        let store = Store::in_memory().unwrap();
+        let p = proposal("s1");
+        store.insert_proposal(&p).unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE proposals SET status = 'undone' WHERE id = ?",
+                [&p.id],
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_proposal(&p.id).unwrap().unwrap().status,
+            ProposalStatus::Executed
+        );
+        let (rows, _) = store
+            .list_proposals(&ProposalQuery {
+                status: Some("executed"),
+                ..ProposalQuery::page(10, 0)
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1);
     }
 }

@@ -403,7 +403,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nonce_cache_forgets_after_ttl() {
+    fn the_nonce_cache_forgets_after_its_ttl_and_is_bounded() {
         let t = Arc::new(Mutex::new(1000.0));
         let clock: Clock = {
             let t = t.clone();
@@ -415,10 +415,7 @@ mod tests {
         *t.lock().unwrap() += 121.0;
         assert!(!cache.seen(&"a".repeat(32)));
         assert_eq!(cache.len(), 0);
-    }
-
-    #[test]
-    fn the_nonce_cache_is_bounded() {
+        // And it is bounded.
         let mut cache = NonceCache::new(120.0, mono()).with_max(3);
         for i in 0..5 {
             cache.add(&format!("{i:032x}"));

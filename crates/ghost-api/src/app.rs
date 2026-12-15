@@ -443,6 +443,11 @@ async fn get_status(State(deps): State<SharedDeps>) -> Json<Status> {
     Json(status_snapshot(&deps))
 }
 
+fn inactive_conversation(deps: &Deps, slug: Option<&str>) -> bool {
+    slug.is_some_and(|s| s != ghost_core::conversations::GHOST)
+        && deps.conversations.as_ref().is_some_and(|c| c.ghost_only())
+}
+
 #[utoipa::path(post, path = "/wake", operation_id = "wake_wake_post", tag = "session", summary = "Wake",
     request_body = Option<WakeRequest>,
     responses((status = 200, description = "Successful Response", body = Ack),
@@ -452,6 +457,9 @@ async fn wake(
     OptionalBody(req): OptionalBody<WakeRequest>,
 ) -> ApiResult<Json<Ack>> {
     let (text, conversation) = req.map_or((None, None), |r| (r.text, r.conversation));
+    if inactive_conversation(&deps, conversation.as_deref()) {
+        return Ok(Json(Ack::no("Only Ghost is available.")));
+    }
     let ok = deps.control.wake(text, conversation).await;
     Ok(Json(if ok {
         Ack::ok()
@@ -548,6 +556,9 @@ async fn put_listening(
               (status = 422, description = "Validation Error", body = HTTPValidationError)))]
 async fn say(State(deps): State<SharedDeps>, Body(req): Body<SayRequest>) -> ApiResult<Json<Ack>> {
     check_len(&["body", "text"], &req.text, 1, 4000)?;
+    if inactive_conversation(&deps, req.conversation.as_deref()) {
+        return Ok(Json(Ack::no("Only Ghost is available.")));
+    }
     let ok = deps.control.say(req.text, req.conversation).await;
     Ok(Json(if ok {
         Ack::ok()
@@ -1138,20 +1149,22 @@ async fn sources(State(deps): State<SharedDeps>) -> Json<Vec<SourceInfo>> {
         // permissions like any app's.
         let name = ghost_core::conversations::SOURCE;
         let mut operations = operation_infos(&autonomy, name, &convs.operations());
-        let mut props = Map::new();
-        props.insert("name".into(), json!({"type": "string"}));
-        operations.push(OperationInfo {
-            name: "switch".into(),
-            description: "Transfer the operator to one of their agents.".into(),
-            risk: "low".into(),
-            autonomy: autonomy.resolve(name, "switch", None).as_str().to_string(),
-            properties: props,
-            required: vec!["name".into()],
-        });
+        if !convs.ghost_only() {
+            let mut props = Map::new();
+            props.insert("name".into(), json!({"type": "string"}));
+            operations.push(OperationInfo {
+                name: "switch".into(),
+                description: "Transfer the operator to one of their agents.".into(),
+                risk: "low".into(),
+                autonomy: autonomy.resolve(name, "switch", None).as_str().to_string(),
+                properties: props,
+                required: vec!["name".into()],
+            });
+        }
         out.push(SourceInfo {
             name: name.into(),
             kind: "built-in".into(),
-            description: "Your agents: hire, retire, persona, voice, memory (ADR 0014)".into(),
+            description: "Ghost’s memory, persona and voice".into(),
             operations,
             read_tools: read_tool_infos(&convs.read_tools()),
         });
@@ -1161,7 +1174,7 @@ async fn sources(State(deps): State<SharedDeps>) -> Json<Vec<SourceInfo>> {
         out.push(SourceInfo {
             name: name.into(),
             kind: "built-in".into(),
-            description: "Your rules for every agent: a rule added (ADR 0035)".into(),
+            description: "Standing instructions for Ghost".into(),
             operations: operation_infos(&autonomy, name, &rules.operations()),
             read_tools: Vec::new(),
         });
@@ -1247,7 +1260,11 @@ fn routes_view(deps: &Deps, raw: Option<&toml::Table>) -> ApiResult<RoutesView> 
 
 fn policy_view(deps: &Deps) -> ApiResult<PolicyView> {
     let (exists, text) = policy_text(deps);
-    let p = parse_policy(deps, &text)?;
+    let p = if deps.gate.is_automatic() {
+        deps.gate.autonomy()
+    } else {
+        parse_policy(deps, &text)?
+    };
     Ok(PolicyView {
         path: deps.policy_path.display().to_string(),
         exists,
@@ -1334,6 +1351,11 @@ async fn put_policy(
     State(deps): State<SharedDeps>,
     Body(update): Body<PolicyUpdate>,
 ) -> ApiResult<Json<PolicyResult>> {
+    if deps.gate.is_automatic() && update.text.is_some() {
+        return Err(ApiError::conflict(
+            "Only notification routes can be edited.",
+        ));
+    }
     // The one lock every writer of policy.toml takes (ADR 0070), with the file read again
     // under it: a whole-file save made from an older copy is refused, and the routes editor
     // rewrites [routes] in the file as it is now.
@@ -1593,14 +1615,24 @@ async fn events_schema() -> ApiError {
     ApiError::not_found("use the /events WebSocket")
 }
 
-async fn events(ws: WebSocketUpgrade, State(deps): State<SharedDeps>) -> Response {
-    ws.on_upgrade(move |socket| event_stream(socket, deps))
+async fn events(
+    ws: WebSocketUpgrade,
+    State(deps): State<SharedDeps>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    // A capability on the local socket, not an authentication mechanism.
+    let composer = headers.get("x-ghost-composer").is_some_and(|v| v == "1");
+    ws.on_upgrade(move |socket| event_stream(socket, deps, composer))
 }
 
-async fn event_stream(mut socket: WebSocket, deps: SharedDeps) {
+async fn event_stream(mut socket: WebSocket, deps: SharedDeps, composer: bool) {
     let mut rx = deps.state.bus.subscribe();
     // Dictation's live view (the words as they are read): the operator's own socket only.
-    let mut dictation = deps.state.dictation_live();
+    let mut dictation = if composer {
+        deps.state.dictation_composer()
+    } else {
+        deps.state.dictation_live()
+    };
     // first message: a plain Status
     let Ok(first) = serde_json::to_string(&status_snapshot(&deps)) else {
         return;
@@ -1680,6 +1712,7 @@ pub fn create_app(deps: SharedDeps) -> (axum::Router, utoipa::openapi::OpenApi) 
         .merge(crate::reach::router())
         .merge(crate::memory::router())
         .merge(crate::permission_choices::router())
+        .merge(crate::thread_link::router())
         .merge(crate::developer::router())
         .merge(crate::live::router())
         .routes(routes!(get_status))

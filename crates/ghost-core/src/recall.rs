@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn a_query_is_plain_words_and_never_fts_syntax() {
+    fn a_query_is_plain_words_and_a_page_goes_back_within_its_session() {
         assert_eq!(
             fts_terms("turn-grace: \"August\" OR *x*").unwrap(),
             vec![
@@ -303,10 +303,56 @@ mod tests {
         );
         assert!(fts_terms("  -- :: ").is_none());
         assert_eq!(fts_terms(&"w ".repeat(40)).unwrap().len(), 1);
+
+        // A page goes back from a turn, and context stays in its session.
+        let (store, ledger, _) = store_with_agents();
+        let mut ids = Vec::new();
+        for (s, text) in [
+            ("s1", "one"),
+            ("s1", "two"),
+            ("s2", "three"),
+            ("s1", "four"),
+        ] {
+            ids.push(store.add_turn(&ledger, s, Role::User, text).unwrap());
+        }
+        let page = store.page_turns(&mine(&ledger), 2).unwrap();
+        assert_eq!(page[0].text, "four");
+        let older = store
+            .page_turns(
+                &Scope {
+                    before: Some(page[1].id),
+                    ..mine(&ledger)
+                },
+                10,
+            )
+            .unwrap();
+        assert_eq!(
+            older.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            ["two", "one"]
+        );
+        let two = &older[0];
+        let around: Vec<String> = store
+            .turns_around(two, 1)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert_eq!(around, ["one", "four"], "s2's turn is another session");
+        // A glob over sessions: an outside client's runs only.
+        let runs = Scope {
+            sessions: Some(vec!["s2".into()]),
+            ..Scope::default()
+        };
+        assert_eq!(store.page_turns(&runs, 10).unwrap().len(), 1);
+        let none = Scope {
+            sessions: Some(Vec::new()),
+            ..Scope::default()
+        };
+        assert!(store.page_turns(&none, 10).unwrap().is_empty());
     }
 
     #[test]
-    fn the_index_follows_turns_added_compacted_and_pruned() {
+    fn the_index_follows_turns_and_a_database_from_before_it_is_filled_once() {
         let (store, ledger, brand) = store_with_agents();
         let t1 = store
             .add_turn(
@@ -396,10 +442,8 @@ mod tests {
                 .len(),
             1
         );
-    }
 
-    #[test]
-    fn a_database_from_before_the_index_is_filled_once_when_it_opens() {
+        // A database from before the index is filled once, when it opens.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ghost.db");
         let ledger = Profile::new("ledger", "Ledger").id;
@@ -425,53 +469,5 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    #[test]
-    fn a_page_goes_back_from_a_turn_and_context_stays_in_its_session() {
-        let (store, ledger, _) = store_with_agents();
-        let mut ids = Vec::new();
-        for (s, text) in [
-            ("s1", "one"),
-            ("s1", "two"),
-            ("s2", "three"),
-            ("s1", "four"),
-        ] {
-            ids.push(store.add_turn(&ledger, s, Role::User, text).unwrap());
-        }
-        let page = store.page_turns(&mine(&ledger), 2).unwrap();
-        assert_eq!(page[0].text, "four");
-        let older = store
-            .page_turns(
-                &Scope {
-                    before: Some(page[1].id),
-                    ..mine(&ledger)
-                },
-                10,
-            )
-            .unwrap();
-        assert_eq!(
-            older.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
-            ["two", "one"]
-        );
-        let two = &older[0];
-        let around: Vec<String> = store
-            .turns_around(two, 1)
-            .unwrap()
-            .into_iter()
-            .map(|t| t.text)
-            .collect();
-        assert_eq!(around, ["one", "four"], "s2's turn is another session");
-        // A glob over sessions: an outside client's runs only.
-        let runs = Scope {
-            sessions: Some(vec!["s2".into()]),
-            ..Scope::default()
-        };
-        assert_eq!(store.page_turns(&runs, 10).unwrap().len(), 1);
-        let none = Scope {
-            sessions: Some(Vec::new()),
-            ..Scope::default()
-        };
-        assert!(store.page_turns(&none, 10).unwrap().is_empty());
     }
 }

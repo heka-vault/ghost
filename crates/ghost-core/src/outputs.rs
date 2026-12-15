@@ -499,7 +499,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_file_is_written_at_announce_and_never_executable() {
+    async fn a_new_file_is_written_at_announce_never_executable_and_replacing_is_its_own_operation()
+    {
         let w = world();
         let sub = make(
             &w.gate,
@@ -531,10 +532,8 @@ mod tests {
         let names: Vec<String> = list_outputs(&w.cfg).into_iter().map(|f| f.name).collect();
         assert_eq!(names, ["week.html"]);
         assert_eq!(sub.proposal.target.scope(), "week.html"); // what a permission rule matches
-    }
 
-    #[tokio::test]
-    async fn replacing_is_its_own_operation_and_an_ask_rule_makes_it_wait() {
+        // Replacing is its own operation, and an ask rule makes it wait.
         let w = world();
         make(
             &w.gate,
@@ -606,10 +605,8 @@ mod tests {
                 "{name}"
             );
         }
-    }
 
-    #[tokio::test]
-    async fn too_big_or_empty_is_refused() {
+        // Too big or empty is refused.
         let w = world();
         let err = make(
             &w.gate,
@@ -629,10 +626,8 @@ mod tests {
         .await
         .unwrap_err();
         assert!(output_error(&err).to_string().contains("nothing"), "{err}");
-    }
 
-    #[tokio::test]
-    async fn never_through_a_link() {
+        // Never through a link.
         let w = world();
         let elsewhere = w.tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();

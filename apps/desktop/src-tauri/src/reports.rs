@@ -133,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn the_command_refuses_what_is_not_an_error_and_a_flood() {
+    fn the_command_takes_only_a_pages_own_fields_and_refuses_what_is_not_an_error_and_a_flood() {
         let now = Instant::now();
         let mut big = page("");
         big.stack = "x".repeat(ghost_reports::report::PAGE_STACK_CHARS + 1);
@@ -146,10 +146,7 @@ mod tests {
             .count();
         assert_eq!(ok, PAGE_PER_MINUTE);
         assert!(accept(&page("x"), now + Duration::from_secs(61)).is_ok());
-    }
 
-    #[test]
-    fn the_command_takes_only_the_fields_a_page_may_send() {
         let from_page: Result<PageError, _> = serde_json::from_value(serde_json::json!({
             "page": "floating", "source": "rejection", "type": "Error",
             "message": "m", "stack": "s", "properties": {"$set": {"email": "x"}}

@@ -11,7 +11,12 @@ use ghost_core::policy::{AutonomyPolicy, PolicyError};
 use ghost_core::routes::RouteName;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{ApiError, ApiResult};
 use crate::models::{NotListening, PhonePairing, PhoneView};
+use crate::thread_link::{
+    ThreadLinkChoicesView, ThreadLinkProjectSelector, ThreadLinkSelectRequest,
+    ThreadLinkUnlinkView, ThreadLinkView,
+};
 
 /// Why a phone session is refused (`ghostd.phone`'s `Refusal`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +145,33 @@ pub trait Controller: Send + Sync {
     /// What each speech model cost to load (#196); empty until they are loaded.
     fn model_loads(&self) -> Vec<ghost_core::memory::Load> {
         Vec::new()
+    }
+    /// Current persisted T3 Code thread link and its live verification state (ADR 0081).
+    async fn thread_link(&self) -> ApiResult<ThreadLinkView> {
+        Err(ApiError::unavailable(
+            "thread linking is not available in this daemon",
+        ))
+    }
+    /// Selectable T3 Code threads for an explicit project ID or workspace path (ADR 0081).
+    async fn thread_link_choices(
+        &self,
+        _selector: ThreadLinkProjectSelector,
+    ) -> ApiResult<ThreadLinkChoicesView> {
+        Err(ApiError::unavailable(
+            "thread linking is not available in this daemon",
+        ))
+    }
+    /// Verify and persist an operator-chosen T3 Code thread destination (ADR 0081).
+    async fn set_thread_link(&self, _req: ThreadLinkSelectRequest) -> ApiResult<ThreadLinkView> {
+        Err(ApiError::unavailable(
+            "thread linking is not available in this daemon",
+        ))
+    }
+    /// Explicitly clear the stored T3 Code thread link (ADR 0081).
+    async fn clear_thread_link(&self) -> ApiResult<ThreadLinkUnlinkView> {
+        Err(ApiError::unavailable(
+            "thread linking is not available in this daemon",
+        ))
     }
 }
 

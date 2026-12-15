@@ -112,14 +112,10 @@ mod tests {
 </node>"#;
 
     #[test]
-    fn a_child_node_is_a_session() {
+    fn a_child_node_is_a_session_any_session_is_a_capture_and_silence_is_unknown() {
         assert_eq!(sessions(NONE), 0);
         assert_eq!(sessions(TWO), 2);
         assert_eq!(sessions(SESSION_ITSELF), 0);
-    }
-
-    #[test]
-    fn any_session_is_a_capture_and_silence_is_unknown() {
         assert_eq!(combine(&[Some(0), Some(0)]), Capture::No);
         assert_eq!(combine(&[Some(0), Some(1)]), Capture::Yes);
         assert_eq!(combine(&[None, Some(2)]), Capture::Yes);

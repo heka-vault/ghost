@@ -196,6 +196,101 @@ describe("GhostClient", () => {
     await expect(client.confirm()).rejects.toBeInstanceOf(ApiError);
   });
 
+  it("gets, lists choices for, links and unlinks a T3 Code thread (ADR 0081, M5)", async () => {
+    const sent: Record<string, string> = {};
+    const target = {
+      environment_id: "local",
+      project_id: "proj-ghost",
+      thread_id: "thr-voice",
+      linked_at: "2026-12-14T20:00:00Z",
+    };
+    const linkedView = {
+      state: "ready" as const,
+      verified: true,
+      link: target,
+      title: "Voice Refactor",
+      problem: null,
+    };
+    const choicesView = {
+      environment_id: "local",
+      project_id: "proj-ghost",
+      choices: [
+        {
+          environment_id: "local",
+          project_id: "proj-ghost",
+          thread_id: "thr-voice",
+          title: "Voice Refactor",
+          status: "idle",
+          read_only: false,
+          linked: false,
+          updated_at: "2026-12-14T20:00:00Z",
+        },
+      ],
+    };
+    const client = new GhostClient(
+      fakeTransport({
+        "GET /thread-link": () => ({ state: "unlinked", verified: false, link: null, title: null, problem: null }),
+        "POST /thread-link/choices": (body) => {
+          sent.choices = body;
+          return choicesView;
+        },
+        "PUT /thread-link": (body) => {
+          sent.select = body;
+          return linkedView;
+        },
+        "DELETE /thread-link": () => ({ removed: true }),
+      }),
+    );
+
+    const initial = await client.threadLink();
+    expect(initial.state).toBe("unlinked");
+    expect(initial.link).toBeNull();
+
+    const byPath = await client.threadLinkChoices({ project_path: "/home/operator/projects/ghost" });
+    expect(JSON.parse(sent.choices)).toEqual({ project_path: "/home/operator/projects/ghost" });
+    expect(byPath.choices[0].title).toBe("Voice Refactor");
+
+    const byId = await client.threadLinkChoices({ project_id: "proj-ghost" });
+    expect(JSON.parse(sent.choices)).toEqual({ project_id: "proj-ghost" });
+    expect(byId.project_id).toBe("proj-ghost");
+
+    const saved = await client.setThreadLink({ environment_id: "local", project_id: "proj-ghost", thread_id: "thr-voice" });
+    expect(JSON.parse(sent.select)).toEqual({ environment_id: "local", project_id: "proj-ghost", thread_id: "thr-voice" });
+    expect(saved.state).toBe("ready");
+    expect(saved.verified).toBe(true);
+    expect(saved.title).toBe("Voice Refactor");
+
+    const cleared = await client.clearThreadLink();
+    expect(cleared).toEqual({ removed: true });
+  });
+
+  it("surfaces thread-link HTTP refusals as ApiError with status and detail", async () => {
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url);
+      if (req.method === "PUT" && url.pathname === "/thread-link") {
+        return new Response(JSON.stringify({ detail: "That thread is read-only and cannot be linked." }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ detail: "T3 Code is not running." }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const client = new GhostClient({ baseUrl: "http://ghost", fetch: fetchImpl, events: { subscribe: () => () => {} } });
+
+    await expect(client.setThreadLink({ project_id: "proj-1", thread_id: "thr-ro" })).rejects.toMatchObject({
+      status: 409,
+      detail: "That thread is read-only and cannot be linked.",
+    });
+    await expect(client.threadLinkChoices({ project_path: "/home/op/repo" })).rejects.toMatchObject({
+      status: 503,
+      detail: "T3 Code is not running.",
+    });
+  });
+
   it("distinguishes the initial snapshot from events", () => {
     expect(isEvent({ type: "log", level: "INFO", message: "m", at: "x" })).toBe(true);
     expect(isEvent({ phase: "passive" } as never)).toBe(false);

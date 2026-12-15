@@ -6,6 +6,7 @@
 
 pub mod build_info;
 pub mod check;
+pub mod commands;
 pub mod config;
 pub mod controller;
 pub mod daemon;
@@ -41,8 +42,11 @@ pub mod schedules;
 pub mod session;
 pub mod setup_cli;
 pub mod speech_models;
+pub mod t3;
 pub mod timing;
 pub mod uninstall;
+/// Spoken commands to the linked T3 Code thread and the voice channel (ADR 0081).
+pub mod voice_bridge;
 pub mod wake;
 pub mod wake_detectors;
 pub mod wake_takes;

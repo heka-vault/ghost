@@ -1,6 +1,7 @@
 //! The coordinator over a fake host: a microphone that plays what the test says, a
-//! recognizer that reads a fixed sentence (or waits to be let go), and a clipboard that
-//! records what it was given.
+//! recognizer that reads a fixed sentence (or waits to be let go), and the tray's composer,
+//! a fake desktop that records every live view it was shown (C5: a command's words end as a
+//! private draft there, never on the clipboard).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -83,20 +84,78 @@ impl Recognizer for Reader {
     }
 }
 
-#[derive(Default)]
-struct Board {
-    set: Mutex<Vec<String>>,
-    fail: Option<DictationReason>,
+/// The tray's composer: open (a desktop is there to hold a draft) unless closed, and every
+/// live view it was shown, in order.
+struct Composer {
+    open: AtomicBool,
+    views: Mutex<Vec<DictationLiveView>>,
 }
 
-impl Clipboard for Board {
-    fn set(&self, text: Zeroizing<String>) -> Result<(), DictationReason> {
-        if let Some(f) = self.fail {
-            return Err(f);
+impl Default for Composer {
+    fn default() -> Self {
+        Self {
+            open: AtomicBool::new(true),
+            views: Mutex::new(Vec::new()),
         }
-        self.set.lock().unwrap().push(text.to_string());
-        Ok(())
     }
+}
+
+impl Composer {
+    /// No desktop running.
+    fn closed() -> Self {
+        let c = Self::default();
+        c.open.store(false, Ordering::SeqCst);
+        c
+    }
+
+    /// The drafts handed over, each the final view's text.
+    fn drafts(&self) -> Vec<String> {
+        self.views
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| v.scene == DictationScene::Draft)
+            .filter_map(|v| v.text.clone())
+            .collect()
+    }
+
+    /// The scenes shown, a run of the same one counted once.
+    fn scenes(&self) -> Vec<DictationScene> {
+        let mut out: Vec<DictationScene> = Vec::new();
+        for v in self.views.lock().unwrap().iter() {
+            if out.last() != Some(&v.scene) {
+                out.push(v.scene);
+            }
+        }
+        out
+    }
+}
+
+impl Live for Composer {
+    fn available(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+    fn show(&self, view: DictationLiveView) {
+        self.views.lock().unwrap().push(view);
+    }
+}
+
+/// A coordinator whose desktop is `composer`; nothing else of `Parts` (no typing, no tidy).
+fn coordinator(
+    host: Arc<Fake>,
+    composer: &Arc<Composer>,
+    notes: &Arc<Notes>,
+    limit: Duration,
+) -> Arc<Dictation> {
+    Dictation::with_parts(
+        host,
+        notes.clone(),
+        Parts {
+            live: composer.clone(),
+            ..Parts::default()
+        },
+        limit,
+    )
 }
 
 #[derive(Default)]
@@ -173,14 +232,14 @@ impl Host for Fake {
 struct World {
     d: Arc<Dictation>,
     host: Arc<Fake>,
-    board: Arc<Board>,
+    composer: Arc<Composer>,
     notes: Arc<Notes>,
     gate: Arc<AtomicBool>,
     reads: Arc<AtomicUsize>,
     longest: Arc<Mutex<usize>>,
 }
 
-fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, board: Board) -> World {
+fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, composer: Composer) -> World {
     let gate = Arc::new(AtomicBool::new(!gated));
     let reads = Arc::new(AtomicUsize::new(0));
     let longest = Arc::new(Mutex::new(0));
@@ -203,13 +262,13 @@ fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, board: Board
         held: Arc::new(AtomicUsize::new(0)),
         timed: Mutex::new(Vec::new()),
     });
-    let board = Arc::new(board);
+    let composer = Arc::new(composer);
     let notes = Arc::new(Notes::default());
-    let d = Dictation::new(host.clone(), board.clone(), notes.clone(), limit);
+    let d = coordinator(host.clone(), &composer, &notes, limit);
     World {
         d,
         host,
-        board,
+        composer,
         notes,
         gate,
         reads,
@@ -218,7 +277,7 @@ fn world_with(text: &str, gated: bool, fast: bool, limit: Duration, board: Board
 }
 
 fn world(text: &str) -> World {
-    world_with(text, false, false, LIMIT, Board::default())
+    world_with(text, false, false, LIMIT, Composer::default())
 }
 
 async fn settle(what: impl Fn() -> bool) {
@@ -237,7 +296,7 @@ fn outcome(v: &DictationView) -> (DictationOutcome, Option<DictationReason>) {
 }
 
 #[tokio::test]
-async fn a_dictation_reads_once_cleans_up_and_lands_on_the_clipboard() {
+async fn a_command_reads_once_cleans_up_and_lands_in_the_composer_as_a_draft() {
     let w = world("Um, so pick up milk.\nAnd eggs.");
     let v = w.d.start().await;
     assert_eq!(v.state, DictationState::Recording);
@@ -248,9 +307,35 @@ async fn a_dictation_reads_once_cleans_up_and_lands_on_the_clipboard() {
     let v = w.d.stop().await;
     assert_eq!(v.state, DictationState::Idle);
     let r = v.result.unwrap();
-    assert_eq!(r.outcome, DictationOutcome::OnClipboard);
-    assert_eq!(r.reason, None);
-    assert_eq!(*w.board.set.lock().unwrap(), ["So pick up milk. And eggs."]);
+    // The host would have the key's words typed (`dictate_into` is the cursor): a command's
+    // never are, and never reach the clipboard.
+    assert_eq!(r.outcome, DictationOutcome::Draft);
+    assert_eq!(r.reason, None, "no typing was tried");
+    assert!(!r.clipboard);
+    assert_eq!(w.composer.drafts(), ["So pick up milk. And eggs."]);
+    assert_eq!(
+        w.composer.scenes(),
+        [
+            DictationScene::Starting,
+            DictationScene::Listening,
+            DictationScene::Writing,
+            DictationScene::Draft
+        ]
+    );
+    {
+        let views = w.composer.views.lock().unwrap();
+        assert!(
+            views
+                .iter()
+                .all(|v| !v.key && v.into == DictationInto::Ghost),
+            "a command's views are the composer's"
+        );
+        let last = views.last().unwrap();
+        assert_eq!(
+            last.sentence.as_deref(),
+            Some("Open Ghost to edit or copy your draft.")
+        );
+    }
     assert_eq!(r.chars, "So pick up milk. And eggs.".len());
     assert!(r.seconds > 0.05, "{}", r.seconds);
     assert!(r.read_ms.is_some() && r.queue_ms.is_some());
@@ -264,21 +349,15 @@ async fn a_dictation_reads_once_cleans_up_and_lands_on_the_clipboard() {
     );
     // the last result is there to read, as kinds and numbers
     assert_eq!(w.d.view().result, Some(r));
-}
 
-#[tokio::test]
-async fn each_dictation_keeps_a_timing_record_with_a_count_and_never_its_words() {
-    // #197: what dictation already measured, as one record beside the turns'.
-    let w = world("Um, so pick up milk.\nAnd eggs.");
-    w.d.start().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let r = w.d.stop().await.result.unwrap();
+    // #197: what dictation measured, as one record beside the turns', with a count and never
+    // its words.
     let timed = w.host.timed.lock().unwrap().clone();
     assert_eq!(timed.len(), 1);
     let rec = &timed[0];
     assert_eq!(rec["kind"], "dictation");
     assert_eq!(rec["origin"], "command");
-    assert_eq!(rec["outcome"], "on_clipboard");
+    assert_eq!(rec["outcome"], "draft");
     assert_eq!(rec["reason"], serde_json::Value::Null);
     assert_eq!(rec["chars"], r.chars);
     assert_eq!(rec["first_frame_ms"], r.first_frame_ms.unwrap());
@@ -302,7 +381,7 @@ async fn each_dictation_keeps_a_timing_record_with_a_count_and_never_its_words()
 
 #[tokio::test]
 async fn start_stop_and_cancel_are_idempotent_and_a_second_start_is_refused() {
-    let w = world_with("Hello there.", true, false, LIMIT, Board::default());
+    let w = world_with("Hello there.", true, false, LIMIT, Composer::default());
     assert_eq!(
         outcome(&w.d.stop().await),
         (
@@ -349,18 +428,39 @@ async fn start_stop_and_cancel_are_idempotent_and_a_second_start_is_refused() {
     w.gate.store(true, Ordering::SeqCst);
     let first = stopping.await.unwrap();
     let second = again.await.unwrap();
-    assert_eq!(outcome(&first).0, DictationOutcome::OnClipboard);
+    assert_eq!(outcome(&first).0, DictationOutcome::Draft);
     assert_eq!(
         first.result, second.result,
         "the second stop answers with the same read"
     );
     assert_eq!(w.reads.load(Ordering::SeqCst), 1);
-    assert_eq!(w.board.set.lock().unwrap().len(), 1);
+    assert_eq!(w.composer.drafts().len(), 1);
 }
 
 #[tokio::test]
-async fn a_cancelled_read_that_finishes_late_does_nothing() {
-    let w = world_with("Do not paste me.", true, false, LIMIT, Board::default());
+async fn a_cancelled_recording_or_read_keeps_nothing_even_when_the_read_finishes_late() {
+    let w = world("Never read.");
+    w.d.start().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let v = w.d.cancel(DictationReason::ListeningTurnedOff).await;
+    assert_eq!(
+        outcome(&v),
+        (
+            DictationOutcome::Cancelled,
+            Some(DictationReason::ListeningTurnedOff)
+        )
+    );
+    settle(|| w.host.open.load(Ordering::SeqCst) == 0).await;
+    settle(|| w.host.held.load(Ordering::SeqCst) == 0).await;
+    assert_eq!(w.reads.load(Ordering::SeqCst), 0, "nothing was read");
+    assert!(w.composer.drafts().is_empty());
+    w.d.end(DictationReason::Stopping).await; // nothing going on: nothing to do
+    assert_eq!(
+        w.d.view().result.unwrap().reason,
+        Some(DictationReason::ListeningTurnedOff)
+    );
+
+    let w = world_with("Do not paste me.", true, false, LIMIT, Composer::default());
     w.d.start().await;
     let d = w.d.clone();
     let stopping = tokio::spawn(async move { d.stop().await });
@@ -378,8 +478,8 @@ async fn a_cancelled_read_that_finishes_late_does_nothing() {
     let late = stopping.await.unwrap();
     assert_eq!(outcome(&late).0, DictationOutcome::Cancelled);
     assert!(
-        w.board.set.lock().unwrap().is_empty(),
-        "nothing reached the clipboard"
+        w.composer.drafts().is_empty(),
+        "nothing reached the composer"
     );
     assert_eq!(
         w.d.state(),
@@ -390,42 +490,18 @@ async fn a_cancelled_read_that_finishes_late_does_nothing() {
 }
 
 #[tokio::test]
-async fn cancelling_a_recording_closes_the_microphone_and_keeps_nothing() {
-    let w = world("Never read.");
-    w.d.start().await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    let v = w.d.cancel(DictationReason::ListeningTurnedOff).await;
-    assert_eq!(
-        outcome(&v),
-        (
-            DictationOutcome::Cancelled,
-            Some(DictationReason::ListeningTurnedOff)
-        )
-    );
-    settle(|| w.host.open.load(Ordering::SeqCst) == 0).await;
-    settle(|| w.host.held.load(Ordering::SeqCst) == 0).await;
-    assert_eq!(w.reads.load(Ordering::SeqCst), 0, "nothing was read");
-    assert!(w.board.set.lock().unwrap().is_empty());
-    w.d.end(DictationReason::Stopping).await; // nothing going on: nothing to do
-    assert_eq!(
-        w.d.view().result.unwrap().reason,
-        Some(DictationReason::ListeningTurnedOff)
-    );
-}
-
-#[tokio::test]
-async fn the_limit_stops_it_and_what_was_said_is_read() {
+async fn the_limit_or_the_microphone_ending_stops_it_and_what_was_said_is_read() {
     let w = world_with(
         "A long thought.",
         false,
         true,
         Duration::from_millis(500),
-        Board::default(),
+        Composer::default(),
     );
     w.d.start().await;
     settle(|| w.d.view().result.is_some()).await;
     let r = w.d.view().result.unwrap();
-    assert_eq!(r.outcome, DictationOutcome::OnClipboard);
+    assert_eq!(r.outcome, DictationOutcome::Draft);
     assert_eq!(r.reason, Some(DictationReason::Limit));
     assert!((r.seconds - 0.5).abs() < 1e-9, "{}", r.seconds);
     assert_eq!(w.d.state(), DictationState::Idle);
@@ -435,6 +511,37 @@ async fn the_limit_stops_it_and_what_was_said_is_read() {
         outcome(&w.d.stop().await).1,
         Some(DictationReason::NotDictating)
     );
+
+    // Finding 8: the limit is a time as well as a count of samples.
+    let host = host_with(w.host.model.clone(), |f| f.stall_after = Some(2));
+    let d = coordinator(
+        host.clone(),
+        &w.composer,
+        &w.notes,
+        Duration::from_millis(300),
+    );
+    d.start().await;
+    let ended = tokio::time::timeout(Duration::from_secs(3), async {
+        while d.view().result.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "a stalled capture never ended");
+    assert_eq!(
+        d.view().result.unwrap().reason,
+        Some(DictationReason::Limit)
+    );
+    settle(|| host.open.load(Ordering::SeqCst) == 0).await; // closed off the runtime (ADR 0077)
+
+    // The microphone going away ends it and reads what there is.
+    let host = host_with(w.host.model.clone(), |f| f.frames = Some(3));
+    let d = coordinator(host.clone(), &w.composer, &w.notes, LIMIT);
+    d.start().await;
+    settle(|| d.view().result.is_some()).await;
+    let r = d.view().result.unwrap();
+    assert_eq!(r.outcome, DictationOutcome::Draft);
+    assert_eq!(r.reason, Some(DictationReason::MicrophoneEnded));
 }
 
 #[tokio::test]
@@ -447,12 +554,12 @@ async fn speech_with_no_pause_is_read_a_piece_at_a_time_and_never_held_whole() {
         false,
         true,
         Duration::from_secs(75),
-        Board::default(),
+        Composer::default(),
     );
     w.d.start().await;
     settle_long(|| w.d.view().result.is_some()).await;
     let r = w.d.view().result.unwrap();
-    assert_eq!(r.outcome, DictationOutcome::OnClipboard);
+    assert_eq!(r.outcome, DictationOutcome::Draft);
     assert_eq!(r.reason, Some(DictationReason::Limit));
     assert!((r.seconds - 75.0).abs() < 1e-9, "{}", r.seconds);
     // 75 s in pieces of at most 30 s: three reads at least, the last at the end.
@@ -463,9 +570,9 @@ async fn speech_with_no_pause_is_read_a_piece_at_a_time_and_never_held_whole() {
         longest <= samples_in(PIECE_MOST) + samples_in(TRAILING_PAD),
         "a read of {longest} samples"
     );
-    let board = w.board.set.lock().unwrap();
-    assert_eq!(board.len(), 1);
-    assert_eq!(board[0].matches("A long thought.").count(), reads);
+    let drafts = w.composer.drafts();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].matches("A long thought.").count(), reads);
 }
 
 /// The trailing silence every read is given (`read` adds it).
@@ -482,7 +589,7 @@ async fn settle_long(what: impl Fn() -> bool) {
 }
 
 #[test]
-fn a_piece_with_no_pause_is_cut_at_its_quietest_moment() {
+fn a_piece_with_no_pause_is_cut_at_its_quietest_moment_and_keeps_the_rest() {
     let second = RATE as usize;
     // Loud everywhere but a quiet stretch from 25.0 s to 25.2 s.
     let mut s = vec![8_000i16; 30 * second];
@@ -503,10 +610,7 @@ fn a_piece_with_no_pause_is_cut_at_its_quietest_moment() {
     assert!(quietest_cut(&s, 10 * second) >= 20 * second);
     // Too short to choose: its end.
     assert_eq!(quietest_cut(&[1, 2, 3], 10 * second), 3);
-}
-
-#[test]
-fn a_split_keeps_what_comes_after_the_cut() {
+    // A split keeps what comes after the cut.
     let mut rest = Zeroizing::new((0..10i16).collect::<Vec<_>>());
     let piece = split_piece(&mut rest, 6, Zeroizing::new(Vec::with_capacity(16)));
     assert_eq!(*piece, [0, 1, 2, 3, 4, 5]);
@@ -514,37 +618,6 @@ fn a_split_keeps_what_comes_after_the_cut() {
     let piece = split_piece(&mut rest, 99, Zeroizing::new(Vec::new()));
     assert_eq!(*piece, [6, 7, 8, 9]);
     assert!(rest.is_empty());
-}
-
-#[test]
-fn the_limit_is_said_in_minutes() {
-    assert_eq!(span(600.0), "10 minutes");
-    assert_eq!(span(60.0), "1 minute");
-    assert_eq!(span(90.0), "90 seconds");
-}
-
-#[tokio::test]
-async fn the_microphone_going_away_ends_it_and_reads_what_there_is() {
-    let w = world("Short.");
-    let host = Arc::new(Fake {
-        refusal: Mutex::new(None),
-        model: w.host.model.clone(),
-        fast: false,
-        frames: Some(3),
-        stall_after: None,
-        panic_after: None,
-        open_gate: None,
-        opening: Arc::new(AtomicUsize::new(0)),
-        open: Arc::new(AtomicUsize::new(0)),
-        held: Arc::new(AtomicUsize::new(0)),
-        timed: Mutex::new(Vec::new()),
-    });
-    let d = Dictation::new(host.clone(), w.board.clone(), w.notes.clone(), LIMIT);
-    d.start().await;
-    settle(|| d.view().result.is_some()).await;
-    let r = d.view().result.unwrap();
-    assert_eq!(r.outcome, DictationOutcome::OnClipboard);
-    assert_eq!(r.reason, Some(DictationReason::MicrophoneEnded));
 }
 
 #[tokio::test]
@@ -571,33 +644,54 @@ async fn a_refusal_opens_nothing_and_says_why() {
 }
 
 #[tokio::test]
-async fn nothing_heard_and_a_clipboard_that_fails_are_said_as_such() {
+async fn nothing_heard_and_no_desktop_are_said_as_such() {
     let w = world("Um. Uh.");
     w.d.start().await;
     let v = w.d.stop().await;
     assert_eq!(outcome(&v), (DictationOutcome::NothingHeard, None));
-    assert!(w.board.set.lock().unwrap().is_empty());
+    assert!(w.composer.drafts().is_empty());
 
-    let w = world_with(
-        "Hello.",
-        false,
-        false,
-        LIMIT,
-        Board {
-            fail: Some(DictationReason::NoDisplay),
-            ..Board::default()
-        },
+    // C5: no desktop to hold the draft, so a command is refused before the microphone opens.
+    let w = world_with("Hello.", false, false, LIMIT, Composer::closed());
+    let v = w.d.start().await;
+    assert_eq!(v.state, DictationState::Idle);
+    assert_eq!(
+        outcome(&v),
+        (DictationOutcome::Refused, Some(DictationReason::NoDesktop))
     );
+    assert_eq!(w.host.opening.load(Ordering::SeqCst), 0, "nothing opened");
+    assert_eq!(w.host.held.load(Ordering::SeqCst), 0);
+    assert_eq!(w.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        *w.notes.0.lock().unwrap(),
+        [Note::Ended(DictationResult::refused(
+            DictationReason::NoDesktop
+        ))]
+    );
+
+    // The desktop went away while recording: what was read is dropped, never kept elsewhere.
+    let w = world("Hello.");
     w.d.start().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    w.composer.open.store(false, Ordering::SeqCst);
     let v = w.d.stop().await;
     assert_eq!(
         outcome(&v),
-        (
-            DictationOutcome::NotOnClipboard,
-            Some(DictationReason::NoDisplay)
-        )
+        (DictationOutcome::Refused, Some(DictationReason::NoDesktop))
     );
     assert_eq!(v.result.unwrap().chars, 6);
+    assert!(w.composer.drafts().is_empty(), "no draft was kept");
+    assert!(
+        w.composer
+            .views
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|v| v.text.is_none()),
+        "no view carried the words"
+    );
+    settle(|| w.host.open.load(Ordering::SeqCst) == 0).await;
+    settle(|| w.host.held.load(Ordering::SeqCst) == 0).await;
 }
 
 #[tokio::test]
@@ -605,8 +699,8 @@ async fn toggle_starts_then_stops() {
     let w = world("Toggle me.");
     assert_eq!(w.d.toggle().await.state, DictationState::Recording);
     let v = w.d.toggle().await;
-    assert_eq!(outcome(&v).0, DictationOutcome::OnClipboard);
-    assert_eq!(*w.board.set.lock().unwrap(), ["Toggle me."]);
+    assert_eq!(outcome(&v).0, DictationOutcome::Draft);
+    assert_eq!(w.composer.drafts(), ["Toggle me."]);
 }
 
 #[test]
@@ -676,14 +770,14 @@ fn the_command_line_says_kinds_and_numbers() {
             first_frame_ms: Some(41),
             queue_ms: Some(0),
             read_ms: Some(160),
-            ..DictationResult::of(DictationOutcome::OnClipboard, None)
+            ..DictationResult::of(DictationOutcome::Draft, None)
         }),
         ..recording
     };
     let (line, code) = describe(&done);
     assert_eq!(code, 0);
     assert!(
-        line.starts_with("On your clipboard: 17 characters."),
+        line.starts_with("Open Ghost to edit or copy your draft."),
         "{line}"
     );
     assert!(line.contains("160 ms"), "{line}");
@@ -698,6 +792,10 @@ fn the_command_line_says_kinds_and_numbers() {
             1
         )
     );
+    // The limit is said in minutes.
+    assert_eq!(span(600.0), "10 minutes");
+    assert_eq!(span(60.0), "1 minute");
+    assert_eq!(span(90.0), "90 seconds");
 }
 
 #[tokio::test]
@@ -705,7 +803,7 @@ async fn status_says_the_dictation_going_on_not_the_last_one() {
     // #177: `GET /dictation` carries the last result beside the state, and the status
     // printed that result while a new dictation recorded, so a shortcut's script read
     // "Dictation cancelled" and started again instead of stopping.
-    let w = world_with("Hello there.", true, false, LIMIT, Board::default());
+    let w = world_with("Hello there.", true, false, LIMIT, Composer::default());
     let (line, code) = describe_status(&w.d.view());
     assert_eq!((line.as_str(), code), ("Not dictating.", 0));
     w.d.start().await;
@@ -735,7 +833,7 @@ async fn status_says_the_dictation_going_on_not_the_last_one() {
     stopping.await.unwrap();
     let (line, _) = describe_status(&w.d.view());
     assert!(
-        line.starts_with("Not dictating. Last time: On your clipboard: 12 characters."),
+        line.starts_with("Not dictating. Last time: Open Ghost to edit or copy your draft."),
         "{line}"
     );
 
@@ -782,7 +880,7 @@ async fn listening_off_or_a_session_while_the_microphone_opens_cancels_the_start
         let w = world("Never.");
         let gate = Arc::new(AtomicBool::new(false));
         let host = host_with(w.host.model.clone(), |f| f.open_gate = Some(gate.clone()));
-        let d = Dictation::new(host.clone(), w.board.clone(), w.notes.clone(), LIMIT);
+        let d = coordinator(host.clone(), &w.composer, &w.notes, LIMIT);
         let starting = tokio::spawn({
             let d = d.clone();
             async move { d.start().await }
@@ -812,16 +910,15 @@ async fn listening_off_or_a_session_while_the_microphone_opens_cancels_the_start
         assert_eq!(d.state(), DictationState::Idle);
         settle(|| host.open.load(Ordering::SeqCst) == 0).await; // closed off the runtime (ADR 0077)
     }
-}
 
-#[tokio::test]
-async fn listening_turned_off_during_the_open_is_seen_before_recording() {
+    // Finding 1: the passive loop's wait ends when listening goes off; a start that then
+    // finishes opening must check again and not record.
     // Finding 1: the passive loop's wait ends when listening goes off; a start that then
     // finishes opening must check again and not record.
     let w = world("Never.");
     let gate = Arc::new(AtomicBool::new(false));
     let host = host_with(w.host.model.clone(), |f| f.open_gate = Some(gate.clone()));
-    let d = Dictation::new(host.clone(), w.board.clone(), w.notes.clone(), LIMIT);
+    let d = coordinator(host.clone(), &w.composer, &w.notes, LIMIT);
     let starting = tokio::spawn({
         let d = d.clone();
         async move { d.start().await }
@@ -835,30 +932,6 @@ async fn listening_turned_off_during_the_open_is_seen_before_recording() {
     settle(|| host.open.load(Ordering::SeqCst) == 0).await; // closed off the runtime (ADR 0077)
 }
 
-#[tokio::test]
-async fn a_capture_that_stalls_still_ends_at_the_limit() {
-    // Finding 8: the limit is a time as well as a count of samples.
-    let w = world("Short.");
-    let host = host_with(w.host.model.clone(), |f| f.stall_after = Some(2));
-    let d = Dictation::new(
-        host.clone(),
-        w.board.clone(),
-        w.notes.clone(),
-        Duration::from_millis(300),
-    );
-    d.start().await;
-    let ended = tokio::time::timeout(Duration::from_secs(3), async {
-        while d.view().result.is_none() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert!(ended.is_ok(), "a stalled capture never ended");
-    let r = d.view().result.unwrap();
-    assert_eq!(r.reason, Some(DictationReason::Limit));
-    settle(|| host.open.load(Ordering::SeqCst) == 0).await; // closed off the runtime (ADR 0077)
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_request_dropped_mid_open_changes_nothing() {
     // The re-check, design 4: the coordinator owns a dictation, not the request. A request
@@ -867,7 +940,7 @@ async fn a_start_request_dropped_mid_open_changes_nothing() {
     let w = world("Hello.");
     let gate = Arc::new(AtomicBool::new(false));
     let host = host_with(w.host.model.clone(), |f| f.open_gate = Some(gate.clone()));
-    let d = Dictation::new(host.clone(), w.board.clone(), w.notes.clone(), LIMIT);
+    let d = coordinator(host.clone(), &w.composer, &w.notes, LIMIT);
     let request = tokio::spawn({
         let d = d.clone();
         async move { d.start().await }
@@ -879,7 +952,7 @@ async fn a_start_request_dropped_mid_open_changes_nothing() {
     settle(|| d.state() == DictationState::Recording).await;
     // the dictation goes on as if the request were there, and ends normally
     let v = d.stop().await;
-    assert_eq!(outcome(&v).0, DictationOutcome::OnClipboard);
+    assert_eq!(outcome(&v).0, DictationOutcome::Draft);
     settle(|| host.held.load(Ordering::SeqCst) == 0 && host.open.load(Ordering::SeqCst) == 0).await;
     assert_eq!(
         d.start().await.state,
@@ -893,7 +966,7 @@ async fn a_start_request_dropped_mid_open_changes_nothing() {
 async fn a_panic_in_the_recording_settles_the_stage_and_returns_the_lease() {
     let w = world("Never.");
     let host = host_with(w.host.model.clone(), |f| f.panic_after = Some(3));
-    let d = Dictation::new(host.clone(), w.board.clone(), w.notes.clone(), LIMIT);
+    let d = coordinator(host.clone(), &w.composer, &w.notes, LIMIT);
     d.start().await;
     settle(|| d.state() == DictationState::Idle).await;
     settle(|| host.held.load(Ordering::SeqCst) == 0).await;
@@ -903,5 +976,5 @@ async fn a_panic_in_the_recording_settles_the_stage_and_returns_the_lease() {
         (r.outcome, r.reason),
         (DictationOutcome::Cancelled, Some(DictationReason::Failed))
     );
-    assert!(w.board.set.lock().unwrap().is_empty());
+    assert!(w.composer.drafts().is_empty());
 }

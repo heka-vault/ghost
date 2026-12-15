@@ -529,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_shown_once_and_only_its_hash_is_kept() {
+    fn a_token_is_shown_once_only_its_hash_is_kept_and_names_are_plain() {
         let tmp = tempfile::tempdir().unwrap();
         let c = clients(tmp.path());
         let made = c.create("claude-code", false).unwrap();
@@ -553,10 +553,8 @@ mod tests {
             c.create("claude-code", false),
             Err(ClientsError::Taken(_))
         ));
-    }
 
-    #[test]
-    fn names_are_plain_and_said_as_words() {
+        // Names are plain, and said as words.
         for bad in [
             "",
             "Claude",
@@ -576,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn no_token_a_wrong_token_and_a_removed_client_are_refused() {
+    fn a_wrong_or_missing_token_is_refused_and_repeated_failures_lock_only_their_name_or_address() {
         let tmp = tempfile::tempdir().unwrap();
         let c = clients(tmp.path());
         let made = c.create("cursor", false).unwrap();
@@ -605,10 +603,8 @@ mod tests {
             Err(AuthError::Bad)
         );
         assert!(matches!(c.remove("cursor"), Err(ClientsError::NotFound(_))));
-    }
 
-    #[test]
-    fn five_wrong_tokens_lock_that_name_and_no_other() {
+        // Five wrong tokens lock that name and no other.
         let tmp = tempfile::tempdir().unwrap();
         let c = clients(tmp.path());
         let cursor = c.create("cursor", false).unwrap();
@@ -638,10 +634,8 @@ mod tests {
             c.authenticate(Some(&bearer(&again.token)), "127.0.0.1"),
             Ok("cursor".into())
         );
-    }
 
-    #[test]
-    fn requests_with_no_name_are_counted_against_the_address_and_a_lockout_ends() {
+        // Requests with no name are counted against the address, and a lockout ends.
         let tmp = tempfile::tempdir().unwrap();
         let c = clients(tmp.path()).with_lockout(2, Duration::from_millis(40));
         let made = c.create("cursor", false).unwrap();
@@ -688,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn the_snippets_are_ready_to_paste() {
+    fn the_snippets_are_ready_to_paste_and_name_a_ghostd_that_keeps_running() {
         let http = http_snippets("ghost.cursor.abc", "127.0.0.1:47824");
         assert_eq!(
             http.claude_code,
@@ -705,10 +699,8 @@ mod tests {
             "claude mcp add ghost -- ghostd mcp serve --client cursor"
         );
         assert!(!stdio.config_json.contains("ghost.cursor"));
-    }
 
-    #[test]
-    fn an_appimage_has_no_ghostd_a_tool_can_keep_running() {
+        // An AppImage has no ghostd a tool can keep running...
         let none = |_: &str| None;
         assert!(!in_appimage(none));
         assert!(stable_ghostd(none).is_some());
@@ -719,10 +711,8 @@ mod tests {
         }
         // Set but empty is not an AppImage.
         assert!(!in_appimage(|_: &str| Some(String::new())));
-    }
 
-    #[test]
-    fn an_appimage_with_ghosts_ghostd_command_gives_that_one() {
+        // ...unless Ghost's own ghostd command is installed for it.
         let t = tempfile::tempdir().unwrap();
         let home = t.path().display().to_string();
         let app = t.path().join("Ghost.AppImage");

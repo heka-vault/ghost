@@ -238,65 +238,39 @@ mod tests {
     }
 
     #[test]
-    fn before_the_persons_level_is_known_the_window_takes_everything_and_later_the_name() {
+    fn room_gate_judgement_windows_and_person_tracking() {
         let t0 = Instant::now();
-        let g = RoomGate::new(RoomSettings::default(), t0);
+        // Before the person's level is known: early window takes everything, late doubts.
+        let mut g = RoomGate::new(RoomSettings::default(), t0);
         assert_eq!(g.judge(-60.0, at(t0, 2.0)), Judgement::Person);
         assert_eq!(g.judge(-20.0, at(t0, 20.0)), Judgement::Doubt);
-    }
 
-    #[test]
-    fn far_under_the_person_is_the_room_and_the_margin_narrows_after_the_window() {
-        let t0 = Instant::now();
-        let mut g = RoomGate::new(RoomSettings::default(), t0);
+        // Once known, margin narrows after the window; Ghost speaking holds/resets the window.
         g.heard_person(-25.0);
-        assert_eq!(g.judge(-24.0, at(t0, 1.0)), Judgement::Person);
-        assert_eq!(
-            g.judge(-32.0, at(t0, 1.0)),
-            Judgement::Person,
-            "7 dB under, early"
-        );
-        assert_eq!(g.judge(-35.0, at(t0, 1.0)), Judgement::Doubt, "10 dB under");
-        assert_eq!(
-            g.judge(-32.0, at(t0, 12.0)),
-            Judgement::Doubt,
-            "7 dB under, late"
-        );
-        assert_eq!(
-            g.judge(-29.0, at(t0, 12.0)),
-            Judgement::Person,
-            "4 dB under, late"
-        );
-    }
-
-    #[test]
-    fn the_window_starts_again_when_ghost_stops_and_holds_while_it_speaks() {
-        let t0 = Instant::now();
-        let mut g = RoomGate::new(RoomSettings::default(), t0);
-        g.heard_person(-25.0);
+        for (db, secs, expected) in [
+            (-24.0, 1.0, Judgement::Person),
+            (-32.0, 1.0, Judgement::Person),
+            (-35.0, 1.0, Judgement::Doubt),
+            (-32.0, 12.0, Judgement::Doubt),
+            (-29.0, 12.0, Judgement::Person),
+        ] {
+            assert_eq!(g.judge(db, at(t0, secs)), expected, "{db} dB @ {secs}s");
+        }
         g.ghost(true, at(t0, 20.0));
-        assert_eq!(
-            g.judge(-32.0, at(t0, 25.0)),
-            Judgement::Person,
-            "over Ghost"
-        );
+        assert_eq!(g.judge(-32.0, at(t0, 25.0)), Judgement::Person);
         g.ghost(false, at(t0, 30.0));
         assert_eq!(g.judge(-32.0, at(t0, 31.0)), Judgement::Person);
         assert_eq!(g.judge(-32.0, at(t0, 39.0)), Judgement::Doubt);
-    }
 
-    #[test]
-    fn the_persons_level_follows_them_up_at_once_and_down_slowly() {
-        let mut g = RoomGate::new(RoomSettings::default(), Instant::now());
+        // Person's level follows up immediately, down slowly, ignores far-under, floors at peak - 6 dB.
+        let mut g = RoomGate::new(RoomSettings::default(), t0);
         g.heard_person(-30.0);
         g.heard_person(-22.0);
         assert_eq!(g.person(), Some(-22.0));
         g.heard_person(-24.0);
         assert!((g.person().unwrap() + 22.3).abs() < 1e-9);
-        // Speech let in from further under it doesn't move it at all.
         g.heard_person(-29.0);
         assert!((g.person().unwrap() + 22.3).abs() < 1e-9);
-        // A person who goes on quieter is followed, never past the loudest less 6 dB.
         for _ in 0..80 {
             let p = g.person().unwrap();
             g.heard_person(p - 2.5);
@@ -305,36 +279,28 @@ mod tests {
     }
 
     #[test]
-    fn a_room_as_loud_as_the_person_is_too_loud_to_tell_apart() {
-        let mut g = RoomGate::new(RoomSettings::default(), Instant::now());
-        for _ in 0..FLOOR_FRAMES {
-            g.room_frame(-30.0);
-        }
-        assert_eq!(g.too_loud(), None, "the person's level is not known yet");
-        g.heard_person(-22.0);
-        assert_eq!(g.too_loud(), Some(false));
-        for _ in 0..FLOOR_FRAMES {
-            g.room_frame(-26.0);
-        }
-        assert_eq!(g.too_loud(), Some(true));
-    }
-
-    #[test]
-    fn the_rooms_level_is_not_counted_over_ghosts_voice() {
+    fn room_floor_loudness_and_quiet_vs_noisy_lines() {
         let t0 = Instant::now();
+        // Loudness comparison against person level; room frames ignored while Ghost speaks.
         let mut g = RoomGate::new(RoomSettings::default(), t0);
         g.ghost(true, t0);
         for _ in 0..FLOOR_FRAMES {
             g.room_frame(-10.0);
         }
         assert_eq!(g.room_level(), None);
-    }
+        g.ghost(false, t0);
+        for _ in 0..FLOOR_FRAMES {
+            g.room_frame(-30.0);
+        }
+        assert_eq!(g.too_loud(), None);
+        g.heard_person(-22.0);
+        assert_eq!(g.too_loud(), Some(false));
+        for _ in 0..FLOOR_FRAMES {
+            g.room_frame(-26.0);
+        }
+        assert_eq!(g.too_loud(), Some(true));
 
-    #[test]
-    fn in_a_quiet_room_nothing_is_held_however_softly_the_person_speaks() {
-        // 2026-11-14: a follow-up said 5 dB softer, nine seconds after the answer, measured
-        // 9 dB under the person and was held in a room with nobody else in it.
-        let t0 = Instant::now();
+        // Quiet room: soft follow-up still passes; only near-floor is doubted.
         let mut g = RoomGate::new(RoomSettings::default(), t0);
         g.heard_person(-21.0);
         for _ in 0..FLOOR_FRAMES {
@@ -343,32 +309,33 @@ mod tests {
         assert_eq!(g.judge(-30.0, at(t0, 12.0)), Judgement::Person);
         assert_eq!(g.judge(-60.0, at(t0, 12.0)), Judgement::Person);
         assert_eq!(g.judge(-68.0, at(t0, 12.0)), Judgement::Doubt);
-    }
 
-    #[test]
-    fn with_a_room_the_line_is_the_persons_or_just_over_the_rooms_whichever_is_lower() {
-        let t0 = Instant::now();
+        // Noisy room: line is min(person margin, room + 3 dB).
         let mut g = RoomGate::new(RoomSettings::default(), t0);
         g.heard_person(-21.0);
         for i in 0..FLOOR_FRAMES {
-            // A talker across the room: syllables at -33, gaps at -50.
             g.room_frame(if i % 2 == 0 { -33.0 } else { -50.0 });
         }
-        assert_eq!(g.line(at(t0, 1.0)), Some(-30.0), "the room's -33 and 3 dB");
+        assert_eq!(g.line(at(t0, 1.0)), Some(-30.0));
         assert_eq!(g.judge(-32.0, at(t0, 1.0)), Judgement::Doubt);
-        assert_eq!(
-            g.line(at(t0, 12.0)),
-            Some(-30.0),
-            "late: the person's line is -27, the room's lower"
-        );
+        assert_eq!(g.line(at(t0, 12.0)), Some(-30.0));
     }
 
     #[test]
-    fn a_segment_level_ignores_the_gaps_between_words() {
+    fn segment_level_and_level_stop() {
         let mut frames = vec![-25.0; 30];
         frames.extend(vec![-70.0; 10]);
         assert_eq!(segment_level(&frames), Some(-25.0));
         assert_eq!(segment_level(&[]), None);
+
+        let mut s = LevelStop::default();
+        let line = Some(-35.0);
+        for _ in 0..14 {
+            assert!(!s.frame(-40.0, line, 0.02));
+        }
+        assert!(!s.frame(-20.0, line, 0.02), "a word again: start over");
+        assert!((0..20).any(|_| s.frame(-40.0, line, 0.02)));
+        assert!(!LevelStop::default().frame(-80.0, None, 1.0));
     }
 
     /// What the gate costs a frame (ADR 0018): `cargo test --release -p ghost-voice
@@ -402,21 +369,5 @@ mod tests {
         let per = began.elapsed().as_secs_f64() / n as f64;
         println!("room gate: {:.2} us a 20 ms frame", per * 1e6);
         assert!(per < 200e-6, "{per}");
-    }
-
-    #[test]
-    fn the_persons_segment_ends_on_level_after_the_quiet_has_lasted() {
-        let mut s = LevelStop::default();
-        let line = Some(-35.0);
-        for _ in 0..14 {
-            assert!(!s.frame(-40.0, line, 0.02));
-        }
-        assert!(!s.frame(-20.0, line, 0.02), "a word again: start over");
-        let ended = (0..20).any(|_| s.frame(-40.0, line, 0.02));
-        assert!(ended);
-        assert!(
-            !LevelStop::default().frame(-80.0, None, 1.0),
-            "no line, no stop"
-        );
     }
 }

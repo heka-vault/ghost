@@ -9,9 +9,11 @@ use ghost_core::conversations::Role;
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn ghost_listed_first_and_status_carries_active() {
+async fn conversations_crud_look_and_ghost_defaults() {
     let w = World::new();
     let c = w.client();
+
+    // Ghost is listed first with no retired department fields; status conversation is null idle.
     let r = c.get("/conversations").await;
     assert_eq!(r.status, 200);
     assert_eq!(strings(&r.json, "slug"), vec!["ghost".to_string()]);
@@ -21,12 +23,7 @@ async fn ghost_listed_first_and_status_carries_active() {
     assert_eq!(ghost["voice"], "af_heart");
     assert!(ghost.get("department").is_none() && ghost.get("is_default").is_none()); // ADR 0035
     assert_eq!(c.get("/status").await["conversation"], Value::Null);
-}
 
-#[tokio::test]
-async fn create_get_update_and_delete() {
-    let w = World::new();
-    let c = w.client();
     let r = c
         .post(
             "/conversations",
@@ -35,6 +32,7 @@ async fn create_get_update_and_delete() {
                 "aliases": ["the accountants"],
                 "voice": "am_adam",
                 "job": "the books",
+                "look": "lantern:3",
             })),
         )
         .await;
@@ -45,6 +43,7 @@ async fn create_get_update_and_delete() {
     assert_eq!(d["turn_count"], 0);
     assert_eq!(d["own_voice"], true);
     assert_eq!(d["job"], "the books");
+    assert_eq!(d["look"], "lantern:3");
     assert!(d.get("department").is_none());
     assert!(
         d["dir"]
@@ -53,8 +52,11 @@ async fn create_get_update_and_delete() {
             .ends_with("config/agents/accounting")
     );
     assert!(!d["id"].as_str().unwrap().is_empty());
+    let file =
+        std::fs::read_to_string(w.path().join("config/agents/accounting/agent.json")).unwrap();
+    assert!(file.contains("\"look\": \"lantern:3\""), "{file}");
 
-    // a duplicate is a conflict, an unknown voice is a validation error
+    // Duplicate name is 409, unknown voice is 422.
     assert_eq!(
         c.post("/conversations", Some(json!({"name": "accounting"})))
             .await
@@ -81,6 +83,7 @@ async fn create_get_update_and_delete() {
                 "memory": "We were reconciling September.",
                 "notes": ["books close on the fifth", "  ", "Sam owns payroll"],
                 "speed": 1.2,
+                "look": "moth:6",
             }),
         )
         .await;
@@ -100,17 +103,29 @@ async fn create_get_update_and_delete() {
     );
     assert_eq!(d["speed"], 1.2);
     assert_eq!(d["voice"], "am_adam");
+    assert_eq!(d["look"], "moth:6");
     assert_eq!(d["compactions"], 1); // the memory edit is a version
     assert_eq!(
         w.conversations.files.persona("accounting").unwrap().trim(),
         "Dry and precise."
     );
-    // an empty voice means Ghost's
+    // Clearing voice/look reverts to defaults; invalid looks and Ghost's look are refused.
     let r = c
-        .patch("/conversations/accounting", json!({"voice": ""}))
+        .patch(
+            "/conversations/accounting",
+            json!({"voice": "", "look": ""}),
+        )
         .await;
     assert_eq!(r["own_voice"], false);
     assert_eq!(r["voice"], "af_heart");
+    assert_eq!(r["look"], Value::Null);
+    for (path, look) in [
+        ("/conversations/accounting", "dragon:1"),
+        ("/conversations/accounting", "moth:9"),
+        ("/conversations/ghost", "moth:1"),
+    ] {
+        assert_eq!(c.patch(path, json!({"look": look})).await.status, 422);
+    }
 
     let r = c
         .post(
@@ -120,12 +135,19 @@ async fn create_get_update_and_delete() {
         .await;
     assert_eq!(r["notes"].as_array().unwrap().last().unwrap(), "call Pat");
 
-    // every edit is an audited write under the ui session
+    // Every edit is an audited write under the ui session, including rename/look.
     let audit = c.get("/audit?source=conversations").await;
     assert!(audit["total"].as_i64().unwrap() >= 6);
     let sessions: std::collections::BTreeSet<String> =
         strings(&audit["items"], "session_id").into_iter().collect();
     assert_eq!(sessions, ["ui".to_string()].into_iter().collect());
+    assert!(
+        audit["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["operation"] == "rename")
+    );
 
     let comps = c.get("/conversations/accounting/compactions").await;
     assert_eq!(comps.json.as_array().unwrap().len(), 1);
@@ -141,7 +163,7 @@ async fn create_get_update_and_delete() {
 }
 
 #[tokio::test]
-async fn reset_and_turns() {
+async fn session_turns_reset_switch_and_compact() {
     let w = World::new();
     let c = w.client();
     let convs = &w.conversations;
@@ -155,12 +177,8 @@ async fn reset_and_turns() {
     assert_eq!(turns[0]["compacted"], false);
     assert_eq!(c.post("/conversations/ghost/reset", None).await["ok"], true);
     assert_eq!(c.get("/conversations/ghost/turns").await.json, json!([]));
-}
 
-#[tokio::test]
-async fn switch_and_compact_need_a_session() {
-    let w = World::new();
-    let c = w.client();
+    // Switch and compact require an active session.
     assert_eq!(
         c.post("/conversations/ghost/switch", None).await.status,
         409
@@ -188,7 +206,7 @@ async fn switch_and_compact_need_a_session() {
         .find(|x| x["slug"] == "legal")
         .unwrap();
     assert_eq!(legal["active"], true);
-    // the active agent cannot be reset or deleted from under the session
+    // Active agent cannot be reset or deleted; compact applies only to active agent.
     assert_eq!(c.post("/conversations/legal/reset", None).await.status, 409);
     assert_eq!(c.delete("/conversations/legal").await.status, 409);
     assert_eq!(
@@ -203,7 +221,7 @@ async fn switch_and_compact_need_a_session() {
 }
 
 #[tokio::test]
-async fn voices_and_sample() {
+async fn voices_sampling_and_default_voice_inheritance() {
     let w = World::new();
     let c = w.client();
     let r = c.get("/voices").await;
@@ -226,12 +244,8 @@ async fn voices_and_sample() {
     );
     assert!(w.control.has_call(json!(["sample", "bf_emma", 0.9, null])));
     assert_eq!(c.post("/voices/zz_nobody/sample", None).await.status, 404);
-}
 
-#[tokio::test]
-async fn an_agent_without_its_own_voice_speaks_in_ghosts() {
-    let w = World::new();
-    let c = w.client();
+    // An agent without its own voice inherits Ghost's; department and move are gone.
     c.patch("/conversations/ghost", json!({"voice": "bf_emma"}))
         .await;
     let d = c
@@ -239,7 +253,6 @@ async fn an_agent_without_its_own_voice_speaks_in_ghosts() {
         .await;
     assert_eq!(d["voice"], "bf_emma");
     assert_eq!(d["own_voice"], false);
-    // the department field is gone from a hire, and so is the move
     let r = c
         .post(
             "/conversations",
@@ -379,62 +392,4 @@ async fn retire_rehire_and_seed_from() {
     for op in ["retire", "rehire", "create"] {
         assert!(ops.contains(op), "{op}");
     }
-}
-
-#[tokio::test]
-async fn an_agent_has_a_look_chosen_when_hired_and_changed_after() {
-    let w = World::new();
-    let c = w.client();
-    // Hired with a shape and a colour: kept on the agent, in its folder.
-    let r = c
-        .post(
-            "/conversations",
-            Some(json!({"name": "Ledger", "look": "lantern:3"})),
-        )
-        .await;
-    assert_eq!(r.status, 200, "{}", r.text);
-    assert_eq!(r["look"], "lantern:3");
-    let file = std::fs::read_to_string(w.path().join("config/agents/ledger/agent.json")).unwrap();
-    assert!(file.contains("\"look\": \"lantern:3\""), "{file}");
-    // Changed, then back to the one picked from its slug.
-    let r = c
-        .patch("/conversations/ledger", json!({"look": "moth:6"}))
-        .await;
-    assert_eq!(r.status, 200, "{}", r.text);
-    assert_eq!(c.get("/conversations/ledger").await["look"], "moth:6");
-    assert_eq!(
-        c.patch("/conversations/ledger", json!({"look": ""}))
-            .await
-            .status,
-        200
-    );
-    assert_eq!(c.get("/conversations/ledger").await["look"], Value::Null);
-    // Not a shape, not a colour, or Ghost's: refused.
-    assert_eq!(
-        c.patch("/conversations/ledger", json!({"look": "dragon:1"}))
-            .await
-            .status,
-        422
-    );
-    assert_eq!(
-        c.patch("/conversations/ledger", json!({"look": "moth:9"}))
-            .await
-            .status,
-        422
-    );
-    assert_eq!(
-        c.patch("/conversations/ghost", json!({"look": "moth:1"}))
-            .await
-            .status,
-        422
-    );
-    // A look is a change through the gate like a rename: audited.
-    let audit = c.get("/audit?source=conversations").await;
-    assert!(
-        audit["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["operation"] == "rename")
-    );
 }

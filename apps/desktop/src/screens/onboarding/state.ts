@@ -233,7 +233,7 @@ export function answeredHere(f: FloatFacts | null): string | null {
   }
   if (!f.settings.on) return "Ghost answered here, since floating is off. Settings › General turns it on.";
   const shared = f.sharing === "hidden" || f.sharing === "asking" || (!f.sharing && f.capture === "yes");
-  if (shared) return "Ghost answered here, not over your work, because your screen is being shared.";
+  if (shared) return "Ghost answered here because GNOME reports screen or input access.";
   return null;
 }
 

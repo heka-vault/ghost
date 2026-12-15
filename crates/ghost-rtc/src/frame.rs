@@ -80,14 +80,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn twenty_ms_at_each_rate() {
+    fn frames_are_twenty_ms_at_each_rate_with_their_duration_and_levels() {
         assert_eq!(frame_samples(IN_RATE), 320);
         assert_eq!(frame_samples(OUT_RATE), 480);
         assert_eq!(frame_samples(WIRE_RATE), 960);
-    }
-
-    #[test]
-    fn frame_duration_and_levels() {
         let f = PcmFrame::new(vec![0, 1000, -1000, 0], IN_RATE);
         assert_eq!(f.duration(), Duration::from_micros(250));
         assert_eq!(f.peak(), 1000);

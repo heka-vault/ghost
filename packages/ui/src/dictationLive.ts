@@ -48,7 +48,8 @@ export function createDictationLive(): DictationLive {
         level = clamp(v.level ?? 0);
         at = now();
       }
-      const text = v.text ?? was?.text ?? null;
+      const discarded = v.scene === "stopped" || v.scene === "nothing_heard";
+      const text = discarded ? null : v.text ?? was?.text ?? null;
       view = { ...v, level: v.level != null ? level : (was?.level ?? null), text };
       if (v.level != null) for (const fn of levels) fn(level);
       const changed = !was || was.scene !== v.scene || was.text !== text || was.sentence !== v.sentence || was.key !== v.key;

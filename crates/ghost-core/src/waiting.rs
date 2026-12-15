@@ -720,7 +720,7 @@ mod tests {
     // --- items -------------------------------------------------------------------------
 
     #[test]
-    fn one_key_is_one_item_however_often_it_is_seen() {
+    fn one_key_is_one_item_until_it_disappears_and_its_source_owns_it() {
         let items = items();
         let first = items.sync("watch", &[draft()], None).unwrap();
         let again = items.sync("watch", &[draft()], None).unwrap();
@@ -733,22 +733,29 @@ mod tests {
             .map(|i| i.key)
             .collect();
         assert_eq!(keys, vec!["ci:1"]);
-    }
-
-    #[test]
-    fn a_key_that_disappears_is_resolved_and_one_that_returns_is_new() {
-        let items = items();
-        items.sync("watch", &[draft()], None).unwrap();
+        // A key open under another source is left to it.
+        let other = items.sync("b", &[titled("something else")], None).unwrap();
+        assert!(!other.any());
+        assert_eq!(items.get("ci:1").unwrap().unwrap().source, "watch");
+        // A key that disappears is resolved, and one that returns is new.
         let gone = items.sync("watch", &[], None).unwrap();
         assert_eq!(gone.resolved, vec!["ci:1"]);
         assert!(items.open(None).unwrap().is_empty());
         let back = items.sync("watch", &[draft()], None).unwrap();
         assert_eq!(back.new, vec!["ci:1"]);
+        // A title is flattened and clipped.
+        let long = format!("a\n\nb {}", "x".repeat(400));
+        items.sync("watch", &[titled(&long)], None).unwrap();
+        let t = items.get("ci:1").unwrap().unwrap().title;
+        assert!(!t.contains('\n'));
+        assert!(t.chars().count() <= 200);
     }
 
     #[test]
     fn acknowledged_stops_alerting_until_the_item_changes() {
-        let items = items();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ghost.db");
+        let items = Items::new(Arc::new(Store::open(&db).unwrap()));
         let t0 = utcnow();
         let at = |s: i64| Some(t0 + Duration::seconds(s));
         items.sync("watch", &[draft()], Some(t0)).unwrap();
@@ -758,60 +765,33 @@ mod tests {
         assert!(item.needs_alerting(at(2)), "delivered isn't heard");
         items.acknowledge("ci:1", at(3), None).unwrap();
         assert!(!items.get("ci:1").unwrap().unwrap().needs_alerting(at(4)));
-        let changed = items
+        // Acknowledged survives a restart.
+        let again = Items::new(Arc::new(Store::open(&db).unwrap()));
+        assert_eq!(
+            again.get("ci:1").unwrap().unwrap().state(at(4)),
+            State::Acknowledged
+        );
+        let changed = again
             .sync("watch", &[titled("CI failed twice")], at(5))
             .unwrap();
         assert_eq!(changed.changed, vec!["ci:1"]);
-        assert!(items.get("ci:1").unwrap().unwrap().needs_alerting(at(6)));
-    }
-
-    #[test]
-    fn snooze_hides_until_its_time() {
-        let items = items();
-        let now = utcnow();
-        items.sync("watch", &[draft()], Some(now)).unwrap();
-        items.snooze("ci:1", now + Duration::minutes(30)).unwrap();
-        let item = items.get("ci:1").unwrap().unwrap();
+        assert!(again.get("ci:1").unwrap().unwrap().needs_alerting(at(6)));
+        // A snooze hides it until its time, and survives a restart too.
+        let now = t0 + Duration::seconds(10);
+        again
+            .sync(
+                "other",
+                &[ItemDraft::new("ci:2", "Deploy waiting")],
+                Some(now),
+            )
+            .unwrap();
+        again.snooze("ci:2", now + Duration::minutes(30)).unwrap();
+        let item = Items::new(Arc::new(Store::open(&db).unwrap()))
+            .get("ci:2")
+            .unwrap()
+            .unwrap();
         assert_eq!(item.state(Some(now + Duration::minutes(1))), State::Snoozed);
         assert_eq!(item.state(Some(now + Duration::minutes(31))), State::New);
-    }
-
-    #[test]
-    fn acknowledge_and_snooze_survive_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("ghost.db");
-        let store = Arc::new(Store::open(&db).unwrap());
-        Items::new(store.clone())
-            .sync("watch", &[draft()], None)
-            .unwrap();
-        Items::new(store.clone())
-            .acknowledge("ci:1", None, None)
-            .unwrap();
-        drop(store);
-        let again = Items::new(Arc::new(Store::open(&db).unwrap()));
-        assert_eq!(
-            again.get("ci:1").unwrap().unwrap().state(None),
-            State::Acknowledged
-        );
-    }
-
-    #[test]
-    fn a_key_open_under_another_source_is_left_to_it() {
-        let items = items();
-        items.sync("a", &[draft()], None).unwrap();
-        let other = items.sync("b", &[titled("something else")], None).unwrap();
-        assert!(!other.any());
-        assert_eq!(items.get("ci:1").unwrap().unwrap().source, "a");
-    }
-
-    #[test]
-    fn a_title_is_flattened_and_clipped() {
-        let items = items();
-        let long = format!("a\n\nb {}", "x".repeat(400));
-        items.sync("watch", &[titled(&long)], None).unwrap();
-        let t = items.get("ci:1").unwrap().unwrap().title;
-        assert!(!t.contains('\n'));
-        assert!(t.chars().count() <= 200);
     }
 
     // --- changes that outlive the session (ADR 0030) -----------------------------------
@@ -885,7 +865,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unrelated_turn_sets_the_change_aside() {
+    async fn an_unrelated_turn_sets_the_change_aside_and_a_no_still_cancels() {
         let (_, gate, _) = setup();
         let p = prepare(&gate, approve(), "s1").await;
         let (verdict, outcome) = gate
@@ -899,10 +879,7 @@ mod tests {
         );
         assert_eq!(status(&gate, &p.id), ProposalStatus::Pending);
         assert_eq!(waiting_ids(&gate), vec![p.id.clone()]);
-    }
 
-    #[tokio::test]
-    async fn a_no_still_cancels() {
         let (_, gate, _) = setup();
         let p = prepare(&gate, approve(), "s1").await;
         gate.on_user_turn("s1", "no", None, "").await.unwrap();
@@ -925,10 +902,8 @@ mod tests {
         let events = events(&gate, &p.id);
         assert!(events.iter().any(|e| e == "set_aside"));
         assert_eq!(events.last().map(String::as_str), Some("finished"));
-    }
 
-    #[tokio::test]
-    async fn a_change_that_went_stale_is_refused_when_confirmed_later() {
+        // One that went stale while it waited is refused when confirmed later.
         let (_, gate, writer) = setup();
         let p = prepare(&gate, approve(), "s1").await;
         gate.set_aside("s1", "hung up").unwrap();
@@ -938,19 +913,33 @@ mod tests {
         assert_eq!(status(&gate, &p.id), ProposalStatus::Stale);
     }
 
+    /// ADR 0035: one set of permissions, so whichever agent proposed a change, any session
+    /// may take it up and answer it.
     #[tokio::test]
-    async fn bring_back_attaches_it_to_another_session() {
-        let (_, gate, _) = setup();
-        let p = prepare(&gate, approve(), "old").await;
+    async fn any_session_brings_back_any_waiting_change() {
+        let (_, gate, _) = setup_with(ASK);
+        let p = submit(&gate, "old", Some("brand")).await;
         gate.set_aside("old", "hung up").unwrap();
-        assert_eq!(gate.bring_back(&p.id, "new").unwrap().unwrap().id, p.id);
-        let (verdict, outcome) = gate.on_user_turn("new", "yes", None, "").await.unwrap();
+        assert_eq!(
+            gate.bring_back(&p.id, "ghost-session").unwrap().unwrap().id,
+            p.id
+        );
+        let (verdict, outcome) = gate
+            .on_user_turn("ghost-session", "yes", None, "")
+            .await
+            .unwrap();
         assert_eq!(verdict, Verdict::Affirmative);
         assert_eq!(outcome.unwrap().status, OutcomeStatus::Success);
+        let q = submit(&gate, "older", None).await;
+        gate.set_aside("older", "hung up").unwrap();
+        assert_eq!(
+            gate.bring_back(&q.id, "maya-session").unwrap().unwrap().id,
+            q.id
+        );
     }
 
     #[tokio::test]
-    async fn the_wait_comes_from_the_policy_file() {
+    async fn the_wait_comes_from_the_policy_file_and_is_bounded() {
         let (_, gate, _) = setup_with("[defaults]\npending_ttl = 600\n");
         let p = prepare(&gate, approve(), "s1").await;
         let wait = p.expires_at - p.created_at;
@@ -961,6 +950,20 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(status(&gate, &p.id), ProposalStatus::Expired);
+        let p = AutonomyPolicy::parse("[defaults]\npending_ttl = 900\n", "<test>").unwrap();
+        assert_eq!(
+            AutonomyPolicy::parse(&p.to_toml(), "<test>")
+                .unwrap()
+                .pending_ttl,
+            Some(900)
+        );
+        for bad in ["5", "\"an hour\"", "true"] {
+            assert!(
+                AutonomyPolicy::parse(&format!("[defaults]\npending_ttl = {bad}\n"), "<test>")
+                    .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     const ASK: &str = "[permissions]\nmode = \"ask\"\n";
@@ -990,73 +993,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_change_blocked_while_it_waited_is_refused_when_clicked() {
+    async fn a_change_blocked_while_it_waited_is_refused_when_clicked_or_spoken() {
         // The operator blocked it during the hour it waited: the yes no longer runs it.
-        let (_, gate, writer) = setup_with(ASK);
-        let p = submit(&gate, "s1", None).await;
-        gate.set_aside("s1", "hung up").unwrap();
-        gate.set_autonomy(AutonomyPolicy::parse(BLOCKED, "<test>").unwrap());
-        let outcome = gate.confirm_id(&p.id, "ui", None).await.unwrap();
-        assert_refused_as_blocked(&gate, &writer, &p, outcome);
-    }
-
-    #[tokio::test]
-    async fn a_change_blocked_while_it_waited_is_refused_when_spoken() {
-        let (_, gate, writer) = setup_with(ASK);
-        let p = submit(&gate, "s1", None).await;
-        gate.set_autonomy(AutonomyPolicy::parse(BLOCKED, "<test>").unwrap());
-        let (verdict, outcome) = gate.on_user_turn("s1", "yes", None, "").await.unwrap();
-        assert_eq!(verdict, Verdict::Affirmative);
-        assert_refused_as_blocked(&gate, &writer, &p, outcome);
-    }
-
-    /// ADR 0035: one set of permissions, so whichever agent proposed a change, any session
-    /// may take it up and answer it.
-    #[tokio::test]
-    async fn any_session_brings_up_any_waiting_change() {
-        let (_, gate, _) = setup_with(ASK);
-        let p = submit(&gate, "old", Some("brand")).await;
-        gate.set_aside("old", "hung up").unwrap();
-        assert_eq!(
-            gate.bring_back(&p.id, "ghost-session").unwrap().unwrap().id,
-            p.id
-        );
-        let (verdict, outcome) = gate
-            .on_user_turn("ghost-session", "yes", None, "")
-            .await
-            .unwrap();
-        assert_eq!(verdict, Verdict::Affirmative);
-        assert_eq!(outcome.unwrap().status, OutcomeStatus::Success);
-        let q = submit(&gate, "older", None).await;
-        gate.set_aside("older", "hung up").unwrap();
-        assert_eq!(
-            gate.bring_back(&q.id, "maya-session").unwrap().unwrap().id,
-            q.id
-        );
-    }
-
-    #[test]
-    fn pending_ttl_round_trips_and_is_bounded() {
-        let p = AutonomyPolicy::parse("[defaults]\npending_ttl = 900\n", "<test>").unwrap();
-        assert_eq!(
-            AutonomyPolicy::parse(&p.to_toml(), "<test>")
-                .unwrap()
-                .pending_ttl,
-            Some(900)
-        );
-        for bad in ["5", "\"an hour\"", "true"] {
-            assert!(
-                AutonomyPolicy::parse(&format!("[defaults]\npending_ttl = {bad}\n"), "<test>")
-                    .is_err(),
-                "{bad}"
-            );
+        for spoken in [false, true] {
+            let (_, gate, writer) = setup_with(ASK);
+            let p = submit(&gate, "s1", None).await;
+            if !spoken {
+                gate.set_aside("s1", "hung up").unwrap();
+            }
+            gate.set_autonomy(AutonomyPolicy::parse(BLOCKED, "<test>").unwrap());
+            let outcome = if spoken {
+                let (verdict, outcome) = gate.on_user_turn("s1", "yes", None, "").await.unwrap();
+                assert_eq!(verdict, Verdict::Affirmative);
+                outcome
+            } else {
+                gate.confirm_id(&p.id, "ui", None).await.unwrap()
+            };
+            assert_refused_as_blocked(&gate, &writer, &p, outcome);
         }
     }
 
     // --- the waiting list ----------------------------------------------------------------
 
     #[tokio::test]
-    async fn the_list_has_the_waiting_changes_and_ghosts_problems() {
+    async fn the_list_has_the_waiting_changes_ghosts_problems_and_notes_that_never_alert() {
         let (store, gate, _) = setup();
         let p = prepare(
             &gate,
@@ -1070,77 +1030,46 @@ mod tests {
             "server:github".to_string(),
             "The github server is down".to_string(),
         )]));
-        let calls = Arc::new(Mutex::new(Vec::<i32>::new()));
-        let waiting = {
-            let problems = problems.clone();
-            let calls = calls.clone();
-            WaitingList::new(Items::new(store))
-                .with_changes(gate.clone())
-                .with_problems(Arc::new(move || problems.lock().unwrap().clone()))
-                .with_on_change(Arc::new(move || calls.lock().unwrap().push(1)))
-        };
-        let keys: Vec<String> = waiting
-            .refresh(None)
-            .unwrap()
-            .into_iter()
-            .map(|i| i.key)
-            .collect();
-        assert_eq!(keys, vec![change_key(&p.id), "server:github".to_string()]);
-        assert_eq!(*calls.lock().unwrap(), vec![1]);
-        assert_eq!(waiting.count(None).unwrap(), 2);
-        gate.cancel_id(&p.id, "never mind").unwrap();
-        problems.lock().unwrap().clear();
-        assert!(waiting.refresh(None).unwrap().is_empty());
-        assert_eq!(*calls.lock().unwrap(), vec![1, 1]);
-    }
-
-    #[test]
-    fn a_note_is_on_the_list_to_see_and_never_alerts() {
         // ADR 0056: Ghost's note about its own speed is for the screen; a wake read it aloud
         // twice running (2026-11-12) because a problem is told like anything else.
-        let problems = Arc::new(Mutex::new(vec![(
-            "app:github".to_string(),
-            "github needs signing in again".to_string(),
-        )]));
         let notes = Arc::new(Mutex::new(vec![(
             "model:slow".to_string(),
             "Replies are starting slowly".to_string(),
         )]));
+        let calls = Arc::new(Mutex::new(Vec::<i32>::new()));
         let waiting = {
             let problems = problems.clone();
             let notes = notes.clone();
-            WaitingList::new(items())
+            let calls = calls.clone();
+            WaitingList::new(Items::new(store))
+                .with_changes(gate.clone())
                 .with_problems(Arc::new(move || problems.lock().unwrap().clone()))
                 .with_notes(Arc::new(move || notes.lock().unwrap().clone()))
+                .with_on_change(Arc::new(move || calls.lock().unwrap().push(1)))
         };
         let open = waiting.refresh(None).unwrap();
         let keys: Vec<&str> = open.iter().map(|i| i.key.as_str()).collect();
         assert_eq!(
             keys,
-            vec!["app:github", "model:slow"],
-            "both are on the list"
+            vec![change_key(&p.id).as_str(), "server:github", "model:slow"]
         );
+        assert_eq!(*calls.lock().unwrap(), vec![1]);
         let note = open.iter().find(|i| i.key == "model:slow").unwrap();
         assert_eq!(note.response, Response::Show.as_str());
         assert!(!note.needs_alerting(None), "a note is never announced");
         assert_eq!(
             waiting.count(None).unwrap(),
-            1,
-            "only the problem needs the operator"
+            2,
+            "only the change and the problem need the operator"
         );
-        // A note that holds stays one item; one that clears is resolved like a problem.
+        // Settled, cleared and gone: each is resolved.
+        gate.cancel_id(&p.id, "never mind").unwrap();
+        problems.lock().unwrap().clear();
         notes.lock().unwrap().clear();
-        let keys: Vec<String> = waiting
-            .refresh(None)
-            .unwrap()
-            .into_iter()
-            .map(|i| i.key)
-            .collect();
-        assert_eq!(keys, vec!["app:github".to_string()]);
-    }
+        assert!(waiting.refresh(None).unwrap().is_empty());
+        assert_eq!(*calls.lock().unwrap(), vec![1, 1]);
 
-    #[tokio::test]
-    async fn the_model_reads_typed_fields_only() {
+        // The model reads the list's typed fields only.
         let (store, gate, _) = setup();
         let p = prepare(&gate, approve(), "s1").await;
         let waiting = WaitingList::new(Items::new(store)).with_changes(gate.clone());

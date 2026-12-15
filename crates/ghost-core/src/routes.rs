@@ -1332,8 +1332,9 @@ mod tests {
         ItemDraft::new(key, title)
     }
 
-    fn one(keys: &[&str]) -> Vec<Vec<String>> {
-        vec![keys.iter().map(|k| (*k).to_string()).collect()]
+    /// `times` deliveries of the same keys.
+    fn sent(keys: &[&str], times: usize) -> Vec<Vec<String>> {
+        vec![keys.iter().map(|k| (*k).to_string()).collect(); times]
     }
 
     fn engine(
@@ -1388,45 +1389,85 @@ mod tests {
         engine(&FIVE, true, |_| {})
     }
 
+    fn via(items: &Items, key: &str) -> Option<String> {
+        items.get(key).unwrap().unwrap().delivered_via
+    }
+
     #[tokio::test]
-    async fn away_from_the_desk_it_goes_to_the_phone_then_escalates_to_a_call() {
-        let (e, routes, _) = engine(&FIVE, false, |p| {
-            p.urgency = vec![("eng/ci".into(), Urgency::Call)];
-        });
+    async fn away_from_the_desk_the_phone_comes_first_and_only_call_urgency_calls_within_the_cap() {
+        let call = |p: &mut RoutePolicy| p.urgency = vec![("eng/ci".into(), Urgency::Call)];
+        let (e, routes, _) = engine(&FIVE, false, call);
         e.tick(Some(t0())).await.unwrap();
-        assert_eq!(routes[&RouteName::Phone].got(), one(&["eng:ci:1"]));
+        assert_eq!(routes[&RouteName::Phone].got(), sent(&["eng:ci:1"], 1));
         assert!(routes[&RouteName::Desk].got().is_empty());
         e.tick(mins(5)).await.unwrap(); // still waiting for an acknowledgment
         assert!(routes[&RouteName::Call].got().is_empty());
         e.tick(mins(16)).await.unwrap();
-        assert_eq!(routes[&RouteName::Call].got(), one(&["eng:ci:1"]));
-    }
+        assert_eq!(routes[&RouteName::Call].got(), sent(&["eng:ci:1"], 1));
 
-    #[tokio::test]
-    async fn notify_never_goes_past_the_phone() {
+        // Notify, the default, never goes past the phone.
         let (e, routes, _) = plain();
         for m in [0, 16, 40] {
             e.tick(mins(m)).await.unwrap();
         }
-        assert_eq!(routes[&RouteName::Phone].got(), one(&["eng:ci:1"]));
+        assert_eq!(routes[&RouteName::Phone].got(), sent(&["eng:ci:1"], 1));
         assert!(routes[&RouteName::Call].got().is_empty());
+
+        // Over the hour's calls, the route below takes it.
+        let (e, routes, _) = engine(&[RouteName::Digest, RouteName::Call], false, |p| {
+            call(p);
+            p.calls_per_hour = 1;
+        });
+        e.set_calls(vec![t0() - Duration::minutes(10)]);
+        e.tick(Some(t0())).await.unwrap();
+        assert!(routes[&RouteName::Call].got().is_empty());
+
+        // ntfy is last on any ladder louder than the digest, and off unless enabled.
+        let mut enabled = FIVE.to_vec();
+        enabled.push(RouteName::Ntfy);
+        let (e, _, items) = engine(&enabled, false, |_| {});
+        let item = items.get("eng:ci:1").unwrap().unwrap();
+        let ladder = e.ladder(&item, t0());
+        assert_eq!(ladder.last(), Some(&RouteName::Ntfy));
+        assert_eq!(ladder.first(), Some(&RouteName::Phone));
+        // Off unless the operator enabled it.
+        let (e, _, items) = plain();
+        let item = items.get("eng:ci:1").unwrap().unwrap();
+        assert!(!e.ladder(&item, t0()).contains(&RouteName::Ntfy));
     }
 
     #[tokio::test]
-    async fn at_the_desk_nobody_answering_goes_on_at_once() {
+    async fn a_route_that_does_not_reach_the_operator_hands_the_item_on() {
+        // The desk speaks and nobody answers: the desktop at once.
         let (e, routes, items) = at_desk();
         routes[&RouteName::Desk].answer(Delivery::NotHeard);
         e.tick(Some(t0())).await.unwrap();
-        assert_eq!(routes[&RouteName::Desk].got(), one(&["eng:ci:1"]));
-        assert_eq!(routes[&RouteName::Desktop].got(), one(&["eng:ci:1"]));
+        assert_eq!(routes[&RouteName::Desk].got(), sent(&["eng:ci:1"], 1));
+        assert_eq!(routes[&RouteName::Desktop].got(), sent(&["eng:ci:1"], 1));
+        assert_eq!(via(&items, "eng:ci:1").as_deref(), Some("desktop"));
+
+        // notify-send missing and the desk busy: the phone still hears of it (QA, 2026-10-27).
+        let (e, routes, items) = at_desk();
+        routes[&RouteName::Desk].answer(Delivery::Unavailable);
+        routes[&RouteName::Desktop].answer(Delivery::Unavailable);
+        for m in (0..105).step_by(15) {
+            e.tick(mins(m)).await.unwrap();
+        }
+        assert_eq!(routes[&RouteName::Phone].got(), sent(&["eng:ci:1"], 1));
+        assert_eq!(via(&items, "eng:ci:1").as_deref(), Some("phone"));
+
+        // A route that fails is skipped, not fatal, and the item stays new.
+        let (e, routes, items) = plain();
+        routes[&RouteName::Phone]
+            .broken
+            .store(true, Ordering::SeqCst);
         assert_eq!(
-            items
-                .get("eng:ci:1")
-                .unwrap()
-                .unwrap()
-                .delivered_via
-                .as_deref(),
-            Some("desktop")
+            e.tick(Some(t0())).await.unwrap(),
+            vec![(RouteName::Phone, Delivery::Unavailable)]
+        );
+        assert_eq!(
+            items.get("eng:ci:1").unwrap().unwrap().state(Some(t0())),
+            State::New
         );
     }
 
@@ -1444,7 +1485,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn heard_is_the_acknowledgment() {
+    async fn heard_is_the_acknowledgment_and_it_holds_until_the_item_changes() {
         let (e, routes, items) = at_desk();
         routes[&RouteName::Desk].answer(Delivery::Heard);
         e.tick(Some(t0())).await.unwrap();
@@ -1454,99 +1495,45 @@ mod tests {
             items.get("eng:ci:1").unwrap().unwrap().state(Some(t0())),
             State::Acknowledged
         );
-    }
-
-    #[tokio::test]
-    async fn an_acknowledged_item_stops_until_it_changes() {
-        let (e, routes, items) = plain();
-        e.tick(Some(t0())).await.unwrap();
-        items.acknowledge("eng:ci:1", mins(1), None).unwrap();
-        e.tick(mins(20)).await.unwrap();
-        assert_eq!(routes[&RouteName::Phone].got(), one(&["eng:ci:1"]));
         items
             .sync(
                 "watch:eng/ci",
                 &[ci("eng:ci:1", "CI failed again")],
-                mins(21),
+                mins(31),
             )
             .unwrap();
-        e.tick(mins(22)).await.unwrap();
-        assert_eq!(
-            routes[&RouteName::Phone].got(),
-            vec![vec!["eng:ci:1".to_string()], vec!["eng:ci:1".to_string()]]
+        e.tick(mins(32)).await.unwrap();
+        assert_eq!(routes[&RouteName::Desk].got(), sent(&["eng:ci:1"], 2));
+
+        // The desk's voice acknowledges only the titles it could give.
+        let (e, routes, items) = at_desk();
+        routes[&RouteName::Desk].answer(Delivery::Heard);
+        *lock(&routes[&RouteName::Desk].names) = Some(5); // what the session's note carries
+        many(&e, &items, 7);
+        e.tick(Some(t0())).await.unwrap();
+        let mut left: Vec<String> = items
+            .open(None)
+            .unwrap()
+            .into_iter()
+            .filter(|i| i.needs_alerting(Some(t0())))
+            .map(|i| i.key)
+            .collect();
+        left.sort();
+        assert_eq!(left, vec!["w5", "w6"]);
+        assert!(
+            left.iter()
+                .all(|k| via(&items, k).as_deref() == Some("desk"))
         );
     }
 
     #[tokio::test]
-    async fn only_enabled_routes_with_a_route_behind_them_are_used() {
+    async fn only_enabled_routes_are_used_and_a_note_shown_not_told_reaches_none() {
         let (e, routes, _) = engine(&[RouteName::Digest], false, |_| {});
         e.tick(Some(t0())).await.unwrap();
         assert!(routes.values().all(|r| r.got().is_empty()));
-        let keys: Vec<String> = e
-            .digest(Some(t0()))
-            .unwrap()
-            .into_iter()
-            .map(|i| i.key)
-            .collect();
-        assert_eq!(keys, vec!["eng:ci:1"]);
-    }
+        assert_eq!(digest_keys(&e), vec!["eng:ci:1"]);
 
-    #[tokio::test]
-    async fn quiet_hours_and_do_not_disturb_hold_everything_for_the_digest() {
-        let (e, routes, _) = engine(&FIVE, false, |p| {
-            p.quiet_hours = Some((
-                NaiveTime::from_hms_opt(14, 0, 0).unwrap(),
-                NaiveTime::from_hms_opt(16, 0, 0).unwrap(),
-            ));
-        });
-        e.tick(Some(t0())).await.unwrap();
-        assert!(routes[&RouteName::Phone].got().is_empty());
-        let (e2, routes2, _) = plain();
-        e2.quiet_until(Some(t0() + Duration::hours(1))).unwrap();
-        e2.tick(Some(t0())).await.unwrap();
-        assert!(routes2[&RouteName::Phone].got().is_empty());
-        e2.tick(mins(61)).await.unwrap();
-        assert_eq!(routes2[&RouteName::Phone].got(), one(&["eng:ci:1"]));
-    }
-
-    #[tokio::test]
-    async fn a_new_item_waits_out_the_batch_window() {
-        let (e, routes, items) = plain();
-        e.set_policy(RoutePolicy {
-            enabled: e.policy().enabled,
-            batch_secs: 120,
-            ..Default::default()
-        });
-        e.tick(Some(t0() + Duration::seconds(30))).await.unwrap();
-        assert!(routes[&RouteName::Phone].got().is_empty());
-        items
-            .sync(
-                "watch:eng/ci",
-                &[ci("eng:ci:1", "CI failed on main"), ci("eng:ci:2", "again")],
-                Some(t0() + Duration::seconds(10)),
-            )
-            .unwrap();
-        e.tick(mins(3)).await.unwrap();
-        assert_eq!(
-            routes[&RouteName::Phone].got(),
-            one(&["eng:ci:1", "eng:ci:2"]),
-            "together"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_call_cap_drops_to_the_route_below() {
-        let (e, routes, _) = engine(&[RouteName::Digest, RouteName::Call], false, |p| {
-            p.urgency = vec![("eng/ci".into(), Urgency::Call)];
-            p.calls_per_hour = 1;
-        });
-        e.set_calls(vec![t0() - Duration::minutes(10)]);
-        e.tick(Some(t0())).await.unwrap();
-        assert!(routes[&RouteName::Call].got().is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_item_shown_and_not_told_reaches_no_route_and_no_digest() {
+        // An item shown and not told reaches no route and no digest.
         let (e, routes, items) = at_desk();
         items
             .sync(
@@ -1570,18 +1557,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_route_that_fails_is_skipped_not_fatal() {
-        let (e, routes, items) = plain();
-        routes[&RouteName::Phone]
-            .broken
-            .store(true, Ordering::SeqCst);
-        assert_eq!(
-            e.tick(Some(t0())).await.unwrap(),
-            vec![(RouteName::Phone, Delivery::Unavailable)]
+    async fn quiet_hours_and_do_not_disturb_hold_everything_for_the_digest() {
+        let (e, routes, _) = engine(&FIVE, false, |p| {
+            p.quiet_hours = Some((
+                NaiveTime::from_hms_opt(14, 0, 0).unwrap(),
+                NaiveTime::from_hms_opt(16, 0, 0).unwrap(),
+            ));
+        });
+        e.tick(Some(t0())).await.unwrap();
+        assert!(routes[&RouteName::Phone].got().is_empty());
+        let (e2, routes2, _) = plain();
+        e2.quiet_until(Some(t0() + Duration::hours(1))).unwrap();
+        e2.tick(Some(t0())).await.unwrap();
+        assert!(routes2[&RouteName::Phone].got().is_empty());
+        e2.tick(mins(61)).await.unwrap();
+        assert_eq!(routes2[&RouteName::Phone].got(), sent(&["eng:ci:1"], 1));
+
+        // Quiet hours may run across midnight.
+        let p = RoutePolicy {
+            quiet_hours: Some((
+                NaiveTime::from_hms_opt(22, 0, 0).unwrap(),
+                NaiveTime::from_hms_opt(7, 0, 0).unwrap(),
+            )),
+            ..Default::default()
+        };
+        let at = |h: u32| t0().with_hour(h).unwrap().naive_utc();
+        assert!(p.is_quiet(at(23)) && p.is_quiet(at(6)));
+        assert!(!p.is_quiet(at(12)));
+
+        // Do not disturb outlives a restart.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("ghost.db")).unwrap());
+        RouteEngine::new(Items::new(store.clone()))
+            .unwrap()
+            .quiet_until(Some(t0() + Duration::hours(1)))
+            .unwrap();
+        let again = RouteEngine::new(Items::new(store.clone())).unwrap();
+        assert_eq!(again.dnd_until(), Some(t0() + Duration::hours(1)));
+        assert!(again.quiet(t0()));
+        again.quiet_until(None).unwrap();
+        assert!(
+            RouteEngine::new(Items::new(store))
+                .unwrap()
+                .dnd_until()
+                .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_new_item_waits_out_the_batch_window() {
+        let (e, routes, items) = plain();
+        e.set_policy(RoutePolicy {
+            enabled: e.policy().enabled,
+            batch_secs: 120,
+            ..Default::default()
+        });
+        e.tick(Some(t0() + Duration::seconds(30))).await.unwrap();
+        assert!(routes[&RouteName::Phone].got().is_empty());
+        items
+            .sync(
+                "watch:eng/ci",
+                &[ci("eng:ci:1", "CI failed on main"), ci("eng:ci:2", "again")],
+                Some(t0() + Duration::seconds(10)),
+            )
+            .unwrap();
+        e.tick(mins(3)).await.unwrap();
         assert_eq!(
-            items.get("eng:ci:1").unwrap().unwrap().state(Some(t0())),
-            State::New
+            routes[&RouteName::Phone].got(),
+            sent(&["eng:ci:1", "eng:ci:2"], 1),
+            "together"
         );
     }
 
@@ -1609,48 +1653,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unavailable_route_hands_the_item_on() {
-        // notify-send missing and the desk busy: the phone still hears of it (QA, 2026-10-27)
-        let (e, routes, items) = at_desk();
-        routes[&RouteName::Desk].answer(Delivery::Unavailable);
-        routes[&RouteName::Desktop].answer(Delivery::Unavailable);
-        for m in (0..105).step_by(15) {
-            e.tick(mins(m)).await.unwrap();
-        }
-        assert_eq!(routes[&RouteName::Phone].got(), one(&["eng:ci:1"]));
-        assert_eq!(
-            items
-                .get("eng:ci:1")
-                .unwrap()
-                .unwrap()
-                .delivered_via
-                .as_deref(),
-            Some("phone")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_snooze_ends_and_the_item_alerts_again_from_the_start() {
-        let (e, routes, items) = plain(); // away from the desk: the phone is the whole ladder
-        e.tick(Some(t0())).await.unwrap();
-        items
-            .snooze("eng:ci:1", t0() + Duration::minutes(30))
-            .unwrap();
-        e.tick(mins(20)).await.unwrap();
-        assert_eq!(
-            routes[&RouteName::Phone].got(),
-            one(&["eng:ci:1"]),
-            "snoozed: nothing"
-        );
-        e.tick(mins(31)).await.unwrap();
-        assert_eq!(
-            routes[&RouteName::Phone].got(),
-            vec![vec!["eng:ci:1".to_string()], vec!["eng:ci:1".to_string()]]
-        );
-    }
-
-    #[tokio::test]
-    async fn after_a_snooze_at_the_desk_it_starts_at_the_desk_again() {
+    async fn a_snooze_holds_the_item_then_it_starts_at_the_desk_again() {
         let (e, routes, items) = at_desk();
         routes[&RouteName::Desk].answer(Delivery::NotHeard);
         e.tick(Some(t0())).await.unwrap(); // the desk, then the desktop at once
@@ -1658,11 +1661,14 @@ mod tests {
             .snooze("eng:ci:1", t0() + Duration::minutes(30))
             .unwrap();
         routes[&RouteName::Desk].answer(Delivery::Delivered);
-        e.tick(mins(31)).await.unwrap();
+        e.tick(mins(20)).await.unwrap();
         assert_eq!(
             routes[&RouteName::Desk].got(),
-            vec![vec!["eng:ci:1".to_string()], vec!["eng:ci:1".to_string()]]
+            sent(&["eng:ci:1"], 1),
+            "snoozed: nothing"
         );
+        e.tick(mins(31)).await.unwrap();
+        assert_eq!(routes[&RouteName::Desk].got(), sent(&["eng:ci:1"], 2));
     }
 
     fn many(e: &RouteEngine, items: &Items, n: usize) -> Vec<Item> {
@@ -1693,7 +1699,18 @@ mod tests {
     #[test]
     fn the_digest_acknowledges_only_the_titles_it_said_once_the_operator_replies() {
         let (e, _, items) = plain();
-        let mut d = SpokenDigest::new(e.clone(), &many(&e, &items, 5));
+        let waiting = many(&e, &items, 5);
+
+        // A digest the voice never spoke marks nothing, whatever follows.
+        let mut unspoken = SpokenDigest::new(e.clone(), &waiting);
+        unspoken.on_turn("user", "hello?", Some(t0())).unwrap();
+        unspoken
+            .on_turn("assistant", "Sure, what do you need?", Some(t0()))
+            .unwrap();
+        unspoken.on_turn("user", "nothing", Some(t0())).unwrap();
+        assert!(states(&items).iter().all(|(s, _)| *s == State::New));
+
+        let mut d = SpokenDigest::new(e.clone(), &waiting);
         assert_eq!(
             d.text,
             "Hi. Five things are waiting: Item 0; Item 1; Item 2, and two more."
@@ -1716,57 +1733,8 @@ mod tests {
         );
         d.on_turn("user", "and the rest?", Some(t0())).unwrap();
         assert_eq!(digest_keys(&e), left, "only the first reply counts");
-    }
 
-    #[test]
-    fn a_digest_that_was_never_spoken_marks_nothing() {
-        let (e, _, items) = plain();
-        let mut d = SpokenDigest::new(e.clone(), &many(&e, &items, 5));
-        d.on_turn("user", "hello?", Some(t0())).unwrap(); // the voice failed: the operator never heard it
-        d.on_turn("assistant", "Sure, what do you need?", Some(t0()))
-            .unwrap();
-        d.on_turn("user", "nothing", Some(t0())).unwrap();
-        assert!(states(&items).iter().all(|(s, _)| *s == State::New));
-    }
-
-    #[tokio::test]
-    async fn desk_voice_acknowledges_only_the_titles_it_could_give() {
-        let (e, routes, items) = at_desk();
-        routes[&RouteName::Desk].answer(Delivery::Heard);
-        *lock(&routes[&RouteName::Desk].names) = Some(5); // what the session's note carries
-        many(&e, &items, 7);
-        e.tick(Some(t0())).await.unwrap();
-        let mut left: Vec<String> = items
-            .open(None)
-            .unwrap()
-            .into_iter()
-            .filter(|i| i.needs_alerting(Some(t0())))
-            .map(|i| i.key)
-            .collect();
-        left.sort();
-        assert_eq!(left, vec!["w5", "w6"]);
-        assert!(
-            left.iter().all(|k| {
-                items.get(k).unwrap().unwrap().delivered_via.as_deref() == Some("desk")
-            })
-        );
-    }
-
-    #[test]
-    fn spoken_digest_counts_and_clips() {
-        let many: Vec<ItemDraft> = (0..5)
-            .map(|i| ci(&format!("k{i}"), &format!("Item {i}")))
-            .collect();
-        let items = Items::new(Arc::new(Store::in_memory().unwrap()));
-        items.sync("s", &many, Some(t0())).unwrap();
-        let out = spoken_digest(&items.open(None).unwrap(), DIGEST_TITLES);
-        assert!(
-            out.starts_with("Hi. Five things are waiting: Item 0; Item 1; Item 2, and two more")
-        );
-    }
-
-    #[test]
-    fn a_question_in_the_digest_is_put_last_as_a_question() {
+        // A question in the digest is put last, as a question.
         let store = Arc::new(Store::in_memory().unwrap());
         let waiting = Arc::new(crate::waiting::WaitingList::new(Items::new(store.clone())));
         let items = Items::new(store.clone());
@@ -1796,35 +1764,6 @@ mod tests {
         assert_eq!(d.questions().len(), 1);
     }
 
-    #[tokio::test]
-    async fn ntfy_is_last_on_any_ladder_louder_than_the_digest() {
-        let mut enabled = FIVE.to_vec();
-        enabled.push(RouteName::Ntfy);
-        let (e, _, items) = engine(&enabled, false, |_| {});
-        let item = items.get("eng:ci:1").unwrap().unwrap();
-        let ladder = e.ladder(&item, t0());
-        assert_eq!(ladder.last(), Some(&RouteName::Ntfy));
-        assert_eq!(ladder.first(), Some(&RouteName::Phone));
-        // Off unless the operator enabled it.
-        let (e, _, items) = plain();
-        let item = items.get("eng:ci:1").unwrap().unwrap();
-        assert!(!e.ladder(&item, t0()).contains(&RouteName::Ntfy));
-    }
-
-    #[test]
-    fn the_ntfy_topic_and_token_are_password_names() {
-        let p = routes_of(
-            "[routes]\nenabled = [\"ntfy\"]\nntfy = \"NTFY_TOPIC_URL\"\nntfy_token = \"${NTFY_TOKEN}\"\n",
-        )
-        .unwrap();
-        assert_eq!(p.ntfy.as_deref(), Some("NTFY_TOPIC_URL"));
-        assert_eq!(p.ntfy_token.as_deref(), Some("NTFY_TOKEN"));
-        assert_eq!(p.ntfy_per_hour, NTFY_PER_HOUR);
-        assert!(routes_of("[routes]\nntfy = \"https://ntfy.sh/mine\"\n").is_err());
-        let again = routes_of(&p.to_toml().join("\n")).unwrap();
-        assert_eq!(again, p);
-    }
-
     // --- the policy file --------------------------------------------------------------------
 
     fn routes_of(text: &str) -> std::result::Result<RoutePolicy, RouteError> {
@@ -1833,7 +1772,7 @@ mod tests {
     }
 
     #[test]
-    fn routes_live_in_the_policy_file_and_round_trip() {
+    fn routes_live_in_the_policy_file_round_trip_and_a_bad_section_is_refused() {
         let text = "[routes]\nenabled = [\"phone\", \"digest\", \"desk\"]\nquiet_hours = \"22:00-07:00\"\n\
                     [routes.urgency]\n\"eng/ci\" = \"call\"\n[conversations]\ndelete = \"confirm\"\n";
         let p = AutonomyPolicy::parse(text, "<test>").unwrap();
@@ -1860,10 +1799,18 @@ mod tests {
                 "escalate_after = 15"
             ]
         );
-    }
 
-    #[test]
-    fn a_bad_routes_section_is_refused() {
+        // The ntfy topic and token are password names, never values.
+        let p = routes_of(
+            "[routes]\nenabled = [\"ntfy\"]\nntfy = \"NTFY_TOPIC_URL\"\nntfy_token = \"${NTFY_TOKEN}\"\n",
+        )
+        .unwrap();
+        assert_eq!(p.ntfy.as_deref(), Some("NTFY_TOPIC_URL"));
+        assert_eq!(p.ntfy_token.as_deref(), Some("NTFY_TOKEN"));
+        assert_eq!(p.ntfy_per_hour, NTFY_PER_HOUR);
+        assert_eq!(routes_of(&p.to_toml().join("\n")).unwrap(), p);
+
+        // A bad routes section is refused.
         for body in [
             "[routes]\nenabled = [\"pager\"]",
             "[routes]\nescalate_after = 0",
@@ -1871,6 +1818,7 @@ mod tests {
             "[routes]\ncarry = \"everything\"",
             "[routes.urgency]\n\"eng/ci\" = \"scream\"",
             "[routes]\nsurprise = 1",
+            "[routes]\nntfy = \"https://ntfy.sh/mine\"\n",
         ] {
             assert!(routes_of(body).is_err(), "{body}");
         }
@@ -1886,83 +1834,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn quiet_hours_across_midnight() {
-        let p = RoutePolicy {
-            quiet_hours: Some((
-                NaiveTime::from_hms_opt(22, 0, 0).unwrap(),
-                NaiveTime::from_hms_opt(7, 0, 0).unwrap(),
-            )),
-            ..Default::default()
-        };
-        let at = |h: u32| t0().with_hour(h).unwrap().naive_utc();
-        assert!(p.is_quiet(at(23)) && p.is_quiet(at(6)));
-        assert!(!p.is_quiet(at(12)));
-    }
-
     // --- do not disturb, in the operator's words -----------------------------------------------
 
     #[test]
-    fn parse_quiet_reads_the_time() {
-        for (said, hours, minutes) in [
-            ("Nothing until two", 11, 0), // 15:00 now: the next two o'clock is 02:00
-            ("Ghost, do not disturb for an hour", 1, 0),
-            ("no interruptions for 45 minutes", 0, 45),
-            ("quiet till 5:30 pm", 2, 30),
-            ("nothing until noon", 21, 0),
-            ("don't disturb me for half an hour", 0, 30),
+    fn parse_quiet_reads_the_time_and_nothing_else() {
+        let until = |h: i64, m: i64| {
+            Some(Quiet::Until(
+                t0() + Duration::hours(h) + Duration::minutes(m),
+            ))
+        };
+        for (said, want) in [
+            ("Nothing until two", until(11, 0)), // 15:00 now: the next two o'clock is 02:00
+            ("Ghost, do not disturb for an hour", until(1, 0)),
+            ("no interruptions for 45 minutes", until(0, 45)),
+            ("quiet till 5:30 pm", until(2, 30)),
+            ("nothing until noon", until(21, 0)),
+            ("don't disturb me for half an hour", until(0, 30)),
+            // Other words are not quiet.
+            ("nothing", None),
+            ("what's until two", None),
+            ("quiet please", None),
+            ("nothing until later", None),
+            // Quiet asked for with a time that isn't one.
+            ("quiet until 3:75", Some(UNCLEAR)),
+            ("nothing until 14 pm", Some(UNCLEAR)),
+            ("nothing until 25", Some(UNCLEAR)),
+            ("quiet for 9999999 hours", Some(UNCLEAR)),
         ] {
-            assert_eq!(
-                parse_quiet(said, t0()),
-                Some(Quiet::Until(
-                    t0() + Duration::hours(hours) + Duration::minutes(minutes)
-                )),
-                "{said}"
-            );
+            assert_eq!(parse_quiet(said, t0()), want, "{said}");
         }
-    }
-
-    #[test]
-    fn other_words_are_not_quiet() {
-        for said in [
-            "nothing",
-            "what's until two",
-            "quiet please",
-            "nothing until later",
-        ] {
-            assert_eq!(parse_quiet(said, t0()), None, "{said}");
-        }
-    }
-
-    #[test]
-    fn a_time_that_isnt_one_is_not_understood() {
-        for said in [
-            "quiet until 3:75",
-            "nothing until 14 pm",
-            "nothing until 25",
-            "quiet for 9999999 hours",
-        ] {
-            assert_eq!(parse_quiet(said, t0()), Some(UNCLEAR), "{said}");
-        }
-    }
-
-    #[test]
-    fn do_not_disturb_outlives_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(dir.path().join("ghost.db")).unwrap());
-        RouteEngine::new(Items::new(store.clone()))
-            .unwrap()
-            .quiet_until(Some(t0() + Duration::hours(1)))
-            .unwrap();
-        let again = RouteEngine::new(Items::new(store.clone())).unwrap();
-        assert_eq!(again.dnd_until(), Some(t0() + Duration::hours(1)));
-        assert!(again.quiet(t0()));
-        again.quiet_until(None).unwrap();
-        assert!(
-            RouteEngine::new(Items::new(store))
-                .unwrap()
-                .dnd_until()
-                .is_none()
-        );
     }
 }

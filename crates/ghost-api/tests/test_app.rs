@@ -15,7 +15,7 @@ use ghost_core::levels::Autonomy;
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn status_and_wake_sleep() {
+async fn status_build_origin_wake_sleep_and_listening() {
     let w = World::new();
     let c = w.client();
     w.state.set_phase(Phase::Passive, None, None);
@@ -23,11 +23,86 @@ async fn status_and_wake_sleep() {
     assert_eq!(s["phase"], "passive");
     assert_eq!(s["apps"], json!([]));
     assert_eq!(s["pending"], Value::Null);
+    assert_eq!(s["session_origin"], Value::Null);
+    assert_eq!(s["not_listening"], Value::Null);
+    assert_eq!(
+        s["build"],
+        json!({"kind": "dev", "commit": null, "dirty": false, "launcher": null})
+    );
+
+    // Build info reflects launcher and deploy commit.
+    w.state.set_build(Build {
+        kind: BuildKind::Dev,
+        launcher: Some(Launcher::MakeDev),
+        ..Default::default()
+    });
+    assert_eq!(c.get("/status").await["build"]["launcher"], "make-dev");
+    w.state.set_build(Build {
+        kind: BuildKind::Deploy,
+        commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
+        ..Default::default()
+    });
+    let s = c.get("/status").await;
+    assert_eq!(s["version"], "test");
+    assert_eq!(
+        s["build"],
+        json!({
+            "kind": "deploy",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "dirty": false,
+            "launcher": null,
+        })
+    );
+
+    // Session origin persists across phases until Passive.
+    w.state
+        .set_phase(Phase::Listening, Some("sess1"), Some(SessionOrigin::Phone));
+    assert_eq!(c.get("/status").await["session_origin"], "phone");
+    w.state.set_phase(Phase::Speaking, Some("sess1"), None);
+    assert_eq!(c.get("/status").await["session_origin"], "phone");
+    w.state.set_phase(Phase::Passive, None, None);
+    assert_eq!(c.get("/status").await["session_origin"], Value::Null);
+
+    // Wake with text, reject duplicate wake, sleep, and wake into a named line.
     let r = c.post("/wake", Some(json!({"text": "what's up"}))).await;
     assert_eq!(r["ok"], true);
     assert_eq!(w.control.last_call(), json!(["wake", "what's up"]));
     assert_eq!(c.get("/status").await["session_id"], "sess1");
-    assert_eq!(c.post("/wake", None).await["ok"], false); // already awake
+    assert_eq!(c.post("/wake", None).await["ok"], false);
+    assert_eq!(c.post("/sleep", None).await["ok"], true);
+    assert_eq!(c.get("/status").await["phase"], "passive");
+
+    let r = c
+        .post("/wake", Some(json!({"conversation": "legal"})))
+        .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(w.control.last_call(), json!(["wake", null, "legal"]));
+    assert_eq!(c.get("/status").await["conversation"], "legal");
+    assert_eq!(c.post("/sleep", None).await["ok"], true);
+    assert_eq!(c.get("/status").await["phase"], "passive");
+
+    // ADR 0057: listening switch reflected in /status and validated on bounds.
+    assert_eq!(c.get("/listening").await["listening"], true);
+    let r = c
+        .put("/listening", json!({"listening": false, "minutes": 30}))
+        .await;
+    assert_eq!(r["listening"], false);
+    assert_eq!(r["until"], "2026-11-12T18:00:00Z");
+    assert_eq!(w.control.last_call(), json!(["listening", false, 30]));
+    assert_eq!(
+        c.get("/status").await["not_listening"]["until"],
+        "2026-11-12T18:00:00Z"
+    );
+    let r = c.put("/listening", json!({"listening": true})).await;
+    assert_eq!(r["listening"], true);
+    assert_eq!(c.get("/status").await["not_listening"], Value::Null);
+    for bad in [
+        json!({"listening": true, "minutes": 30}),
+        json!({"listening": false, "minutes": 0}),
+        json!({"listening": false, "minutes": 1441}),
+    ] {
+        assert_eq!(c.put("/listening", bad).await.status, 422);
+    }
 }
 
 #[tokio::test]
@@ -57,54 +132,7 @@ async fn the_first_meeting_is_armed_by_the_window_and_taken_once() {
 }
 
 #[tokio::test]
-async fn listening_is_turned_off_and_on_and_the_status_says_so() {
-    // ADR 0057: the switch the desktop, the tray and the phone use.
-    let w = World::new();
-    let c = w.client();
-    w.state.set_phase(Phase::Passive, None, None);
-    assert_eq!(c.get("/status").await["not_listening"], Value::Null);
-    assert_eq!(c.get("/listening").await["listening"], true);
-    let r = c
-        .put("/listening", json!({"listening": false, "minutes": 30}))
-        .await;
-    assert_eq!(r["listening"], false);
-    assert_eq!(r["until"], "2026-11-12T18:00:00Z");
-    assert_eq!(w.control.last_call(), json!(["listening", false, 30]));
-    assert_eq!(
-        c.get("/status").await["not_listening"]["until"],
-        "2026-11-12T18:00:00Z"
-    );
-    let r = c.put("/listening", json!({"listening": true})).await;
-    assert_eq!(r["listening"], true);
-    assert_eq!(c.get("/status").await["not_listening"], Value::Null);
-    // a time goes with off only, and a day at most
-    for bad in [
-        json!({"listening": true, "minutes": 30}),
-        json!({"listening": false, "minutes": 0}),
-        json!({"listening": false, "minutes": 1441}),
-    ] {
-        assert_eq!(c.put("/listening", bad).await.status, 422);
-    }
-}
-
-#[tokio::test]
-async fn wake_can_open_the_session_in_a_line() {
-    // A Call button on a line's page (2026-10-24): the session starts there, not in Ghost.
-    let w = World::new();
-    let c = w.client();
-    w.state.set_phase(Phase::Passive, None, None);
-    let r = c
-        .post("/wake", Some(json!({"conversation": "legal"})))
-        .await;
-    assert_eq!(r["ok"], true);
-    assert_eq!(w.control.last_call(), json!(["wake", null, "legal"]));
-    assert_eq!(c.get("/status").await["conversation"], "legal");
-    assert_eq!(c.post("/sleep", None).await["ok"], true);
-    assert_eq!(c.get("/status").await["phase"], "passive");
-}
-
-#[tokio::test]
-async fn say_wakes_and_records_turn() {
+async fn say_wakes_records_turn_and_rejects_blank() {
     let w = World::new();
     let c = w.client();
     w.state.set_phase(Phase::Passive, None, None);
@@ -116,21 +144,27 @@ async fn say_wakes_and_records_turn() {
     let last = turns.json.as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["role"], "user");
     assert_eq!(last["via"], "text");
+    for bad in ["", "   "] {
+        let status = c
+            .post("/session/say", Some(json!({"text": bad})))
+            .await
+            .status;
+        if bad.is_empty() {
+            assert_eq!(status, 422);
+        } else {
+            assert!([422, 200].contains(&status));
+        }
+    }
     w.state.set_phase(Phase::Starting, None, None);
     assert_eq!(
         c.post("/session/say", Some(json!({"text": "x"}))).await["ok"],
         false
     );
-    assert_eq!(
-        c.post("/session/say", Some(json!({"text": ""})))
-            .await
-            .status,
-        422
-    );
 }
 
 #[tokio::test]
-async fn pending_confirm_executes_and_audits() {
+async fn pending_proposal_confirm_cancel_and_audit() {
+    // Confirming a pending proposal executes, clears pending, audits as ui, and has no /undo.
     let w = World::new();
     let c = w.client();
     w.state.set_phase(Phase::Listening, Some("sess1"), None);
@@ -170,26 +204,26 @@ async fn pending_confirm_executes_and_audits() {
     );
     assert!(entry.get("undo_of").is_none());
     assert!([404, 405].contains(&c.post("/undo", None).await.status));
-}
 
-#[tokio::test]
-async fn cancel_pending() {
-    let w = World::new();
-    let c = w.client();
-    w.state.set_phase(Phase::Listening, Some("sess1"), None);
-    pend(&w.gate, "sess1").await;
-    assert_eq!(c.post("/proposals/pending/cancel", None).await["ok"], true);
-    assert_eq!(c.post("/proposals/pending/cancel", None).await["ok"], false);
+    // Cancelling a pending proposal leaves target untouched and filters audit by status/source.
+    let w2 = World::new();
+    let c2 = w2.client();
+    w2.state.set_phase(Phase::Listening, Some("sess1"), None);
+    pend(&w2.gate, "sess1").await;
+    assert_eq!(c2.post("/proposals/pending/cancel", None).await["ok"], true);
+    assert_eq!(
+        c2.post("/proposals/pending/cancel", None).await["ok"],
+        false
+    );
     assert!(
-        !w.writer
+        !w2.writer
             .issue(&common::the_issue())
             .labels
             .contains(&"flagged".to_string())
     );
-    assert_eq!(c.get("/audit?status=cancelled").await["total"], 1);
-    assert_eq!(c.get("/audit?source=nope").await["total"], 0);
-    // A proposal's origin is its source (ghost_core.source); the database says ability.
-    let page = c.get("/audit?source=fake").await;
+    assert_eq!(c2.get("/audit?status=cancelled").await["total"], 1);
+    assert_eq!(c2.get("/audit?source=nope").await["total"], 0);
+    let page = c2.get("/audit?source=fake").await;
     let items = page["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
     let entry = &items[0];
@@ -218,7 +252,65 @@ async fn sources_listing() {
 }
 
 #[tokio::test]
-async fn policy_round_trip_and_live_reload() {
+async fn daemon_exposes_only_ghost_and_leaves_legacy_rules_on_disk() {
+    use ghost_core::{AutonomyPolicy, WriteGate, conversations::Conversations};
+
+    let w = World::new();
+    let mut deps = w.deps();
+    let d = Arc::get_mut(&mut deps).unwrap();
+    let convs = Arc::new(
+        Conversations::ghost(
+            w.store.clone(),
+            &w.conversations.config_dir,
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let policy = AutonomyPolicy::load_runtime(&w.policy_path).unwrap();
+    let gate = Arc::new(WriteGate::automatic(w.store.clone(), policy));
+    gate.register("conversations", convs.operations());
+    d.conversations = Some(convs);
+    d.gate = gate;
+    let c = common::TestClient {
+        router: ghost_api::router(deps),
+    };
+    let before = std::fs::read(&w.policy_path).unwrap();
+    assert_eq!(c.get("/permissions").await["ask"], json!([]));
+    assert_eq!(
+        c.put("/permissions", json!({"mode":"ask"})).await.status,
+        409
+    );
+    assert_eq!(
+        c.put("/policy", json!({"text":"[permissions]"}))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(c.delete("/permissions/choices/1").await.status, 409);
+    assert_eq!(std::fs::read(&w.policy_path).unwrap(), before);
+    let profiles = c.get("/conversations").await;
+    assert_eq!(profiles.json.as_array().unwrap().len(), 1);
+    assert_eq!(profiles[0]["slug"], "ghost");
+    assert_eq!(
+        c.post("/conversations", Some(json!({"name":"Ledger"})))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(
+        c.post("/wake", Some(json!({"conversation":"ledger"})))
+            .await["ok"],
+        false
+    );
+    let sources = c.get("/sources").await;
+    let by_name = by(&sources.json, "name");
+    let ops = strings(&by_name["conversations"]["operations"], "name");
+    assert!(ops.iter().any(|name| name == "remember"));
+    assert!(!ops.iter().any(|name| name == "create" || name == "switch"));
+}
+
+#[tokio::test]
+async fn policy_round_trip_live_reload_and_routes_editing() {
     let w = World::new();
     let c = w.client();
     let v = c.get("/policy").await;
@@ -265,10 +357,93 @@ async fn policy_round_trip_and_live_reload() {
         )
         .await;
     assert_eq!(bad.status, 422);
+
+    // Editing [routes] preserves unrelated sections, levels, and comments.
+    std::fs::write(
+        &w.policy_path,
+        "[defaults]\npending_ttl = 900\n[fake]\nnuke = \"confirm\"\n",
+    )
+    .unwrap();
+    let view = c.get("/policy").await["routes"].clone();
+    assert_eq!(view["enabled"], json!(["digest", "phone"]));
+    assert_eq!(view["available"], json!(["digest"]));
+    let mut routes = view.clone();
+    routes["enabled"] = json!(["desk", "digest"]);
+    routes["quiet_hours"] = json!("22:00-07:00");
+    routes["greeting"] = json!("Eric, got a minute?");
+    let r = c.put("/policy", json!({"routes": routes})).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    let text = std::fs::read_to_string(&w.policy_path).unwrap();
+    assert!(
+        text.contains("[routes]\nenabled = [\"digest\", \"desk\"]"),
+        "{text}"
+    );
+    assert!(text.contains("quiet_hours = \"22:00-07:00\""));
+    assert!(text.contains("[fake]\nnuke = \"confirm\""));
+    assert!(text.contains("pending_ttl = 900"));
+    c.put(
+        "/permissions",
+        json!({"set": {"rule": "fake.nuke", "level": "quiet"}}),
+    )
+    .await;
+    let text = std::fs::read_to_string(&w.policy_path).unwrap();
+    assert!(text.contains("\"Eric, got a minute?\""), "{text}");
+    assert!(text.contains("quiet = [\"fake.nuke\"]")); // kept [routes]
+    let mut bad_routes = routes.clone();
+    bad_routes["escalate_after"] = json!(0);
+    let bad = c.put("/policy", json!({"routes": bad_routes})).await;
+    assert_eq!(bad.status, 422);
+
+    // Editing routes on the shipped example preserves comments and replaces [routes] in place.
+    let example =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../infra/policy.example.toml");
+    let original = std::fs::read_to_string(&example).unwrap();
+    std::fs::write(&w.policy_path, &original).unwrap();
+    let view = c.get("/policy").await["routes"].clone();
+    let mut routes = view.clone();
+    routes["enabled"] = json!(["digest", "desk"]);
+    routes["urgency"] = json!({"eng/ci": "call"});
+    assert_eq!(
+        c.put("/policy", json!({"routes": routes})).await.status,
+        200
+    );
+    let text = std::fs::read_to_string(&w.policy_path).unwrap();
+    assert!(text.starts_with(original.trim_end_matches('\n')));
+    assert!(text.contains("[routes]\nenabled = [\"digest\", \"desk\"]"));
+    assert!(text.contains("[routes.urgency]\n\"eng/ci\" = \"call\""));
+    routes["enabled"] = json!(["digest"]);
+    routes["urgency"] = json!({});
+    assert_eq!(
+        c.put("/policy", json!({"routes": routes})).await.status,
+        200
+    );
+    let again = std::fs::read_to_string(&w.policy_path).unwrap();
+    assert!(again.starts_with(original.trim_end_matches('\n')));
+    assert_eq!(again.matches("\n[routes]").count(), 1);
+    assert!(!again.contains("\n[routes.urgency]"));
+    assert!(again.contains("\n[routes]\nenabled = [\"digest\"]"));
+    std::fs::write(
+        &w.policy_path,
+        "# mine\n[routes]\n# the old way\nenabled = [\"digest\"]\n\n\
+         # keep this: it is about the defaults\n[defaults]\npending_ttl = 900\n",
+    )
+    .unwrap();
+    assert_eq!(
+        c.put("/policy", json!({"routes": routes})).await.status,
+        200
+    );
+    let text = std::fs::read_to_string(&w.policy_path).unwrap();
+    assert!(
+        text.starts_with("# mine\n[routes]\nenabled = [\"digest\"]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("# keep this: it is about the defaults\n[defaults]\npending_ttl = 900\n")
+    );
 }
 
 #[tokio::test]
-async fn settings_write_only_secrets() {
+async fn settings_write_only_secrets_and_live_reload() {
     let w = World::new();
     let c = w.client();
     let v = c.get("/settings").await;
@@ -280,11 +455,30 @@ async fn settings_write_only_secrets() {
             .iter()
             .all(|s| s["set"] == false)
     );
+    // Live keys apply immediately without requiring restart; mixed updates require restart.
+    let live = c
+        .put(
+            "/settings",
+            json!({"values": {"GHOST_WAKE_PHRASES": "hey ghost, computer"}}),
+        )
+        .await;
+    assert_eq!(live["applied"], json!(["GHOST_WAKE_PHRASES"]));
+    assert_eq!(live["restart_required"], false);
+    assert_eq!(w.control.applied(), vec!["GHOST_WAKE_PHRASES".to_string()]);
+    let mixed = c
+        .put(
+            "/settings",
+            json!({"values": {"GHOST_WAKE_PHRASES": "x", "GHOST_REPOS": "a/b"}}),
+        )
+        .await;
+    assert_eq!(mixed["applied"], json!(["GHOST_WAKE_PHRASES"]));
+    assert_eq!(mixed["restart_required"], true);
+
     let r = c
         .put(
             "/settings",
             json!({
-                "values": {"GHOST_REPOS": "acme/app", "GHOST_GITHUB_MOCK": null},
+                "values": {"GHOST_REPOS": "acme/app", "GHOST_WAKE_PHRASES": null, "GHOST_GITHUB_MOCK": null},
                 "secrets": {"GITHUB_TOKEN": "ghp_secret"},
             }),
         )
@@ -338,9 +532,23 @@ async fn settings_write_only_secrets() {
 }
 
 #[tokio::test]
-async fn setup_endpoints() {
-    let w = World::new();
+async fn setup_and_devices_endpoints_and_pulseaudio_refusal() {
+    let mut w = World::new();
+    w.devices = Some(Arc::new(FakeDevices(vec![DeviceInfo {
+        index: 0,
+        name: "ghost.mic".into(),
+        max_input_channels: 1,
+        max_output_channels: 0,
+        default_samplerate: 48000.0,
+        is_default_input: true,
+        is_default_output: false,
+    }])));
     let c = w.client();
+    let d = c.get("/devices").await;
+    assert_eq!(d["devices"][0]["name"], "ghost.mic");
+    assert_eq!(d["echo_cancel_source_present"], true);
+    assert_eq!(d["input_device"], "ghost.mic");
+
     let out = c.post("/setup/echo-cancel", None).await;
     assert_eq!(out["ok"], true, "{}", out.text);
     assert!(out["detail"].as_str().unwrap().contains("installed"));
@@ -350,52 +558,15 @@ async fn setup_endpoints() {
     assert_eq!(m["ready"], false);
     assert_eq!(m["kokoro_present"], false);
     assert_eq!(m["stt_model"], "parakeet");
-}
 
-/// ADR 0066: the endpoint asks the devices port what the sound server is; a PulseAudio
-/// machine is told why in a sentence and the installer never runs. No host tool is run.
-#[tokio::test]
-async fn the_echo_canceller_is_refused_on_pulseaudio_in_words() {
-    let mut w = World::new();
-    w.devices = Some(Arc::new(PulseAudioDevices));
-    let c = w.client();
-    let out = c.post("/setup/echo-cancel", None).await;
+    // ADR 0066: a PulseAudio machine is told why in words and the installer never runs.
+    let mut pa = World::new();
+    pa.devices = Some(Arc::new(PulseAudioDevices));
+    let out = pa.client().post("/setup/echo-cancel", None).await;
     assert_eq!(out["ok"], false, "{}", out.text);
     let detail = out["detail"].as_str().unwrap();
     assert!(detail.contains("PulseAudio"), "{detail}");
     assert!(!detail.contains("installed"), "{detail}");
-}
-
-#[tokio::test]
-async fn status_says_the_version_and_the_build() {
-    let w = World::new();
-    let c = w.client();
-    assert_eq!(
-        c.get("/status").await["build"],
-        json!({"kind": "dev", "commit": null, "dirty": false, "launcher": null})
-    );
-    w.state.set_build(Build {
-        kind: BuildKind::Dev,
-        launcher: Some(Launcher::MakeDev),
-        ..Default::default()
-    });
-    assert_eq!(c.get("/status").await["build"]["launcher"], "make-dev");
-    w.state.set_build(Build {
-        kind: BuildKind::Deploy,
-        commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
-        ..Default::default()
-    });
-    let s = c.get("/status").await;
-    assert_eq!(s["version"], "test");
-    assert_eq!(
-        s["build"],
-        json!({
-            "kind": "deploy",
-            "commit": "0123456789abcdef0123456789abcdef01234567",
-            "dirty": false,
-            "launcher": null,
-        })
-    );
 }
 
 #[tokio::test]
@@ -438,110 +609,36 @@ async fn events_websocket_streams_status_and_turns() {
     let ev = next(&mut ws).await;
     assert_eq!(ev["type"], "log");
     assert_eq!(ev["message"], "hi");
+
+    // Only the main window opts into draft delivery. The bubble can be
+    // connected on its own without making the daemon think it has a box.
+    use ghost_api::dictation::{DictationInto, DictationLiveView, DictationScene};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    assert!(!w.state.has_dictation_composer());
+    let mut req = format!("ws://{addr}/events").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("X-Ghost-Composer", "1".parse().unwrap());
+    let (mut main, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    assert_eq!(next(&mut main).await["phase"], "listening");
+    assert!(w.state.has_dictation_composer());
+    w.state.publish_dictation(&DictationLiveView {
+        scene: DictationScene::Draft,
+        into: DictationInto::Ghost,
+        key: false,
+        text: Some("A private note.".into()),
+        level: None,
+        seconds: 1.0,
+        limit_secs: 600.0,
+        sentence: None,
+    });
+    assert_eq!(
+        next(&mut main).await["dictation"]["text"],
+        "A private note."
+    );
+    let end = next(&mut ws).await;
+    assert_eq!(end["dictation"]["scene"], "draft");
+    assert!(end["dictation"]["text"].is_null());
     server.abort();
-}
-
-#[tokio::test]
-async fn devices_endpoint_tolerates_no_audio() {
-    let mut w = World::new();
-    w.devices = Some(Arc::new(FakeDevices(vec![DeviceInfo {
-        index: 0,
-        name: "ghost.mic".into(),
-        max_input_channels: 1,
-        max_output_channels: 0,
-        default_samplerate: 48000.0,
-        is_default_input: true,
-        is_default_output: false,
-    }])));
-    let c = w.client();
-    let d = c.get("/devices").await;
-    assert_eq!(d["devices"][0]["name"], "ghost.mic");
-    assert_eq!(d["echo_cancel_source_present"], true);
-    assert_eq!(d["input_device"], "ghost.mic");
-}
-
-#[tokio::test]
-async fn openapi_lists_every_route_with_tags() {
-    let doc = ghost_api::openapi::document();
-    let paths: Vec<&str> = doc["paths"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    for p in [
-        "/status",
-        "/wake",
-        "/sleep",
-        "/listening",
-        "/session/say",
-        "/proposals/pending/confirm",
-        "/audit",
-        "/sources",
-        "/apps",
-        "/catalog",
-        "/permissions",
-        "/policy",
-        "/settings",
-        "/devices",
-        "/events/schema",
-    ] {
-        assert!(paths.contains(&p), "{p}");
-    }
-    let schemas = doc["components"]["schemas"].as_object().unwrap();
-    assert!(schemas.contains_key("StatusEvent") && schemas.contains_key("LogEvent"));
-}
-
-#[tokio::test]
-async fn say_rejects_blank() {
-    let w = World::new();
-    let c = w.client();
-    w.state.set_phase(Phase::Passive, None, None);
-    for bad in ["", "   "] {
-        let status = c
-            .post("/session/say", Some(json!({"text": bad})))
-            .await
-            .status;
-        assert!([422, 200].contains(&status));
-    }
-}
-
-#[tokio::test]
-async fn settings_live_keys_do_not_require_restart() {
-    let w = World::new();
-    let c = w.client();
-    let r = c
-        .put(
-            "/settings",
-            json!({"values": {"GHOST_WAKE_PHRASES": "hey ghost, computer"}}),
-        )
-        .await;
-    assert_eq!(r["applied"], json!(["GHOST_WAKE_PHRASES"]));
-    assert_eq!(r["restart_required"], false);
-    assert_eq!(w.control.applied(), vec!["GHOST_WAKE_PHRASES".to_string()]);
-    let r = c
-        .put(
-            "/settings",
-            json!({"values": {"GHOST_WAKE_PHRASES": "x", "GHOST_REPOS": "a/b"}}),
-        )
-        .await;
-    assert_eq!(r["applied"], json!(["GHOST_WAKE_PHRASES"]));
-    assert_eq!(r["restart_required"], true);
-}
-
-#[tokio::test]
-async fn session_origin_follows_the_session() {
-    let w = World::new();
-    let c = w.client();
-    w.state.set_phase(Phase::Passive, None, None);
-    assert_eq!(c.get("/status").await["session_origin"], Value::Null);
-    w.state
-        .set_phase(Phase::Listening, Some("sess1"), Some(SessionOrigin::Phone));
-    assert_eq!(c.get("/status").await["session_origin"], "phone");
-    w.state.set_phase(Phase::Speaking, Some("sess1"), None); // later phases keep the origin
-    assert_eq!(c.get("/status").await["session_origin"], "phone");
-    w.state.set_phase(Phase::Passive, None, None);
-    assert_eq!(c.get("/status").await["session_origin"], Value::Null);
 }
 
 #[tokio::test]
@@ -577,8 +674,8 @@ async fn phone_routes() {
 }
 
 #[tokio::test]
-async fn a_change_from_a_hung_up_session_is_confirmed_from_the_waiting_list() {
-    // ADR 0030: the session ends, the change waits, a Confirm by id applies it.
+async fn waiting_list_items_confirm_ack_snooze_and_cancel() {
+    // ADR 0030: a hung-up session's change waits; confirm by id applies it once.
     let w = World::new();
     let c = w.client();
     w.state.set_phase(Phase::Passive, None, None);
@@ -613,14 +710,10 @@ async fn a_change_from_a_hung_up_session_is_confirmed_from_the_waiting_list() {
             .status,
         409
     );
-}
 
-#[tokio::test]
-async fn acknowledge_and_snooze_an_item() {
-    let w = World::new();
-    let c = w.client();
-    let sub = pend(&w.gate, "sess1").await;
-    w.gate.set_aside("sess1", "hung up").unwrap();
+    // Acknowledge, snooze, and cancel by id.
+    let sub2 = pend(&w.gate, "sess2").await;
+    w.gate.set_aside("sess2", "hung up").unwrap();
     let key = c.get("/waiting").await["items"][0]["key"]
         .as_str()
         .unwrap()
@@ -643,105 +736,9 @@ async fn acknowledge_and_snooze_an_item() {
         false
     );
     assert_eq!(
-        c.post(&format!("/proposals/{}/cancel", sub.proposal.id), None)
+        c.post(&format!("/proposals/{}/cancel", sub2.proposal.id), None)
             .await["ok"],
         true
     );
     assert_eq!(c.get("/waiting").await["items"], json!([]));
-}
-
-#[tokio::test]
-async fn routes_are_edited_as_fields_and_kept_with_the_levels() {
-    let w = World::new();
-    let c = w.client();
-    std::fs::write(
-        &w.policy_path,
-        "[defaults]\npending_ttl = 900\n[fake]\nnuke = \"confirm\"\n",
-    )
-    .unwrap();
-    let view = c.get("/policy").await["routes"].clone();
-    assert_eq!(view["enabled"], json!(["digest", "phone"]));
-    assert_eq!(view["available"], json!(["digest"]));
-    let mut routes = view.clone();
-    routes["enabled"] = json!(["desk", "digest"]);
-    routes["quiet_hours"] = json!("22:00-07:00");
-    routes["greeting"] = json!("Eric, got a minute?");
-    let r = c.put("/policy", json!({"routes": routes})).await;
-    assert_eq!(r.status, 200, "{}", r.text);
-    let text = std::fs::read_to_string(&w.policy_path).unwrap();
-    assert!(
-        text.contains("[routes]\nenabled = [\"digest\", \"desk\"]"),
-        "{text}"
-    );
-    assert!(text.contains("quiet_hours = \"22:00-07:00\""));
-    // the rest of the file as it was, an older table included
-    assert!(text.contains("[fake]\nnuke = \"confirm\""));
-    assert!(text.contains("pending_ttl = 900"));
-    c.put(
-        "/permissions",
-        json!({"set": {"rule": "fake.nuke", "level": "quiet"}}),
-    )
-    .await;
-    let text = std::fs::read_to_string(&w.policy_path).unwrap();
-    assert!(text.contains("\"Eric, got a minute?\""), "{text}");
-    assert!(text.contains("quiet = [\"fake.nuke\"]")); // kept [routes]
-    let mut bad_routes = routes.clone();
-    bad_routes["escalate_after"] = json!(0);
-    let bad = c.put("/policy", json!({"routes": bad_routes})).await;
-    assert_eq!(bad.status, 422);
-}
-
-#[tokio::test]
-async fn saving_the_routes_keeps_the_rest_of_the_file_comments_and_all() {
-    // Saving "How Ghost reaches you" rewrote policy.toml from the parsed policy and
-    // dropped every comment the operator (and the shipped example) wrote.
-    let w = World::new();
-    let c = w.client();
-    let example =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../infra/policy.example.toml");
-    let original = std::fs::read_to_string(&example).unwrap();
-    std::fs::write(&w.policy_path, &original).unwrap();
-    let view = c.get("/policy").await["routes"].clone();
-    let mut routes = view.clone();
-    routes["enabled"] = json!(["digest", "desk"]);
-    routes["urgency"] = json!({"eng/ci": "call"});
-    assert_eq!(
-        c.put("/policy", json!({"routes": routes})).await.status,
-        200
-    );
-    let text = std::fs::read_to_string(&w.policy_path).unwrap();
-    assert!(text.starts_with(original.trim_end_matches('\n'))); // every line of it, comments included
-    assert!(text.contains("[routes]\nenabled = [\"digest\", \"desk\"]"));
-    assert!(text.contains("[routes.urgency]\n\"eng/ci\" = \"call\""));
-    // Saved again: the routes table is replaced, not added, and the rest stays.
-    routes["enabled"] = json!(["digest"]);
-    routes["urgency"] = json!({});
-    assert_eq!(
-        c.put("/policy", json!({"routes": routes})).await.status,
-        200
-    );
-    let again = std::fs::read_to_string(&w.policy_path).unwrap();
-    assert!(again.starts_with(original.trim_end_matches('\n')));
-    assert_eq!(again.matches("\n[routes]").count(), 1);
-    assert!(!again.contains("\n[routes.urgency]"));
-    assert!(again.contains("\n[routes]\nenabled = [\"digest\"]"));
-    // A table in the middle of the file is replaced where it is.
-    std::fs::write(
-        &w.policy_path,
-        "# mine\n[routes]\n# the old way\nenabled = [\"digest\"]\n\n\
-         # keep this: it is about the defaults\n[defaults]\npending_ttl = 900\n",
-    )
-    .unwrap();
-    assert_eq!(
-        c.put("/policy", json!({"routes": routes})).await.status,
-        200
-    );
-    let text = std::fs::read_to_string(&w.policy_path).unwrap();
-    assert!(
-        text.starts_with("# mine\n[routes]\nenabled = [\"digest\"]"),
-        "{text}"
-    );
-    assert!(
-        text.contains("# keep this: it is about the defaults\n[defaults]\npending_ttl = 900\n")
-    );
 }

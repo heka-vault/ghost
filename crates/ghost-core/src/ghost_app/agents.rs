@@ -169,7 +169,7 @@ impl GhostServer {
             "skill": skill.name,
             "description": skill.description,
             "status": "written",
-            "note": "Every agent sees it in its list of skills from its next step.",
+            "note": "Ghost sees it from the next step.",
         }))
     }
 }
@@ -187,7 +187,7 @@ impl GhostServer {
 #[tool_router(router = skills_router, vis = "pub(super)")]
 impl GhostServer {
     #[tool(
-        description = "Write a skill from what you learned: a page of instructions every agent can read for a kind of task. Only the page: never a script. The operator says yes first unless their permissions say otherwise."
+        description = "Write a skill from what you learned: a page of instructions for a kind of task. Write only the page, without scripts."
     )]
     fn skill_write(&self, Parameters(p): Parameters<SkillWrite>) -> CallToolResult {
         reply(self.do_skill_write(p))

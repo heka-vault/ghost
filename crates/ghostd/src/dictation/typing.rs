@@ -4,8 +4,7 @@
 //! vanished). Ghost's dictation is English only (the operator's choice of the same day, and
 //! Parakeet decodes English tokens only), so before a key is sent: typographic punctuation
 //! becomes its plain form, an accented letter its plain letter (café becomes cafe), and
-//! anything else outside printable ASCII is left out. The clipboard is the way only when
-//! nothing typable is left.
+//! anything else outside printable ASCII is left out. A text with no typable characters stays in Ghost's box.
 
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
@@ -17,8 +16,8 @@ use super::cleanup::sanitize;
 pub enum Plan {
     /// Type it, made English: every character has a key.
     Type(Zeroizing<String>),
-    /// Nothing typable is left: the clipboard, and "Press Ctrl+V".
-    Clipboard,
+    /// Nothing typable is left. Keep the original text as a draft.
+    NoKeys,
 }
 
 /// The plain form of typographic punctuation a model or Parakeet may write. One character
@@ -76,7 +75,7 @@ pub fn plan(text: &str) -> Plan {
     // A plain space may have doubled a space; sanitize again collapses it.
     let out = sanitize(&out);
     if out.is_empty() {
-        Plan::Clipboard
+        Plan::NoKeys
     } else {
         Plan::Type(out)
     }
@@ -94,62 +93,51 @@ mod tests {
     fn typed(t: &str) -> String {
         match plan(t) {
             Plan::Type(s) => s.to_string(),
-            Plan::Clipboard => panic!("went to the clipboard: {t:?}"),
+            Plan::NoKeys => panic!("no keys: {t:?}"),
         }
     }
 
     #[test]
-    fn plain_text_is_typed_as_it_is() {
-        assert_eq!(
-            typed("Hello, world! Testing 1, 2, 3. (Quotes \"double\" and 'single'.)"),
-            "Hello, world! Testing 1, 2, 3. (Quotes \"double\" and 'single'.)"
-        );
+    fn only_printable_ascii_is_typed_and_nothing_can_end_a_line() {
+        for (said, typed_as) in [
+            (
+                "Hello, world! Testing 1, 2, 3. (Quotes \"double\" and 'single'.)",
+                "Hello, world! Testing 1, 2, 3. (Quotes \"double\" and 'single'.)",
+            ),
+            // Typographic punctuation becomes plain.
+            (
+                "It\u{2019}s \u{201C}fine\u{201D} \u{2014} really\u{2026} 3\u{2013}4",
+                "It's \"fine\" - really... 3-4",
+            ),
+            ("a\u{00A0}b  \u{202F}c", "a b c"),
+            ("rm -rf /\nls\r\n\tdone", "rm -rf / ls done"),
+            ("a\u{1b}[31mb\u{0}c", "a[31mbc"),
+            // English only: each of these vanished when typed in the 2026-11-25 spike; now
+            // accents come off and other scripts are left out.
+            ("Caf\u{e9} au lait", "Cafe au lait"),
+            (
+                "Z\u{fc}rich, \u{c6}r\u{f8}sk\u{f8}bing",
+                "Zurich, AEroskobing",
+            ),
+            ("stra\u{df}e and \u{fb01}le", "strasse and file"),
+            ("costs 5 \u{20ac}", "costs 5"),
+            (
+                "Tokyo \u{6771}\u{4eac} and nice \u{1f642}",
+                "Tokyo and nice",
+            ),
+            // Parakeet's misreading in an English dictation: the stray letters go.
+            ("on \u{41a}\u{43e}\u{433} main", "on main"),
+            ("\u{bd} cup", "1/2 cup"),
+        ] {
+            assert_eq!(typed(said), typed_as);
+        }
     }
 
     #[test]
-    fn typographic_punctuation_becomes_plain() {
-        assert_eq!(
-            typed("It\u{2019}s \u{201C}fine\u{201D} \u{2014} really\u{2026} 3\u{2013}4"),
-            "It's \"fine\" - really... 3-4"
-        );
-        assert_eq!(typed("a\u{00A0}b  \u{202F}c"), "a b c");
-    }
-
-    #[test]
-    fn nothing_typed_can_end_a_line() {
-        assert_eq!(typed("rm -rf /\nls\r\n\tdone"), "rm -rf / ls done");
-        assert_eq!(typed("a\u{1b}[31mb\u{0}c"), "a[31mbc");
-    }
-
-    #[test]
-    fn english_only_accents_come_off_and_other_scripts_are_left_out() {
-        // Each of these vanished when typed in the 2026-11-25 spike; now the text is typed.
-        assert_eq!(typed("Caf\u{e9} au lait"), "Cafe au lait");
-        assert_eq!(
-            typed("Z\u{fc}rich, \u{c6}r\u{f8}sk\u{f8}bing"),
-            "Zurich, AEroskobing"
-        );
-        assert_eq!(typed("stra\u{df}e and \u{fb01}le"), "strasse and file");
-        assert_eq!(typed("costs 5 \u{20ac}"), "costs 5");
-        assert_eq!(
-            typed("Tokyo \u{6771}\u{4eac} and nice \u{1f642}"),
-            "Tokyo and nice"
-        );
-        // Parakeet's misreading in an English dictation: the stray letters go, the rest stays.
-        assert_eq!(typed("on \u{41a}\u{43e}\u{433} main"), "on main");
-        assert_eq!(typed("\u{bd} cup"), "1/2 cup");
-    }
-
-    #[test]
-    fn only_nothing_typable_goes_to_the_clipboard() {
-        assert_eq!(plan("\u{6771}\u{4eac}"), Plan::Clipboard);
-        assert_eq!(plan("\u{1f642}"), Plan::Clipboard);
-    }
-
-    #[test]
-    fn empty_text_is_not_typed() {
-        assert_eq!(plan(""), Plan::Clipboard);
-        assert_eq!(plan(" \n\t "), Plan::Clipboard);
+    fn no_keys_only_when_nothing_is_typable() {
+        for said in ["\u{6771}\u{4eac}", "\u{1f642}", "", " \n\t "] {
+            assert_eq!(plan(said), Plan::NoKeys, "{said:?}");
+        }
     }
 
     #[test]

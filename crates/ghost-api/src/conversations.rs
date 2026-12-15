@@ -145,6 +145,9 @@ async fn apply(
     change: Change,
     rationale: Option<&str>,
 ) -> ApiResult<()> {
+    if !need(deps)?.supports_operation(op) {
+        return Err(ApiError::conflict("Only Ghost is available."));
+    }
     let rationale = rationale.map_or_else(|| format!("{op} from the desktop app"), String::from);
     apply_internal(
         &deps.gate,
@@ -225,6 +228,9 @@ async fn create_conversation(
         check_range(&["body", "speed"], speed, 0.5, 2.0)?;
     }
     let convs = need(&deps)?;
+    if convs.ghost_only() {
+        return Err(ApiError::conflict("Only Ghost is available."));
+    }
     let slug = slugify(&req.name);
     let voices = convs.voices();
     if let Some(voice) = req.voice.as_deref().filter(|v| !v.is_empty())
@@ -558,6 +564,9 @@ async fn switch_conversation(
     PathArg(slug): PathArg<String>,
 ) -> ApiResult<Json<Ack>> {
     let convs = need(&deps)?;
+    if convs.ghost_only() {
+        return Err(ApiError::conflict("Only Ghost is available."));
+    }
     let p = get(convs, &slug)?;
     if p.retired() {
         return Err(ApiError::conflict("that agent is retired; rehire it first"));

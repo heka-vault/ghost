@@ -99,6 +99,32 @@ impl Event {
 
 // --- the detectors ---------------------------------------------------------------------
 
+/// Only the local speech detector can turn a wake into a note. A manual trigger
+/// may supply identical words, but those are always a conversation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PassiveWake {
+    /// The manual trigger (the wake file, SIGUSR1, the tray's Wake, `/wake`, a typed turn),
+    /// with any words it carried. Never a spoken command and never an answer (ADR 0081).
+    Session(Option<String>),
+    /// The local speech detector heard Ghost's name, with the words said after it, and they
+    /// are not a dictation opening. A session as before unless spoken commands go to T3 Code
+    /// (`voice_bridge`).
+    Spoken(Option<String>),
+    /// A spoken dictation: a note ("write this down for me") or dictation into the field
+    /// that has the keyboard ("dictate this for me"), with the words said after it.
+    Note(ghost_voice::wakeword::Spoken, zeroize::Zeroizing<String>),
+}
+
+impl PassiveWake {
+    fn spoken(words: String) -> Self {
+        if let Some((kind, first)) = ghost_voice::wakeword::dictation_opening(&words) {
+            Self::Note(kind, zeroize::Zeroizing::new(first.to_owned()))
+        } else {
+            Self::Spoken((!words.is_empty()).then_some(words))
+        }
+    }
+}
+
 /// What the passive loop waits on: the wake, with any words spoken after it.
 #[async_trait]
 pub trait WakeDetector: Send + Sync {
@@ -107,6 +133,9 @@ pub trait WakeDetector: Send + Sync {
     fn arm(&self) {}
     /// Return when the wake word fires, with any words spoken after it.
     async fn wait(&self) -> Option<String>;
+    async fn wait_passive(&self) -> PassiveWake {
+        PassiveWake::Session(self.wait().await)
+    }
     /// Release the microphone: after a `wait` that was dropped (the loop chose something
     /// else) the pipeline may still be running.
     async fn stop(&self);
@@ -224,18 +253,15 @@ impl WakeDetector for SpokenWakeDetector {
     }
 
     async fn wait(&self) -> Option<String> {
-        let spoken = self.listener.wait(self.on_heard.clone());
-        let manual = self.manual.wait();
-        tokio::pin!(spoken);
-        tokio::pin!(manual);
-        let out = tokio::select! {
-            m = &mut spoken => (!m.remainder.is_empty()).then_some(m.remainder),
-            t = &mut manual => t,
-        };
-        // Whether a phrase matched or the file fired: release the microphone before
-        // anything else runs.
-        self.listener.stop().await;
-        out
+        self.next().await.1
+    }
+
+    async fn wait_passive(&self) -> PassiveWake {
+        match self.next().await {
+            (true, Some(words)) => PassiveWake::spoken(words),
+            (true, None) => PassiveWake::Spoken(None),
+            (false, words) => PassiveWake::Session(words),
+        }
     }
 
     async fn stop(&self) {
@@ -244,6 +270,23 @@ impl WakeDetector for SpokenWakeDetector {
 
     fn close(&self) {
         self.manual.close();
+    }
+}
+
+impl SpokenWakeDetector {
+    async fn next(&self) -> (bool, Option<String>) {
+        let spoken = self.listener.wait(self.on_heard.clone());
+        let manual = self.manual.wait();
+        tokio::pin!(spoken);
+        tokio::pin!(manual);
+        let out = tokio::select! {
+            m = &mut spoken => (true, (!m.remainder.is_empty()).then_some(m.remainder)),
+            t = &mut manual => (false, t),
+        };
+        // Whether a phrase matched or the file fired: release the microphone before
+        // anything else runs.
+        self.listener.stop().await;
+        out
     }
 }
 
@@ -421,7 +464,7 @@ impl Stage for WakeMatchStage {
                 if let Some(m) = match_wake(text, &self.phrases, self.fuzzy) {
                     (self.on_match)(m).await;
                 } else {
-                    debug::audio(|| format!("passive: no wake phrase in {text:?}"));
+                    debug::audio(|| "passive: no wake phrase".into());
                 }
                 // transcripts are never forwarded or kept
             }
@@ -1358,7 +1401,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_file_trigger_fires_on_the_file_or_a_call_with_words() {
+    async fn the_file_trigger_fires_on_the_file_or_a_call_with_words_and_stops_the_listener() {
         let dir = tempfile::tempdir().unwrap();
         let d = FileWakeDetector::new(dir.path().join(WAKE_FILE));
         d.arm();
@@ -1378,10 +1421,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         d.trigger(Some("what needs me".into()));
         assert_eq!(waiting.await.unwrap(), Some("what needs me".into()));
-    }
-
-    #[tokio::test]
-    async fn the_spoken_detector_takes_the_file_trigger_too_and_stops_the_listener() {
+        // The spoken detector takes the file trigger too, and stops the listener.
         let dir = tempfile::tempdir().unwrap();
         let manual = FileWakeDetector::new(dir.path().join(WAKE_FILE));
         let l = Arc::new(listener(inert_media(), nothing_stt()));
@@ -1393,6 +1433,52 @@ mod tests {
         manual.trigger(Some("hi".into()));
         assert_eq!(waiting.await.unwrap(), Some("hi".into()));
         assert!(!l.is_running()); // the microphone was released
+    }
+
+    #[tokio::test]
+    async fn a_manual_trigger_with_the_same_words_never_starts_a_voice_note() {
+        use ghost_voice::wakeword::Spoken;
+        let text = "Write this down for me.";
+        assert_eq!(
+            PassiveWake::spoken(text.into()),
+            PassiveWake::Note(Spoken::Note, Default::default())
+        );
+        assert_eq!(
+            PassiveWake::spoken("Write this down for me, cancel the meeting.".into()),
+            PassiveWake::Note(
+                Spoken::Note,
+                zeroize::Zeroizing::new("cancel the meeting.".into())
+            )
+        );
+        assert_eq!(
+            PassiveWake::spoken("Dictate this for me, run the tests.".into()),
+            PassiveWake::Note(
+                Spoken::Dictate,
+                zeroize::Zeroizing::new("run the tests.".into())
+            )
+        );
+        // Any other words after the name are the spoken wake's, kept apart from the manual
+        // trigger's (ADR 0081: only these may become a command for T3 Code).
+        assert_eq!(
+            PassiveWake::spoken("run the tests".into()),
+            PassiveWake::Spoken(Some("run the tests".into()))
+        );
+        assert_eq!(
+            PassiveWake::spoken(String::new()),
+            PassiveWake::Spoken(None)
+        );
+        for text in [text, "Dictate this for me."] {
+            let dir = tempfile::tempdir().unwrap();
+            let manual = FileWakeDetector::new(dir.path().join(WAKE_FILE));
+            let l = Arc::new(listener(inert_media(), nothing_stt()));
+            let d = SpokenWakeDetector::new(l, manual.clone(), None);
+            d.arm();
+            manual.trigger(Some(text.into()));
+            assert_eq!(
+                d.wait_passive().await,
+                PassiveWake::Session(Some(text.into()))
+            );
+        }
     }
 
     #[test]

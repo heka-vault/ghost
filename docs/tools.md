@@ -1,15 +1,9 @@
 # Ghost's own tools
 
-Every agent reaches what Ghost can do through Ghost's own app (ADR 0045, ADR 0052): its
-tools reach the model as `ghost_<tool>`, a read is called directly, and every other tool is
-a change through the gate, in the audit, under your `ghost.*` permissions like any app's.
-This page lists them by area, one line each, with the level a change runs at when no rule
-of yours names it. A read has no level: only a `block` rule stops it.
-
-Most of them are not in an agent's list on every turn. A small core is (marked **core**);
-the rest are found with `ghost_tools_search` and offered by name from then on, so the
-tools Ghost has do not make every turn longer (ADR 0018). An agent that needs one and does
-not see it searches first.
+Ghost calls read tools directly. It validates, runs and audits changes immediately,
+including during unattended work (ADR 0080). A quiet change reports its result
+without a separate announcement. The model sees core tools on every turn and can
+find the rest with `ghost_tools_search`.
 
 An outside tool you connected to Ghost (Claude Code, Cursor) sees a narrower set: see
 [connect-ghost.md](connect-ghost.md). The last column says which of these it is offered.
@@ -37,21 +31,21 @@ An outside tool you connected to Ghost (Claude Code, Cursor) sees a narrower set
 | `audit_recent` | read | | What was changed lately, by which agent | yes |
 | `tools_search` **core** | read | | Finds a tool not in the list, an app's or Ghost's own | no |
 
-## Remembering
+## Tools to remember what was said
 
 | Tool | Kind | Default | What it does | Outside |
 |---|---|---|---|---|
-| `recall` **core** | read | | Searches what was said before: your own conversations; Ghost searches any agent's | its own runs |
+| `recall` **core** | read | | Searches what was said before in Ghost’s conversations | its own runs |
 | `transcript_read` | read | | Pages back through recent turns | its own runs |
-| `memory_read` | read | | An agent's memory, notes and persona; Ghost reads any agent's | no |
+| `memory_read` | read | | Ghost’s memory, notes and persona | no |
 
 A transcript is what was said in a session or a run. What Ghost hears while it waits for
 its name is never stored, so nothing here can find it.
 
 ## Working on a schedule
 
-"Check the build every morning and tell me if it is red" is a schedule: an instruction an
-agent carries out on its own at a time, with nobody there, its answer on your waiting list.
+"Check the build every morning and tell me if it is red" is a schedule: an instruction Ghost
+carries out on its own at a time, with nobody there, its answer on your waiting list.
 
 | Tool | Kind | Default | What it does | Outside |
 |---|---|---|---|---|
@@ -61,12 +55,12 @@ agent carries out on its own at a time, with nobody there, its answer on your wa
 ## Watches
 
 A watch polls one of an app's read-only tools on an interval, with no model, and tells
-you, records, or has an agent act on what it finds ([folder.md](folder.md#watches)).
+you, records, or has Ghost act on what it finds ([folder.md](folder.md#watches)).
 
 | Tool | Kind | Default | What it does | Outside |
 |---|---|---|---|---|
 | `watches_list` | read | | The watches, their last check and item counts, who made each | yes |
-| `watch_manage` | change | ask to make or change one; quiet to pause, resume or remove one the agent made | Writes `watches.json`, keeping your entries; refused whole when it would not pass `ghostd check` | no |
+| `watch_manage` | change | quiet | Writes `watches.json`, keeping your entries; refused whole when it would not pass `ghostd check` | no |
 
 An agent manages the watches it made, Ghost any agent's; yours are yours alone. Webhooks
 (`hooks.json`) are never written by an agent.
@@ -78,8 +72,8 @@ An agent manages the watches it made, Ghost any agent's; yours are yours alone. 
 | `apps_list` | read | | The connected apps and their state | yes |
 | `app_tools` | read | | One app's tools | no |
 | `apps_catalog_search` | read | | Finds an app in Ghost's copy of the catalog | no |
-| `app_connect` | change | ask | Connects an app; one that needs your sign-in or a key is left on your waiting list for you | no |
-| `app_disconnect` | change | ask | Disconnects an app | no |
+| `app_connect` | change | quiet | Connects an app; one that needs your sign-in or a key is left on your waiting list for you | no |
+| `app_disconnect` | change | quiet | Disconnects an app | no |
 
 ## How Ghost reaches you, and quiet
 
@@ -91,16 +85,16 @@ An agent manages the watches it made, Ghost any agent's; yours are yours alone. 
 
 Which routes are on, and their order, stay yours: Settings › General › How Ghost reaches you, and Developer › Notification routes.
 
-## Why Ghost asked before a change
+## Why Ghost asked before closing an issue
 
-When Ghost asked before closing an issue, or a change was blocked, your permissions said
-so: the most careful of your `block`, `ask`, `quiet` and `allow` rules that names the call,
-else the mode ([apps.md](apps.md#permissions)). An agent can read them and say which rule it
-was; no agent can change them.
+Earlier versions used permission rules to ask for approval or block calls.
+Ghost now runs tools immediately. It can still ask which issue you mean or
+request other missing information. Check the audit log to see what changed.
+
+## Settings
 
 | Tool | Kind | Default | What it does | Outside |
 |---|---|---|---|---|
-| `permissions_read` | read | | The mode and the rules, to explain why something was asked about or blocked | no |
 | `settings_read` | read | | The settings that are not passwords, and the model in use | no |
 
 ## What Ghost made
@@ -112,21 +106,15 @@ was; no agent can change them.
 
 Writing one is `outputs.write` and `outputs.replace` ([folder.md](folder.md#outputs)).
 
-## Agents working together, and skills
+## Skills
 
 | Tool | Kind | Default | What it does | Outside |
 |---|---|---|---|---|
-| `ask_agent` | change | quiet | Hands another agent a written task and returns its written answer; that agent cannot ask a third, and a session has three running at the most | no (it has its own `agent_ask`) |
-| `skill_write` | change | ask | Writes a skill (a `SKILL.md` page, never a script) from what an agent learned | no |
+| `skill_write` | change | quiet | Writes a skill (a `SKILL.md` page, never a script) from what Ghost learned | no |
 
-## What no tool does
+## Conversation tools
 
-No tool changes a permission, reads a password, writes `policy.toml` or `hooks.json`, or
-returns anything Ghost heard while waiting for its name. A rule in your `[permissions]` can
-take any of these tools away (`block = ["ghost.app_connect"]`), ask first
-(`ask = ["ghost.quiet_until"]`) or have Ghost say each time (`allow = ["ghost.notify"]`).
-
-Besides Ghost's own app, an agent has the session's tools (`hang_up`, `hold`,
-`switch_conversation`), the agents' (`list_agents`, `change` with `conversations.*`), the
-rules' (`rules.add`, your words only), the skills' (`read_skill`, `skills.add`) and the
-outputs' (`list_outputs`, `outputs.write`).
+Ghost can end or hold a session, remember or forget a note, compact its own memory,
+adjust its voice and persona, and save the operator’s standing instructions.
+There is one assistant. The message box shows only the active session. A draft
+becomes a conversation turn only when sent.

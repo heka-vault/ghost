@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_optional_is_off() {
+    fn an_empty_optional_is_off_and_a_bad_value_is_said_by_name() {
         let s = GhostdSettings::from_env(&env(&[
             ("GHOST_API_SOCKET", ""),
             ("GHOST_WAKE_THRESHOLD", ""),
@@ -671,10 +671,7 @@ mod tests {
         assert_eq!(s.wake_threshold, None);
         assert_eq!(s.wake_address_verify, None);
         assert_eq!(s.wake_model_path, None);
-    }
-
-    #[test]
-    fn a_setting_that_does_not_parse_is_said_by_name() {
+        // A setting that does not parse is said by name.
         let err = GhostdSettings::from_env(&env(&[("GHOST_WAKE_FUZZY", "high")])).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -690,10 +687,8 @@ mod tests {
             err.to_string()
                 .starts_with("GHOST_SIGNIN_PORT must be a whole number")
         );
-    }
 
-    #[test]
-    fn the_runtime_dir_is_under_xdg_runtime_dir() {
+        // The runtime folder is under XDG_RUNTIME_DIR.
         // Only the shape: the environment is the process's.
         assert!(runtime_dir().ends_with("ghost"));
     }
@@ -701,7 +696,7 @@ mod tests {
     /// ADR 0066: the installed bundle carries the echo canceller's installer beside its
     /// binaries; a binary with neither a checkout nor the bundle above it finds none.
     #[test]
-    fn the_bundle_carries_the_echo_cancellers_installer() {
+    fn the_bundle_carries_the_echo_cancellers_installer_and_its_unit_points_at_nothing_in_it() {
         let tmp = tempfile::tempdir().unwrap();
         let usr = tmp.path().join("app.AppDir/usr");
         std::fs::create_dir_all(usr.join("bin")).unwrap();
@@ -714,13 +709,9 @@ mod tests {
             infra_dir_for(&exe),
             Some(usr.join("lib/heka-ghost-desktop"))
         );
-    }
-
-    /// The unit the installer copies runs the system's PipeWire on a config under the
-    /// operator's home, so nothing it starts points into the bundle (an AppImage's mount
-    /// changes on every run).
-    #[test]
-    fn the_cancellers_unit_points_at_nothing_in_the_bundle() {
+        // The unit the installer copies runs the system's PipeWire on a config under the
+        // operator's home, so nothing it starts points into the bundle (an AppImage's mount
+        // changes on every run).
         let unit = include_str!("../../../infra/pipewire/ghost-echo-cancel.service");
         let exec = unit.lines().find(|l| l.starts_with("ExecStart=")).unwrap();
         assert_eq!(

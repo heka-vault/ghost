@@ -83,7 +83,7 @@ fn wired() -> Offering {
 }
 
 #[test]
-fn test_only_reads_change_and_sleep_are_exposed() {
+fn wired_offering_filters_denied_ops_and_renders_protocol_schemas() {
     let schemas = wired().schemas(&[fake_source()]);
     let mut names = schemas.names();
     names.sort_unstable();
@@ -91,11 +91,7 @@ fn test_only_reads_change_and_sleep_are_exposed() {
     let echo = schemas.get("echo").unwrap();
     assert_eq!(echo.description, "Echo.");
     assert_eq!(echo.required, vec!["x".to_string()]);
-}
 
-#[test]
-fn test_denied_ops_are_not_offered() {
-    let schemas = wired().schemas(&[fake_source()]);
     let change = schemas.get("change").unwrap();
     assert!(change.description.contains("fake.flag") && change.description.contains("fake.nuke"));
     assert!(!change.description.contains("fake.never"));
@@ -106,30 +102,62 @@ fn test_denied_ops_are_not_offered() {
     );
     assert_eq!(change.properties["ability"]["enum"], json!(["fake"]));
     assert_eq!(change.required, vec!["ability", "operation", "args"]);
+
+    // Protocol wire shapes match Anthropic and OpenAI contracts.
+    let a = schemas.anthropic();
+    assert_eq!(
+        a[0],
+        json!({"name": "echo", "description": "Echo.", "input_schema": {
+            "type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}})
+    );
+    let o = schemas.openai();
+    assert_eq!(
+        o[0],
+        json!({"type": "function", "function": {"name": "echo", "description": "Echo.",
+            "parameters": {"type": "object", "properties": {"x": {"type": "string"}},
+            "required": ["x"]}}})
+    );
+    assert_eq!(a.len(), schemas.len());
 }
 
 #[test]
-fn test_no_undo_tool() {
-    let offering = Offering::new(
+fn session_tools_follow_flags_and_never_offer_undo() {
+    let all = Offering::new(
         Arc::new(OfferAll),
         SessionTools {
+            automatic: false,
             conversations: true,
             hold: true,
             none: false,
         },
     );
-    let schemas = offering.schemas(&[fake_source()]);
-    for name in schemas.names() {
+    assert_eq!(
+        all.schemas(&[]).names(),
+        vec!["switch_conversation", "bring_up_change", "hang_up", "hold"]
+    );
+    for name in all.schemas(&[fake_source()]).names() {
         let lower = name.to_lowercase();
         assert!(
             !lower.contains("undo") && !lower.contains("revert") && !lower.contains("rollback"),
             "{name}"
         );
     }
+
+    let bare = Offering::new(Arc::new(OfferAll), SessionTools::default());
+    assert_eq!(
+        bare.schemas(&[]).names(),
+        vec!["bring_up_change", "hang_up"]
+    );
+    // No operations: no `change`.
+    assert!(
+        bare.schemas(&[source("x", vec![read("r", "R.", json!({}), &[])], vec![])])
+            .get("change")
+            .is_none()
+    );
 }
 
 #[test]
-fn test_the_tool_list_never_names_a_tool_twice_or_badly() {
+fn tool_list_deduplicates_validates_and_preserves_reserved_names() {
     // The model API refuses the whole list over one name twice or one it can't take, so
     // every turn failed. Ghost's own tools keep their names; a later clash isn't offered.
     let skills = source(
@@ -170,37 +198,28 @@ fn test_the_tool_list_never_names_a_tool_twice_or_badly() {
     assert!(offering.lookup(&sources, "bad.name").is_none());
     assert!(offering.lookup(&sources, "hang_up").is_none()); // Ghost's own
     assert!(!format!("{offering:?}").is_empty());
+
+    // An app connected before `waiting` in the list still loses `waiting_list` to it.
+    let clash_app = source(
+        "app",
+        vec![read("waiting_list", "An app's.", json!({}), &[])],
+        vec![],
+    );
+    let waiting = source(
+        "waiting",
+        vec![read("waiting_list", "Ghost's.", json!({}), &[])],
+        vec![],
+    );
+    let reserved = offering.schemas(&[clash_app, waiting]);
+    assert_eq!(
+        reserved.get("waiting_list").unwrap().description,
+        "Ghost's."
+    );
+    assert_eq!(reserved.len(), 3);
 }
 
 #[test]
-fn test_session_tools_follow_the_session() {
-    let all = Offering::new(
-        Arc::new(OfferAll),
-        SessionTools {
-            conversations: true,
-            hold: true,
-            none: false,
-        },
-    );
-    assert_eq!(
-        all.schemas(&[]).names(),
-        vec!["switch_conversation", "bring_up_change", "hang_up", "hold"]
-    );
-    let bare = Offering::new(Arc::new(OfferAll), SessionTools::default());
-    assert_eq!(
-        bare.schemas(&[]).names(),
-        vec!["bring_up_change", "hang_up"]
-    );
-    // No operations: no `change`.
-    assert!(
-        bare.schemas(&[source("x", vec![read("r", "R.", json!({}), &[])], vec![])])
-            .get("change")
-            .is_none()
-    );
-}
-
-#[test]
-fn test_an_apps_change_is_offered_under_its_own_name() {
+fn app_changes_use_own_names_and_deferred_tools_resolve() {
     let github = source(
         "github",
         vec![read("github_issue_read", "Read an issue.", json!({}), &[])],
@@ -234,46 +253,8 @@ fn test_an_apps_change_is_offered_under_its_own_name() {
         }
         other => panic!("{other:?}"),
     }
-}
 
-#[test]
-fn test_reserved_sources_keep_a_name_in_a_clash() {
-    // An app connected before `waiting` in the list still loses `waiting_list` to it.
-    let app = source(
-        "app",
-        vec![read("waiting_list", "An app's.", json!({}), &[])],
-        vec![],
-    );
-    let waiting = source(
-        "waiting",
-        vec![read("waiting_list", "Ghost's.", json!({}), &[])],
-        vec![],
-    );
-    let offering = Offering::new(Arc::new(OfferAll), SessionTools::default());
-    let schemas = offering.schemas(&[app, waiting]);
-    assert_eq!(schemas.get("waiting_list").unwrap().description, "Ghost's.");
-    assert_eq!(schemas.len(), 3);
-}
-
-#[test]
-fn test_the_schemas_take_each_protocols_shape() {
-    let schemas = wired().schemas(&[fake_source()]);
-    let a = schemas.anthropic();
-    assert_eq!(a[0]["name"], "echo");
-    assert_eq!(a[0]["input_schema"]["required"], json!(["x"]));
-    let o = schemas.openai();
-    assert_eq!(o[0]["type"], "function");
-    assert_eq!(
-        o[0]["function"]["parameters"]["properties"]["x"]["type"],
-        "string"
-    );
-    assert_eq!(a.len(), schemas.len());
-}
-
-#[test]
-fn test_a_deferred_tool_is_not_advertised_and_still_resolves() {
-    // ADR 0046: past the limits an app's tools are found by search first. The source
-    // still has them (the gate, a call by name); the list the model is sent does not.
+    // ADR 0046: deferred tools are hidden from schemas but still resolve by name.
     let mut app = source(
         "notes",
         vec![
@@ -283,7 +264,6 @@ fn test_a_deferred_tool_is_not_advertised_and_still_resolves() {
         vec![op("create", Some("notes_create"))],
     );
     app.deferred = vec!["notes_export".into(), "notes_create".into()];
-    let offering = Offering::new(Arc::new(OfferAll), SessionTools::default());
     let sources = [app];
     let schemas = offering.schemas(&sources);
     let names = schemas.names();

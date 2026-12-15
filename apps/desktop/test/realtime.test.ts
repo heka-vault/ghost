@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { REALTIME_PROVIDERS } from "../src/design/mock/realtime";
 
@@ -25,7 +25,7 @@ describe("the voice mode (ADR 0063)", () => {
     expect(spendLine({ ...spend, usd: 0, sessions: 0 })).toBe("Nothing spent today.");
     expect(spendLine({ ...spend, priced: false })).toContain("can’t estimate");
     const ok: RealtimeCheckView = { checked_at: "", provider: "openai", model: "m", reachable: true, error: null, connect_ms: 380, first_audio_ms: 540, tools: true, usd: 0.001 };
-    expect(checkLine(ok)).toBe("Connected: first audio 0.54 s, hands requests to Ghost’s agent.");
+    expect(checkLine(ok)).toBe("Connected: first audio 0.54 s, hands requests to Ghost.");
     expect(checkTone(ok)).toBe("ok");
     expect(checkTone({ ...ok, tools: false })).toBe("warn");
     expect(checkLine({ ...ok, reachable: false, error: "refused: HTTP 401" })).toBe("Didn’t connect: refused: HTTP 401.");
@@ -44,30 +44,42 @@ describe("the voice mode (ADR 0063)", () => {
   });
 
   it("is off in the mock until chosen, says what changes, and checks once its key is set", async () => {
+    vi.useFakeTimers();
     const s = scenarioByName("passive");
     const d = new MockDaemon(s, composeFixtures(s), {});
-    const v = (await d.handle("GET", "/voice/realtime", q, null)) as RealtimeView;
-    expect(v.mode).toBe("local");
-    const lines = v.providers[0].disclosure.join(" ");
-    expect(lines).toContain("your voice itself goes to OpenAI Realtime");
-    expect(lines).toContain("stay on this machine");
-    expect(lines).toContain("switch back");
-    const put = (await d.handle("PUT", "/settings", q, { values: { GHOST_VOICE_MODE: "realtime" } })) as { applied: string[] };
-    expect(put.applied).toContain("GHOST_VOICE_MODE");
-    expect(((await d.handle("GET", "/voice/realtime", q, null)) as RealtimeView).mode).toBe("realtime");
-    const c = (await d.handle("POST", "/voice/realtime/check", q, null)) as RealtimeCheckView;
-    expect(c.reachable).toBe(v.password_set);
+    try {
+      const v = (await d.handle("GET", "/voice/realtime", q, null)) as RealtimeView;
+      expect(v.mode).toBe("local");
+      const lines = v.providers[0].disclosure.join(" ");
+      expect(lines).toContain("your voice itself goes to OpenAI Realtime");
+      expect(lines).toContain("stay on this machine");
+      expect(lines).toContain("switch back");
+      const put = (await d.handle("PUT", "/settings", q, { values: { GHOST_VOICE_MODE: "realtime" } })) as { applied: string[] };
+      expect(put.applied).toContain("GHOST_VOICE_MODE");
+      expect(((await d.handle("GET", "/voice/realtime", q, null)) as RealtimeView).mode).toBe("realtime");
+      const check = d.handle("POST", "/voice/realtime/check", q, null) as Promise<RealtimeCheckView>;
+      await vi.advanceTimersByTimeAsync(1100);
+      const c = await check;
+      expect(c.reachable).toBe(v.password_set);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("has a scenario with the realtime voice on, a day of use and a check", async () => {
     const s = scenarioByName("realtime");
     expect(s.name).toBe("realtime");
     const d = new MockDaemon(s, composeFixtures(s), {});
-    const v = (await d.handle("GET", "/voice/realtime", q, null)) as RealtimeView;
-    expect(v.mode).toBe("realtime");
-    expect(v.password_set).toBe(true);
-    expect(v.daily_cap_usd).toBe(2);
-    expect(v.spend.sessions).toBeGreaterThan(0);
-    expect(v.last_check?.reachable).toBe(true);
+    try {
+      const v = (await d.handle("GET", "/voice/realtime", q, null)) as RealtimeView;
+      expect(v.mode).toBe("realtime");
+      expect(v.password_set).toBe(true);
+      expect(v.daily_cap_usd).toBe(2);
+      expect(v.spend.sessions).toBeGreaterThan(0);
+      expect(v.last_check?.reachable).toBe(true);
+    } finally {
+      d.dispose();
+    }
   });
 });

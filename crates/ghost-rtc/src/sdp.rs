@@ -518,7 +518,7 @@ a=fingerprint:sha-256 2B:9C:7D:1A:0E:5F:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:4
 a=setup:actpass\r\n";
 
     #[test]
-    fn parses_the_phones_offer() {
+    fn parses_the_phones_offer_and_its_bare_candidates_with_session_attributes_applied() {
         let o = parse_offer(AIORTC_OFFER).unwrap();
         assert_eq!(o.ice_ufrag, "kS9Z");
         assert_eq!(o.ice_pwd, "1u2bFJ4cXl8Q0wzH0vY9eJ");
@@ -537,10 +537,7 @@ a=setup:actpass\r\n";
         assert_eq!(o.data.as_ref().unwrap().sctp_port, Some(5000));
         assert_eq!(o.candidates.len(), 3);
         assert_eq!(o.bundle, vec!["0", "1"]);
-    }
 
-    #[test]
-    fn session_level_attributes_apply_to_the_media() {
         let sdp = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n\
 a=ice-ufrag:u\r\na=ice-pwd:p\r\na=ice-options:trickle\r\n\
 a=fingerprint:sha-256 AA:BB\r\na=setup:actpass\r\n\
@@ -549,6 +546,15 @@ m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:a\r\na=rtcp-mux\r\na=rtpmap:111 OPUS/48
         assert_eq!(o.audio.opus_pt, 111);
         assert!(o.trickle && o.candidates.is_empty() && o.data.is_none());
         assert_eq!(o.fingerprint.value, "AA:BB");
+
+        assert_eq!(
+            bare_candidate("candidate:1 1 udp 1 127.0.0.1 9 typ host"),
+            Some("1 1 udp 1 127.0.0.1 9 typ host")
+        );
+        assert_eq!(bare_candidate("a=candidate:x"), Some("x"));
+        assert_eq!(bare_candidate("x"), Some("x"));
+        assert_eq!(bare_candidate(""), None);
+        assert_eq!(bare_candidate("candidate:"), None);
     }
 
     #[test]
@@ -649,17 +655,5 @@ m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:a\r\na=rtcp-mux\r\na=rtpmap:111 OPUS/48
             .collect::<Vec<_>>()
             .join("\r\n");
         assert_eq!(check_answer(&no_cand).unwrap_err(), SdpError::NoCandidate);
-    }
-
-    #[test]
-    fn bare_candidates() {
-        assert_eq!(
-            bare_candidate("candidate:1 1 udp 1 127.0.0.1 9 typ host"),
-            Some("1 1 udp 1 127.0.0.1 9 typ host")
-        );
-        assert_eq!(bare_candidate("a=candidate:x"), Some("x"));
-        assert_eq!(bare_candidate("x"), Some("x"));
-        assert_eq!(bare_candidate(""), None);
-        assert_eq!(bare_candidate("candidate:"), None);
     }
 }

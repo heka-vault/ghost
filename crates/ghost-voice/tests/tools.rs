@@ -164,137 +164,24 @@ fn pending(gate: &WriteGate, session: &str) -> bool {
     matches!(gate.pending(session, None), Ok(Some(_)))
 }
 
-#[test]
-fn test_only_reads_change_and_sleep_are_exposed() {
+#[tokio::test]
+async fn tool_schemas_exposure_permissions_no_undo_and_sanitization() {
     let w = wired();
     let schemas = w.tools.schemas();
     let mut names: Vec<&str> = schemas.names();
     names.sort_unstable();
     assert_eq!(names, vec!["bring_up_change", "change", "echo", "hang_up"]);
-}
-
-#[test]
-fn test_denied_ops_are_not_offered() {
-    let w = wired();
-    let schemas = w.tools.schemas();
+    assert!(schemas.get("undo").is_none());
     let change = schemas.get("change").unwrap();
     assert!(change.description.contains("fake.flag") && change.description.contains("fake.nuke"));
     assert!(!change.description.contains("fake.never"));
-}
 
-#[tokio::test]
-async fn test_read_tool_round_trip() {
-    let w = wired();
-    let r = w.tools.call("echo", args(json!({"x": "hi"})), "c").await;
-    assert_eq!(Value::Object(r.result), json!({"echo": {"x": "hi"}}));
-}
-
-fn call(op: &str, name: &str) -> Map<String, Value> {
-    args(json!({"ability": "fake", "operation": op, "args": {"name": name}}))
-}
-
-#[tokio::test]
-async fn test_low_risk_change_is_done_at_once() {
-    let w = wired();
-    let r = w.tools.call(CHANGE_TOOL, call("flag", "readme"), "c").await;
-    assert_eq!(r.status(), Some("done"));
-    assert!(r.result["result"].as_str().unwrap().contains("add flagged"));
-    assert!(r.result["state_now"].as_str().unwrap().contains("flagged"));
-    assert!(!pending(&w.gate, "s"));
-    assert_eq!(
-        w.writer.issue(&doc("readme")).labels,
-        vec!["needs-signoff", "flagged"]
-    );
-}
-
-#[tokio::test]
-async fn test_a_change_an_ask_rule_names_needs_confirmation() {
-    let w = wired();
-    let r = w.tools.call(CHANGE_TOOL, call("nuke", "readme"), "c").await;
-    assert_eq!(r.status(), Some("needs_confirmation"));
-    assert!(
-        r.result["summary"]
-            .as_str()
-            .unwrap()
-            .contains("add flagged")
-    );
-    assert!(pending(&w.gate, "s"));
-    assert_eq!(w.writer.issue(&doc("readme")).labels, vec!["needs-signoff"]);
-}
-
-#[tokio::test]
-async fn test_denied_op_errors_even_if_called() {
-    let w = wired();
-    let r = w
-        .tools
-        .call(CHANGE_TOOL, call("never", "readme"), "c")
-        .await;
-    assert!(r.error_text().is_some() && !pending(&w.gate, "s"));
-}
-
-#[tokio::test]
-async fn test_change_rejects_disallowed_target_and_bad_args() {
-    let w = wired();
-    let r = w.tools.call(CHANGE_TOOL, call("flag", "other"), "c").await;
-    assert!(r.error_text().unwrap().contains("not allowed"));
-    let r = w
-        .tools
-        .call(CHANGE_TOOL, call("flag", "forbidden"), "c")
-        .await;
-    assert_eq!(Value::Object(r.result), json!({"error": "bad name"}));
-}
-
-#[tokio::test]
-async fn test_dotted_operation_name_is_tolerated() {
-    let w = wired();
-    let r = w
-        .tools
-        .call(
-            CHANGE_TOOL,
-            args(json!({"ability": "fake", "operation": "fake.flag", "args": {"name": "x"}})),
-            "c",
-        )
-        .await;
-    assert_eq!(r.status(), Some("done"));
-    assert!(
-        w.writer
-            .issue(&doc("x"))
-            .labels
-            .contains(&"flagged".to_string())
-    );
-    let r = w
-        .tools
-        .call(
-            CHANGE_TOOL,
-            args(json!({"operation": "flag", "args": {"name": "y"}})),
-            "c",
-        )
-        .await; // ability omitted
-    assert_eq!(r.status(), Some("done"));
-}
-
-#[test]
-fn test_no_undo_tool() {
-    let w = wired();
-    assert!(w.tools.schemas().get("undo").is_none());
-}
-
-#[tokio::test]
-async fn test_hang_up_calls_back() {
-    let w = wired();
-    let r = w.tools.call("hang_up", Map::new(), "c").await;
-    assert_eq!(*w.slept.lock().unwrap(), vec![true]);
-    assert!(r.after.is_empty() && !r.run_llm); // the model's own goodbye is spoken, not a fixed word
-}
-
-#[tokio::test]
-async fn test_the_tool_list_never_names_a_tool_twice_or_badly() {
-    // The model API refuses the whole list over one name twice or one it can't take, so
-    // every turn failed. Ghost's own tools keep their names; a later clash isn't offered.
-    fn answer(tag: &'static str) -> ReadTool {
+    // Model API refuses duplicate or invalid tool names: Ghost's own tools win clashes,
+    // invalid/overlong app tool names are excluded and rejected on dispatch.
+    fn named(name: &str, description: &str, tag: &'static str) -> ReadTool {
         ReadTool {
-            name: String::new(),
-            description: String::new(),
+            name: name.into(),
+            description: description.into(),
             properties: json!({}),
             required: vec![],
             handler: Arc::new(move |_| {
@@ -305,13 +192,6 @@ async fn test_the_tool_list_never_names_a_tool_twice_or_badly() {
                 })
             }),
             operation: String::new(),
-        }
-    }
-    fn named(name: &str, description: &str, tag: &'static str) -> ReadTool {
-        ReadTool {
-            name: name.into(),
-            description: description.into(),
-            ..answer(tag)
         }
     }
     let skills = ToolSource {
@@ -361,6 +241,121 @@ async fn test_the_tool_list_never_names_a_tool_twice_or_badly() {
     assert_eq!(Value::Object(r.result), json!({"from": "skills"}));
     let r = tools.call("bad.name", Map::new(), "c").await;
     assert!(r.error_text().unwrap().contains("not available"));
+}
+
+fn call(op: &str, name: &str) -> Map<String, Value> {
+    args(json!({"ability": "fake", "operation": op, "args": {"name": name}}))
+}
+
+#[tokio::test]
+async fn read_and_change_dispatch_levels_and_validation() {
+    let w = wired();
+
+    // Read round trip.
+    let r = w.tools.call("echo", args(json!({"x": "hi"})), "c").await;
+    assert_eq!(Value::Object(r.result), json!({"echo": {"x": "hi"}}));
+
+    // Low-risk allowed change executes immediately.
+    let r = w.tools.call(CHANGE_TOOL, call("flag", "readme"), "c").await;
+    assert_eq!(r.status(), Some("done"));
+    assert!(r.result["result"].as_str().unwrap().contains("add flagged"));
+    assert!(r.result["state_now"].as_str().unwrap().contains("flagged"));
+    assert!(!pending(&w.gate, "s"));
+    assert_eq!(
+        w.writer.issue(&doc("readme")).labels,
+        vec!["needs-signoff", "flagged"]
+    );
+
+    // Ask-rule change parks for confirmation without mutating the target.
+    let r = w.tools.call(CHANGE_TOOL, call("nuke", "x"), "c").await;
+    assert_eq!(r.status(), Some("needs_confirmation"));
+    assert!(
+        r.result["summary"]
+            .as_str()
+            .unwrap()
+            .contains("add flagged")
+    );
+    assert!(pending(&w.gate, "s"));
+    assert_eq!(w.writer.issue(&doc("x")).labels, vec!["needs-signoff"]);
+    w.gate.cancel("s", "cleanup").unwrap();
+
+    // Denied operation errors and leaves nothing pending.
+    let r = w
+        .tools
+        .call(CHANGE_TOOL, call("never", "readme"), "c")
+        .await;
+    assert!(r.error_text().is_some() && !pending(&w.gate, "s"));
+
+    // Disallowed target and prepare-time bad args both fail cleanly.
+    let r = w.tools.call(CHANGE_TOOL, call("flag", "other"), "c").await;
+    assert!(r.error_text().unwrap().contains("not allowed"));
+    let r = w
+        .tools
+        .call(CHANGE_TOOL, call("flag", "forbidden"), "c")
+        .await;
+    assert_eq!(Value::Object(r.result), json!({"error": "bad name"}));
+
+    // Dotted operation name ("fake.flag") and omitted ability are tolerated.
+    let r = w
+        .tools
+        .call(
+            CHANGE_TOOL,
+            args(json!({"ability": "fake", "operation": "fake.flag", "args": {"name": "x"}})),
+            "c",
+        )
+        .await;
+    assert_eq!(r.status(), Some("done"));
+    assert!(
+        w.writer
+            .issue(&doc("x"))
+            .labels
+            .contains(&"flagged".to_string())
+    );
+    let r = w
+        .tools
+        .call(
+            CHANGE_TOOL,
+            args(json!({"operation": "flag", "args": {"name": "y"}})),
+            "c",
+        )
+        .await;
+    assert_eq!(r.status(), Some("done"));
+}
+
+#[tokio::test]
+async fn hang_up_and_hold_session_controls() {
+    let w = wired();
+    let r = w.tools.call("hang_up", Map::new(), "c").await;
+    assert_eq!(*w.slept.lock().unwrap(), vec![true]);
+    assert!(r.after.is_empty() && !r.run_llm);
+
+    // 2026-10-30: hold asked for during a barge-in is refused; ordinary turn holds.
+    use ghost_voice::turns::TurnControl;
+    let gate = Arc::new(WriteGate::new(Arc::new(Store::in_memory().unwrap())));
+    let (on_hang_up, _) = sleeper();
+    let (on_hold, held) = sleeper();
+    let turns = TurnControl::new(tokio_util::sync::CancellationToken::new());
+    let tools = ToolDispatcher::new(ToolsParams {
+        sources: Vec::new(),
+        gate,
+        session_id: "s".into(),
+        on_hang_up,
+        on_hold: Some(on_hold),
+        turns: Some(turns.clone()),
+        events: None,
+        conversations: None,
+        on_call: None,
+        last_request: None,
+        probe: None,
+    });
+    turns.began(true);
+    let r = tools.call("hold", Map::new(), "c1").await;
+    assert_eq!(r.result["ok"], json!(false), "{:?}", r.result);
+    assert!(held.lock().unwrap().is_empty());
+    turns.began(false);
+    let r = tools.call("hold", Map::new(), "c2").await;
+    assert_eq!(r.result["ok"], json!(true));
+    assert_eq!(held.lock().unwrap().len(), 1);
 }
 
 // --- the in-session side of conversations ----------------------------------------------
@@ -470,8 +465,8 @@ fn user_text(m: &Message) -> &str {
     }
 }
 
-#[test]
-fn test_prompt_and_seed_follow_the_active_conversation() {
+#[tokio::test]
+async fn conversation_prompt_seeding_call_recording_and_compaction() {
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path());
     assert_eq!(w.rt.active().slug, GHOST);
@@ -483,6 +478,12 @@ fn test_prompt_and_seed_follow_the_active_conversation() {
         Frame::VoiceChange { voice, .. } if voice == "af_heart"
     ));
 
+    // Read tool call is recorded in the active conversation's transcript.
+    let r = w.tools.call("list_agents", Map::new(), "c").await;
+    assert_eq!(r.result["agents"][0]["name"], json!("Ghost"));
+    assert_eq!(turns(&w.convs, GHOST), vec!["list_agents()"]);
+
+    // Memory, notes, and recent turns seed initial_messages.
     w.convs
         .files
         .write(GHOST, "memory.md", "We were triaging acme/app.")
@@ -501,13 +502,73 @@ fn test_prompt_and_seed_follow_the_active_conversation() {
     assert!(
         user_text(msgs.last().unwrap()).ends_with("Operator: hello\nYou: Hi.\n(end of the record)")
     );
+
+    // Compaction persists memory, keeps last keep_messages=2 turns raw, and ignores non-summary messages.
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world(tmp.path());
+    for i in 0..6 {
+        w.rt.record("user", &format!("u{i}"));
+        w.rt.record("assistant", &format!("a{i}"));
+    }
+    let before = w.convs.last_turn_id(GHOST).unwrap().unwrap();
+    w.rt.on_summary_applied(&[
+        Message::user(SUMMARY_TEMPLATE.replace("{summary}", "Six exchanges.")),
+        Message::user("u5"),
+        Message::assistant("a5"),
+    ])
+    .await;
+    assert_eq!(
+        w.convs.files.memory(GHOST).unwrap().trim(),
+        "Six exchanges."
+    );
+    let versions = w.convs.compactions(GHOST).unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].source, CompactionSource::Auto);
+    let recent: Vec<String> = w
+        .convs
+        .resume(GHOST)
+        .unwrap()
+        .recent
+        .into_iter()
+        .map(|t| t.text)
+        .collect();
+    assert_eq!(recent, vec!["u5", "a5"]);
+    assert_eq!(versions[0].through_turn_id, Some(before - 2));
+    w.rt.on_summary_applied(&[Message::user("just a turn")])
+        .await;
+    assert_eq!(w.convs.compactions(GHOST).unwrap().len(), 1);
+}
+
+fn context_update(after: &[Frame]) -> &Vec<Message> {
+    after
+        .iter()
+        .find_map(|f| match f {
+            Frame::ContextUpdate { messages, .. } => Some(messages),
+            _ => None,
+        })
+        .unwrap()
 }
 
 #[tokio::test]
-async fn test_switch_tool_transfers_with_announce_tone_voice_and_context() {
+async fn conversation_switching_save_as_pending_cancel_and_policy() {
+    // Unknown target and already-here return status without emitting frames.
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path());
     assert!(w.tools.schemas().get(SWITCH_TOOL).is_some());
+    let r = w
+        .tools
+        .call(SWITCH_TOOL, args(json!({"name": "marketing"})), "c")
+        .await;
+    assert_eq!(r.status(), Some("no_match"));
+    assert_eq!(r.result["known"], json!(["Ghost"]));
+    let r = w
+        .tools
+        .call(SWITCH_TOOL, args(json!({"name": "ghost"})), "c")
+        .await;
+    assert_eq!(r.status(), Some("already_here"));
+    assert!(r.after.is_empty());
+
+    // Transferring emits Speak/AudioOut/VoiceChange/Marker/SystemPrompt/ContextUpdate and attributes by marker.
     create(
         &w.gate,
         "Accounting",
@@ -536,9 +597,7 @@ async fn test_switch_tool_transfers_with_announce_tone_voice_and_context() {
         Value::Object(r.result.clone()),
         json!({"status": "transferred", "to": "Accounting"})
     );
-    assert!(!r.run_llm);
-    assert!(!w.rt.settled()); // held until the new line has greeted
-
+    assert!(!r.run_llm && !w.rt.settled());
     let kinds: Vec<&str> = r.after.iter().map(Frame::kind).collect();
     assert_eq!(
         kinds,
@@ -571,10 +630,8 @@ async fn test_switch_tool_transfers_with_announce_tone_voice_and_context() {
     assert!(last.contains("transferred to you from Ghost") && last.contains("Q3 invoices"));
     assert_eq!(w.rt.active().slug, "accounting");
 
-    // assistant text is attributed by the marker, not by the clock: what the tap
-    // reports before the marker is Ghost's, after it Accounting's
     w.rt.record("assistant", "Transferring you to Accounting.");
-    assert!(!w.rt.settled()); // Ghost's announce line is not the greeting
+    assert!(!w.rt.settled());
     w.rt.on_marker("accounting");
     w.rt.record(
         "assistant",
@@ -584,6 +641,8 @@ async fn test_switch_tool_transfers_with_announce_tone_voice_and_context() {
     assert_eq!(
         turns(&w.convs, GHOST),
         vec![
+            "switch_conversation(name=marketing)",
+            "switch_conversation(name=ghost)",
             "patch me to accounting",
             "switch_conversation(handoff=Q3 invoices, name=the accounting team)",
             "transferred to Accounting",
@@ -598,39 +657,15 @@ async fn test_switch_tool_transfers_with_announce_tone_voice_and_context() {
         ]
     );
 
-    // back to Ghost
     let r = w
         .tools
         .call(SWITCH_TOOL, args(json!({"name": "ghost"})), "c")
         .await;
     assert!(matches!(&r.after[0], Frame::Speak(t) if t == "Back to Ghost."));
     assert_eq!(w.rt.active().slug, GHOST);
-}
 
-#[tokio::test]
-async fn test_switch_no_match_and_already_here() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path());
-    let r = w
-        .tools
-        .call(SWITCH_TOOL, args(json!({"name": "marketing"})), "c")
-        .await;
-    assert_eq!(r.status(), Some("no_match"));
-    assert_eq!(r.result["known"], json!(["Ghost"]));
-    let r = w
-        .tools
-        .call(SWITCH_TOOL, args(json!({"name": "ghost"})), "c")
-        .await;
-    assert_eq!(r.status(), Some("already_here"));
-    assert!(r.after.is_empty());
-}
-
-#[tokio::test]
-async fn test_switch_cancels_pending_and_policy_can_deny() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path());
+    // Switching cancels any pending gate change; policy deny blocks further switches.
     create(&w.gate, "Legal", json!({})).await;
-    // a confirm-level change is waiting; the transfer drops it
     let op = w.gate.operation(SOURCE, "set_persona").unwrap();
     let prepared = (op.prepare)(args(json!({"_active": GHOST, "text": "x"})))
         .await
@@ -653,7 +688,6 @@ async fn test_switch_cancels_pending_and_policy_can_deny() {
         .await;
     assert!(!pending(&w.gate, "s1"));
     assert_eq!(w.rt.active().slug, "legal");
-
     w.gate.set_autonomy(
         AutonomyPolicy::parse(&format!("[{SOURCE}]\nswitch = 'deny'\n"), "test").unwrap(),
     );
@@ -663,20 +697,8 @@ async fn test_switch_cancels_pending_and_policy_can_deny() {
         .await;
     assert!(r.error_text().unwrap().contains("not allowed"));
     assert_eq!(w.rt.active().slug, "legal");
-}
 
-fn context_update(after: &[Frame]) -> &Vec<Message> {
-    after
-        .iter()
-        .find_map(|f| match f {
-            Frame::ContextUpdate { messages, .. } => Some(messages),
-            _ => None,
-        })
-        .unwrap()
-}
-
-#[tokio::test]
-async fn test_save_as_creates_switches_and_carries_turns() {
+    // Save-as creates a new agent, switches to it, and carries prior turns along.
     let tmp = tempfile::tempdir().unwrap();
     let w = world(tmp.path());
     w.rt.record("user", "let's go over the invoices");
@@ -707,54 +729,6 @@ async fn test_save_as_creates_switches_and_carries_turns() {
             .contains("Operator: let's go over the invoices\nYou: Sure, which ones?")
     );
     assert!(user_text(messages.last().unwrap()).contains("was just hired"));
-}
-
-#[tokio::test]
-async fn test_read_tool_and_change_records_calls() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path());
-    let r = w.tools.call("list_agents", Map::new(), "c").await;
-    assert_eq!(r.result["agents"][0]["name"], json!("Ghost"));
-    assert_eq!(turns(&w.convs, GHOST), vec!["list_agents()"]);
-}
-
-#[tokio::test]
-async fn test_summary_applied_persists_memory_and_marks_turns() {
-    let tmp = tempfile::tempdir().unwrap();
-    let w = world(tmp.path());
-    for i in 0..6 {
-        w.rt.record("user", &format!("u{i}"));
-        w.rt.record("assistant", &format!("a{i}"));
-    }
-    let before = w.convs.last_turn_id(GHOST).unwrap().unwrap();
-    w.rt.on_summary_applied(&[
-        Message::user(SUMMARY_TEMPLATE.replace("{summary}", "Six exchanges.")),
-        Message::user("u5"),
-        Message::assistant("a5"),
-    ])
-    .await;
-    assert_eq!(
-        w.convs.files.memory(GHOST).unwrap().trim(),
-        "Six exchanges."
-    );
-    let versions = w.convs.compactions(GHOST).unwrap();
-    assert_eq!(versions.len(), 1);
-    assert_eq!(versions[0].source, CompactionSource::Auto);
-    // keep_messages=2: the last two spoken turns stay raw
-    let recent: Vec<String> = w
-        .convs
-        .resume(GHOST)
-        .unwrap()
-        .recent
-        .into_iter()
-        .map(|t| t.text)
-        .collect();
-    assert_eq!(recent, vec!["u5", "a5"]);
-    assert_eq!(versions[0].through_turn_id, Some(before - 2));
-    // not a summary message: nothing happens
-    w.rt.on_summary_applied(&[Message::user("just a turn")])
-        .await;
-    assert_eq!(w.convs.compactions(GHOST).unwrap().len(), 1);
 }
 
 // --- every agent's reach: one set of permissions (ADR 0034, ADR 0035) ----------------
@@ -933,11 +907,17 @@ async fn hire(gate: &WriteGate, name: &str, extra: Value) {
 }
 
 #[tokio::test]
-async fn test_every_agent_reaches_the_same_apps_and_reads_ghosts_rules() {
+async fn agents_share_apps_rules_permissions_hire_transfer_and_retire() {
     let tmp = tempfile::tempdir().unwrap();
     let a = agents(tmp.path());
-    hire(&a.gate, "Brand", json!({"job": "the look"})).await;
-    // Ghost: the app, the rules, the roster of agents by name and job
+    hire(
+        &a.gate,
+        "Brand",
+        json!({"job": "the look", "aliases": ["the brand agent"]}),
+    )
+    .await;
+
+    // Ghost sees connected apps, shared AGENTS.md rules, and roster (never "department").
     let prompt = a.rt.system_prompt(None);
     assert!(prompt.contains("GITHUB is connected.") && !prompt.contains("FRAG"));
     assert!(prompt.contains("standing instructions, for every agent:\n# Ghost\n\nUK dates."));
@@ -949,34 +929,18 @@ async fn test_every_agent_reaches_the_same_apps_and_reads_ghosts_rules() {
         json!({"repos": ["acme/app", "acme/infra"]})
     );
 
-    let brand = a.convs.get("brand").unwrap().unwrap();
-    a.rt.switch(&brand, "", "").await;
-    let prompt = a.rt.system_prompt(None);
-    assert!(prompt.contains("GITHUB is connected.")); // every agent reaches the app
-    assert!(prompt.contains("You are Brand, one of the operator's agents, hired for the look"));
-    assert!(prompt.contains("UK dates.")); // Ghost's AGENTS.md is in every agent's prompt
-    assert!(!prompt.contains("for transfers")); // only Ghost lists them
-    assert!(!prompt.to_lowercase().contains("department"));
+    // Name/alias resolution and switching by name.
+    assert_eq!(a.rt.resolve("Brand").unwrap().slug, "brand");
+    assert_eq!(a.rt.resolve("the brand agent").unwrap().slug, "brand");
+    assert!(a.rt.resolve("marketing").is_none());
     let r = a
         .tools
-        .call(
-            "github_set_labels",
-            args(json!({"repo": "acme/app", "number": 17})),
-            "c",
-        )
+        .call(SWITCH_TOOL, args(json!({"name": "marketing"})), "c")
         .await;
-    assert_eq!(r.status(), Some("done"));
-    assert_eq!(
-        *a.writer.applied.lock().unwrap(),
-        vec![("acme/app".to_string(), 17, "bug".to_string())]
-    );
-}
+    assert_eq!(r.status(), Some("no_match"));
+    assert_eq!(r.result["known"], json!(["Ghost", "Brand"]));
 
-#[tokio::test]
-async fn test_what_the_permissions_block_is_refused_for_every_agent() {
-    let tmp = tempfile::tempdir().unwrap();
-    let a = agents(tmp.path());
-    hire(&a.gate, "Brand", json!({})).await;
+    // Permissions block rules apply identically to Ghost and every hired agent.
     for slug in [GHOST, "brand"] {
         let p = a.convs.get(slug).unwrap().unwrap();
         a.rt.switch(&p, "", "").await;
@@ -1001,12 +965,54 @@ async fn test_what_the_permissions_block_is_refused_for_every_agent() {
         assert!(a.writer.applied.lock().unwrap().is_empty());
         assert!(!pending(&a.gate, "s1"));
     }
-}
 
-#[tokio::test]
-async fn test_a_voice_hired_agent_and_the_tools_follow() {
-    let tmp = tempfile::tempdir().unwrap();
-    let a = agents(tmp.path());
+    // Active agent Brand reaches the same apps and AGENTS.md without transfer roster.
+    let prompt = a.rt.system_prompt(None);
+    assert!(prompt.contains("GITHUB is connected.") && prompt.contains("UK dates."));
+    assert!(prompt.contains("You are Brand, one of the operator's agents, hired for the look"));
+    assert!(!prompt.contains("for transfers") && !prompt.to_lowercase().contains("department"));
+    let r = a
+        .tools
+        .call(
+            "github_set_labels",
+            args(json!({"repo": "acme/app", "number": 17})),
+            "c",
+        )
+        .await;
+    assert_eq!(r.status(), Some("done"));
+    assert_eq!(
+        *a.writer.applied.lock().unwrap(),
+        vec![("acme/app".to_string(), 17, "bug".to_string())]
+    );
+
+    // Retiring active agent returns to Ghost; retiring another stays on Ghost.
+    let r = a
+        .tools
+        .call(
+            CHANGE_TOOL,
+            args(json!({"ability": SOURCE, "operation": "retire", "args": {}})),
+            "c",
+        )
+        .await;
+    assert_eq!(r.status(), Some("done"));
+    assert!(a.convs.get("brand").unwrap().unwrap().retired());
+    assert_eq!(a.rt.active().slug, GHOST);
+    assert!(matches!(&r.after[0], Frame::Speak(t) if t == "Back to Ghost."));
+    assert!(a.convs.resolve("brand", false).unwrap().is_none());
+
+    hire(&a.gate, "Social", json!({})).await;
+    let r = a
+        .tools
+        .call(
+            CHANGE_TOOL,
+            args(json!({"ability": SOURCE, "operation": "retire", "args": {"conversation": "social"}})),
+            "c",
+        )
+        .await;
+    assert_eq!(r.status(), Some("done"));
+    assert_eq!(a.rt.active().slug, GHOST);
+
+    // Voice-hired agent activates with job, voice, and full tool reach.
     a.rt.record("user", "hire someone for the release notes");
     let r = a
         .tools
@@ -1032,65 +1038,6 @@ async fn test_a_voice_hired_agent_and_the_tools_follow() {
     );
     let names: Vec<String> = a.rt.sources_for(None).into_iter().map(|s| s.name).collect();
     assert_eq!(names, vec!["github", SOURCE]);
-}
-
-#[tokio::test]
-async fn test_a_transfer_names_an_agent() {
-    let tmp = tempfile::tempdir().unwrap();
-    let a = agents(tmp.path());
-    hire(&a.gate, "Maya", json!({"aliases": ["the brand agent"]})).await;
-    assert_eq!(a.rt.resolve("Maya").unwrap().slug, "maya");
-    assert_eq!(a.rt.resolve("the brand agent").unwrap().slug, "maya");
-    assert!(a.rt.resolve("marketing").is_none());
-    let r = a
-        .tools
-        .call(SWITCH_TOOL, args(json!({"name": "marketing"})), "c")
-        .await;
-    assert_eq!(r.status(), Some("no_match"));
-    assert_eq!(r.result["known"], json!(["Ghost", "Maya"]));
-    let r = a
-        .tools
-        .call(SWITCH_TOOL, args(json!({"name": "maya"})), "c")
-        .await;
-    assert_eq!(
-        Value::Object(r.result),
-        json!({"status": "transferred", "to": "Maya"})
-    );
-    assert_eq!(a.rt.active().slug, "maya");
-}
-
-#[tokio::test]
-async fn test_retiring_the_active_agent_returns_to_ghost() {
-    let tmp = tempfile::tempdir().unwrap();
-    let a = agents(tmp.path());
-    hire(&a.gate, "Brand", json!({})).await;
-    let brand = a.convs.get("brand").unwrap().unwrap();
-    a.rt.switch(&brand, "", "").await;
-    let r = a
-        .tools
-        .call(
-            CHANGE_TOOL,
-            args(json!({"ability": SOURCE, "operation": "retire", "args": {}})),
-            "c",
-        )
-        .await;
-    assert_eq!(r.status(), Some("done"));
-    assert!(a.convs.get("brand").unwrap().unwrap().retired());
-    assert_eq!(a.rt.active().slug, GHOST);
-    assert!(matches!(&r.after[0], Frame::Speak(t) if t == "Back to Ghost."));
-    assert!(a.convs.resolve("brand", false).unwrap().is_none());
-    // retiring another agent from Ghost stays put
-    hire(&a.gate, "Social", json!({})).await;
-    let r = a
-        .tools
-        .call(
-            CHANGE_TOOL,
-            args(json!({"ability": SOURCE, "operation": "retire", "args": {"conversation": "social"}})),
-            "c",
-        )
-        .await;
-    assert_eq!(r.status(), Some("done"));
-    assert_eq!(a.rt.active().slug, GHOST);
 }
 
 #[tokio::test]
@@ -1199,38 +1146,6 @@ async fn test_tools_connected_after_the_session_was_built_are_dispatched() {
     assert!(!advertised.contains(&"figma_get_file".to_string()));
     let r = tools.call("figma_get_file", Map::new(), "c").await;
     assert!(r.error_text().unwrap().contains("not available here"));
-}
-
-#[tokio::test]
-async fn a_hold_the_model_asks_for_in_a_barge_in_only_stops_ghost() {
-    // 2026-10-30: the operator cut a reading off with "stop that for a second"; the model
-    // called `hold`, Ghost said "Take your time." and dropped their next words.
-    use ghost_voice::turns::TurnControl;
-    let gate = Arc::new(WriteGate::new(Arc::new(Store::in_memory().unwrap())));
-    let (on_hang_up, _) = sleeper();
-    let (on_hold, held) = sleeper();
-    let turns = TurnControl::new(tokio_util::sync::CancellationToken::new());
-    let tools = ToolDispatcher::new(ToolsParams {
-        sources: Vec::new(),
-        gate,
-        session_id: "s".into(),
-        on_hang_up,
-        on_hold: Some(on_hold),
-        turns: Some(turns.clone()),
-        events: None,
-        conversations: None,
-        on_call: None,
-        last_request: None,
-        probe: None,
-    });
-    turns.began(true); // the turn cut Ghost off
-    let r = tools.call("hold", Map::new(), "c1").await;
-    assert_eq!(r.result["ok"], json!(false), "{:?}", r.result);
-    assert!(held.lock().unwrap().is_empty(), "no hold for a barge-in");
-    turns.began(false); // an ordinary turn: the hold is the hold
-    let r = tools.call("hold", Map::new(), "c2").await;
-    assert_eq!(r.result["ok"], json!(true));
-    assert_eq!(held.lock().unwrap().len(), 1);
 }
 
 // --- Ghost's own app (ADR 0045) ---------------------------------------------------------
@@ -1372,13 +1287,30 @@ mod ghosts_own_app {
     }
 
     #[tokio::test]
-    async fn an_item_is_from_the_agent_the_session_is_with_whatever_the_model_says() {
+    async fn ghost_app_caller_identity_docs_and_permissions() {
         let tmp = tempfile::tempdir().unwrap();
         let o = own(tmp.path()).await;
+
+        // Docs return whole without external acknowledgment; Ghost prompt paragraph is present.
+        let r = o
+            .tools
+            .call(
+                "ghost_docs_read",
+                args(json!({"name": "architecture", "section": "Conversation flow"})),
+                "c0",
+            )
+            .await;
+        let text = r.result["text"].as_str().unwrap();
+        assert!(text.chars().count() > 4_000 && !text.ends_with('…'));
+        assert!(o.tools.outside("ghost_docs_search").is_none());
+        assert!(o.tools.outside("ghost_notify").is_none());
+        assert!(o.rt.system_prompt(None).contains(ghost_app::PROMPT));
+
+        // Caller identity comes from the active session agent, never a forged _agent argument;
+        // items deduplicate and can only be resolved by their owning agent.
         hire(&o.gate, "Brand", json!({})).await;
         let brand = o.convs.get("brand").unwrap().unwrap();
         o.rt.switch(&brand, "", "").await;
-        // The model claims to be Ghost; the session is with Brand.
         let r = o
             .tools
             .call(
@@ -1388,11 +1320,9 @@ mod ghosts_own_app {
             )
             .await;
         assert_eq!(r.status(), Some("done"), "{:?}", r.result);
-        // Quiet unless the operator's permissions say otherwise: not a sentence of its own.
         assert_eq!(r.result["how_to_say_it"], "only if asked, or if it failed");
         let key = item_key("brand", "The logo is ready");
         assert_eq!(open(&o), vec![("agent:brand".to_string(), key.clone())]);
-        // Said again, it is still one item.
         o.tools
             .call(
                 "ghost_notify",
@@ -1402,7 +1332,6 @@ mod ghosts_own_app {
             .await;
         assert_eq!(open(&o).len(), 1);
 
-        // Back with Ghost: Brand's item is not Ghost's to clear.
         let home = o.convs.get(GHOST).unwrap().unwrap();
         o.rt.switch(&home, "", "").await;
         let r = o
@@ -1424,29 +1353,8 @@ mod ghosts_own_app {
             .await;
         assert_eq!(r.status(), Some("done"));
         assert!(open(&o).is_empty());
-    }
 
-    #[tokio::test]
-    async fn ghosts_docs_reach_the_model_whole_and_without_an_acknowledgment() {
-        let tmp = tempfile::tempdir().unwrap();
-        let o = own(tmp.path()).await;
-        let r = o
-            .tools
-            .call(
-                "ghost_docs_read",
-                args(json!({"name": "architecture", "section": "Conversation flow"})),
-                "c1",
-            )
-            .await;
-        let text = r.result["text"].as_str().unwrap();
-        assert!(text.chars().count() > 4_000 && !text.ends_with('…'));
-        // A call that stays in the process is not "On it."
-        assert!(o.tools.outside("ghost_docs_search").is_none());
-        assert!(o.tools.outside("ghost_notify").is_none());
-        // The paragraph that says to look Ghost up is in the prompt with the tools.
-        let prompt = o.rt.system_prompt(None);
-        assert!(prompt.contains(ghost_app::PROMPT));
-        // The operator's permissions take a tool away like any app's.
+        // Blocking ghost.notify hides it from schemas and rejects calls.
         o.gate.set_autonomy(
             AutonomyPolicy::parse("[permissions]\nblock = [\"ghost.notify\"]\n", "test").unwrap(),
         );
@@ -1461,7 +1369,7 @@ mod ghosts_own_app {
         assert!(names.contains(&"ghost_resolve".to_string()));
         let r = o
             .tools
-            .call("ghost_notify", args(json!({"title": "x"})), "c2")
+            .call("ghost_notify", args(json!({"title": "x"})), "c5")
             .await;
         assert!(r.error_text().is_some());
         assert!(open(&o).is_empty());

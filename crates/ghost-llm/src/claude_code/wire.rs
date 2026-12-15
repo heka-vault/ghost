@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_text_turn_reads_as_text_then_its_end() {
+    fn recorded_text_and_tool_turns_decode() {
         let got: Vec<Wire> = lines(include_str!("../../tests/fixtures/claude-code/text.jsonl"))
             .iter()
             .map(read)
@@ -250,23 +250,21 @@ mod tests {
             got.last(),
             Some(Wire::Result { error: false, .. })
         ));
-    }
 
-    #[test]
-    fn a_recorded_tool_turn_names_the_tool_with_its_prefix() {
-        let got: Vec<Wire> = lines(include_str!("../../tests/fixtures/claude-code/tool.jsonl"))
-            .iter()
-            .map(read)
-            .collect();
-        assert!(got.contains(&Wire::ToolStarting("mcp__ghost__lookup".into())));
-        assert!(got.contains(&Wire::MessageDelta {
+        let tool_turn: Vec<Wire> =
+            lines(include_str!("../../tests/fixtures/claude-code/tool.jsonl"))
+                .iter()
+                .map(read)
+                .collect();
+        assert!(tool_turn.contains(&Wire::ToolStarting("mcp__ghost__lookup".into())));
+        assert!(tool_turn.contains(&Wire::MessageDelta {
             stop: Some("tool_use".into()),
             output: 57
         }));
     }
 
     #[test]
-    fn a_signed_out_program_reads_as_its_sign_in_never_its_words() {
+    fn error_retry_and_limit_wire_verdicts() {
         let got: Vec<Wire> = lines(include_str!(
             "../../tests/fixtures/claude-code/signed-out.jsonl"
         ))
@@ -285,10 +283,7 @@ mod tests {
         assert_eq!(e, LlmError::Program(ProgramFailure::SignedOut));
         assert!(!e.to_string().contains("OAuth"));
         assert!(matches!(got.last(), Some(Wire::Result { error: true, .. })));
-    }
 
-    #[test]
-    fn a_refused_credential_stops_at_the_first_retry_and_a_short_wait_is_waited() {
         let first: Value = lines(include_str!(
             "../../tests/fixtures/claude-code/retry-401.jsonl"
         ))
@@ -304,33 +299,42 @@ mod tests {
         else {
             panic!("a retry");
         };
-        assert_eq!(
-            retry_verdict(status, &kind, attempt, delay_ms),
-            Some(LlmError::Program(ProgramFailure::SignedOut))
-        );
-        // Overloaded, a first short wait: the program's own retry is the one more try.
-        assert_eq!(retry_verdict(Some(529), "overloaded", 1, 500), None);
-        // A second, or a long one: the turn says so instead.
-        assert_eq!(
-            retry_verdict(Some(529), "overloaded", 2, 1000),
-            Some(LlmError::Status {
-                status: 529,
-                detail: String::new()
-            })
-        );
-        assert_eq!(
-            retry_verdict(Some(429), "rate_limit", 1, 30_000),
-            Some(LlmError::Status {
-                status: 429,
-                detail: String::new()
-            })
-        );
-    }
+        for (status, kind, attempt, delay_ms, expected) in [
+            (
+                status,
+                kind.as_str(),
+                attempt,
+                delay_ms,
+                Some(LlmError::Program(ProgramFailure::SignedOut)),
+            ),
+            // Overloaded, a first short wait: the program's own retry is the one more try.
+            (Some(529), "overloaded", 1, 500, None),
+            // A second, or a long one: the turn says so instead.
+            (
+                Some(529),
+                "overloaded",
+                2,
+                1000,
+                Some(LlmError::Status {
+                    status: 529,
+                    detail: String::new(),
+                }),
+            ),
+            (
+                Some(429),
+                "rate_limit",
+                1,
+                30_000,
+                Some(LlmError::Status {
+                    status: 429,
+                    detail: String::new(),
+                }),
+            ),
+        ] {
+            assert_eq!(retry_verdict(status, kind, attempt, delay_ms), expected);
+        }
 
-    #[test]
-    fn a_plans_limit_is_said_as_the_plans_limit() {
-        // Built from the Agent SDK's documented `SDKAssistantMessageError` kinds; not
-        // recorded (the workstation's plan was not at its limit).
+        // Plan limit mapping and rate_limit_event decoding.
         assert_eq!(
             error_of("rate_limit", Some(429)),
             LlmError::Program(ProgramFailure::Limit)

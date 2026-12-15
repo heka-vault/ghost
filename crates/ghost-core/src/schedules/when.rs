@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn a_schedule_is_exactly_one_kind() {
+    fn a_schedule_is_exactly_one_kind_and_at_runs_once_at_a_local_time_an_offset_or_a_delay() {
         let now = utc("2026-11-11T12:00:00Z");
         assert!(Schedule::parse(&Written::default(), now, "UTC").is_err());
         let two = written(Some("20m"), Some("1h"), None, None);
@@ -357,10 +357,8 @@ mod tests {
         ] {
             assert!(Schedule::parse(&bad, now, "UTC").is_err(), "{bad:?}");
         }
-    }
 
-    #[test]
-    fn at_reads_a_local_time_an_offset_and_a_delay() {
+        // At reads a local time, an offset and a delay.
         let now = utc("2026-11-11T12:00:00Z");
         let at = |s: &str| match Schedule::parse(
             &written(Some(s), None, None, None),
@@ -378,10 +376,8 @@ mod tests {
         assert_eq!(at("2026-11-01T01:30"), utc("2026-11-01T05:30:00Z"));
         // And forward over 02:30 on 2027-03-14: the first real moment after it.
         assert_eq!(at("2027-03-14T02:30"), utc("2027-03-14T07:00:00Z"));
-    }
 
-    #[test]
-    fn at_runs_once_and_never_again() {
+        // At runs once and never again.
         let s = Schedule::At {
             at: utc("2026-11-12T09:00:00Z"),
         };
@@ -453,10 +449,8 @@ mod tests {
             s.next_after(utc("2027-03-14T03:33:00Z")),
             Some(utc("2027-03-14T13:00:00Z"))
         );
-    }
 
-    #[test]
-    fn cron_runs_once_in_the_repeated_hour_and_after_the_missing_one() {
+        // It runs once in the repeated hour, and after the missing one.
         let ny = |expr: &str| Schedule::Cron {
             expr: expr.into(),
             tz: "America/New_York".into(),
@@ -475,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_zone_is_the_default_and_a_name_is_kept() {
+    fn the_machine_zone_is_the_default_a_name_is_kept_and_durations_read_and_say() {
         let now = utc("2026-11-11T12:00:00Z");
         let s = Schedule::parse(
             &written(None, None, Some("0  9 * * 1-5"), None),
@@ -492,6 +486,15 @@ mod tests {
         );
         assert!(parse_tz(&machine_tz()).is_ok());
         assert_eq!(s.say("Europe/London"), "0 9 * * 1-5 (Europe/London)");
+
+        // Durations read and say.
+        assert_eq!(parse_duration("30m").unwrap(), 1800);
+        assert_eq!(parse_duration("2h").unwrap(), 7200);
+        assert_eq!(parse_duration("1d").unwrap(), 86400);
+        assert_eq!(parse_duration("45").unwrap(), 2700);
+        assert_eq!(say_duration(1800), "30m");
+        assert_eq!(say_duration(86400), "1d");
+        assert_eq!(say_duration(90), "90s");
     }
 
     #[test]
@@ -524,16 +527,5 @@ mod tests {
             Some(utc("2026-11-11T23:00:00Z"))
         );
         assert!(ActiveHours::parse("8am", "18:00").is_err());
-    }
-
-    #[test]
-    fn durations_read_and_say() {
-        assert_eq!(parse_duration("30m").unwrap(), 1800);
-        assert_eq!(parse_duration("2h").unwrap(), 7200);
-        assert_eq!(parse_duration("1d").unwrap(), 86400);
-        assert_eq!(parse_duration("45").unwrap(), 2700);
-        assert_eq!(say_duration(1800), "30m");
-        assert_eq!(say_duration(86400), "1d");
-        assert_eq!(say_duration(90), "90s");
     }
 }

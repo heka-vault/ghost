@@ -1239,7 +1239,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn an_app_target_names_what_a_change_is_about_not_where() {
+    fn a_target_names_what_a_change_is_about_and_ghosts_own_speak_and_scope_as_before() {
         let t = Target::App(AppTarget {
             app: "github".into(),
             tool: "issue_write".into(),
@@ -1262,10 +1262,8 @@ mod tests {
         assert!(!m.contains("acme") && !m.contains("app"));
         assert!(says_where("repo_name") && says_where("teamId") && says_where("base_branch"));
         assert!(!says_where("number") && !says_where("path") && !says_where("id"));
-    }
 
-    #[test]
-    fn ghosts_own_targets_speak_and_scope_as_before() {
+        // Ghost's own targets speak and scope as before.
         let c = Target::Conversation(ConversationTarget {
             slug: "brand-design-emea".into(),
         });
@@ -1297,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_and_changes_describe_themselves() {
+    fn snapshots_changes_proposals_and_outcomes_describe_themselves() {
         let s = Snapshot::Output(OutputSnapshot {
             version: "v".into(),
             exists: true,
@@ -1349,10 +1347,8 @@ mod tests {
             ChangeSet::new(vec![Change::Retire; 5]).unwrap_err(),
             ModelError::Steps(5)
         );
-    }
 
-    #[test]
-    fn a_proposal_expires_after_its_ttl_and_keys_its_operation() {
+        // A proposal expires after its TTL and keys its operation.
         let p = Proposal::new(Draft {
             session_id: "s".into(),
             ability: "x".into(),
@@ -1376,10 +1372,8 @@ mod tests {
             ProposalStatus::from_db("undone"),
             Some(ProposalStatus::Executed)
         );
-    }
 
-    #[test]
-    fn outcomes_say_what_happened() {
+        // Outcomes say what happened.
         let target = Target::Conversation(ConversationTarget {
             slug: "ledger".into(),
         });

@@ -58,8 +58,10 @@ fn failure(kind: FailureKind) -> What {
 }
 
 #[tokio::test]
-async fn a_report_is_sent_with_the_key_and_kept_without_it() {
+async fn reports_send_with_key_survive_restart_and_attach_page_chunks() {
     let s = stub(200).await;
+
+    // Basic send: key added on the wire, masked in kept ledger, 0600 files.
     let dir = tempfile::tempdir().unwrap();
     let r = reporter(dir.path(), Some("phc_testkey"), &s.uri());
     assert!(r.report(&failure(FailureKind::DaemonLost)));
@@ -80,7 +82,6 @@ async fn a_report_is_sent_with_the_key_and_kept_without_it() {
         "kept exactly as sent but for the key"
     );
     assert_eq!(r.pending(), 0);
-    // Every file is the operator's only.
     use std::os::unix::fs::PermissionsExt;
     for p in ["reports/install-id", "reports/ledger.json"] {
         let mode = std::fs::metadata(dir.path().join(p))
@@ -89,10 +90,68 @@ async fn a_report_is_sent_with_the_key_and_kept_without_it() {
             .mode();
         assert_eq!(mode & 0o777, 0o600, "{p}");
     }
+
+    // Spool survives a restart and is sent exactly once.
+    let restart_dir = tempfile::tempdir().unwrap();
+    {
+        let r = reporter(restart_dir.path(), Some("k"), &s.uri());
+        r.report(&failure(FailureKind::DaemonStartFailed));
+    }
+    let r = reporter(restart_dir.path(), Some("k"), &s.uri());
+    assert_eq!(r.pending(), 1);
+    assert_eq!(r.send_pending().await, 1);
+    assert_eq!(r.send_pending().await, 0);
+    let again = reporter(restart_dir.path(), Some("k"), &s.uri());
+    assert_eq!(again.send_pending().await, 0);
+    assert_eq!(bodies(&s).await.len(), 2);
+
+    // Page error carries resolved web:javascript frames with chunk ids.
+    let page_dir = tempfile::tempdir().unwrap();
+    let r = reporter(page_dir.path(), Some("k"), &s.uri());
+    let chunk_id = "1b7a3c6e-2f1d-5e8a-9b0c-4d3e2f1a0b9c";
+    r.set_page_chunks(
+        ghost_reports::chunks::PageChunks::parse(
+            format!(r#"{{"assets/index-AbC12.js": "{chunk_id}"}}"#).as_bytes(),
+        )
+        .unwrap(),
+    );
+    r.report(&What::Page(ghost_reports::PageError {
+        page: "main".into(),
+        source: ghost_reports::PageSource::Boundary,
+        error_type: "TypeError".into(),
+        message: "x is undefined".into(),
+        stack: "Ft@tauri://localhost/assets/index-AbC12.js:1:52011\n\
+                xe@tauri://localhost/assets/index-AbC12.js:1:9030"
+            .into(),
+    }));
+    assert_eq!(r.send_pending().await, 1);
+    let sent = bodies(&s).await;
+    let frames = sent[2]["properties"]["$exception_list"][0]["stacktrace"]["frames"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(frames.len(), 2);
+    for f in &frames {
+        assert_eq!(f["platform"], "web:javascript");
+        assert_eq!(f["chunk_id"], chunk_id);
+        assert_eq!(f["filename"], "assets/index-AbC12.js");
+        assert!(f["lineno"].is_u64() && f["colno"].is_u64());
+    }
+    // The failing frame last, as posthog-js orders them.
+    assert_eq!(frames[1]["function"], "Ft");
 }
 
 #[tokio::test]
-async fn off_sends_nothing_spools_nothing_and_forgets_the_id() {
+async fn disabled_or_unkeyed_reporter_sends_and_spools_nothing() {
+    // CI and `cargo test` build without GHOST_POSTHOG_PROJECT_TOKEN: only the release workflow
+    // sets it.
+    assert!(ghost_reports::compiled_key().is_none());
+    assert_eq!(ghost_reports::key_from(|_| None), None);
+    assert_eq!(
+        ghost_reports::key_from(|k| (k == "GHOST_POSTHOG_PROJECT_TOKEN").then(|| "dev".into())),
+        Some("dev".into())
+    );
+
     let s = stub(200).await;
     let dir = tempfile::tempdir().unwrap();
     let r = reporter(dir.path(), Some("k"), &s.uri());
@@ -114,59 +173,43 @@ async fn off_sends_nothing_spools_nothing_and_forgets_the_id() {
     // On again: a new id.
     r.set(true).unwrap();
     assert_ne!(r.install_id().unwrap(), first);
-}
 
-#[tokio::test]
-async fn no_key_means_no_sender() {
-    let s = stub(200).await;
-    let dir = tempfile::tempdir().unwrap();
-    let r = Arc::new(reporter(dir.path(), None, &s.uri()));
-    assert!(!r.available());
-    assert!(!r.report(&failure(FailureKind::DaemonLost)));
-    assert_eq!(r.send_pending().await, 0);
-    // The running sender returns at once.
-    tokio::time::timeout(std::time::Duration::from_secs(1), r.clone().run())
+    // No key: no sender loop and nothing written on disk.
+    let unkeyed_dir = tempfile::tempdir().unwrap();
+    let unkeyed = Arc::new(reporter(unkeyed_dir.path(), None, &s.uri()));
+    assert!(!unkeyed.available());
+    assert!(!unkeyed.report(&failure(FailureKind::DaemonLost)));
+    assert_eq!(unkeyed.send_pending().await, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(1), unkeyed.clone().run())
         .await
         .expect("no sender loop without a key");
     assert!(bodies(&s).await.is_empty());
-    assert!(!dir.path().join("reports").exists(), "nothing written");
-}
-
-#[test]
-fn a_build_from_the_checkout_has_no_key_compiled_in() {
-    // CI and `cargo test` build without GHOST_POSTHOG_PROJECT_TOKEN: only the release workflow
-    // sets it.
-    assert!(ghost_reports::compiled_key().is_none());
-    assert_eq!(ghost_reports::key_from(|_| None), None);
-    assert_eq!(
-        ghost_reports::key_from(|k| (k == "GHOST_POSTHOG_PROJECT_TOKEN").then(|| "dev".into())),
-        Some("dev".into())
+    assert!(
+        !unkeyed_dir.path().join("reports").exists(),
+        "nothing written"
     );
 }
 
 #[tokio::test]
-async fn the_same_failure_goes_once_an_hour() {
+async fn send_and_spool_bounds_are_enforced() {
     let s = stub(200).await;
-    let dir = tempfile::tempdir().unwrap();
-    let r = reporter(dir.path(), Some("k"), &s.uri());
+
+    // Hourly dedup: same failure goes once an hour, not spooled twice while pending.
+    let hourly_dir = tempfile::tempdir().unwrap();
+    let r = reporter(hourly_dir.path(), Some("k"), &s.uri());
     r.report(&failure(FailureKind::OutputUnavailable));
-    // A second one while the first waits is not spooled twice.
     assert!(!r.report(&failure(FailureKind::OutputUnavailable)));
     assert_eq!(r.send_pending().await, 1);
     assert!(r.report(&failure(FailureKind::OutputUnavailable)));
     assert_eq!(r.send_pending().await, 0, "held by the hourly bound");
     assert_eq!(r.pending(), 0, "and dropped, not queued");
     assert_eq!(bodies(&s).await.len(), 1);
-}
 
-#[tokio::test]
-async fn at_most_thirty_a_day() {
-    let s = stub(200).await;
-    let dir = tempfile::tempdir().unwrap();
-    let r = reporter(dir.path(), Some("k"), &s.uri());
+    // Daily cap and kept-ledger cap.
+    let daily_dir = tempfile::tempdir().unwrap();
+    let r = reporter(daily_dir.path(), Some("k"), &s.uri());
     let mut total = 0;
     for i in 0..40u32 {
-        // Each a different panic, so a different fingerprint.
         r.report(&What::Panic {
             message: format!("broke at step {i}"),
             file: Some("crates/ghostd/src/x.rs".into()),
@@ -178,14 +221,12 @@ async fn at_most_thirty_a_day() {
         total += r.send_pending().await;
     }
     assert_eq!(total, MAX_PER_DAY as usize);
-    assert_eq!(bodies(&s).await.len(), MAX_PER_DAY as usize);
+    assert_eq!(bodies(&s).await.len(), 1 + MAX_PER_DAY as usize);
     assert_eq!(r.kept().len(), ghost_reports::KEEP_SENT);
-}
 
-#[tokio::test]
-async fn the_spool_is_capped() {
-    let dir = tempfile::tempdir().unwrap();
-    let r = reporter(dir.path(), Some("k"), "http://127.0.0.1:9");
+    // Spool cap when offline.
+    let spool_dir = tempfile::tempdir().unwrap();
+    let r = reporter(spool_dir.path(), Some("k"), "http://127.0.0.1:9");
     for i in 0..(ghost_reports::MAX_SPOOL as u32 + 10) {
         r.report(&What::Panic {
             message: format!("step {i}"),
@@ -200,25 +241,7 @@ async fn the_spool_is_capped() {
 }
 
 #[tokio::test]
-async fn the_spool_survives_a_restart_and_is_sent_once() {
-    let s = stub(200).await;
-    let dir = tempfile::tempdir().unwrap();
-    {
-        // A process that spooled and died before sending.
-        let r = reporter(dir.path(), Some("k"), &s.uri());
-        r.report(&failure(FailureKind::DaemonStartFailed));
-    }
-    let r = reporter(dir.path(), Some("k"), &s.uri());
-    assert_eq!(r.pending(), 1);
-    assert_eq!(r.send_pending().await, 1);
-    assert_eq!(r.send_pending().await, 0);
-    let again = reporter(dir.path(), Some("k"), &s.uri());
-    assert_eq!(again.send_pending().await, 0);
-    assert_eq!(bodies(&s).await.len(), 1);
-}
-
-#[tokio::test]
-async fn a_failed_send_is_tried_three_times_then_dropped_silently() {
+async fn failed_and_unreachable_sends_retry_bounded_and_drop() {
     let s = stub(500).await;
     let dir = tempfile::tempdir().unwrap();
     let r = reporter(dir.path(), Some("k"), &s.uri());
@@ -229,16 +252,13 @@ async fn a_failed_send_is_tried_three_times_then_dropped_silently() {
     assert_eq!(bodies(&s).await.len(), ghost_reports::MAX_TRIES as usize);
     assert_eq!(r.pending(), 0);
     assert!(r.kept().is_empty());
-}
 
-#[tokio::test]
-async fn a_dead_service_never_holds_a_report_long() {
-    // Nothing listens on the discard port: a connect error, at once.
-    let dir = tempfile::tempdir().unwrap();
-    let r = reporter(dir.path(), Some("k"), "http://127.0.0.1:9");
-    r.report(&failure(FailureKind::UpdateFailed));
+    // Nothing listens on the discard port: a connect error, well under SEND_TIMEOUT.
+    let dead_dir = tempfile::tempdir().unwrap();
+    let dead = reporter(dead_dir.path(), Some("k"), "http://127.0.0.1:9");
+    dead.report(&failure(FailureKind::UpdateFailed));
     let t = std::time::Instant::now();
-    r.send_pending().await;
+    dead.send_pending().await;
     assert!(t.elapsed() < ghost_reports::SEND_TIMEOUT);
 }
 
@@ -293,42 +313,4 @@ async fn hostile_text_never_reaches_the_wire() {
     ] {
         assert!(!wire.contains(never), "{never} reached the wire: {wire}");
     }
-}
-
-#[tokio::test]
-async fn a_page_error_goes_with_frames_posthog_resolves_against_the_uploaded_map() {
-    let s = stub(200).await;
-    let dir = tempfile::tempdir().unwrap();
-    let r = reporter(dir.path(), Some("k"), &s.uri());
-    let id = "1b7a3c6e-2f1d-5e8a-9b0c-4d3e2f1a0b9c";
-    r.set_page_chunks(
-        ghost_reports::chunks::PageChunks::parse(
-            format!(r#"{{"assets/index-AbC12.js": "{id}"}}"#).as_bytes(),
-        )
-        .unwrap(),
-    );
-    r.report(&What::Page(ghost_reports::PageError {
-        page: "main".into(),
-        source: ghost_reports::PageSource::Boundary,
-        error_type: "TypeError".into(),
-        message: "x is undefined".into(),
-        stack: "Ft@tauri://localhost/assets/index-AbC12.js:1:52011\n\
-                xe@tauri://localhost/assets/index-AbC12.js:1:9030"
-            .into(),
-    }));
-    assert_eq!(r.send_pending().await, 1);
-    let sent = bodies(&s).await;
-    let frames = sent[0]["properties"]["$exception_list"][0]["stacktrace"]["frames"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(frames.len(), 2);
-    for f in &frames {
-        assert_eq!(f["platform"], "web:javascript");
-        assert_eq!(f["chunk_id"], id);
-        assert_eq!(f["filename"], "assets/index-AbC12.js");
-        assert!(f["lineno"].is_u64() && f["colno"].is_u64());
-    }
-    // The failing frame last, as posthog-js orders them.
-    assert_eq!(frames[1]["function"], "Ft");
 }

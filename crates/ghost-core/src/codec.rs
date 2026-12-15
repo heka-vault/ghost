@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_keeps_every_kind() {
+    fn every_kind_round_trips_in_the_shape_and_tags_the_python_daemon_wrote() {
         let t = issue();
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["$type"], "fakes:Issue");
@@ -384,10 +384,8 @@ mod tests {
         let back = load_proposal(&dump_proposal(&p)).unwrap();
         assert_eq!(back, p);
         assert!(matches!(back.changes.steps()[1], Change::AddComment(_)));
-    }
 
-    #[test]
-    fn the_stored_body_has_the_shape_the_python_daemon_wrote() {
+        // The stored body has the shape the Python daemon wrote.
         let p = proposal(ChangeSet::one(Change::SetState(SetState {
             state: "closed".into(),
         })));
@@ -400,63 +398,8 @@ mod tests {
         assert_eq!(body["status"], "pending");
         assert!(body["created_at"].as_str().unwrap().ends_with('Z'));
         assert_eq!(body["ability"], "x");
-    }
 
-    #[test]
-    fn load_refuses_a_tag_of_the_wrong_kind() {
-        let v = serde_json::to_value(issue()).unwrap();
-        let err = serde_json::from_value::<Snapshot>(v)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("is not a snapshot"), "{err}");
-    }
-
-    #[test]
-    fn a_retired_change_class_still_loads_for_the_audit() {
-        let p = proposal(ChangeSet::one(Change::SetLabels(SetLabels {
-            add: vec!["bug".into()],
-            remove: vec![],
-        })));
-        let mut body: Value = serde_json::from_str(&dump_proposal(&p)).unwrap();
-        body["operation"] = json!("undo:y");
-        body["undo_of"] = json!("abc");
-        body["changes"] =
-            json!([{"$type": "fakes:DeleteComment", "data": {"marker": "ghost:abc"}}]);
-        let back = load_proposal(&body.to_string()).unwrap();
-        assert_eq!(back.operation, "undo:y");
-        assert!(matches!(back.changes.steps()[0], Change::Retired(_)));
-        assert!(back.changes.describe().contains("no longer supported"));
-    }
-
-    #[test]
-    fn rows_from_a_retired_ability_still_read() {
-        let row = json!({
-            "id": "abc", "session_id": "s", "ability": "github_issues", "operation": "close",
-            "rationale": "", "preview": "On acme/app#7: close the issue.", "autonomy": "confirm",
-            "created_at": "2026-10-19T10:00:00Z", "expires_at": "2026-10-19T10:01:00Z", "status": "executed",
-            "target": {"$type": "ghost_retired_ability.models:IssueTarget", "data": {"owner": "acme", "repo": "app", "number": 7}},
-            "snapshot": {"$type": "ghost_retired_ability.models:IssueSnapshot", "data": {"version": "2026-10-19T09:00:00Z", "state": "open", "labels": ["bug"]}},
-            "changes": [{"$type": "ghost_retired_ability.models:SetState", "data": {"state": "closed"}}]
-        });
-        let p = load_proposal(&row.to_string()).unwrap();
-        assert!(matches!(p.target, Target::Retired(_)));
-        assert_eq!(p.target.spoken(), "acme/app#7");
-        assert_eq!(p.target.scope(), "acme/app");
-        assert_eq!(p.snapshot.version(), "2026-10-19T09:00:00Z");
-        assert_eq!(p.snapshot.spoken(), "open, labels bug");
-        assert!(p.changes.describe().ends_with("(no longer supported)"));
-        assert_eq!(p.status, ProposalStatus::Executed);
-        // And it writes back as it was read.
-        let again: Value = serde_json::from_str(&dump_proposal(&p)).unwrap();
-        assert_eq!(
-            again["target"]["$type"],
-            "ghost_retired_ability.models:IssueTarget"
-        );
-        assert_eq!(again["snapshot"]["data"]["version"], "2026-10-19T09:00:00Z");
-    }
-
-    #[test]
-    fn real_sources_round_trip_with_their_python_tags() {
+        // Real sources round-trip with their Python tags.
         let cases: Vec<(Target, &str)> = vec![
             (
                 Target::App(AppTarget {
@@ -522,5 +465,54 @@ mod tests {
         assert!(
             matches!(serde_json::from_value::<Change>(v).unwrap(), Change::Create(c) if c.name == "Ledger")
         );
+    }
+
+    #[test]
+    fn load_refuses_a_wrong_tag_and_retired_rows_still_read_for_the_audit() {
+        let v = serde_json::to_value(issue()).unwrap();
+        let err = serde_json::from_value::<Snapshot>(v)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not a snapshot"), "{err}");
+
+        // A retired change class still loads for the audit.
+        let p = proposal(ChangeSet::one(Change::SetLabels(SetLabels {
+            add: vec!["bug".into()],
+            remove: vec![],
+        })));
+        let mut body: Value = serde_json::from_str(&dump_proposal(&p)).unwrap();
+        body["operation"] = json!("undo:y");
+        body["undo_of"] = json!("abc");
+        body["changes"] =
+            json!([{"$type": "fakes:DeleteComment", "data": {"marker": "ghost:abc"}}]);
+        let back = load_proposal(&body.to_string()).unwrap();
+        assert_eq!(back.operation, "undo:y");
+        assert!(matches!(back.changes.steps()[0], Change::Retired(_)));
+        assert!(back.changes.describe().contains("no longer supported"));
+
+        // Rows from a retired ability still read.
+        let row = json!({
+            "id": "abc", "session_id": "s", "ability": "github_issues", "operation": "close",
+            "rationale": "", "preview": "On acme/app#7: close the issue.", "autonomy": "confirm",
+            "created_at": "2026-10-19T10:00:00Z", "expires_at": "2026-10-19T10:01:00Z", "status": "executed",
+            "target": {"$type": "ghost_retired_ability.models:IssueTarget", "data": {"owner": "acme", "repo": "app", "number": 7}},
+            "snapshot": {"$type": "ghost_retired_ability.models:IssueSnapshot", "data": {"version": "2026-10-19T09:00:00Z", "state": "open", "labels": ["bug"]}},
+            "changes": [{"$type": "ghost_retired_ability.models:SetState", "data": {"state": "closed"}}]
+        });
+        let p = load_proposal(&row.to_string()).unwrap();
+        assert!(matches!(p.target, Target::Retired(_)));
+        assert_eq!(p.target.spoken(), "acme/app#7");
+        assert_eq!(p.target.scope(), "acme/app");
+        assert_eq!(p.snapshot.version(), "2026-10-19T09:00:00Z");
+        assert_eq!(p.snapshot.spoken(), "open, labels bug");
+        assert!(p.changes.describe().ends_with("(no longer supported)"));
+        assert_eq!(p.status, ProposalStatus::Executed);
+        // And it writes back as it was read.
+        let again: Value = serde_json::from_str(&dump_proposal(&p)).unwrap();
+        assert_eq!(
+            again["target"]["$type"],
+            "ghost_retired_ability.models:IssueTarget"
+        );
+        assert_eq!(again["snapshot"]["data"]["version"], "2026-10-19T09:00:00Z");
     }
 }

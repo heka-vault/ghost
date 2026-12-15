@@ -5,7 +5,6 @@ import { alwaysOffer, scopeWords } from "../src/design/mock/always";
 import { MockDaemon } from "../src/design/mock/daemon";
 import { composeFixtures } from "../src/design/mock/fixtures";
 import { scenarioByName } from "../src/design/mock/scenarios";
-import { decidedMeta } from "../src/screens/policy/model";
 import { ALWAYS_WHERE, CLOCK_FROM, FACE_WORDS, HELD_SHORT, NO, SAY_IT, YES, actionWords, alwaysDone, alwaysWords, clockWords, decidedWords, faceOf, ignoreEnter, plainSummary, shortTarget } from "../src/ui/always";
 
 const offer: AlwaysOffer = { rule: "github.issue_write", scope: "“issue write” in github", allow: true };
@@ -133,14 +132,6 @@ describe("the mock's offer is the daemon's", () => {
     expect(alwaysOffer(p, "github", "delete_*")).toBeNull();
     expect(alwaysOffer(p, "github", "close")).toEqual({ rule: "github.close", scope: "“close” in github", allow: true });
     expect(alwaysOffer({ ...p, ask: ["github.*"] }, "github", "close")?.allow).toBe(false);
-  });
-});
-
-describe("Settings › Permissions: what you've decided", () => {
-  it("reads as a line with when and how", () => {
-    const c = { choice: "allow" as const, set_at: "2026-11-14T15:00:00Z", in_file: true };
-    expect(decidedMeta(c, "en-GB")).toBe("set 14 Nov from your yes");
-    expect(decidedMeta({ ...c, choice: "block", in_file: false }, "en-GB")).toBe("set 14 Nov from your no · no longer in your policy file");
   });
 });
 

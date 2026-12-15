@@ -109,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn hide_hides_every_share() {
+    fn hide_hides_every_share_show_is_the_default_and_a_desktop_that_cannot_tell_is_no_share() {
         let t = Instant::now();
         let mut s = Share::default();
         assert_eq!(s.sharing(WhileShared::Hide, t), Sharing::None);
@@ -119,21 +119,15 @@ mod tests {
         s.seen(Capture::No, at(t, 9));
         assert_eq!(s.sharing(WhileShared::Hide, at(t, 9)), Sharing::None);
         assert!(Sharing::None.lets_ghost_show());
-    }
 
-    #[test]
-    fn show_is_the_default_and_shows_ghost_in_the_share() {
+        // Show is the default and shows Ghost in the share.
         assert_eq!(WhileShared::default(), WhileShared::Show);
         let t = Instant::now();
         let mut s = Share::default();
         s.seen(Capture::Yes, t);
         assert_eq!(s.sharing(WhileShared::Show, t), Sharing::Shown);
         assert!(Sharing::Shown.lets_ghost_show());
-    }
 
-    #[test]
-    fn a_desktop_that_cannot_tell_is_not_a_share() {
-        let t = Instant::now();
         let mut s = Share::default();
         s.seen(Capture::Unknown, t);
         assert_eq!(s.sharing(WhileShared::Hide, t), Sharing::None);

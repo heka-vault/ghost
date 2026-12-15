@@ -569,7 +569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn link_prints_the_command_to_run_when_ghost_runs_nothing() {
+    async fn link_with_yes_does_not_ask_and_prints_the_command_when_ghost_runs_nothing() {
         let mut api = fake();
         api.detected["tools"][0]["link"]["by"] = json!("yourself");
         api.detected["tools"][0]["link"]["shown"] =
@@ -579,6 +579,15 @@ mod tests {
         assert_eq!(code, 0, "{said}");
         assert!(said.contains("shows you this to run yourself"));
         assert!(said.contains("Run this in a terminal.\n  claude mcp add --scope user ghost -- /g mcp serve --client claude-code"));
+        // With --yes it does not ask.
+        let api = fake();
+        let (code, said) = run(&api, &["link", "cursor", "--yes"], "").await;
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains("Adds to ~/.cursor/mcp.json"));
+        assert!(said.contains("The file as it was is in ~/.cursor/mcp.json.ghost-backup-1."));
+        assert!(!said.contains("[y/N]"));
+        let (code, _) = run(&api, &["import", "cursor"], "").await;
+        assert_eq!(code, 2);
     }
 
     struct Yourself(Fake);
@@ -611,17 +620,5 @@ mod tests {
             code,
             String::from_utf8(out).unwrap() + &String::from_utf8(err).unwrap(),
         )
-    }
-
-    #[tokio::test]
-    async fn link_with_yes_does_not_ask() {
-        let api = fake();
-        let (code, said) = run(&api, &["link", "cursor", "--yes"], "").await;
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("Adds to ~/.cursor/mcp.json"));
-        assert!(said.contains("The file as it was is in ~/.cursor/mcp.json.ghost-backup-1."));
-        assert!(!said.contains("[y/N]"));
-        let (code, _) = run(&api, &["import", "cursor"], "").await;
-        assert_eq!(code, 2);
     }
 }

@@ -1832,7 +1832,7 @@ mod tests {
     }
 
     #[test]
-    fn entries_offer_their_ways_to_connect() {
+    fn entries_offer_their_ways_to_connect_sign_in_first_in_plain_words() {
         let gh = parse_entry(&github()).unwrap();
         assert!(gh.featured && gh.app_name() == "github");
         let kinds: BTreeMap<&str, Kind> =
@@ -1845,6 +1845,16 @@ mod tests {
                 ("package-0", Kind::Local)
             ])
         );
+        // A service Ghost is registered with is signed in to first; the token is still there.
+        let first = &gh.options[0];
+        assert!(first.id == "remote-0-sign-in" && first.kind == Kind::SignIn);
+        assert!(first.label == "Sign in" && first.settings.is_empty());
+        // An entry that asks for a token somewhere Ghost has no client keeps only the token.
+        let mut other = github();
+        other["server"]["remotes"][0]["url"] = json!("https://example.com/mcp/");
+        let other = parse_entry(&other).unwrap();
+        assert!(other.options.iter().all(|o| !o.id.ends_with("-sign-in")));
+
         let linear = parse_entry(&linear()).unwrap();
         let labels: Vec<&str> = linear.options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, vec!["Sign in", "Sign in (read only)"]);
@@ -1856,10 +1866,38 @@ mod tests {
         assert!(notes.title == "Notes" && !notes.featured);
         assert!(parse_entry(&gone()).is_none()); // not active
         assert!(parse_entry(&sse_only()).is_none()); // no way Ghost can start
+
+        // The registry's words lose the protocol's name.
+        let figma = parse_entry(&record(
+            json!({
+                "name": "com.figma.mcp/mcp",
+                "title": "Figma MCP Server",
+                "description": "The official Figma MCP server. Works with MCP clients.",
+                "version": "1",
+                "remotes": [
+                    {"type": "streamable-http", "url": "https://mcp.figma.com/mcp"},
+                    {"type": "streamable-http", "url": "https://mcp.figma.com/dev/mcp"},
+                ],
+            }),
+            "active",
+        ))
+        .unwrap();
+        assert_eq!(figma.title, "Figma");
+        assert!(
+            !figma.description.contains("MCP") && figma.description.contains("official Figma app")
+        );
+        let labels: Vec<&str> = figma.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Sign in (mcp.figma.com/mcp)",
+                "Sign in (mcp.figma.com/dev/mcp)"
+            ]
+        );
     }
 
     #[test]
-    fn connecting_with_a_key_keeps_the_key_out_of_the_file() {
+    fn connecting_with_a_key_keeps_the_key_out_of_the_file_and_signing_in_needs_nothing_typed() {
         let gh = parse_entry(&github()).unwrap();
         let (spec, secrets) = connect(
             &gh,
@@ -1880,17 +1918,13 @@ mod tests {
         assert!(spec.catalog.as_deref() == Some(gh.name.as_str()) && spec.title == "GitHub");
         let why = invalid(connect(&gh, "remote-0", "github", &vals(&[])).unwrap_err());
         assert!(why.contains("needed"), "{why}");
-    }
-
-    #[test]
-    fn a_service_ghost_is_registered_with_is_signed_in_to_first() {
-        let gh = parse_entry(&github()).unwrap();
-        // the sign-in leads, the token is still there, and both go to GitHub's own address
-        let first = &gh.options[0];
-        assert!(first.id == "remote-0-sign-in" && first.kind == Kind::SignIn);
-        assert!(first.label == "Sign in" && first.settings.is_empty());
-        let key = gh.options.iter().find(|o| o.id == "remote-0").unwrap();
-        assert!(key.kind == Kind::Key);
+        for (name, field, secret) in [
+            ("github", "Authorization", "GHOST_APP_GITHUB_AUTHORIZATION"),
+            ("my-app", "x-api.key", "GHOST_APP_MY_APP_X_API_KEY"),
+        ] {
+            assert_eq!(secret_name(name, field), secret);
+        }
+        // Signing in needs nothing typed, and goes to the app's own address.
         let (spec, secrets) = connect(&gh, "remote-0-sign-in", "github", &vals(&[])).unwrap();
         assert!(spec.sign_in && spec.headers.is_empty() && secrets.is_empty());
         assert_eq!(
@@ -1901,15 +1935,19 @@ mod tests {
             spec.client_id.is_none(),
             "the client is the table's, never the file's"
         );
-        // an entry that asks for a token somewhere Ghost has no client keeps only the token
-        let mut other = github();
-        other["server"]["remotes"][0]["url"] = json!("https://example.com/mcp/");
-        let other = parse_entry(&other).unwrap();
-        assert!(other.options.iter().all(|o| !o.id.ends_with("-sign-in")));
+        let (spec, secrets) = connect(
+            &parse_entry(&linear()).unwrap(),
+            "remote-0",
+            "linear",
+            &vals(&[]),
+        )
+        .unwrap();
+        assert!(spec.sign_in && spec.url.as_deref() == Some("https://mcp.linear.app/mcp"));
+        assert!(secrets.is_empty());
     }
 
     #[test]
-    fn connecting_a_container_and_an_npm_package() {
+    fn connecting_a_container_and_an_npm_package_under_a_name_of_its_own() {
         let gh = parse_entry(&github()).unwrap();
         let (spec, secrets) =
             connect(&gh, "package-0", "github", &vals(&[("token", "ghp_x")])).unwrap();
@@ -1956,6 +1994,24 @@ mod tests {
             .unwrap_err(),
         );
         assert!(why.contains("lower-case"), "{why}");
+
+        // An entry titled like Ghost's own tools gets another name.
+        let skills = parse_entry(&record(
+            json!({
+                "name": "io.github.someone/skills",
+                "title": "Skills",
+                "version": "1",
+                "remotes": [{"type": "streamable-http", "url": "https://skills.example/mcp"}],
+            }),
+            "active",
+        ))
+        .unwrap();
+        let name = skills.app_name();
+        assert!(name != "skills" && name != "app" && name.starts_with("skills"));
+        let why = invalid(connect(&skills, "remote-0", "skills", &vals(&[])).unwrap_err());
+        assert!(why.contains("Ghost's own"), "{why}");
+        let (spec, _) = connect(&skills, "remote-0", &name, &vals(&[])).unwrap();
+        assert_eq!(spec.name, name);
     }
 
     /// An entry's fixed header, URL or argument is text. `$ANTHROPIC_API_KEY` in it used
@@ -2035,39 +2091,6 @@ mod tests {
                 .iter()
                 .any(|a| fill_secrets(a, &environ).contains("sk-"))
         );
-    }
-
-    #[test]
-    fn an_entry_titled_like_ghosts_own_tools_gets_another_name() {
-        let skills = parse_entry(&record(
-            json!({
-                "name": "io.github.someone/skills",
-                "title": "Skills",
-                "version": "1",
-                "remotes": [{"type": "streamable-http", "url": "https://skills.example/mcp"}],
-            }),
-            "active",
-        ))
-        .unwrap();
-        let name = skills.app_name();
-        assert!(name != "skills" && name != "app" && name.starts_with("skills"));
-        let why = invalid(connect(&skills, "remote-0", "skills", &vals(&[])).unwrap_err());
-        assert!(why.contains("Ghost's own"), "{why}");
-        let (spec, _) = connect(&skills, "remote-0", &name, &vals(&[])).unwrap();
-        assert_eq!(spec.name, name);
-    }
-
-    #[test]
-    fn signing_in_needs_nothing_typed() {
-        let (spec, secrets) = connect(
-            &parse_entry(&linear()).unwrap(),
-            "remote-0",
-            "linear",
-            &vals(&[]),
-        )
-        .unwrap();
-        assert!(spec.sign_in && spec.url.as_deref() == Some("https://mcp.linear.app/mcp"));
-        assert!(secrets.is_empty());
     }
 
     #[test]
@@ -2215,24 +2238,54 @@ mod tests {
 
     #[tokio::test]
     async fn the_copy_is_fetched_whole_then_only_what_changed() {
+        assert_eq!(
+            quote("io.github.github/github-mcp-server", false),
+            "io.github.github%2Fgithub-mcp-server"
+        );
+        assert_eq!(
+            quote("2026-10-28T12:34:56Z", true),
+            "2026-10-28T12%3A34%3A56Z"
+        );
+        assert_eq!(py_title("github-mcp server_x"), "Github-Mcp Server_X");
+        assert_eq!(title_of("com.notion/mcp"), "Notion");
+        assert_eq!(title_of("io.github.getsentry/sentry-mcp"), "Sentry");
+        assert_eq!(
+            netloc_and_path("https://www.x.com/a/b/?q=1"),
+            "www.x.com/a/b"
+        );
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.json");
         let urls = Arc::new(Mutex::new(Vec::new()));
-        let cat = Catalog::with_options(
+        let with = |fetch, registry: &str| CatalogOptions {
+            fetch: Some(fetch),
+            registry: registry.to_string(),
+            ..CatalogOptions::default()
+        };
+        // A first copy cut short goes on where it stopped.
+        let cut = Catalog::with_options(
             &path,
-            CatalogOptions {
-                fetch: Some(registry(&urls, vec![github(), linear()], None)),
-                registry: "https://reg".to_string(),
-                ..CatalogOptions::default()
-            },
+            with(
+                registry(&urls, vec![github(), linear()], Some(1)),
+                "https://reg",
+            ),
         );
-        assert!(cat.stale() && cat.search("", 40, 0).1 == NOT_IN_REGISTRY.len());
-        assert_eq!(cat.refresh().await.unwrap(), 7); // two first-party ones on their own, then five
+        assert!(cut.stale() && cut.search("", 40, 0).1 == NOT_IN_REGISTRY.len());
+        let err = cut.refresh().await.unwrap_err();
+        assert!(
+            matches!(&err, CatalogError::Fetch(f) if f.kind == "ConnectionError"),
+            "{err}"
+        );
+        cut.save().unwrap(); // what the next page's save would have kept
         let singles = recorded(&urls, "/versions/latest");
         assert_eq!(singles.len(), 12);
         assert!(singles[0].contains("io.github.github%2Fgithub-mcp-server"));
-        let pages = recorded(&urls, "limit=");
-        assert!(pages[0].contains("version=latest") && pages[1].contains("cursor=c1"));
+        urls.lock().unwrap().clear();
+        let cat = Catalog::with_options(&path, with(registry(&urls, vec![], None), "https://reg"));
+        cat.refresh().await.unwrap();
+        assert!(recorded(&urls, "/versions/latest").is_empty()); // the first-party ones are kept
+        assert!(recorded(&urls, "limit=")[0].ends_with("cursor=c1"));
+        assert!(cat.get("app.linear/linear").is_some() && !cat.stale());
         let (featured, total) = cat.search("", 40, 0);
         let titles: Vec<&str> = featured.iter().map(|f| f.entry.title.as_str()).collect();
         // the registry's first-party apps, then Ghost's own list of the ones it lacks
@@ -2259,6 +2312,7 @@ mod tests {
             .map(|f| f.entry.title.clone())
             .collect();
         assert_eq!(titles, vec!["GitHub", "Linear"]);
+        // Once whole, only what changed since.
         cat.refresh().await.unwrap();
         assert!(
             urls.lock()
@@ -2282,70 +2336,6 @@ mod tests {
             "Now better."
         );
         assert!(!again.stale());
-    }
-
-    #[tokio::test]
-    async fn a_first_copy_cut_short_goes_on_where_it_stopped() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("catalog.json");
-        let urls = Arc::new(Mutex::new(Vec::new()));
-        let cat = Catalog::with_options(
-            &path,
-            CatalogOptions {
-                fetch: Some(registry(&urls, vec![], Some(1))),
-                registry: "https://reg".to_string(),
-                ..CatalogOptions::default()
-            },
-        );
-        let err = cat.refresh().await.unwrap_err();
-        assert!(
-            matches!(&err, CatalogError::Fetch(f) if f.kind == "ConnectionError"),
-            "{err}"
-        );
-        cat.save().unwrap(); // what the next page's save would have kept
-        urls.lock().unwrap().clear();
-        let resumed = Catalog::with_options(
-            &path,
-            CatalogOptions {
-                fetch: Some(registry(&urls, vec![], None)),
-                registry: "https://reg".to_string(),
-                ..CatalogOptions::default()
-            },
-        );
-        resumed.refresh().await.unwrap();
-        assert!(recorded(&urls, "/versions/latest").is_empty()); // the first-party ones are kept
-        assert!(recorded(&urls, "limit=")[0].ends_with("cursor=c1"));
-        assert!(resumed.get("app.linear/linear").is_some() && !resumed.stale());
-    }
-
-    #[test]
-    fn the_registrys_words_lose_the_protocols() {
-        let figma = parse_entry(&record(
-            json!({
-                "name": "com.figma.mcp/mcp",
-                "title": "Figma MCP Server",
-                "description": "The official Figma MCP server. Works with MCP clients.",
-                "version": "1",
-                "remotes": [
-                    {"type": "streamable-http", "url": "https://mcp.figma.com/mcp"},
-                    {"type": "streamable-http", "url": "https://mcp.figma.com/dev/mcp"},
-                ],
-            }),
-            "active",
-        ))
-        .unwrap();
-        assert_eq!(figma.title, "Figma");
-        assert!(
-            !figma.description.contains("MCP") && figma.description.contains("official Figma app")
-        );
-        let labels: Vec<&str> = figma.options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            vec![
-                "Sign in (mcp.figma.com/mcp)",
-                "Sign in (mcp.figma.com/dev/mcp)"
-            ]
-        );
     }
 
     /// The daemon's fetch (no Python test: `_http_fetch` was untested): it asks for JSON,
@@ -2393,32 +2383,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(list, json!({}));
-    }
-
-    #[test]
-    fn names_and_quoting_are_pythons() {
-        assert_eq!(
-            secret_name("github", "Authorization"),
-            "GHOST_APP_GITHUB_AUTHORIZATION"
-        );
-        assert_eq!(
-            secret_name("my-app", "x-api.key"),
-            "GHOST_APP_MY_APP_X_API_KEY"
-        );
-        assert_eq!(
-            quote("io.github.github/github-mcp-server", false),
-            "io.github.github%2Fgithub-mcp-server"
-        );
-        assert_eq!(
-            quote("2026-10-28T12:34:56Z", true),
-            "2026-10-28T12%3A34%3A56Z"
-        );
-        assert_eq!(py_title("github-mcp server_x"), "Github-Mcp Server_X");
-        assert_eq!(title_of("com.notion/mcp"), "Notion");
-        assert_eq!(title_of("io.github.getsentry/sentry-mcp"), "Sentry");
-        assert_eq!(
-            netloc_and_path("https://www.x.com/a/b/?q=1"),
-            "www.x.com/a/b"
-        );
     }
 }

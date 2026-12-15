@@ -7,12 +7,12 @@
  * from Welcome on and ride along), and “Hey Ghost”, answered with Ghost's own first line over
  * the desktop in the floating room (ADR 0059 as amended 2026-11-14), or in this window where it
  * can't float. Then one short page of what Ghost keeps and sends, and Make it yours, each
- * optional: its voice, an app, a question (agents are found later, 2026-11-14). Each
+ * optional: its voice, an app, a question. Each
  * task is done only when Ghost says so (`progressOf`), each can be skipped, Continue and Skip go
  * where `routeAfter` says, and setup resumes from where it stopped (localStorage, and the step
  * in the address). Real endpoints only: nothing here exists only in the mock.
  */
-import type { AppView, ConversationView, DevicesView, GhostClient, ModelsView, SettingsUpdate, SettingsView } from "@ghost/client-ts";
+import type { AppView, DevicesView, GhostClient, ModelsView, SettingsUpdate, SettingsView } from "@ghost/client-ts";
 import { useGhost } from "@ghost/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -57,7 +57,6 @@ export interface Wizard {
   devices: DevicesView | null;
   models: ModelsView | null;
   apps: AppView[] | null;
-  agents: ConversationView[] | null;
   reload: () => Promise<void>;
   /** PUT /settings, then reload. */
   save: (update: SettingsUpdate) => Promise<SettingsResult>;
@@ -107,30 +106,27 @@ export default function Onboarding({ params }: RouteProps) {
   const [devices, setDevices] = useState<DevicesView | null>(null);
   const [models, setModels] = useState<ModelsView | null>(null);
   const [apps, setApps] = useState<AppView[] | null>(null);
-  const [agents, setAgents] = useState<ConversationView[] | null>(null);
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   // Each read on its own: one that fails (no audio devices, no catalog) leaves the others.
   const reload = useCallback(async () => {
-    const [sv, dv, mv, av, cv, mc] = await Promise.all([
+    const [sv, dv, mv, av, mc] = await Promise.all([
       client.settings().catch(() => null),
       client.devices().catch(() => null),
       client.models().catch(() => null),
       client.apps().catch(() => null),
-      client.conversations().catch(() => null),
       client.modelConnection().catch(() => null),
     ]);
     setSettings(sv);
     setDevices(dv);
     setModels(mv);
     setApps(av);
-    setAgents(cv);
     setModelReady(mc ? mc.ready : null);
     setLoaded(true);
   }, [client]);
 
-  // On open, and again whenever Ghost comes back, finishes loading, or apps and agents change.
+  // On open, and again whenever Ghost comes back, finishes loading, or apps change.
   useEffect(() => {
     void reload();
   }, [reload, live.online, status?.models_ready, status?.apps.length]);
@@ -214,7 +210,6 @@ export default function Onboarding({ params }: RouteProps) {
     devices,
     models,
     apps,
-    agents,
     reload,
     save,
     saved,

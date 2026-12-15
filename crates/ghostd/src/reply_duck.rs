@@ -212,20 +212,6 @@ mod tests {
         after(RELEASE_AFTER).await;
         assert_eq!(log.take(), vec!["restore", "resume"]);
         assert!(!d.held());
-        // The session stays open for the idle wait; nothing more happens to the music.
-        after(Duration::from_secs(20)).await;
-        d.release().await; // the session's end
-        assert!(log.take().is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_further_reply_in_the_same_session_takes_it_again() {
-        let (d, log) = duck();
-        d.take().await;
-        d.on_phase(SessionPhase::Speaking).await;
-        d.on_phase(SessionPhase::Listening).await;
-        after(RELEASE_AFTER * 2).await;
-        log.take();
         d.on_phase(SessionPhase::Thinking).await; // typed again: nothing said yet
         assert!(
             log.take().is_empty(),
@@ -236,10 +222,14 @@ mod tests {
         d.on_phase(SessionPhase::Listening).await;
         after(RELEASE_AFTER * 2).await;
         assert_eq!(log.take(), vec!["restore", "resume"]);
+        // The session stays open for the idle wait; nothing more happens to the music.
+        after(Duration::from_secs(20)).await;
+        d.release().await; // the session's end
+        assert!(log.take().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn speaking_again_within_the_gap_keeps_it() {
+    async fn speaking_again_within_the_gap_or_a_call_out_keeps_it_until_the_answer_has_played() {
         let (d, log) = duck();
         d.take().await;
         d.on_phase(SessionPhase::Speaking).await; // "One sec."
@@ -251,10 +241,7 @@ mod tests {
         d.on_phase(SessionPhase::Listening).await;
         after(RELEASE_AFTER * 2).await;
         assert_eq!(log.take(), vec!["restore", "resume"]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_call_out_keeps_it_until_the_answer_has_played() {
+        // A call out keeps it until the answer has played.
         let (d, log) = duck();
         d.take().await;
         d.on_phase(SessionPhase::Speaking).await; // "One sec."

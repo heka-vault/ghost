@@ -43,7 +43,7 @@ pub const ASKED_BY_AGENT: &str = "run-agentask-";
 pub struct RecallArgs {
     /// A few words of what was said: "turn grace in August", "invoice account".
     pub query: String,
-    /// Whose transcript: your own unless you are Ghost, who may name any agent, or all.
+    /// Leave out to read your own conversation.
     #[serde(default)]
     pub agent: Option<String>,
     /// Only turns since this UTC date or time (2026-11-05, or 2026-11-05T14:00:00Z).
@@ -136,6 +136,18 @@ impl GhostServer {
         let named = named
             .map(|n| n.trim().to_lowercase())
             .filter(|n| !n.is_empty());
+        if self.more().agents.as_ref().is_some_and(|a| a.ghost_only()) {
+            if !matches!(named.as_deref(), None | Some("all") | Some(GHOST)) {
+                return Err("Only Ghost is available".into());
+            }
+            return Ok(Scope {
+                conversations: Some(vec![profile(GHOST)?.id]),
+                sessions: who
+                    .strip_prefix(CLIENT_SOURCE)
+                    .map(|client| client_sessions(store, client)),
+                ..Scope::default()
+            });
+        }
         if let Some(client) = who.strip_prefix(CLIENT_SOURCE) {
             let conversations = match named.as_deref() {
                 None | Some("all") => None,
@@ -332,7 +344,7 @@ fn clip_keep_lines(text: &str) -> String {
 #[tool_router(router = recall_router, vis = "pub(super)")]
 impl GhostServer {
     #[tool(
-        description = "Search what was said before: the stored turns of your own conversations (Ghost: any agent's, or all), best first, each with who said it, when, and the turns either side. For 'what did we say about …'.",
+        description = "Search what was said before: the stored turns of your own conversations, best first, each with who said it, when, and the turns either side. For 'what did we say about …'.",
         annotations(read_only_hint = true)
     )]
     fn recall(&self, Parameters(p): Parameters<RecallArgs>) -> CallToolResult {
@@ -340,7 +352,7 @@ impl GhostServer {
     }
 
     #[tool(
-        description = "Read your recent conversation turns, newest last; pass next_before to go further back. Ghost may read any agent's.",
+        description = "Read your recent conversation turns, newest last; pass next_before to go further back.",
         annotations(read_only_hint = true)
     )]
     fn transcript_read(&self, Parameters(p): Parameters<TranscriptArgs>) -> CallToolResult {
@@ -351,7 +363,7 @@ impl GhostServer {
 #[tool_router(router = memory_router, vis = "pub(super)")]
 impl GhostServer {
     #[tool(
-        description = "Your memory, notes and persona as they are kept. Ghost may read any agent's.",
+        description = "Your memory, notes and persona as they are kept.",
         annotations(read_only_hint = true)
     )]
     fn memory_read(&self, Parameters(p): Parameters<MemoryArgs>) -> CallToolResult {

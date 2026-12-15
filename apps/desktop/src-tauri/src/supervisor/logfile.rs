@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn turns_over_at_the_limit_and_keeps_one_old_file() {
+    fn turns_over_at_the_limit_keeps_one_old_file_and_drains_a_reader_line_by_line() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("ghostd.log");
         let mut log = LogFile::open(&p, 40).unwrap();
@@ -106,19 +106,12 @@ mod tests {
         // Open again: the size carries over, so the next turn-over is on time.
         let log = LogFile::open(&p, 40).unwrap();
         assert_eq!(log.written, std::fs::metadata(&p).unwrap().len());
-    }
 
-    #[test]
-    fn drains_a_reader_line_by_line() {
+        assert!(default_path().ends_with("ghost/ghostd.log"));
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("ghostd.log");
         let mut log = LogFile::open(&p, ROTATE_AT).unwrap();
         log.drain(&b"one\ntwo\nthree"[..]);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "one\ntwo\nthree\n");
-    }
-
-    #[test]
-    fn the_default_path_is_under_the_state_dir() {
-        assert!(default_path().ends_with("ghost/ghostd.log"));
     }
 }

@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn down_48_to_16_keeps_the_tone_and_the_count() {
+    fn down_48_to_16_and_up_24_to_48_keep_the_tone_the_level_and_the_count() {
         let mut r = Resampler::downsampler().unwrap();
         let seconds = 2;
         let pcm = tone(48_000, 1000.0, 48_000 * seconds);
@@ -169,10 +169,7 @@ mod tests {
         assert!((frequency(steady, 16_000) - 1000.0).abs() < 5.0);
         let db = 20.0 * (rms(steady) / rms(&pcm[48_000..])).log10();
         assert!(db.abs() < 0.5, "level changed by {db} dB");
-    }
 
-    #[test]
-    fn up_24_to_48_keeps_the_tone_and_the_count() {
         let mut r = Resampler::upsampler().unwrap();
         let pcm = tone(24_000, 1000.0, 24_000);
         let out = run(&mut r, &pcm, 480);

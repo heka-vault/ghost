@@ -45,6 +45,24 @@ fn the_table_has_the_three_and_the_vendors_own_commands() {
     assert_eq!(Sub::ClaudeCode.spec().provider, Some("claude-code"));
     assert_eq!(Sub::Codex.spec().provider, None);
     assert_eq!(Sub::parse("cursor"), None);
+
+    // What the programs answer about their version and sign-in.
+    for (said, version) in [
+        ("2.1.330 (Claude Code)", Some("2.1.330")),
+        ("codex-cli 0.166.0", Some("0.166.0")),
+        ("agy v1.4.2\n", Some("1.4.2")),
+        ("no version here.", None),
+    ] {
+        assert_eq!(version_of(said).as_deref(), version, "{said}");
+    }
+    assert!(!codex_signed_in(false, "Not logged in"));
+    assert!(!codex_signed_in(true, "Not logged in"));
+    assert!(codex_signed_in(true, "Logged in using ChatGPT"));
+    assert!(!agy_signed_in(
+        true,
+        "Please sign in to view available models. Launch the CLI without arguments to sign in."
+    ));
+    assert!(agy_signed_in(true, "gemini-3.8-pro\ngemini-3.8-flash"));
 }
 
 fn started(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -115,7 +133,8 @@ fn the_environment_carries_no_key_and_the_browser_only_for_a_sign_in() {
 }
 
 #[test]
-fn escapes_and_controls_are_taken_out_and_a_hyperlink_gives_its_address() {
+fn what_a_program_prints_is_plain_bounded_lines_and_only_the_vendors_address() {
+    // Escapes and controls are taken out, and a hyperlink gives its address.
     let mut s = Screen::new(CLAUDE);
     s.feed(b"\x1b[1mOpening browser to sign in\xe2\x80\xa6\x1b[0m\r\n");
     s.feed(b"\x1b]8;;https://claude.ai/oauth/authorize?code=true&state=abc\x1b\\");
@@ -128,10 +147,8 @@ fn escapes_and_controls_are_taken_out_and_a_hyperlink_gives_its_address() {
     );
     assert_eq!(s.pending(), "Paste code here if prompted >");
     assert!(text::asks_for_code(&s.pending()));
-}
 
-#[test]
-fn an_address_is_kept_only_on_the_vendors_domains_and_shown_without_its_query() {
+    // An address is kept only on the vendor's domains, and shown without its query.
     let d = CLAUDE;
     let line = "visit: https://claude.ai/oauth/authorize?client_id=x&state=secret-state.";
     assert_eq!(
@@ -170,42 +187,49 @@ fn an_address_is_kept_only_on_the_vendors_domains_and_shown_without_its_query() 
         c.url.as_deref(),
         Some("https://auth.openai.com/oauth/authorize?response_type=code&state=s1")
     );
-}
 
-#[test]
-fn a_prompt_for_a_code_is_noticed_and_other_lines_are_not() {
-    for yes in [
-        "Paste code here if prompted >",
-        "Enter the authorization code:",
-        "Paste the code from your browser",
-        "Code?",
-    ] {
-        assert!(text::asks_for_code(yes), "{yes}");
+    // Lines are bounded, and a redraw is one line.
+    let mut s = Screen::new(CLAUDE);
+    for i in 0..(text::LINES_MAX + 20) {
+        s.feed(format!("line {i}\n").as_bytes());
     }
-    for no in [
-        "Opening browser to sign in…",
-        "Successfully logged in",
-        "If your browser did not open, navigate to this URL to authenticate:",
-        "",
-        "the code is on its way, please wait while we check",
+    assert_eq!(s.lines().len(), text::LINES_MAX);
+    assert_eq!(s.dropped, 20);
+    let mut s = Screen::new(CLAUDE);
+    s.feed(format!("{}\n", "y".repeat(2000)).as_bytes());
+    assert!(s.lines()[0].chars().count() <= text::LINE_MAX + 1);
+    let mut s = Screen::new(CLAUDE);
+    s.feed(b"Waiting\rWaiting\r\nWaiting\n");
+    assert_eq!(s.lines(), ["Waiting"]);
+}
+
+#[test]
+fn a_prompt_for_a_code_is_noticed_and_a_pasted_code_is_hidden_wherever_it_is_echoed() {
+    for (line, asks) in [
+        ("Paste code here if prompted >", true),
+        ("Enter the authorization code:", true),
+        ("Paste the code from your browser", true),
+        ("Code?", true),
+        ("Opening browser to sign in…", false),
+        ("Successfully logged in", false),
+        (
+            "If your browser did not open, navigate to this URL to authenticate:",
+            false,
+        ),
+        ("", false),
+        ("the code is on its way, please wait while we check", false),
     ] {
-        assert!(!text::asks_for_code(no), "{no}");
+        assert_eq!(text::asks_for_code(line), asks, "{line}");
     }
-}
-
-#[test]
-fn a_device_code_is_shown_and_a_word_is_not() {
-    assert_eq!(
-        text::device_code("Enter this one-time code: WXYZ-1234").as_deref(),
-        Some("WXYZ-1234")
-    );
-    assert_eq!(text::device_code("WXYZ-1234 with no word for it"), None);
-    assert_eq!(text::device_code("Paste code here if prompted >"), None);
-    assert_eq!(text::device_code("the code is well-known"), None);
-}
-
-#[test]
-fn a_pasted_code_is_hidden_wherever_it_is_echoed() {
+    // A device code is shown, and a word is not.
+    for (line, code) in [
+        ("Enter this one-time code: WXYZ-1234", Some("WXYZ-1234")),
+        ("WXYZ-1234 with no word for it", None),
+        ("Paste code here if prompted >", None),
+        ("the code is well-known", None),
+    ] {
+        assert_eq!(text::device_code(line).as_deref(), code, "{line}");
+    }
     let code = "abc123XYZ#state-9876";
     assert_eq!(
         text::hide_code(&format!("Paste code here if prompted > {code}"), code),
@@ -222,41 +246,6 @@ fn a_pasted_code_is_hidden_wherever_it_is_echoed() {
     assert!(text::check_code("a\nb").is_err());
     assert!(text::check_code(&"x".repeat(600)).is_err());
     assert!(text::check_code(code).is_ok());
-}
-
-#[test]
-fn lines_are_bounded_and_a_redraw_is_one_line() {
-    let mut s = Screen::new(CLAUDE);
-    for i in 0..(text::LINES_MAX + 20) {
-        s.feed(format!("line {i}\n").as_bytes());
-    }
-    assert_eq!(s.lines().len(), text::LINES_MAX);
-    assert_eq!(s.dropped, 20);
-    let mut s = Screen::new(CLAUDE);
-    s.feed(format!("{}\n", "y".repeat(2000)).as_bytes());
-    assert!(s.lines()[0].chars().count() <= text::LINE_MAX + 1);
-    let mut s = Screen::new(CLAUDE);
-    s.feed(b"Waiting\rWaiting\r\nWaiting\n");
-    assert_eq!(s.lines(), ["Waiting"]);
-}
-
-#[test]
-fn versions_and_status_answers_read() {
-    assert_eq!(
-        version_of("2.1.330 (Claude Code)").as_deref(),
-        Some("2.1.330")
-    );
-    assert_eq!(version_of("codex-cli 0.166.0").as_deref(), Some("0.166.0"));
-    assert_eq!(version_of("agy v1.4.2\n").as_deref(), Some("1.4.2"));
-    assert_eq!(version_of("no version here."), None);
-    assert!(!codex_signed_in(false, "Not logged in"));
-    assert!(!codex_signed_in(true, "Not logged in"));
-    assert!(codex_signed_in(true, "Logged in using ChatGPT"));
-    assert!(!agy_signed_in(
-        true,
-        "Please sign in to view available models. Launch the CLI without arguments to sign in."
-    ));
-    assert!(agy_signed_in(true, "gemini-3.8-pro\ngemini-3.8-flash"));
 }
 
 // --- the jobs, with fake programs --------------------------------------------------------
@@ -345,6 +334,18 @@ async fn a_sign_in_shows_its_link_waits_for_the_code_and_never_shows_it() {
     let f = Fake::new();
     fake_codex(&f);
     let jobs = f.jobs();
+    // A wrong code fails the sign-in and says so, without the code.
+    jobs.start_sign_in(Sub::Codex).unwrap();
+    until(&jobs, Sub::Codex, |j| j.state == JobState::NeedsCode).await;
+    jobs.send_code(Sub::Codex, Zeroizing::new("WRONGcode-999".into()))
+        .await
+        .unwrap();
+    let done = until(&jobs, Sub::Codex, |j| j.state.ended()).await;
+    assert_eq!(done.state, JobState::Failed);
+    assert_eq!(done.signed_in, Some(false));
+    assert!(done.message.unwrap().contains("exited with 1"));
+    assert!(!format!("{:?}", done.lines).contains("WRONGcode"));
+
     let started = jobs.start_sign_in(Sub::Codex).unwrap();
     assert_eq!(started.command, "codex login");
     let waiting = until(&jobs, Sub::Codex, |j| j.state == JobState::NeedsCode).await;
@@ -381,24 +382,7 @@ async fn a_sign_in_shows_its_link_waits_for_the_code_and_never_shows_it() {
 }
 
 #[tokio::test]
-async fn a_wrong_code_fails_the_sign_in_and_says_so() {
-    let f = Fake::new();
-    fake_codex(&f);
-    let jobs = f.jobs();
-    jobs.start_sign_in(Sub::Codex).unwrap();
-    until(&jobs, Sub::Codex, |j| j.state == JobState::NeedsCode).await;
-    jobs.send_code(Sub::Codex, Zeroizing::new("WRONGcode-999".into()))
-        .await
-        .unwrap();
-    let done = until(&jobs, Sub::Codex, |j| j.state.ended()).await;
-    assert_eq!(done.state, JobState::Failed);
-    assert_eq!(done.signed_in, Some(false));
-    assert!(done.message.unwrap().contains("exited with 1"));
-    assert!(!format!("{:?}", done.lines).contains("WRONGcode"));
-}
-
-#[tokio::test]
-async fn one_job_at_a_time_and_a_cancel_stops_the_whole_group() {
+async fn one_job_at_a_time_and_a_cancel_or_the_time_limit_stops_it() {
     let f = Fake::new();
     let marker = f.dir.path().join("child-alive");
     // The program starts a child of its own that would write a file after a while.
@@ -426,15 +410,8 @@ async fn one_job_at_a_time_and_a_cancel_stops_the_whole_group() {
         "the program's own child outlived the cancel"
     );
     assert_eq!(jobs.cancel(Sub::Codex).unwrap_err(), Refused::NoJob);
-}
 
-#[tokio::test]
-async fn a_sign_in_left_too_long_is_stopped() {
-    let f = Fake::new();
-    f.put(
-        "codex",
-        "case \"$1\" in login) printf 'Paste code > '; sleep 30;; *) exit 1;; esac\n",
-    );
+    // A sign-in left too long is stopped.
     let jobs = Jobs::with_limits(
         f.started(),
         Limits {
@@ -449,27 +426,32 @@ async fn a_sign_in_left_too_long_is_stopped() {
 }
 
 #[tokio::test]
-async fn antigravity_is_signed_in_in_a_terminal_and_a_missing_program_is_said() {
+async fn an_install_runs_the_command_as_given_and_streams_its_lines() {
     let f = Fake::new();
     let jobs = f.jobs();
-    // Not installed: said so before any terminal is tried.
-    assert_eq!(
-        jobs.start_sign_in(Sub::Antigravity).unwrap_err(),
-        Refused::NotInstalled
-    );
-    assert_eq!(
-        jobs.start_sign_in(Sub::ClaudeCode).unwrap_err(),
-        Refused::NotInstalled
-    );
+    // A program that isn't installed is said so before any terminal is tried.
+    for sub in [Sub::Antigravity, Sub::ClaudeCode] {
+        assert_eq!(jobs.start_sign_in(sub).unwrap_err(), Refused::NotInstalled);
+    }
     let seen = look(Sub::ClaudeCode, jobs.started()).await;
     assert!(seen.binary.is_none() && !seen.signed_in);
-}
 
-#[tokio::test]
-async fn an_install_runs_the_command_as_given_and_streams_its_lines() {
+    // An install that fails says so.
+    f.put(
+        "curl",
+        "echo 'curl: (6) Could not resolve host' >&2; exit 6\n",
+    );
+    jobs.start_install(Sub::Antigravity).unwrap();
+    let done = until(&jobs, Sub::Antigravity, |j| j.state.ended()).await;
+    assert_eq!(done.state, JobState::Failed);
+    assert!(
+        done.lines
+            .iter()
+            .any(|l| l.contains("Could not resolve host"))
+    );
+
     // `sh -c` of the vendor's command, here with `curl` standing in on the PATH: it prints,
     // writes to both streams, and puts the program in ~/.local/bin as the real one does.
-    let f = Fake::new();
     let home = f.dir.path().join("home");
     let args = f.dir.path().join("curl-args");
     f.put(
@@ -482,7 +464,6 @@ async fn an_install_runs_the_command_as_given_and_streams_its_lines() {
             args = args.display()
         ),
     );
-    let jobs = f.jobs();
     let started = jobs.start_install(Sub::Codex).unwrap();
     assert_eq!(started.command, Sub::Codex.spec().install);
     let done = until(&jobs, Sub::Codex, |j| j.state.ended()).await;
@@ -513,24 +494,6 @@ async fn an_install_runs_the_command_as_given_and_streams_its_lines() {
         which("codex", jobs.started())
             .unwrap()
             .starts_with(Path::new(&home))
-    );
-}
-
-#[tokio::test]
-async fn a_failed_install_says_so() {
-    let f = Fake::new();
-    f.put(
-        "curl",
-        "echo 'curl: (6) Could not resolve host' >&2; exit 6\n",
-    );
-    let jobs = f.jobs();
-    jobs.start_install(Sub::Antigravity).unwrap();
-    let done = until(&jobs, Sub::Antigravity, |j| j.state.ended()).await;
-    assert_eq!(done.state, JobState::Failed);
-    assert!(
-        done.lines
-            .iter()
-            .any(|l| l.contains("Could not resolve host"))
     );
 }
 

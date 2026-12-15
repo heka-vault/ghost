@@ -1,45 +1,43 @@
-# Floating: Ghost over your desktop
+# Ghost over your desktop
 
-ADR 0059. Ghost big and present, without a window: a thin line of light at the bottom edge
-of a monitor until its name is called, then Ghost comes forward over the desktop with no
-application chrome, and goes back to the line when the session ends. The windowed app (Ghost's
-conversation, ADR 0079) stays the place you open on purpose. These are the two ways to see Ghost; since
-2026-11-14 there is no room view inside the window (ADR 0059 as amended that day).
+Ghost shows a speech bubble beside your text cursor or pointer. The bubble
+shows the latest words as you dictate and follows Ghost’s voice when it answers.
+It lets clicks through to the app underneath and leaves your keyboard focus alone.
 
-![Ghost beside the work, beams lit to the six places a turn reached](screenshots/floating-hero.webp)
+![Ghost showing the latest words near the cursor](screenshots/dictation-bubble.webp)
 
-*From the mock over a made-up desktop (`make screenshots`); the loop and the other pictures are
-in the [README](../README.md#over-your-desktop).*
+## Choosing what appears
 
-## Turning it on
+In the tray or **Settings › General › Where Ghost appears**, **Show speech bubble**
+controls both dictation previews and spoken replies. A fresh install starts with
+only the bubble enabled. Upgrades keep your saved choices.
 
-Settings › General › Floating › **Where Ghost appears** (**Over your work** or **In the window**), the rail's floating
-switch above the microphone, or the tray's **Float over the desktop**. On by default since 2026-11-25: an install that never chose floats, and one that turned it off (`"on": false` in its file) stays off. Under it, **Ghost appears on**: the other monitor (default), a
-named monitor, or where I am; **Where on the screen**: beside your work (default: the owner,
-seeing it come forward on the other monitor in a column rather than over the whole screen, "I
-liked Ghost showing up without taking the full screen"), in the corner, or in the centre; and **Captions**: off (default), when the sound is off, or always.
-The choices are kept beside the window
-(`~/.config/dev.heka.ghost/floating.json`), not in Ghost's folder: it is how this desk shows
-Ghost.
+**Floating options… › While my screen is shared** applies to both overlays.
+Choose **Hide Ghost** to keep words out of a detected share. GNOME can also
+report remote keyboard access during dictation. By default, viewers of a
+whole-screen share can see the bubble.
 
-When it is on and you call Ghost while the main window isn't the one you are using, the
-session comes forward over the desktop. If the main window is focused, the session stays in
-it: Ghost's conversation shows the session as it goes, with a yes or a question waiting and
-its buttons. Nothing fills the window
-by itself.
+The optional **Float over the desktop** switch in the tray turns on the larger
+floating room (ADR 0059). In Settings, choose **Over your work** for the room
+or **In the window** to turn it off. With the room on, **Floating options…**
+also controls the monitor, placement and captions. Ghost saves these choices in
+`~/.config/dev.heka.ghost/floating.json`.
 
-## The first run's moment (2026-11-14)
+![The optional floating room beside the work](screenshots/floating-hero.webp)
 
-The first run's third beat, “Say “Hey Ghost””, is where a newcomer first sees the floating view
-(ADR 0059 as amended 2026-11-14). Floating is on by default (2026-11-25), so the beat no longer
-turns it on: it shows the switch with one line, so the choice is visible and can be undone right
-there. `offered` in an older `floating.json` is read and kept, and decides nothing now.
+With the room on, calling Ghost while another window has focus brings the
+session forward over the desktop. If Ghost’s window has focus, it shows the
+session there.
 
-While the beat is open the window arms the moment twice: on Ghost (`PUT /first-meeting`), so the
-next desk session opens with Ghost's own first line (`ghostd::first_meeting`: “Hi, I'm Ghost. Good
-to meet you.”, then an invitation, or the sentence that it needs a model), and on the shell
-(`floating_first_meeting`), so the session floats even though the first run's window has the
-keyboard (`introducing` in `posture.ts`). The surface comes forward, lit, shows nothing but its
+## The first run
+
+When you first try “Hey Ghost”, you can turn on the larger room. The first
+run leaves it off unless you choose it. The old `offered` field in
+`floating.json` has no effect.
+
+Ghost prepares a short greeting for the next desk session (`PUT /first-meeting`).
+The shell also lets the large room appear over the setup window if you enabled
+it (`floating_first_meeting`, `introducing` in `posture.ts`). The surface comes forward, lit, shows nothing but its
 state and one line under Wisp (“Say “that’s all” to send me back”), and tells the shell it came
 forward, which the first run then says (“It came forward over your desktop at 3:04 PM”). Where it
 can't float (no X11, a share Ghost is kept out of), the moment happens on the beat itself: the lit
@@ -63,8 +61,9 @@ window is in use; `?mock=firstrun&heyghost=2500#/welcome` plays the whole moment
 
 ## What it does
 
-It is a voice, so it shows no transcript: not your words, not Ghost's reply. What it shows is
-the state, where Ghost is looking, and only what sound can't carry.
+The optional large room shows Ghost’s state, where it’s looking and any
+questions that need a response. While a speech bubble is visible, it takes
+the place of the large room and its captions.
 
 - **At rest**: one 56×2 px line of light at the bottom centre of the monitor; a struck red
   microphone when Ghost isn't listening (ADR 0057). Nothing runs: no frame loop, Wisp is not
@@ -97,18 +96,20 @@ It never takes the keyboard (the window refuses input focus and is never mapped 
 everything it shows is what the window would show, under the same rules (#73: never your
 words while you speak).
 
-**A dictation** (ADR 0077 as amended 2026-11-25) floats by the same rule as a session
-(`postureOf`'s `dictation`): while the main window isn't the one you're using, Ghost comes
-forward beside your work, smaller, listening to the microphone's level (green), with the
-words read so far in the captions' band, the newest kept. This is the one exception to "no
-transcript": they are the words you are dictating, shown as they are read so you can see them,
-never kept. Under Wisp, “Listening”, then “Writing it down” (violet), then how it ended
-(“Typed”; “On your clipboard” with Ghost's sentence and Press Ctrl+V; “Nothing heard”;
-“Stopped” and why). It goes a second after it typed or heard nothing, three after the
-clipboard or a stop. No beams, no cards, no buttons: nothing on it takes a click. A session's
-own scene wins over a dictation. When the main window has the keyboard, Ghost's conversation
-shows the same, above its composer. In the mock: `?mock=dictation` plays every ending in turn;
-`dictation-listening`, `-writing`, `-typed`, `-clipboard`, `-nothing`, `-stopped` one each.
+**The speech bubble** has its own shared switch, **Show speech bubble**, in the tray and in
+Settings › General › **Where Ghost appears** (`bubble` in `floating.json`, on by default),
+independent of the larger floating room so it still works with the large room turned off.
+It draws a small Wisp and a compact, click-through speech balloon next to the caret
+(insertion point), or the pointer if there is no usable caret (and near the bottom of a
+monitor if neither is available), without the full-screen field and without taking keyboard
+focus. It shows **dictation previews** while you dictate (with the microphone meter and
+the latest words) on a dark background. **Ghost’s spoken replies** appear in a light
+balloon with a cyan edge. The latest phrase stays in view as Ghost speaks. The last
+words remain for about three seconds. If a response is still being generated, its
+text may arrive after the first sound. It obeys the same **While my
+screen is shared** setting and the tray’s **Show Ghost in this share** toggle. When the main window has focus, Ghost still shows dictation
+state above the message box. See [Dictation](dictation.md) for voice notes, the key and the
+draft.
 
 **Nothing runs off the screen** (`src/floating/layout.ts`, tested on 1920×1080, 1280×720,
 1024×600, portrait and 4K): everything is inside a safe area (48 px from the top, 28 px from the
@@ -116,8 +117,9 @@ other edges) and within a share of the monitor (36% beside the work, 16% in the 
 the centre), scaled by the monitor's shorter side; nothing is sized from what is said.
 
 Reduced motion: no zoom, no scan, one frame per change. Forced colours: the glows go. Screen
-readers: one polite status line per change (the state, and the reply whole when it starts);
-a yes or a question is an `alertdialog` named by its question.
+readers receive the bubble’s final visible text once when playback ends.
+In the large room they receive one polite status update per state change.
+Questions use an `alertdialog` named by the question.
 
 ### Why the beams didn't show (2026-11-12)
 
@@ -132,29 +134,30 @@ The log of that moment wasn't kept, so the cause is the likeliest one in the cod
 replay: the page kept the last reply on screen until a newer turn of the operator's closed,
 and an open turn (`you_started`) ranked above Ghost's voice, so a turn the VAD opened after or
 over the reply (the operator going on, the room, the canceller's first half second) showed
-"Listening to you" over the old reply. Now Ghost's voice wins over an open turn and no reply
-is shown at all.
+"Listening to you" over the old reply. Ghost’s voice now takes precedence over an open turn. The speech
+bubble follows live replies and skips transcript snapshots on reconnect.
 
 ## Screen sharing
 
-While Floating is on, the shell asks mutter every two seconds whether a screen-cast
+While the floating room or **Show speech bubble** is on, the shell asks mutter every two seconds whether a screen-cast
 or remote-desktop session exists (D-Bus introspection of `/org/gnome/Mutter/ScreenCast/Session`
 and `/org/gnome/Mutter/RemoteDesktop/Session`: a child node is a session). Every capture on
 GNOME goes through one: a browser's meeting through the portal, OBS, GNOME's own recorder,
-remote desktop. Not seen: a program that grabs XWayland's pixels itself (`ffmpeg -f x11grab`)
-and any desktop other than GNOME; Settings says so when it can't tell, and the tray switch
-turns Floating off at once.
+remote desktop. Keyboard-only remote input also registers a session. The mark alone cannot tell you whether anyone sees your screen. Not seen: a program that grabs XWayland's pixels itself (`ffmpeg -f x11grab`)
+and any desktop other than GNOME; Settings says so when it can't tell, and the tray switches
+(**Float over the desktop** and **Show speech bubble**) turn them off at once.
 
-What it does then is the operator's choice, Settings › General › Floating › **While my screen
-is shared** (`floating.json`'s `while_shared`, `src-tauri/src/floating/share.rs`):
+What it does then is the operator's choice, Settings › General › **Where Ghost appears** ›
+**Floating options…** › **While my screen is shared** (`floating.json`'s `while_shared`,
+`src-tauri/src/floating/share.rs`), applying to both the floating room and the speech bubble:
 
 - **Show Ghost** (the default since 2026-11-25): Ghost floats in the share as anywhere else,
-  wearing a **Screen shared** mark (a red recording dot on a dark pill, above the label under
-  Wisp, and above the line at rest) so the operator always knows the audience sees it.
+  wearing a **Screen or input access** mark (a red recording dot on a dark pill, above the label under
+  Wisp, and above the line at rest) to flag possible visibility to viewers.
 - **Hide Ghost** (the default until 2026-11-25): the surface draws nothing at all, not even the
   line, and a spoken session shows in the window.
-- **Ask each time**: when a share starts, a small card low on the surface's monitor asks “Your
-  screen is being shared. Show Ghost in it?” with **Show** and **Hide**, and nothing else of
+- **Ask each time**: when a share starts, a small card low on the surface's monitor asks “GNOME reports
+  screen or input access. Show Ghost?” with **Show** and **Hide**, and nothing else of
   Ghost is drawn. The card is itself in the share, so it says nothing more and leaves after
   20 s, taking the share as Hide.
 
@@ -163,8 +166,8 @@ Ghost in or takes it out for that share only; the card's answer is the same. Bot
 when the share ends, and the next share starts from the setting again.
 
 **Sharing one window never includes the floating view**: a window share is that window's own
-picture, and the surface is another window. To show Ghost with a window share, share the
-stage (below).
+picture, and the surface is another window. To show Ghost in a share, share the whole
+monitor.
 
 ### What a capture sees (measured 2026-11-13)
 
@@ -191,27 +194,10 @@ stream with `pipewiresrc`.
    transparent, undecorated XWayland window recorded alone arrives as RGBA: its transparent
    pixels are (0, 0, 0, 0) and the translucent ones premultiplied, so a meeting (which drops
    the alpha) shows it on **black**, darker where it was see-through: no garbage, but no
-   backdrop either, and at rest a black frame with a thin line. That is why there is a stage.
+   backdrop either, and at rest a black frame with a thin line.
    The real surface can't be given the focus (it refuses it), and mutter's window ids are
    closed to ordinary clients, so it was measured with a test window of the same kind; the
    owner's check below has the two-minute look at the real one.
-
-## Ghost on stage
-
-The tray's **Ghost on stage** (off Settings since ADR 0073): what floats, drawn in an ordinary window titled **Ghost · Stage** (`stage.html`,
-`src-tauri/src/floating/stage.rs`), on an opaque designed backdrop, driven by the same live
-events as the floating view. In a meeting, share that window; or record it. It shows what the
-floating room shows (Wisp, the state, where Ghost is looking, a yes or a question) in the
-middle of a dark stage; at rest Ghost waits there with “Say “Ghost”” rather than as a line; a
-session comes forward whichever window has the keyboard; Ghost's own words are captioned for
-people who may not hear it (never the operator's); and it has no Open in Ghost or Done. It
-never hides from a share: it was opened to be seen. It is a window of the main process,
-native wherever the main window is, and works where the floating view can't (it needs no X11).
-Close it like any window. `stage.html?mock=floating` on the dev server plays the mock session
-on it.
-
-Measured as above: the stage page in a WebKitGTK window recorded alone with `RecordWindow`
-is the stage and its title bar, opaque, nothing behind it.
 
 ## What the people on the call hear
 
@@ -315,9 +301,10 @@ HDMI-1, each at once, the top bar kept.
 
 So on GNOME Wayland the pointer and the focused window come from **Ghost's desktop helper**,
 an optional GNOME Shell extension in `apps/desktop/gnome-shell/ghost-desktop@heka.dev`. It
-exports one D-Bus method, `dev.heka.Ghost.Desktop.Where()`, returning the pointer, the focused
-window's frame, whether it is full screen and the workspace: positions only, never a title or
-an app, answered once per wake. Without it, "the other monitor" is the one that isn't primary
+exports one D-Bus method, `dev.heka.Ghost.Desktop.Where()`. At the start of a reply or dictation,
+Ghost asks for the pointer, the current input method’s caret rectangle if
+available, the focused window’s frame and full-screen state, and the workspace.
+The helper forgets the caret when focus changes and never asks for the text. Without it, "the other monitor" is the one that isn't primary
 and "where I am" is the same.
 
 Installing it is the operator's choice, since it changes GNOME's list of extensions:
@@ -325,9 +312,7 @@ Installing it is the operator's choice, since it changes GNOME's list of extensi
 in once on Wayland, then `gnome-extensions enable ghost-desktop@heka.dev`. Remove it with
 `gnome-extensions uninstall ghost-desktop@heka.dev`. GNOME turns off an extension whose
 `shell-version` doesn't list the running release, so a GNOME upgrade disables it until the
-list is bumped; it uses only `global.get_pointer`, the focus window's frame and the workspace
-manager, which have been stable across releases. The floating view works the same without it,
-less the "where I am" part.
+list is updated. Without the helper the bubble still works at a fallback position.
 
 ## Workspaces
 
@@ -384,10 +369,22 @@ from the frame loop.
 
 ## Developing it
 
+- Use `floating.html?mock=floating&floating=off&bubble=on` in development
+  to exercise the compact overlay with a synthetic conversation. During a
+  reply, watch for a light balloon and Wisp, with no background dimming,
+  second caption or idle line. The anchor stays fixed as new words arrive.
+  With `&capture=yes&sharing=hidden`, no words should appear. With
+  `&capture=yes&sharing=asking`, only the sharing choice should appear.
+- The overlay only consumes live turns. The playback clock comes from
+  `useSaying` and the daemon’s `saying` events. Where timestamps are absent,
+  the estimate advances while Ghost’s voice is audible. Test interruption,
+  delayed turns and dismissal in `test/reply-bubble.test.ts`, and reconnection
+  and sharing changes in `test/overlay-events.test.ts` and
+  `test/floating-shell.test.ts` under `apps/desktop`.
 - `http://localhost:1420/floating.html?mock=floating` plays the whole sequence over and over
   in a browser (`&main=active`, `&capture=yes`, `&covered=1`, `&side=left`, `&still=1`,
   `&listening=off`; with `&capture=yes`, `&sharing=hidden|shown|asking` is the operator's
-  choice for the share). `stage.html?mock=floating` plays it on the stage. The main window's
+  choice for the share). The main window's
   mock takes `&floating=on|off|refused`, `&capture=yes`, `&sharing=…` and
   `&while_shared=hide|show|ask`.
 - `?mock=floating-tour` plays one short tour once on a fixed clock (a whole turn in 12 s, then a
@@ -433,14 +430,11 @@ Things this session could not do without your hand. With the dev page served
    shared mark; the tray's Show Ghost in this share flips it; a new share asks again. At Show
    Ghost, the mark is there from the start.
 8. **The surface in a window picker.** In a browser meeting (meet.jit.si needs no account),
-   Share screen › Window: the list has "Ghost" (the floating surface) and "Ghost · Stage" when
-   the stage is open. Pick the floating one: expected Ghost on black. Pick the stage: the
-   stage as you see it.
-9. **The stage.** Tray › Ghost on stage, call Ghost: it comes forward on the stage, captioned,
-   while the floating view does what it does.
-10. **Audio.** With headphones, `make demo-audio`, a meeting with "Ghost and your microphone"
-    as its microphone and a second device in the call: call Ghost; the second device hears you
-    and Ghost. Ctrl+C the helper and switch the microphone back.
+   Share screen › Window: the list has "Ghost" (the floating surface). Pick it: expected Ghost
+   on black.
+9. **Audio.** With headphones, `make demo-audio`, a meeting with "Ghost and your microphone"
+   as its microphone and a second device in the call: call Ghost; the second device hears you
+   and Ghost. Ctrl+C the helper and switch the microphone back.
 6. **Bringing the app.** With the real app on (the tray's Float over the desktop), put the main
    window on workspace 1, go to workspace 2, use the tray's Open Ghost: the window appears on
    workspace 2, focused. Say "Ghost, open the app" in a session: the same.

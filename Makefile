@@ -62,7 +62,6 @@ endef
         deploy deploy-rollback deploy-status service-on service-off service-logs service-install \
         perf perf-micro perf-memory perf-soak perf-llm perf-providers perf-hear perf-turns perf-room record wake-eval record-takes wake-takes-eval wake-check-replay wake-dynamics \
         wake-train wake-detectors wake-use wake-rollback \
-        android android-apk android-install mobile-web \
         bundle sidecars onnxruntime models
 
 help: ## list the targets
@@ -146,9 +145,8 @@ desktop-web: ## the same UI in a browser at http://localhost:1420; ?mock=busy an
 screenshots: ## the README's screenshots and the floating view's from the mock UI (make desktop-web running; Chrome, ImageMagick, Node 22+): make screenshots [SHOTS="home session"]
 	@scripts/screenshots.sh $(SHOTS)
 
-marks: ## the desktop's icons, tray icons and favicons, the phone's launcher icon, adaptive layers, splash and status-bar icon, the site's icons and social card, the README's header and the avatar, from packages/ui/src/mark.ts (Chrome, ImageMagick, Node 22.15+); every variant: node packages/ui/scripts/marks.mjs all <dir>
+marks: ## the desktop's icons, tray icons and favicons, the site's icons and social card, the README's header and the avatar, from packages/ui/src/mark.ts (Chrome, ImageMagick, Node 22.15+); every variant: node packages/ui/scripts/marks.mjs all <dir>
 	@node packages/ui/scripts/marks.mjs desktop
-	@node packages/ui/scripts/marks.mjs mobile
 	@node packages/ui/scripts/marks.mjs site
 
 reload: ## rebuild and restart the daemon that make dev or make daemon runs, after a Rust change
@@ -226,7 +224,10 @@ licences: ## write apps/desktop/public/licences.json from the lock files (Settin
 	$(UV) run --project tools python tools/licences.py
 
 api-schema: ## regenerate packages/api/openapi.json from the Rust types (crates/ghost-api), then the TS client
-	cargo run -q -p ghost-api --bin ghost-api-export > packages/api/openapi.json
+	@set -e; out=packages/api/openapi.json; \
+	tmp=$$(mktemp "$$out.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	cargo run -q -p ghost-api --bin ghost-api-export > "$$tmp"; \
+	test -s "$$tmp"; chmod 644 "$$tmp"; mv -f "$$tmp" "$$out"
 	pnpm gen
 
 ##@ Versions and releases (docs/releasing.md; a version is YYYY.M.N and its bump is a PR)
@@ -360,45 +361,6 @@ wake-check-replay: ## the detector and its check of a weak hit over labelled str
 
 wake-dynamics: ## compression, normalisation, AGC and filters before the wake detector and its check, over the labelled streams (the oracle): make wake-dynamics ARGS="--only base,c4-fast"
 	@$(ORACLE) python -I docs/benchmarks/scripts/wake_dynamics.py $(ARGS)
-
-##@ Phone app (apps/mobile: Expo, installed over adb; no EAS, no Play Store)
-
-# Needs the Android SDK and JDK 17 (Gradle does not run on the system default Java 25).
-MOBILE := apps/mobile
-ANDROID_HOME ?= $(HOME)/Android/Sdk
-ANDROID_JAVA_HOME ?= /usr/lib/jvm/java-17-openjdk-amd64
-ANDROID_ARCH ?= arm64-v8a
-APK := dist/android/ghost.apk
-
-define android_env
-export ANDROID_HOME="$(ANDROID_HOME)" JAVA_HOME="$(ANDROID_JAVA_HOME)" PATH="$(ANDROID_HOME)/platform-tools:$$PATH";
-endef
-
-define need_phone
-if ! adb get-state >/dev/null 2>&1; then \
-  echo "No phone over adb. Plug it in, turn on USB debugging (Settings > Developer options),"; \
-  echo "accept the prompt on the phone, then check with: adb devices"; exit 1; fi;
-endef
-
-# The native project is generated from app.json, package.json and the icons in assets/ (Expo prebuild)
-# and not committed: a new icon from `make marks` alone regenerates it, so the APK never keeps the old one.
-$(MOBILE)/android/.prebuilt: $(MOBILE)/app.json $(MOBILE)/package.json $(wildcard $(MOBILE)/assets/*.png)
-	@$(android_env) cd $(MOBILE) && CI=1 npx expo prebuild --platform android --clean --no-install
-	@touch $@
-
-android: $(MOBILE)/android/.prebuilt ## dev build on the USB-connected phone, with Metro and hot reload (Ctrl+C stops Metro)
-	@$(android_env) $(need_phone) cd $(MOBILE) && npx expo run:android --variant debug -- -PreactNativeArchitectures=$(ANDROID_ARCH)
-
-android-apk: $(MOBILE)/android/.prebuilt ## standalone APK (JS bundled, debug-signed) into dist/android; no phone needed
-	@$(android_env) cd $(MOBILE)/android && ./gradlew assembleRelease -PreactNativeArchitectures=$(ANDROID_ARCH) -q
-	@mkdir -p $(dir $(APK)) && cp $(MOBILE)/android/app/build/outputs/apk/release/app-release.apk $(APK)
-	@echo "$(APK) ($$(du -h $(APK) | cut -f1))"
-
-android-install: android-apk ## build the standalone APK and install it on the USB-connected phone; runs without the workstation
-	@$(android_env) $(need_phone) adb install -r $(APK) && adb shell monkey -p dev.heka.ghost -c android.intent.category.LAUNCHER 1 >/dev/null
-
-mobile-web: ## the phone app in a browser (Expo web), for layout work without a phone
-	@cd $(MOBILE) && npx expo start --web
 
 ##@ The bundle (ADR 0038: one .deb and one AppImage, the desktop app with ghostd inside)
 

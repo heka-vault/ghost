@@ -314,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn listening_off_shows_nothing_measured() {
+    fn the_view_shows_nothing_while_not_listening_and_otherwise_what_is_measured() {
         let v = view_of(
             reading(Source::Passive, 0.0),
             true,
@@ -323,10 +323,7 @@ mod tests {
         assert_eq!(v.state, MeterState::ListeningOff);
         assert!(v.level.is_none() && v.peak.is_none() && !v.speaking);
         assert!(v.decisions.is_empty());
-    }
-
-    #[test]
-    fn on_the_array_the_session_says_the_room_gate_is_off_and_why() {
+        // On the array, the session says the room gate is off and why.
         let planned = planned_gate(None, false);
         assert_eq!(planned, (false, RoomGateWhy::OnChipArray));
         let v = view_of(reading(Source::Session, 0.02), false, planned);
@@ -339,10 +336,8 @@ mod tests {
             planned_gate(Some(false), true),
             (false, RoomGateWhy::Setting)
         );
-    }
 
-    #[test]
-    fn passive_audio_gives_levels_and_wake_scores_and_a_stale_one_is_quiet() {
+        // Passive audio gives levels and wake scores, and a stale reading is quiet.
         let v = view_of(
             reading(Source::Passive, 0.02),
             false,
@@ -389,12 +384,9 @@ mod tests {
         let count = all.len();
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(seen.lock().unwrap().len(), count, "nothing after it closed");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn closing_stops_it_at_the_next_tick() {
-        let (desk, seen) = desk();
-        desk.set(true);
+        // Reopen after expiry and close explicitly.
+        seen.lock().unwrap().clear();
+        assert!(desk.set(true).open);
         tokio::time::sleep(Duration::from_millis(300)).await;
         let lease = desk.set(false);
         assert!(!lease.open);

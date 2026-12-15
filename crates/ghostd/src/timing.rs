@@ -162,7 +162,7 @@ pub struct DictationTiming {
     /// The model's tidy: how it went (`taken`, `changed_too_much`, `timed_out`, `too_long`,
     /// `none`) and how long it took; None when there was none to ask for.
     pub tidy: Option<(&'static str, Duration)>,
-    /// Typing it, or setting the clipboard.
+    /// Typing the text or handing the draft to the tray.
     pub deliver: Option<Duration>,
     /// From the stop to the text delivered: what the operator waited.
     pub wait: Duration,

@@ -9,6 +9,8 @@ build/
 *.egg-info/
 
 # Local state and secrets
+# Retired mobile checkout may still contain native builds and signing keys.
+/apps/mobile/
 .env
 .env.*
 !.env.example

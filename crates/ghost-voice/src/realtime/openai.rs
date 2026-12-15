@@ -554,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_counts_cached_input_apart() {
+    fn openai_protocol_session_events_and_usage() {
         let u = usage_of(&json!({
             "total_tokens": 2000, "input_tokens": 1500, "output_tokens": 500,
             "input_token_details": {"text_tokens": 900, "audio_tokens": 600, "cached_tokens": 800,
@@ -573,44 +573,42 @@ mod tests {
                 audio_out: 400
             }
         );
-    }
 
-    #[test]
-    fn events_read_as_ghost_needs_them() {
-        let e = event_of(
-            &json!({"type": "response.created", "response": {"id": "r1", "metadata": {"ghost": "relay-1"}}}),
-        );
         assert_eq!(
-            e,
+            event_of(
+                &json!({"type": "response.created", "response": {"id": "r1", "metadata": {"ghost": "relay-1"}}}),
+            ),
             Some(Event::Started {
                 response: "r1".into(),
                 tag: Some("relay-1".into())
             })
         );
-        let e = event_of(
-            &json!({"type": "response.function_call_arguments.done", "response_id": "r2",
-            "call_id": "c1", "name": "consult", "arguments": "{\"request\":\"what's open\"}"}),
-        );
-        assert!(
-            matches!(e, Some(Event::Call { ref name, ref args, .. }) if name == "consult" && args["request"] == "what's open")
-        );
-        let e = event_of(
-            &json!({"type": "error", "error": {"type": "invalid_request_error", "code": "conversation_already_has_active_response", "message": "busy"}}),
-        );
-        assert!(matches!(e, Some(Event::Rejected { .. })));
-        let e = event_of(
-            &json!({"type": "error", "error": {"type": "invalid_request_error", "code": "rate_limit_exceeded"}}),
-        );
-        assert!(matches!(e, Some(Event::Failed(Failure::RateLimited(_)))));
-        let e = event_of(
-            &json!({"type": "error", "error": {"type": "invalid_request_error", "code": "invalid_api_key"}}),
-        );
-        assert!(matches!(e, Some(Event::Failed(Failure::Refused(_)))));
+        assert!(matches!(
+            event_of(&json!({"type": "response.function_call_arguments.done", "response_id": "r2",
+                "call_id": "c1", "name": "consult", "arguments": "{\"request\":\"what's open\"}"})),
+            Some(Event::Call { ref name, ref args, .. }) if name == "consult" && args["request"] == "what's open"
+        ));
+        assert!(matches!(
+            event_of(
+                &json!({"type": "error", "error": {"type": "invalid_request_error",
+                "code": "conversation_already_has_active_response", "message": "busy"}})
+            ),
+            Some(Event::Rejected { .. })
+        ));
+        assert!(matches!(
+            event_of(
+                &json!({"type": "error", "error": {"type": "invalid_request_error", "code": "rate_limit_exceeded"}})
+            ),
+            Some(Event::Failed(Failure::RateLimited(_)))
+        ));
+        assert!(matches!(
+            event_of(
+                &json!({"type": "error", "error": {"type": "invalid_request_error", "code": "invalid_api_key"}})
+            ),
+            Some(Event::Failed(Failure::Refused(_)))
+        ));
         assert_eq!(event_of(&json!({"type": "rate_limits.updated"})), None);
-    }
 
-    #[test]
-    fn the_session_is_set_with_ghosts_turn_rule_and_three_tools() {
         let v = session_update(
             "gpt-realtime-2.1-mini",
             "marin",

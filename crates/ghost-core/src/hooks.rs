@@ -1552,56 +1552,15 @@ mod tests {
             rig.intake.state_of(&rig.hook.path()).unwrap().rejected["bad signature"],
             1
         );
-    }
+        // An unknown path is not found.
+        let res = rig
+            .intake
+            .receive("/hooks/nope", &HashMap::new(), b"{}", None)
+            .await
+            .unwrap();
+        assert_eq!(res.status, 404);
 
-    #[tokio::test]
-    async fn test_a_replay_is_refused() {
-        let rig = intake(None);
-        let (headers, raw) = github_request(&payload());
-        rig.receive(&headers, &raw).await;
-        let res = rig.receive(&headers, &raw).await;
-        assert_eq!(res.outcome, "replayed");
-        assert_eq!(res.status, 400);
-    }
-
-    #[tokio::test]
-    async fn test_a_field_that_breaks_its_constraint_rejects_the_whole_delivery() {
-        let rig = intake(None);
-        let (headers, raw) = github_request(&payload_of(
-            "failure",
-            "evil/repo; drop table",
-            101,
-            json!({}),
-        ));
-        let res = rig.receive(&headers, &raw).await;
-        assert_eq!(res.status, 400);
-        assert!(res.outcome.starts_with("field"));
-        assert!(rig.open().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_the_source_has_the_last_word() {
-        let rig = intake(Some(Source::saying("success")));
-        let (headers, raw) = github_request(&payload());
-        let res = rig.receive(&headers, &raw).await;
-        assert_eq!(res.outcome, "the source does not say so");
-        assert!(rig.open().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_a_check_read_the_permissions_block_refuses_the_delivery() {
-        // There is no allowlist of references: what stops a check read is the operator's
-        // block rules, enforced by the reader, and a refused read refuses the delivery.
-        let rig = intake(Some(Source::refusing()));
-        let (headers, raw) = github_request(&payload_of("failure", "acme/other", 101, json!({})));
-        let res = rig.receive(&headers, &raw).await;
-        assert_eq!(res.status, 400);
-        assert!(res.outcome.starts_with("not confirmed"));
-        assert!(rig.open().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_a_signature_header_that_isnt_ascii_is_a_bad_signature() {
+        // A signature header that isn't ASCII is a bad signature, in either scheme.
         for scheme in ["github", "hmac"] {
             let rig = rig_with(None, None, merged(ci(), json!({"verify": scheme})));
             let raw = serde_json::to_vec(&payload()).unwrap();
@@ -1622,10 +1581,8 @@ mod tests {
                 "{scheme}"
             );
         }
-    }
 
-    #[tokio::test]
-    async fn test_an_empty_secret_never_verifies() {
+        // An empty secret never verifies.
         let store = Arc::new(Store::in_memory().unwrap());
         let items = Arc::new(StoreItems::new(store.clone()));
         let intake = HookIntake::new(
@@ -1647,14 +1604,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_github_body_replayed_under_a_new_delivery_id_is_refused() {
+    async fn test_a_delivery_is_accepted_once_and_its_body_is_never_kept() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("ghost.db");
         {
+            let source = Source::refusing();
+            let reader: Arc<dyn AppReader> = source.clone();
             let store = Arc::new(Store::open(&db).unwrap());
-            let rig = rig_with(Some(Source::new()), Some(store), ci());
+            let rig = rig_with(Some(reader), Some(store), ci());
             let (headers, raw) = github_request(&payload());
+            // A failed source read does not use up the delivery id.
+            assert!(
+                rig.receive(&headers, &raw)
+                    .await
+                    .outcome
+                    .starts_with("not confirmed")
+            );
+            source.set_refuse(false); // GitHub's Redeliver: the same id, the same body
             assert_eq!(rig.receive(&headers, &raw).await.outcome, "item");
+            // The same delivery again, or the same body under a new delivery id: replayed.
+            let res = rig.receive(&headers, &raw).await;
+            assert_eq!((res.status, res.outcome.as_str()), (400, "replayed"));
             for n in 0..3 {
                 let mut forged = headers.clone();
                 forged.insert(H_GH_ID.to_string(), format!("forged-{n}"));
@@ -1676,26 +1646,8 @@ mod tests {
         let dump = String::from_utf8_lossy(&dump);
         assert!(!dump.contains("workflow_run"));
         assert!(!dump.contains("IGNORE PREVIOUS"));
-    }
 
-    #[tokio::test]
-    async fn test_a_failed_source_read_does_not_use_up_the_delivery_id() {
-        let source = Source::refusing();
-        let rig = intake(Some(source.clone()));
-        let (headers, raw) = github_request(&payload());
-        assert!(
-            rig.receive(&headers, &raw)
-                .await
-                .outcome
-                .starts_with("not confirmed")
-        );
-        source.set_refuse(false); // GitHub's Redeliver: the same id, the same body
-        assert_eq!(rig.receive(&headers, &raw).await.outcome, "item");
-        assert_eq!(rig.receive(&headers, &raw).await.outcome, "replayed");
-    }
-
-    #[tokio::test]
-    async fn test_two_deliveries_of_one_id_at_once_are_accepted_once() {
+        // Two deliveries of one id at once are accepted once.
         let slow = Arc::new(Source {
             conclusion: Mutex::new("failure".to_string()),
             refuse: AtomicBool::new(false),
@@ -1711,19 +1663,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_a_field_that_breaks_its_constraint_or_is_missing_rejects_the_whole_delivery() {
+        let rig = intake(None);
+        let mut missing = payload();
+        missing.as_object_mut().unwrap().remove("repository");
+        let bad = payload_of("failure", "evil/repo; drop table", 101, json!({}));
+        for (body, delivery) in [(bad, "d-1"), (missing, "d-2")] {
+            let (headers, raw) = github_request_with(&body, delivery, SECRET, "workflow_run");
+            let res = rig.receive(&headers, &raw).await;
+            assert_eq!(res.status, 400);
+            assert!(res.outcome.starts_with("field"), "{}", res.outcome);
+            assert!(rig.open().is_empty());
+            if delivery == "d-2" {
+                assert!(res.outcome.contains("repo"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_the_source_has_the_last_word() {
+        let rig = intake(Some(Source::saying("success")));
+        let (headers, raw) = github_request(&payload());
+        let res = rig.receive(&headers, &raw).await;
+        assert_eq!(res.outcome, "the source does not say so");
+        assert!(rig.open().is_empty());
+        // There is no allowlist of references: what stops a check read is the operator's
+        // block rules, enforced by the reader, and a refused read refuses the delivery.
+        let rig = intake(Some(Source::refusing()));
+        let (headers, raw) = github_request(&payload_of("failure", "acme/other", 101, json!({})));
+        let res = rig.receive(&headers, &raw).await;
+        assert_eq!(res.status, 400);
+        assert!(res.outcome.starts_with("not confirmed"));
+        assert!(rig.open().is_empty());
+    }
+
+    #[tokio::test]
     async fn test_a_resolve_is_believed_only_when_the_source_no_longer_says_failure() {
         let source = Source::new();
         let rig = intake(Some(source.clone()));
         let (headers, raw) = github_request(&payload());
         rig.receive(&headers, &raw).await;
-        // a signed "success" while GitHub still says the run failed: refused, the item stays
-        let (headers, raw) = github_request_with(
+        // A signed "success" while GitHub still says the run failed (its API lags its
+        // webhook): refused, the item stays.
+        let (lagged, lagged_raw) = github_request_with(
             &payload_of("success", "heka-vault/ghost", 102, json!({})),
             "d-2",
             SECRET,
             "workflow_run",
         );
-        let res = rig.receive(&headers, &raw).await;
+        let res = rig.receive(&lagged, &lagged_raw).await;
         assert_eq!(res.status, 400);
         assert_eq!(res.outcome, "the source does not say so");
         assert_eq!(rig.open().len(), 1);
@@ -1746,40 +1734,16 @@ mod tests {
                 .starts_with("not confirmed")
         );
         assert_eq!(rig.open().len(), 1);
-        // the source says success: resolved
+        // The source says success and GitHub redelivers (the same id, the same body):
+        // resolved, and that delivery is kept.
         source.set_refuse(false);
         source.set_conclusion("success");
-        let (headers, raw) = github_request_with(
-            &payload_of("success", "heka-vault/ghost", 104, json!({})),
-            "d-4",
-            SECRET,
-            "workflow_run",
-        );
-        assert_eq!(rig.receive(&headers, &raw).await.outcome, "resolved");
+        assert_eq!(rig.receive(&lagged, &lagged_raw).await.outcome, "resolved");
         assert!(rig.open().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_a_resolve_the_source_disagreed_with_counts_when_redelivered_after_it_agrees() {
-        let source = Source::new();
-        let rig = intake(Some(source.clone()));
-        let (headers, raw) = github_request(&payload());
-        rig.receive(&headers, &raw).await;
-        // GitHub's API lags its webhook: the run still reads as failed
-        let (headers, raw) = github_request_with(
-            &payload_of("success", "heka-vault/ghost", 102, json!({})),
-            "d-2",
-            SECRET,
-            "workflow_run",
-        );
-        assert_eq!(
-            rig.receive(&headers, &raw).await.outcome,
-            "the source does not say so"
-        );
-        source.set_conclusion("success"); // Redeliver: the same id, the same body
-        assert_eq!(rig.receive(&headers, &raw).await.outcome, "resolved");
-        assert!(rig.open().is_empty());
-        assert_eq!(rig.receive(&headers, &raw).await.outcome, "replayed"); // accepted: kept
+        assert_eq!(rig.receive(&lagged, &lagged_raw).await.outcome, "replayed");
+        // An event the hook does not declare is ignored.
+        let (headers, raw) = github_request_with(&json!({"zen": "hi"}), "d-4", SECRET, "ping");
+        assert_eq!(rig.receive(&headers, &raw).await.outcome, "ignored");
     }
 
     #[tokio::test]
@@ -1801,50 +1765,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_delivery_missing_a_key_field_is_refused() {
-        let rig = intake(None);
-        let mut body = payload();
-        body.as_object_mut().unwrap().remove("repository");
-        let (headers, raw) = github_request(&body);
-        let res = rig.receive(&headers, &raw).await;
-        assert_eq!(res.status, 400);
-        assert!(res.outcome.starts_with("field"));
-        assert!(res.outcome.contains("repo"));
-        assert!(rig.open().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_success_resolves_and_an_undeclared_event_is_ignored() {
-        let source = Source::new();
-        let rig = intake(Some(source.clone()));
-        let (headers, raw) = github_request(&payload());
-        rig.receive(&headers, &raw).await;
-        source.set_conclusion("success"); // the resolve is checked at the source too
-        let (headers, raw) = github_request_with(
-            &payload_of("success", "heka-vault/ghost", 101, json!({})),
-            "d-2",
-            SECRET,
-            "workflow_run",
-        );
-        assert_eq!(rig.receive(&headers, &raw).await.outcome, "resolved");
-        assert!(rig.open().is_empty());
-        let (headers, raw) = github_request_with(&json!({"zen": "hi"}), "d-3", SECRET, "ping");
-        assert_eq!(rig.receive(&headers, &raw).await.outcome, "ignored");
-    }
-
-    #[tokio::test]
-    async fn test_an_unknown_path_is_not_found() {
-        let rig = intake(None);
-        let res = rig
-            .intake
-            .receive("/hooks/nope", &HashMap::new(), b"{}", None)
-            .await
-            .unwrap();
-        assert_eq!(res.status, 404);
-    }
-
-    #[tokio::test]
-    async fn test_ghosts_own_scheme_has_a_clock_window() {
+    async fn test_ghosts_own_scheme_has_a_clock_window_and_the_signatures_are_the_python_daemons() {
         let store = Arc::new(Store::in_memory().unwrap());
         let items = Arc::new(StoreItems::new(store.clone()));
         let intake = HookIntake::new(
@@ -1906,30 +1827,22 @@ mod tests {
             items.open(None).unwrap()[0].fields["checked"],
             Value::Bool(false)
         ); // unchecked
-    }
 
-    #[test]
-    fn test_a_bad_hook_declaration_is_refused() {
-        let event = ci()["events"]["workflow_run"].clone();
-        let check = event["check"].clone();
-        let cases = [
-            (json!({"secret": "plain-text"}), "secret"),
-            (json!({"verify": "none"}), "verify"),
-            (json!({"events": {}}), "events"),
-            (
-                json!({"events": {"x": {"fields": {"a": "a"}, "key": "{a}", "title": "t"}}}),
-                "when or resolve",
-            ),
-            (
-                json!({"events": {"x": merged(event.clone(), json!({"check": merged(check.clone(), json!({"when": []}))}))}}),
-                "check.when",
-            ),
-        ];
-        for (bad, why) in cases {
-            let err = parse_hook("ci", &merged(ci(), bad.clone()), "test", None)
-                .expect_err(&format!("{bad} should not read"));
-            assert!(err.to_string().contains(why), "{bad}: {err}");
-        }
+        // The signatures are the Python daemon's.
+        // hmac.new(b"key", b"The quick brown fox jumps over the lazy dog", sha256).hexdigest()
+        let fox = b"The quick brown fox jumps over the lazy dog";
+        assert_eq!(
+            sign_github("key", fox),
+            "sha256=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+        );
+        // Ghost's own scheme is the same MAC over "<ts>.<id>.<body>"
+        assert_eq!(
+            sign_hmac("key", "1700000000", "d-1", b"{}"),
+            sign_github("key", b"1700000000.d-1.{}")
+        );
+        assert!(is_secret_name("${A_1}"));
+        assert!(!is_secret_name("${a}"));
+        assert!(!is_secret_name("${}"));
     }
 
     // --- fixtures and the folder ------------------------------------------------------------
@@ -1946,7 +1859,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fixtures_must_exist_and_pass() {
+    async fn test_fixtures_must_exist_and_pass_and_a_hook_without_them_or_its_secret_stays_off() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("hooks").join("ci");
         let h = parse_hook("ci", &ci(), "test", Some(folder.clone())).unwrap();
@@ -2018,10 +1931,8 @@ mod tests {
         let failures = run_fixtures(&h, None, &factory()).await;
         assert_eq!(failures.len(), 1);
         assert!(failures[0].starts_with("fixture wrong.json"));
-    }
 
-    #[tokio::test]
-    async fn test_a_hook_without_its_secret_or_fixtures_stays_off() {
+        // A hook without its secret or fixtures stays off.
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::in_memory().unwrap());
         let intake = HookIntake::new(store_items(), store.clone(), secrets(&[]), factory());
@@ -2048,17 +1959,18 @@ mod tests {
     }
 
     #[test]
-    fn test_hooks_json_is_read_with_fixtures_beside_it() {
+    fn test_hooks_json_is_read_with_fixtures_beside_it_and_a_bad_declaration_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let event = ci()["events"]["workflow_run"].clone();
-        let Value::Object(mut check) = event["check"].clone() else {
+        let check = event["check"].clone();
+        let Value::Object(mut older) = check.clone() else {
             unreachable!()
         };
-        check.remove("app");
-        check.insert("server".into(), json!("jira"));
+        older.remove("app");
+        older.insert("server".into(), json!("jira"));
         let other = merged(
             ci(),
-            json!({"events": {"x": merged(event, json!({"check": Value::Object(check)}))}}),
+            json!({"events": {"x": merged(event.clone(), json!({"check": Value::Object(older)}))}}),
         );
         let path = tmp.path().join("hooks.json");
         std::fs::write(
@@ -2070,36 +1982,37 @@ mod tests {
         let (hooks, problems) = parse_hooks(&body, &path.display().to_string(), Some(tmp.path()));
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(hooks.keys().collect::<Vec<_>>(), vec!["ci", "tickets"]);
-        let ci = &hooks["ci"];
+        let ci_hook = &hooks["ci"];
         assert_eq!(
-            ci.folder.as_deref(),
+            ci_hook.folder.as_deref(),
             Some(tmp.path().join("hooks").join("ci").as_path())
         ); // ADR 0035: hooks/<name>/ in Ghost's folder
         assert_eq!(
-            (ci.source(), ci.path()),
+            (ci_hook.source(), ci_hook.path()),
             ("hook:ci".to_string(), "/hooks/ci".to_string())
         );
         assert_eq!(
             hooks["tickets"].events["x"].check.as_ref().unwrap().app,
             "jira"
         ); // the older word still reads
-    }
 
-    #[test]
-    fn the_signatures_are_the_python_daemons() {
-        // hmac.new(b"key", b"The quick brown fox jumps over the lazy dog", sha256).hexdigest()
-        let fox = b"The quick brown fox jumps over the lazy dog";
-        assert_eq!(
-            sign_github("key", fox),
-            "sha256=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
-        );
-        // Ghost's own scheme is the same MAC over "<ts>.<id>.<body>"
-        assert_eq!(
-            sign_hmac("key", "1700000000", "d-1", b"{}"),
-            sign_github("key", b"1700000000.d-1.{}")
-        );
-        assert!(is_secret_name("${A_1}"));
-        assert!(!is_secret_name("${a}"));
-        assert!(!is_secret_name("${}"));
+        let cases = [
+            (json!({"secret": "plain-text"}), "secret"),
+            (json!({"verify": "none"}), "verify"),
+            (json!({"events": {}}), "events"),
+            (
+                json!({"events": {"x": {"fields": {"a": "a"}, "key": "{a}", "title": "t"}}}),
+                "when or resolve",
+            ),
+            (
+                json!({"events": {"x": merged(event.clone(), json!({"check": merged(check.clone(), json!({"when": []}))}))}}),
+                "check.when",
+            ),
+        ];
+        for (bad, why) in cases {
+            let err = parse_hook("ci", &merged(ci(), bad.clone()), "test", None)
+                .expect_err(&format!("{bad} should not read"));
+            assert!(err.to_string().contains(why), "{bad}: {err}");
+        }
     }
 }
