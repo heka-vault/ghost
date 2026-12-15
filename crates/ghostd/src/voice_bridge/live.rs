@@ -188,27 +188,6 @@ fn levels(samples: &[i16], rate: u32) -> Vec<f32> {
 #[async_trait]
 impl Mouth for DaemonMouth {
     async fn speak(&self, block: &Block, cancel: &CancellationToken) -> Result<Spoke, MouthError> {
-        self.render(block, cancel, false).await
-    }
-}
-
-/// Desktop labels stay off the conversation, captions and shared event bus.
-pub(crate) struct DesktopMouth(pub DaemonMouth);
-
-#[async_trait]
-impl Mouth for DesktopMouth {
-    async fn speak(&self, block: &Block, cancel: &CancellationToken) -> Result<Spoke, MouthError> {
-        self.0.render(block, cancel, true).await
-    }
-}
-
-impl DaemonMouth {
-    async fn render(
-        &self,
-        block: &Block,
-        cancel: &CancellationToken,
-        private: bool,
-    ) -> Result<Spoke, MouthError> {
         let Some(d) = self.d.upgrade() else {
             return Err(MouthError::Unavailable);
         };
@@ -235,12 +214,10 @@ impl DaemonMouth {
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let sid = format!("voice-{}", &id[..12]);
-        if !private {
-            d.state
-                .set_phase(Phase::Speaking, Some(&sid), Some(SessionOrigin::Desk));
-            d.state
-                .add_turn(TurnRole::Assistant, &lines.join(" "), TurnVia::Voice);
-        }
+        d.state
+            .set_phase(Phase::Speaking, Some(&sid), Some(SessionOrigin::Desk));
+        d.state
+            .add_turn(TurnRole::Assistant, &lines.join(" "), TurnVia::Voice);
         let mut ended = Ended {
             d: &d,
             sid: &sid,
@@ -269,16 +246,6 @@ impl DaemonMouth {
             if samples.is_empty() {
                 warn!("voice bridge: a line rendered to no sound");
                 return Err(MouthError::Unavailable);
-            }
-            if private {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Ok(Spoke::Cut),
-                    result = (d.ports.play)(samples, ghost_voice::pipeline::TTS_SAMPLE_RATE, device.clone()) => {
-                        result.map_err(|_| MouthError::Unavailable)?;
-                    }
-                }
-                continue;
             }
             let to = from + ghost_voice::spoken::word_count(line);
             let played = play_line(

@@ -347,7 +347,13 @@ async fn private_channel_rotates_once_and_retires_status_on_lock_or_cancel() {
         let trace = bus.trace.clone();
         let worker = tokio::spawn(async move {
             receive::<()>(&mut server).await.unwrap();
-            channel::serve(&mut server, bus, async { lost.await.unwrap() }).await;
+            channel::serve(
+                &mut server,
+                bus,
+                async { lost.await.unwrap() },
+                crate::desktop::screen::channel().0,
+            )
+            .await;
         });
         expect_signal(&trace.chooser).await;
         let reason = if mode == Mode::Setup {

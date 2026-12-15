@@ -3,10 +3,11 @@
 For the operator, after the desktop worker and setup controls are connected.
 Use a disposable GNOME 50 Wayland login with two outputs, the test build's
 installed Ghost desktop entry, an empty test vault and a synthetic editor
-window. Arrange an independent way to cancel, unlock and quit. Leave capture,
-input dispatch, model calls and recording off. This trial opens the portal
-remote without reading frames or sending events. The headless GTK smoke test
-cannot exercise this chooser.
+window. Arrange an independent way to cancel, unlock and quit. A monitor
+grant now starts local capture and optical text recognition when the current
+Shell helper and English Tesseract are available. Keep all content synthetic.
+Leave input dispatch, model calls and recording off. The headless GTK smoke
+test cannot exercise this chooser.
 
 ## Worker integration
 
@@ -28,7 +29,7 @@ cannot exercise this chooser.
    Keep the F9 typing grant independent. Neither secret belongs in status,
    logs, arguments, environment or public IPC.
 4. Report keyboard, pointer, usable screen and granted source count separately.
-   A nonzero count with screen off means the remote failed. For later consumers,
+   A nonzero count with screen off means the remote failed. For the worker,
    `sources()` gives session-local node IDs and optional mapping metadata,
    `take_pipewire()` transfers the descriptor once and `remote_desktop()`
    provides the same connection, unique destination and session handle for
@@ -36,7 +37,7 @@ cannot exercise this chooser.
 5. On Stop, call `Worker::cancel()`. Always await `shutdown()` before
    replacing the worker. The session watches GNOME ScreenShield,
    Session.Closed and service loss. An ended grant retires capabilities.
-   Future frame and input consumers must release held input, close
+   Frame and input consumers must release held input, close
    transferred descriptors and discard targets and cached frames on loss.
    Reconnect after unlock or recovery with a new generation. Never replay
    an action. Leave a refusal or failed restore for explicit repair.
@@ -58,7 +59,14 @@ Do not copy tokens, D-Bus traces, screen content or window names.
    where offered. Compare the reported flags and count with the actual
    selection. Repeat with both monitors and pointer and keyboard enabled.
    Confirm a usable remote, two distinct nodes and only granted devices.
-   Record combinations the installed chooser cannot offer.
+   Record combinations the installed chooser cannot offer. A monitor grant
+   alone does not prove that the worker received a usable image.
+   With the current helper, say “read screen” on each monitor with the
+   fixture focused. Change a label and ask “what changed on screen”.
+   Check that Ghost skips its own status and marks, retires stale text on
+   focus changes and offers a way forward for a window-only grant. Verify
+   the floating room stays available for Ghost’s own capture. Add a second
+   test viewer and check the normal sharing preference takes effect.
 3. Allow remembering the grant where offered. Quit and start desktop access
    twice. Check the indicator disappears between sessions. Each successful
    restore should save the returned replacement. Record any renewed chooser.

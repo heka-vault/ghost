@@ -2,9 +2,11 @@
 //! to the worker. A failed observation or an attempted action retires the view.
 //! Names stay in memory and never become instructions, diagnostics or logs.
 
+mod editing;
 mod events;
 mod geometry;
 mod native;
+mod reading;
 #[cfg(test)]
 mod tests;
 mod tree;

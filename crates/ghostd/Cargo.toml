@@ -56,11 +56,14 @@ rand.workspace = true
 percent-encoding.workspace = true
 async-trait.workspace = true
 nix.workspace = true
+# Worker-local desktop video on the granted portal remote (ADR 0082).
+pipewire.workspace = true
 zbus.workspace = true
 unicode-normalization.workspace = true
 # termios: `ghostd passwords set` reads the value from the terminal without echo.
 # process: `run` stops when the shell that started it is gone (ADR 0038).
-rustix = { workspace = true, features = ["termios", "process"] }
+# time: compare captured GNOME frames with monotonic Shell observation times.
+rustix = { workspace = true, features = ["termios", "process", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true

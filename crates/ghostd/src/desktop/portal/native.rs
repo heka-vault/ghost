@@ -10,7 +10,7 @@ use zbus::message::Type;
 use zbus::zvariant::{self, OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, MatchRule, MessageStream};
 
-use super::{Failure, Options, Portal, RemoteDesktop, Results, Step};
+use super::{Failure, Options, Portal, RemoteDesktop, Results, Session, Step};
 
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -108,6 +108,47 @@ async fn property(conn: &Connection, owner: &str, iface: &str, key: &str) -> Res
 
 fn token() -> String {
     format!("ghost_{}", uuid::Uuid::new_v4().simple())
+}
+
+// One atomic claim for the complete set, in the same order as floating::capture.
+// Six hyphenated UUIDs fit within a 255-byte bus name. Never publish arbitrary
+// portal strings, source labels, node IDs or session handles.
+fn capture_name<'a>(mappings: impl Iterator<Item = Option<&'a str>>) -> Option<String> {
+    let mut ids = Vec::new();
+    for mapping in mappings {
+        let id = mapping?;
+        let uuid = uuid::Uuid::try_parse(id).ok()?;
+        if ids.len() == 6 || uuid.is_nil() || uuid.to_string() != id || ids.contains(&id) {
+            return None;
+        }
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    (!ids.is_empty()).then(|| format!("dev.heka.Ghost.Capture.m{}", ids.join("_")))
+}
+
+/// Best effort. The private portal connection drops the claim on session loss.
+pub(super) async fn announce(session: &Session) {
+    if !session.capabilities().screen {
+        return;
+    }
+    let Some(desktop) = session.remote_desktop() else {
+        return;
+    };
+    let sources = session.sources();
+    let Some(name) = capture_name(sources.iter().map(|s| s.mapping_id.as_deref())) else {
+        return;
+    };
+    let _ = timeout(Duration::from_millis(200), async {
+        let bus = zbus::fdo::DBusProxy::new(&desktop.connection).await.ok()?;
+        bus.request_name(
+            name.try_into().ok()?,
+            zbus::fdo::RequestNameFlags::DoNotQueue.into(),
+        )
+        .await
+        .ok()
+    })
+    .await;
 }
 
 pub(super) async fn connect()
@@ -328,5 +369,40 @@ impl Portal for Bus {
         )
         .await;
         let _ = timeout(budget, d.connection.close()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_distinct_uuid_sets_become_bus_names() {
+        let a = "12345678-1234-4234-8234-123456789abc";
+        let b = "87654321-1234-4234-8234-123456789abc";
+        assert_eq!(
+            capture_name([Some(a)].into_iter()),
+            Some(format!("dev.heka.Ghost.Capture.m{a}"))
+        );
+        assert_eq!(
+            capture_name([Some(b), Some(a)].into_iter()),
+            Some(format!("dev.heka.Ghost.Capture.m{a}_{b}"))
+        );
+        for mappings in [
+            vec![],
+            vec![Some(a), None],
+            vec![Some(a), Some(a)],
+            vec![Some("00000000-0000-0000-0000-000000000000")],
+            vec![Some("private text")],
+        ] {
+            assert_eq!(capture_name(mappings.iter().copied()), None, "{mappings:?}");
+        }
+        let ids: Vec<_> = (1..=7)
+            .map(|n| uuid::Uuid::from_u128(n).to_string())
+            .collect();
+        let mappings = ids.iter().map(|s| Some(s.as_str()));
+        let max = capture_name(mappings.clone().take(6)).unwrap();
+        assert!(zbus::names::WellKnownName::try_from(max).is_ok());
+        assert!(capture_name(mappings).is_none());
     }
 }

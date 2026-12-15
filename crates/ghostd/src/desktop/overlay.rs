@@ -10,10 +10,7 @@ mod tests;
 use serde::{Deserialize, Serialize};
 use tokio_util::task::AbortOnDropHandle;
 
-use super::{
-    atspi::Atspi,
-    targets::{Choice, View},
-};
+use super::{atspi::Atspi, targets::Choice};
 
 pub(super) const GROUP: usize = 5;
 
@@ -98,11 +95,10 @@ impl Overlay {
 
     pub async fn present(
         &mut self,
-        view: &View,
+        choices: &[Choice],
         command: Command,
         backend: Option<&mut Atspi>,
     ) -> Result<Page, Failure> {
-        let choices = view.choices();
         let find = |number| {
             choices
                 .iter()

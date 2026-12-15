@@ -3,14 +3,13 @@
 
 use super::*;
 use crate::desktop::targets::{Candidate, Choice, Context};
-use crate::voice_bridge::MouthError;
 use ghost_voice::wakeword::Spoken;
 use std::sync::Mutex;
 use tokio::time::sleep;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Fake {
+    edits: Vec<edit::Command>,
     hidden: usize,
     focused: Option<String>,
     observations: usize,
@@ -27,6 +26,18 @@ fn id() -> ObservationId {
 
 #[async_trait]
 impl Controls for Fake {
+    async fn reading(&mut self) -> Result<reader::Document, atspi::Failure> {
+        Err(atspi::Failure::Unavailable)
+    }
+
+    async fn edit(&mut self, command: edit::Command) -> edit::Outcome {
+        self.edits.push(command);
+        if self.stall_dispatch {
+            std::future::pending::<()>().await;
+        }
+        edit::Outcome::Uncertain
+    }
+
     async fn present(
         &mut self,
         observed: ObservationId,
@@ -86,7 +97,10 @@ impl Controls for Fake {
         Ok(())
     }
 
-    async fn observe(&mut self) -> Result<Observation, Failure> {
+    async fn observe(&mut self, name: Option<&str>) -> Result<Observation, Failure> {
+        if let Some(name) = name {
+            assert_eq!(name, "review draft");
+        }
         self.observations += 1;
         if self.blocked {
             std::future::pending::<()>().await;
@@ -133,14 +147,24 @@ struct Speaker {
 }
 
 #[async_trait]
-impl Mouth for Speaker {
-    async fn speak(&self, block: &Block, cancel: &CancellationToken) -> Result<Spoke, MouthError> {
-        lock(&self.lines).push(block.lines[0].text.clone());
+impl Feedback for Speaker {
+    async fn read(
+        &mut self,
+        _: reader::Command,
+        _: &mut dyn Controls,
+        d: &Daemon,
+        stop: &CancellationToken,
+    ) {
+        self.say("Reading", d, stop).await;
+    }
+
+    async fn say(&mut self, line: &str, _: &Daemon, cancel: &CancellationToken) -> bool {
+        lock(&self.lines).push(line.to_owned());
         *lock(&self.playback) = Some(cancel.clone());
         if self.blocked {
             std::future::pending::<()>().await;
         }
-        Ok(Spoke::Whole)
+        true
     }
 }
 
@@ -164,7 +188,7 @@ async fn only_a_fresh_audible_offer_can_receive_one_number() {
     let tmp = tempfile::tempdir().unwrap();
     let d = crate::daemon::tests::daemon(tmp.path());
     let mut controls = Fake::default();
-    let mouth = Speaker::default();
+    let mut mouth = Speaker::default();
     let mut mode = Mode::Navigation;
     let (tx, mut rx) = mpsc::channel(1);
     let script = async move {
@@ -185,7 +209,7 @@ async fn only_a_fresh_audible_offer_can_receive_one_number() {
         say(&tx, "exit desktop mode").await;
     };
     let (wake, ()) = tokio::join!(
-        listen(&d, &mut mode, None, &mut controls, &mouth, &mut rx),
+        listen(&d, &mut mode, None, &mut controls, &mut mouth, &mut rx),
         script
     );
     assert!(wake.is_none());
@@ -208,7 +232,7 @@ async fn stop_preempts_a_blocked_read_or_speech_and_discards_waiting_input() {
             blocked: !reading,
             ..Default::default()
         };
-        let mouth = Speaker {
+        let mut mouth = Speaker {
             blocked: reading,
             ..Default::default()
         };
@@ -231,7 +255,7 @@ async fn stop_preempts_a_blocked_read_or_speech_and_discards_waiting_input() {
                 &mut mode,
                 Some(Action::Show),
                 &mut controls,
-                &mouth,
+                &mut mouth,
                 &mut rx
             ),
             script
@@ -257,7 +281,7 @@ async fn pause_has_a_local_resume_but_microphone_off_ends_the_listener() {
     let d = crate::daemon::tests::daemon(tmp.path());
     let mut controls = Fake::default();
     let mut mode = Mode::Navigation;
-    let mouth = Speaker::default();
+    let mut mouth = Speaker::default();
     let (tx, mut rx) = mpsc::channel(1);
     let script = async move {
         for words in [
@@ -272,7 +296,7 @@ async fn pause_has_a_local_resume_but_microphone_off_ends_the_listener() {
         }
     };
     let (wake, ()) = tokio::join!(
-        listen(&d, &mut mode, None, &mut controls, &mouth, &mut rx),
+        listen(&d, &mut mode, None, &mut controls, &mut mouth, &mut rx),
         script
     );
     assert!(wake.is_none());
@@ -283,6 +307,22 @@ async fn pause_has_a_local_resume_but_microphone_off_ends_the_listener() {
 
 #[test]
 fn command_words_inside_literal_text_never_change_its_destination() {
+    for (words, expected) in [
+        ("Ghost, read the screen.", false),
+        ("What changed on screen?", true),
+    ] {
+        assert!(
+            matches!(action(words), Action::Read(reader::Command::Screen { changes }) if changes == expected),
+            "{words}"
+        );
+    }
+    for words in ["Spell", "spell that!", "Ghost, spell it."] {
+        assert!(
+            matches!(action(words), Action::Read(reader::Command::Spell)),
+            "{words}"
+        );
+    }
+    assert!(matches!(action("spell C A T"), Action::Edit(_)));
     for (prefix, kind) in [
         ("Ghost, write this down", Spoken::Note),
         ("Dictate this", Spoken::Dictate),
@@ -307,7 +347,7 @@ fn command_words_inside_literal_text_never_change_its_destination() {
 async fn both_numeric_and_spelled_out_numbers_must_match_the_current_page() {
     let mut controls = Fake::default();
     for (words, number) in [("2.", 2), ("number twenty three", 23), ("activate 42", 42)] {
-        let mut view = controls.observe().await.unwrap();
+        let mut view = controls.observe(None).await.unwrap();
         view.choices[0].number = number;
         let menu = Menu::Controls(
             view.id,
@@ -333,7 +373,7 @@ async fn stop_drops_a_pending_dispatch_and_the_next_number_cannot_retry_it() {
         ..Default::default()
     };
     let mut mode = Mode::Navigation;
-    let mouth = Speaker::default();
+    let mut mouth = Speaker::default();
     let (tx, mut rx) = mpsc::channel(1);
     let script = async move {
         say(&tx, "show choices").await;
@@ -343,7 +383,7 @@ async fn stop_drops_a_pending_dispatch_and_the_next_number_cannot_retry_it() {
         sleep(Duration::from_secs(20)).await;
     };
     let _ = tokio::join!(
-        listen(&d, &mut mode, None, &mut controls, &mouth, &mut rx),
+        listen(&d, &mut mode, None, &mut controls, &mut mouth, &mut rx),
         script
     );
     assert_eq!(controls.attempted, 1);
@@ -380,7 +420,7 @@ async fn stop_reading_retires_the_partial_offer_without_stopping_the_worker() {
     let tmp = tempfile::tempdir().unwrap();
     let d = crate::daemon::tests::daemon(tmp.path());
     let mut controls = Fake::default();
-    let mouth = Speaker {
+    let mut mouth = Speaker {
         blocked: true,
         ..Default::default()
     };
@@ -397,7 +437,7 @@ async fn stop_reading_retires_the_partial_offer_without_stopping_the_worker() {
             &mut mode,
             Some(Action::Show),
             &mut controls,
-            &mouth,
+            &mut mouth,
             &mut rx
         ),
         script
@@ -406,4 +446,90 @@ async fn stop_reading_retires_the_partial_offer_without_stopping_the_worker() {
     assert!(controls.cancelled.is_empty());
     assert!(controls.calls.is_empty());
     assert_eq!(lock(&mouth.lines).last().unwrap(), REFRESH);
+}
+
+#[tokio::test(start_paused = true)]
+async fn literal_edit_keeps_unicode_and_command_words_and_uncertainty_drops_the_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = crate::daemon::tests::daemon(tmp.path());
+    let mut controls = Fake::default();
+    let mut output = Speaker::default();
+    let mut mode = Mode::Navigation;
+    let (tx, mut rx) = mpsc::channel(1);
+    let literal = "write this Déjà vu, 東京. Stop, two!";
+    let expected = edit::parse(literal).unwrap();
+    let script = async move {
+        say(&tx, "show choices").await;
+        say(&tx, &format!("Ghost, {literal}")).await;
+        say(&tx, "two").await;
+        say(&tx, "exit desktop mode").await;
+    };
+    let _ = tokio::join!(
+        listen(&d, &mut mode, None, &mut controls, &mut output, &mut rx),
+        script
+    );
+    assert_eq!(controls.edits, [expected]);
+    assert_eq!(controls.cancelled.len(), 1);
+    assert!(controls.calls.is_empty());
+    assert!(!d.mic.is_off());
+    assert_eq!(lock(&output.lines).last().unwrap(), REFRESH);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pausing_the_reader_interrupts_only_playback_and_a_fresh_resume_can_be_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = crate::daemon::tests::daemon(tmp.path());
+    let mut controls = Fake::default();
+    let mut output = Speaker {
+        blocked: true,
+        ..Default::default()
+    };
+    let mut mode = Mode::Navigation;
+    let (tx, mut rx) = mpsc::channel(1);
+    let script = async move {
+        for words in [
+            "where am I",
+            "pause reading",
+            "resume reading",
+            "stop",
+            "exit desktop mode",
+        ] {
+            say(&tx, words).await;
+        }
+    };
+    let _ = tokio::join!(
+        listen(&d, &mut mode, None, &mut controls, &mut output, &mut rx),
+        script
+    );
+    assert_eq!(*lock(&output.lines), ["Reading", "Reading"]);
+    assert_eq!(controls.cancelled.len(), 1);
+    assert!(lock(&output.playback).as_ref().unwrap().is_cancelled());
+    assert!(controls.calls.is_empty());
+    assert!(controls.edits.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_during_an_edit_cancels_the_worker_without_replaying_or_claiming_success() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = crate::daemon::tests::daemon(tmp.path());
+    let mut controls = Fake {
+        stall_dispatch: true,
+        ..Default::default()
+    };
+    let mut output = Speaker::default();
+    let mut mode = Mode::Navigation;
+    let (tx, mut rx) = mpsc::channel(1);
+    let script = async move {
+        for words in ["write this Tuesday", "stop", "two", "exit desktop mode"] {
+            say(&tx, words).await;
+        }
+    };
+    let _ = tokio::join!(
+        listen(&d, &mut mode, None, &mut controls, &mut output, &mut rx),
+        script
+    );
+    assert_eq!(controls.edits, [edit::parse("write this Tuesday").unwrap()]);
+    assert_eq!(controls.cancelled.len(), 1);
+    assert!(controls.calls.is_empty());
+    assert_eq!(*lock(&output.lines), [REFRESH]);
 }

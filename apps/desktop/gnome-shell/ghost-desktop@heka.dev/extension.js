@@ -11,7 +11,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {Overlay} from './overlay.js';
+import {Overlay, Status} from './overlay.js';
 
 const NAME = 'dev.heka.Ghost.Desktop';
 const PATH = '/dev/heka/Ghost/Desktop';
@@ -21,6 +21,9 @@ const IFACE = `<node>
     <method name="Snapshot"><arg type="s" direction="out" name="json"/></method>
     <method name="Windows"><arg type="s" direction="out" name="json"/></method>
     <method name="Anchor"><arg type="s" direction="out" name="json"/></method>
+    <method name="ShowStatus">
+      <arg type="s" name="text"/><arg type="b" direction="out" name="shown"/>
+    </method>
     <method name="ShowOverlay">
       <arg type="s" name="revision"/><arg type="s" name="drawing"/>
       <arg type="u" direction="out" name="placed"/>
@@ -58,15 +61,16 @@ export default class GhostDesktop extends Extension {
         this._workspaceGeneration = 0;
         this._displayGeneration = 0;
         this._overlay = new Overlay();
+        this._status = new Status();
         this._workspaceIds = ['active-workspace-changed', 'workspaces-reordered',
             'workspace-added', 'workspace-removed'].map(signal =>
             global.workspace_manager.connect(signal, () => {
                 this._workspaceGeneration++;
-                this._overlay.clear();
+                this._clear();
             }));
         this._displayId = Main.layoutManager.connect('monitors-changed', () => {
             this._displayGeneration++;
-            this._overlay.clear();
+            this._clear();
         });
         // The same geometry signal GNOME uses for its on-screen keyboard.
         // Forget the last position on focus change. Never request surrounding text.
@@ -77,15 +81,20 @@ export default class GhostDesktop extends Extension {
         this._focusId = global.display.connect('notify::focus-window', () => {
             this._caret = null;
             this._focusGeneration++;
-            this._overlay.clear();
+            this._clear();
         });
         this._object = Gio.DBusExportedObject.wrapJSObject(IFACE, this);
         this._object.export(Gio.DBus.session, PATH);
         this._owner = Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.NONE, null, null, null);
     }
 
-    disable() {
+    _clear() {
         this._overlay.clear();
+        this._status.clear();
+    }
+
+    disable() {
+        this._clear();
         for (const id of this._workspaceIds)
             global.workspace_manager.disconnect(id);
         Main.layoutManager.disconnect(this._displayId);
@@ -200,6 +209,10 @@ export default class GhostDesktop extends Extension {
         // index or a launch to the exact desktop that the worker inspected.
         view.revision = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,
             JSON.stringify(view), -1);
+        // Capture must also detect a mark that appeared and disappeared
+        // between frames. Painting must never invalidate its own anchor.
+        view.overlay_generation = this._overlay.generation + this._status.generation;
+        view.overlay_visible = this._overlay.visible || this._status.visible;
         return {view, targets};
     }
 
@@ -225,6 +238,11 @@ export default class GhostDesktop extends Extension {
 
     Anchor() {
         return JSON.stringify(this._anchor());
+    }
+
+    ShowStatusAsync([text], invocation) {
+        const shown = this._status.show(invocation.get_sender(), text);
+        invocation.return_value(new GLib.Variant('(b)', [shown]));
     }
 
     ShowOverlayAsync([revision, drawing], invocation) {

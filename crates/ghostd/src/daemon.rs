@@ -305,6 +305,8 @@ pub struct Ports {
     pub desk_media: DeskMedia,
     /// The passive pipeline's capture; None: `ghost.mic` through `ghost_audio`.
     pub passive_media: Option<MediaFactory>,
+    /// Allow desktop reading to use the session bus and Speech Dispatcher.
+    pub desktop_output: bool,
     pub play: Play,
     /// The same output as `play`, saying when it took the first samples (the voice bridge's).
     pub play_accepted: PlayAccepted,
@@ -375,6 +377,7 @@ impl Ports {
                 })
             }),
             passive_media: None,
+            desktop_output: true,
             play: Arc::new(|samples, rate, device| {
                 Box::pin(async move { play_live(samples, rate, device, None).await })
             }),
@@ -416,6 +419,7 @@ impl Ports {
                 Ok(Box::new(ghost_voice::transport::Silent)
                     as Box<dyn ghost_voice::transport::MediaIn>)
             })),
+            desktop_output: false,
             play: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
             // Takes whatever it is given at once, as an output would.
             play_accepted: Arc::new(|samples, _, _, accepted| {

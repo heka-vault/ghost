@@ -17,4 +17,4 @@ shots = ["pillow==12.1.1"]
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "desktop-access/engines"]

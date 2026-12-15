@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub use super::atspi::Failure as ObservationError;
 use super::targets::{Choice, Context, Outcome};
 use super::windows;
-use super::{overlay, portal};
+use super::{edit, overlay, portal, reader};
 pub use server::{Backend, Native, serve};
 use wire::{Reply, Request, receive, send};
 
@@ -176,6 +176,44 @@ impl Worker {
         })
     }
 
+    pub(super) async fn screen(&self, changes: bool) -> Option<String> {
+        match self
+            .submit(Request::Screen { changes }, self.deadlines.observe)
+            .await
+        {
+            Ok(Reply::Screen(text)) => text,
+            _ => None,
+        }
+    }
+
+    pub async fn reading(&self) -> Result<reader::Document, ObservationError> {
+        match self.submit(Request::Read, self.deadlines.observe).await {
+            Ok(Reply::Read(result)) => result.map(|doc| *doc),
+            _ => Err(ObservationError::Unavailable),
+        }
+    }
+
+    /// A lost reply cannot tell us whether the editor accepted the text.
+    /// Retire this generation instead of attempting the edit again.
+    pub async fn edit(&self, command: edit::Command) -> edit::Outcome {
+        let result = match self
+            .submit(Request::Edit(command), self.deadlines.perform)
+            .await
+        {
+            Ok(Reply::Edited(outcome)) => outcome,
+            Err(Failure::Busy | Failure::Stopped) => edit::Outcome::Blocked,
+            _ => edit::Outcome::Uncertain,
+        };
+        if result == edit::Outcome::Uncertain {
+            self.cancel();
+        }
+        result
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.mailbox.stop.is_cancelled()
+    }
+
     /// A window observation supersedes any outstanding control choices.
     pub async fn windows(&self) -> Result<(ObservationId, windows::Menu), windows::Failure> {
         match self.submit(Request::Windows, self.deadlines.observe).await {
@@ -225,8 +263,18 @@ impl Worker {
     }
 
     pub async fn observe(&self) -> Result<Observation, Failure> {
+        self.lookup(None).await
+    }
+
+    pub async fn lookup(&self, name: Option<&str>) -> Result<Observation, Failure> {
+        if name.is_some_and(|s| s.len() > 4096) {
+            return Err(Failure::Unavailable(ObservationError::Limit));
+        }
         match self
-            .submit(Request::Observe, self.deadlines.observe)
+            .submit(
+                Request::Observe(name.map(str::to_owned)),
+                self.deadlines.observe,
+            )
             .await?
         {
             Reply::Observed(observation) => Ok(observation),
@@ -268,7 +316,7 @@ impl Worker {
             if let Some(previous) = slot.as_ref()
                 && !matches!(
                     (&previous.request, &request),
-                    (Request::Observe, Request::Observe)
+                    (Request::Observe(_), Request::Observe(_))
                 )
             {
                 return Err(Failure::Busy);
@@ -330,16 +378,19 @@ async fn supervise(
             send(&mut stream, &job.request).await?;
             let reply = receive(&mut stream).await?;
             match (&job.request, &reply) {
-                (Request::Observe, Reply::Observed(o)) if o.id.generation == generation => {
+                (Request::Observe(_), Reply::Observed(o)) if o.id.generation == generation => {
                     Ok(reply)
                 }
                 (Request::Windows, Reply::Windows(Ok((id, _)))) if id.generation == generation => {
                     Ok(reply)
                 }
-                (Request::Windows, Reply::Windows(Err(_)))
+                (Request::Screen { .. }, Reply::Screen(_))
+                | (Request::Read, Reply::Read(_))
+                | (Request::Edit(_), Reply::Edited(_))
+                | (Request::Windows, Reply::Windows(Err(_)))
                 | (Request::Navigate { .. }, Reply::Navigated(_))
                 | (Request::Present { .. }, Reply::Presented(_))
-                | (Request::Observe, Reply::Unavailable(_))
+                | (Request::Observe(_), Reply::Unavailable(_))
                 | (Request::Perform { .. }, Reply::Performed(_)) => Ok(reply),
                 _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
             }

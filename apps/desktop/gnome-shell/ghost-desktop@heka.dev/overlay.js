@@ -1,8 +1,9 @@
-// Only digits, logical rectangles and emphasis cross this boundary. Keep
+// Numbered choices and one bounded page of requested reader text. Keep
 // actors out of Shell's chrome/input region and never request keyboard focus.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -49,6 +50,11 @@ function place([x, y, w, h], width, height, frame, used) {
 }
 
 export class Overlay {
+    generation = 0;
+    get visible() {
+        return this._actors.length > 0;
+    }
+
     _actors = [];
     _signals = [];
 
@@ -112,7 +118,9 @@ export class Overlay {
     _add(actor) {
         // Shell can destroy uiGroup children before the bus watch fires
         // during shutdown. Never call destroy() on a disposed actor.
+        this.generation++;
         actor.connect('destroy', () => {
+            this.generation++;
             this._actors = this._actors.filter(a => a !== actor);
         });
         this._actors.push(actor);
@@ -181,6 +189,84 @@ export class Overlay {
             // Bad input or an unavailable Shell feature must leave no actors.
             this.clear();
             return 0;
+        }
+    }
+}
+
+// Independent of numbered marks. Plain text only, never markup, a desktop
+// notification, or a live region competing with Orca for the speaking turn.
+export class Status {
+    generation = 0;
+    get visible() {
+        return !!this._label;
+    }
+
+    clear() {
+        if (this._timer)
+            GLib.Source.remove(this._timer);
+        if (this._watch)
+            Gio.bus_unwatch_name(this._watch);
+        if (this._session)
+            Main.sessionMode.disconnect(this._session);
+        if (this._overview)
+            Main.overview.disconnect(this._overview);
+        this._timer = this._watch = this._session = this._overview = 0;
+        this._label?.destroy();
+        this._label = null;
+    }
+
+    show(owner, text) {
+        if (!text.trim() || text.length > 256 || Array.from(text).length > 128 ||
+            Main.sessionMode.isLocked || Main.sessionMode.isGreeter || Main.overview.visible)
+            return false;
+        const monitor = Main.layoutManager.monitors[global.display.get_focus_window()?.get_monitor()] ??
+            Main.layoutManager.primaryMonitor;
+        if (!monitor || monitor.width < 320)
+            return false;
+        this.clear();
+        try {
+            const width = Math.min(monitor.width - 40, 1080);
+            const label = new St.Label({
+                text, reactive: false, can_focus: false, width,
+                style: 'font-size: 32px; color: #ffffff; background-color: #101010; ' +
+                    'border: 2px solid #ffffff; border-radius: 8px; padding: 12px;',
+            });
+            this._label = label;
+            this.generation++;
+            label.connect('destroy', () => {
+                this.generation++;
+                this._label = null;
+            });
+            Main.uiGroup.add_child(label);
+            const content = label.clutter_text;
+            content.reactive = false;
+            content.single_line_mode = false;
+            content.line_wrap = true;
+            content.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+            content.ellipsize = Pango.EllipsizeMode.NONE;
+            const [, height] = label.get_preferred_height(width);
+            if (!(height > 0 && height <= monitor.height - 64)) {
+                this.clear();
+                return false;
+            }
+            label.set_position(monitor.x + Math.floor((monitor.width - width) / 2),
+                monitor.y + monitor.height - Math.ceil(height) - 32);
+            this._watch = Gio.bus_watch_name_on_connection(Gio.DBus.session, owner,
+                Gio.BusNameWatcherFlags.NONE, null, () => {
+                    if (this._label === label)
+                        this.clear();
+                });
+            this._overview = Main.overview.connect('showing', () => this.clear());
+            this._session = Main.sessionMode.connect('updated', () => this.clear());
+            this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
+                this._timer = 0;
+                this.clear();
+                return GLib.SOURCE_REMOVE;
+            });
+            return true;
+        } catch {
+            this.clear();
+            return false;
         }
     }
 }

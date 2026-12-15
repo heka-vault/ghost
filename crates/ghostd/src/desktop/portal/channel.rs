@@ -14,6 +14,7 @@ use super::{
     CHOOSER, Capabilities, Failure, Mode, Portal, QUIET, RestoreToken, Start, VAULT_KEY, native,
     open,
 };
+use crate::desktop::screen;
 use crate::desktop::worker::wire::{receive, send};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,12 +119,12 @@ pub(crate) async fn owner(
     }
 }
 
-pub(crate) async fn worker(mut socket: UnixStream) {
+pub(in crate::desktop) async fn worker(mut socket: UnixStream, pictures: screen::Publisher) {
     if receive::<()>(&mut socket).await.is_err() {
         return;
     }
     let reason = match timeout(QUIET, native::connect()).await {
-        Ok(Ok((bus, lost))) => return serve(&mut socket, bus, lost).await,
+        Ok(Ok((bus, lost))) => return serve(&mut socket, bus, lost, pictures).await,
         Ok(Err(reason)) => reason,
         Err(_) => Failure::TimedOut,
     };
@@ -134,6 +135,7 @@ pub(super) async fn serve(
     socket: &mut UnixStream,
     bus: impl Portal,
     lost: impl Future<Output = Failure> + Send + 'static,
+    pictures: screen::Publisher,
 ) {
     if send(socket, &Update::Ready).await.is_err() {
         return;
@@ -156,9 +158,17 @@ pub(super) async fn serve(
                 return;
             }
             drop(active);
+            let monitor = async {
+                native::announce(&session).await;
+                screen::track(&session, pictures).await;
+                // A grant without a monitor still supports input.
+                std::future::pending::<()>().await
+            };
             tokio::select! {
+                biased;
                 _ = socket.read_u8() => return,
                 reason = session.ended() => reason,
+                _ = monitor => unreachable!(),
             }
         }
     };
