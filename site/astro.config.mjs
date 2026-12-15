@@ -23,7 +23,11 @@ export default defineConfig({
     resolve: { dedupe: ["react", "react-dom", "@ghost/ui", "@ghost/client-ts"] },
     // No commit in the site's build: it would change the float's file names on every deploy and
     // spend each visitor's cache on code that didn't change. The site shows no build.
-    define: { __GHOST_WINDOW_BUILD__: "null" },
+    define: {
+      __GHOST_WINDOW_BUILD__: "null",
+      // The public demo always runs in a browser. Drop the native IPC and event modules.
+      "import.meta.env.GHOST_SITE": "true",
+    },
     server: { fs: { allow: [desktop, fileURLToPath(new URL("..", import.meta.url))] } },
   },
 });

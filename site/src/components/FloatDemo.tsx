@@ -58,19 +58,15 @@ function Playing() {
 }
 
 /**
- * Ghost at rest after its turns: Wisp where it comes forward, lit, drawn once (the floating
- * room's own resting look, `flt-rest`, as on its stage). No frame loop, no field, no timers.
+ * At rest, draw Wisp once at the same position it occupies during the loop.
  */
 function AtRest() {
   const placement = new URLSearchParams(location.search).get("placement") === "centre" ? "centre" : "beside";
   const g = layoutOf({ w: innerWidth, h: innerHeight, placement, side: null, places: 0, card: false, captions: false });
   return (
     <div className="flt-root" data-scene="line" data-shown="0" data-placement={placement} data-site-rest="1" style={{ ["--flt-s" as string]: g.scale.toFixed(3), ["--flt-wisp" as string]: `${g.wisp}px` }}>
-      {/* Centred on the core, where Wisp stood while forward (the stage's own sits higher, over its words). */}
-      <div className="flt-rest" aria-hidden style={{ left: g.core[0], top: g.core[1], translate: "-50% -50%" }}>
-        <div className="flt-rest__wisp">
-          <Mascot size={g.wisp} still lit="rgb(89 217 255)" />
-        </div>
+      <div aria-hidden style={{ position: "absolute", left: g.core[0], top: g.core[1], translate: "-50% -50%", opacity: 0.9, filter: "drop-shadow(0 0 28px rgb(95 227 255 / 0.35))" }}>
+        <Mascot size={g.wisp} still lit="rgb(89 217 255)" />
       </div>
     </div>
   );

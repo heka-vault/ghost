@@ -129,6 +129,7 @@ export function FloatingRoom() {
   // Developer's timing overlay is the main window's choice (ADR 0073 as amended): this second
   // process reads it again on focus and every few seconds.
   useEffect(() => {
+    if (import.meta.env.GHOST_SITE) return;
     const t = window.setInterval(rereadDeveloper, 3000);
     window.addEventListener("focus", rereadDeveloper);
     return () => {
@@ -759,7 +760,7 @@ export function FloatingRoom() {
               {label}
               {micOff && scene !== "listening" ? <span className="flt-label__mic"> · mic off</span> : null}
             </p>
-            <TimingLine className="flt-timing" />
+            {!import.meta.env.GHOST_SITE && <TimingLine className="flt-timing" />}
             {/* The first meeting: how to send Ghost back, said once, in Ghost's own words. */}
             {forward && shell.firstMeeting && scene !== "dictation" && <p className="flt-hint">Say “that’s all” to send me back</p>}
             {forward && scene !== "dictation" && (

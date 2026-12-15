@@ -13,7 +13,8 @@ declare global {
   }
 }
 
-export const inTauri = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
+// The public demo imports the floating room but never runs in the native shell.
+export const inTauri = !import.meta.env.GHOST_SITE && typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
 
 export async function makeTransport(): Promise<Transport> {
   if (!inTauri) return httpTransport(`${window.location.origin}/api`);
