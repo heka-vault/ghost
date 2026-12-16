@@ -3,10 +3,10 @@
 From the repository root run `tools/desktop-access/vm/run` for fixture
 Jev or `tools/desktop-access/vm/run --live` for TypeSafe. The live option
 needs the host vault configuration. Both paths create the clean VM and
-build missing packages on first use. They always replace the previous run
-disk. They reuse matching package filenames thereafter. After source
-changes run `tools/desktop-access/vm/build` first, even when the version
-is unchanged. The report records the artifact hashes separately from the
+build the packages on first use. They always replace the previous run
+disk. They rebuild the packages whenever a commit outside this rig and
+`docs/` is newer than the one they were built from (`packages/source`),
+about an hour with three jobs. The report records the artifact hashes separately from the
 revision of the checkout driving the test.
 
 Each run stops the guest and creates a new directory in
@@ -76,6 +76,8 @@ uses normal sidecars, resources and production frontend. It omits release
 signing, updater artifacts and error reporting. The archive has no Git
 metadata, so the embedded build record only identifies the version.
 Docker writes its reusable Rust and Node caches in `~/vm/ghost/build`.
+Remove `build/target` and `build/src` when done (they are root-owned:
+`docker run --rm -v ~/vm/ghost/build:/w ubuntu:26.04 rm -rf /w/target /w/src`).
 
 ## Inspect one login
 

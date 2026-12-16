@@ -32,6 +32,11 @@ their changes are preserved.
 Use disposable fixtures for unattended checks. Reserve the real workstation
 trial for its operator.
 
+Shared files (not in git): ~/shared/ghost/ — see the fleet-shared-files skill.
+Its `test-host.md` names the fleet host set up for the packaged-install VM
+(`tools/desktop-access/vm/`) and the end-to-end scenarios
+(`tools/desktop-access/e2e/`). Run scored and unattended checks there.
+
 ## Voice refactor
 
 For current work, start with [ADR 0081](docs/adr/0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md)

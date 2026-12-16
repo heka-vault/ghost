@@ -57,9 +57,15 @@ step() {
 if [[ ! -f $root/clean.qcow2 ]]; then step create "$dir/vm" create; fi
 "$dir/vm" stop
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# The last commit that changed anything but this rig and the reports: packages
+# from an older one carry the same version and would test stale code.
+source=$(git log -1 --format=%H -- . ':!tools/desktop-access/vm' ':!docs')
 if [[ ! -f $root/packages/ghost-desktop_${version}_amd64.deb ||
-      ! -f $root/packages/heka-ghost-desktop_${version}_amd64.deb ]]; then
+      ! -f $root/packages/heka-ghost-desktop_${version}_amd64.deb ||
+      $(cat "$root/packages/source" 2>/dev/null) != "$source" ]]; then
+    rm -f "$root"/packages/*.deb "$root/packages/source"
     step build "$dir/build"
+    echo "$source" >"$root/packages/source"
 fi
 step synthesis "$dir/render"
 step reset "$dir/vm" reset
