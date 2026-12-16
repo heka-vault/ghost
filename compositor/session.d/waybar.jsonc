@@ -1,0 +1,27 @@
+{
+  "layer": "top", "position": "top", "height": 42, "spacing": 5,
+  "modules-left": ["custom/apps", "sway/workspaces", "custom/files", "custom/terminal", "wlr/taskbar"],
+  "modules-center": [],
+  "modules-right": ["tray", "network", "pulseaudio", "battery", "custom/display", "clock", "custom/lock"],
+  "custom/apps": {"format": "   Apps", "on-click": "fuzzel", "tooltip": false},
+  "custom/files": {"format": "", "on-click": "nautilus --new-window", "tooltip": false},
+  "custom/terminal": {"format": "", "on-click": "foot", "tooltip": false},
+  "sway/workspaces": {
+    "disable-scroll": true, "format": "{name}",
+    "persistent-workspaces": {"1": [], "2": [], "3": [], "4": []}
+  },
+  "wlr/taskbar": {"format": "{icon}", "icon-size": 20, "tooltip-format": "{title}", "on-click": "activate", "on-click-middle": "close", "on-click-right": "fullscreen"},
+  "clock": {"format": "{:%a  %d %b     %H:%M}", "tooltip-format": "<tt>{calendar}</tt>"},
+  "network": {
+    "format-wifi": "  {signalStrength}%", "format-ethernet": "  Wired",
+    "format-disconnected": "Offline", "on-click": "nm-connection-editor"
+  },
+  "pulseaudio": {
+    "format": "  {volume}%", "format-muted": "  Muted", "scroll-step": 3,
+    "on-click": "pavucontrol", "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+  },
+  "battery": {"format": "  {capacity}%", "format-charging": "  {capacity}%"},
+  "tray": {"icon-size": 18, "spacing": 10},
+  "custom/display": {"format": "", "on-click": "wdisplays", "tooltip": false},
+  "custom/lock": {"format": "", "on-click": "swaylock -c 131e2a", "tooltip": false}
+}

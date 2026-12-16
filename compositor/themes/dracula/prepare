@@ -1,0 +1,40 @@
+#!/bin/bash
+# Called by session.d/prepare in a fresh, private configuration tree.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+assets=$PWD/dracula
+mkdir -p "$assets/share/"{themes,icons} swaylock
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+rev=71640b9456110f3bac2130d0b387a3154a9fb4d2
+if [[ -n ${DRACULA_ARCHIVE:-} ]]; then
+    cp "$DRACULA_ARCHIVE" "$tmp/gtk.tar.gz"
+else
+    curl --retry 2 -fsSLo "$tmp/gtk.tar.gz" "https://codeload.github.com/dracula/gtk/tar.gz/$rev"
+fi
+(cd "$tmp"; sha256sum -c <<'HASH'
+434013c854e82b509e633a03270b755f2d4b098c49d46680cafd4959502f3543  gtk.tar.gz
+HASH
+tar xf gtk.tar.gz)
+if [[ -n ${GHOST_THEME_SOURCE_DIR:-} ]]; then
+    cp "$tmp/gtk.tar.gz" "$GHOST_THEME_SOURCE_DIR/dracula-gtk.tar.gz"
+fi
+src=$tmp/gtk-$rev
+mkdir "$assets/share/themes/Dracula"
+cp -a "$src"/{LICENSE,assets,gtk-3.0,gtk-3.20,index.theme} "$assets/share/themes/Dracula/"
+mkdir "$assets/share/themes/Dracula/gtk-4.0"
+for css in gtk.css gtk-dark.css; do
+    cp "$here/gtk4.css" "$assets/share/themes/Dracula/gtk-4.0/$css"
+done
+cp -a "$src/kde/kvantum/Dracula" Kvantum/
+cp -a "$src/kde/cursors/Dracula-cursors" "$assets/share/icons/"
+printf '[General]\ntheme=Dracula\n' >Kvantum/kvantum.kvconfig
+sed -i 's/gtk-theme-name=.*/gtk-theme-name=Dracula/;s/Yaru-blue-dark/Yaru-purple-dark/;s/gtk-cursor-theme-name=.*/gtk-cursor-theme-name=Dracula-cursors/' gtk-{3,4}.0/settings.ini
+cp "$here"/{colors,style}.css waybar/
+cp "$here/foot.ini" foot/
+cp "$here/fuzzel.ini" fuzzel/
+cp "$here/mako" mako/config
+cp "$here/lock" swaylock/config
+sed -i 's/swaylock -c 131e2a/swaylock/g' waybar/config.jsonc sway/config
+cat "$here/sway" >>sway/config
+if [[ ${GHOST_BASE:-swayfx} == swayfx ]]; then cat "$here/effects" >>sway/config; fi

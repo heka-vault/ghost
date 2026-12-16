@@ -480,8 +480,10 @@ sys.stdout.buffer.write(image.tobytes("raw","BGRA"))
             .unwrap();
         assert!(output.status.success());
         Arc::new(Frame {
-            scene: scene.clone(),
-            screen: LEFT,
+            place: Place::Shell {
+                scene: scene.clone(),
+                screen: LEFT,
+            },
             image: image(840, 240),
             pixels: output.stdout,
         })

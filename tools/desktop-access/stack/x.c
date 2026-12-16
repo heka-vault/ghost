@@ -90,3 +90,15 @@ void button(int down) {
     XTestFakeButtonEvent(d, 1, down, 0);
     XFlush(d);
 }
+
+// Read the final output of one Wayland compositor running inside private Xvfb.
+// No redirection or overlay here. Clients of the compositor are native Wayland.
+void nested_setup(void) {
+    d = XOpenDisplay(NULL);
+    assert(d);
+    root = DefaultRootWindow(d);
+}
+
+int nested_matches(int white) {
+    return pixel(root) == (white ? 0xffffff : 0);
+}

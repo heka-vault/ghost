@@ -1,0 +1,21 @@
+#!/bin/bash
+# Run from inside the session after the Wayland socket is ready.
+set -eu
+: "${WAYLAND_DISPLAY:?}" "${SWAYSOCK:?}" "${XDG_CONFIG_HOME:?}"
+if [[ ${1:-} != --lab ]]; then
+    dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP \
+        XDG_SESSION_TYPE XDG_CONFIG_HOME QT_STYLE_OVERRIDE GSETTINGS_BACKEND
+    gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+    /usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1 &
+    nm-applet --indicator &
+    lock="swaylock -f -c 131e2a"
+    [[ ! -f "$XDG_CONFIG_HOME/swaylock/config" ]] || lock="swaylock -f"
+    swayidle -w timeout 600 "$lock" before-sleep "$lock" &
+fi
+if [[ ${GHOST_THEME:-dracula} == dracula ]]; then
+    swaybg -c "#282a36" &
+else
+    swaybg -i /usr/share/backgrounds/mizuno-as-Big_Dipper.jpg -m fill &
+fi
+mako &
+exec waybar -c "$XDG_CONFIG_HOME/waybar/config.jsonc" -s "$XDG_CONFIG_HOME/waybar/style.css"

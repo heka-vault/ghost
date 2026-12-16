@@ -1,0 +1,6 @@
+default_floating_border normal 2
+client.focused          #8be9fd #44475a #f8f8f2 #ff79c6 #8be9fd
+client.focused_inactive #6272a4 #282a36 #f8f8f2 #6272a4 #6272a4
+client.unfocused        #44475a #282a36 #f8f8f2 #44475a #44475a
+client.urgent           #ff5555 #44475a #f8f8f2 #ff5555 #ff5555
+seat * xcursor_theme Dracula-cursors 24

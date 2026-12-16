@@ -1,0 +1,16 @@
+#!/bin/bash
+# Compose the desktop variant without modifying the pinned seat build.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp "$here"/../{build,*.patch,windows.inc,open.c,ghost.c,ghost.h,protocol.h,drawing.c,xim-locale.c} "$stage"
+cp -r "$here/../themes" "$stage/"
+base=${GHOST_BASE:-swayfx}
+[[ $base == sway || $base == swayfx ]]
+cat "$here/03-desktop.patch" >>"$stage/02-$base.patch"
+for file in sway/shell.h sway/input/snap.h; do
+    diff -u --label /dev/null --label "b/$file" /dev/null "$here/${file##*/}" \
+        >>"$stage/02-$base.patch" || [[ $? == 1 ]]
+done
+"$stage/build" "$@"

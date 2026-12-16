@@ -1,0 +1,12 @@
+dbus-user-session
+libglib2.0-bin
+libpam-systemd
+pipewire
+pipewire-pulse
+python3
+wireplumber
+xkb-data
+xwayland
+libgl1-mesa-dri
+libegl-mesa0
+swaybg

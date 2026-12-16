@@ -1,0 +1,13 @@
+Package: ghost-desktop
+Version: {version}
+Architecture: amd64
+Section: x11
+Priority: optional
+Maintainer: Eric Polerecky <detroitpro@gmail.com>
+Homepage: https://heyghost.app/
+Depends: heka-ghost-desktop (>= {version}), {depends}
+Recommends: {recommends}
+Description: Ghost Desktop voice-first Wayland session
+ Ghost Desktop includes a private compositor with Ghost's desktop
+ integration, launchers, and session configuration. Select Ghost Desktop
+ at the login screen after installing this package.

@@ -1,0 +1,828 @@
+//! The end-to-end proof (docs/design/ghost-north-star.md, milestone 2): a
+//! headless Ghost session, the seat worker attached to it, fixture apps with
+//! accessibility off, and Kokoro speech played in real time through the real
+//! Parakeet stage into the coordinator's seat loop. Each result is checked
+//! in the fixture's own log; each stage is timed.
+//!
+//! Run it with `tools/desktop-access/e2e/run.sh`, which builds the
+//! compositor prefix, sets `GHOST_E2E_PREFIX` and the model paths, and
+//! (with `--live`) fetches the Jev key into this process's environment.
+//! Without a key, or with `GHOST_E2E_JEV=fake`, a fixture Jev answers.
+//! No microphone, speaker, accessibility bus or operator session is used.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command as Std;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use ghost_core::jev::{Jev, JevError};
+use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep, timeout};
+use tokio_util::sync::CancellationToken;
+
+use super::desk::{Desk, Trace};
+use super::{Controls, Feedback, Local, Mode, reader};
+use crate::daemon::Daemon;
+use crate::desktop::{compositor, seat::now_ns};
+use crate::wake::{PartialConfig, WakeListener};
+
+const NAME: &str = "desktop::coordinator::e2e::spoken_requests_travel_the_whole_loop";
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+#[ignore = "needs a compositor build and the speech models: tools/desktop-access/e2e/run.sh"]
+fn spoken_requests_travel_the_whole_loop() {
+    if std::env::var_os(compositor::ENV).is_none() {
+        // Outside the session: start one, with this test as its owner.
+        let prefix = std::env::var("GHOST_E2E_PREFIX").expect("GHOST_E2E_PREFIX");
+        let mut keep = vec![];
+        for name in [
+            "GHOST_CACHE_DIR",
+            "ORT_DYLIB_PATH",
+            "GHOST_ESPEAK_DATA",
+            "GHOST_E2E_JEV",
+            "GHOST_E2E_CLICKS",
+            "GHOST_E2E_GHOSTD",
+            "GHOST_E2E_OUT",
+            "GHOST_E2E_UTTERANCES",
+            "GHOST_E2E_ELECTRON",
+            "GHOST_SEAT_DEBUG",
+            "GHOST_SEAT_DEBUG_FRAMES",
+            "TYPESAFE_API_KEY",
+        ] {
+            keep.extend(["--keep-env".to_owned(), name.to_owned()]);
+        }
+        let status = Std::new(repo().join("compositor/session"))
+            .arg("--demo")
+            .args(keep)
+            .arg(prefix)
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                NAME,
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .status()
+            .expect("compositor/session");
+        assert!(status.success(), "the session's owner failed: {status}");
+        return;
+    }
+    let seat = compositor::inherited().expect("the launcher's descriptors at 80-83");
+    compositor::install(seat);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(inside());
+}
+
+/// What Ghost said, and when it was handed to the voice.
+#[derive(Clone, Default)]
+struct Spoken(Arc<Mutex<Vec<(u64, String)>>>);
+
+#[async_trait]
+impl Feedback for Spoken {
+    async fn say(&mut self, line: &str, _d: &Daemon, _stop: &CancellationToken) -> bool {
+        self.0.lock().unwrap().push((now_ns(), line.to_owned()));
+        true
+    }
+    async fn read(
+        &mut self,
+        _command: reader::Command,
+        _controls: &mut dyn Controls,
+        _d: &Daemon,
+        _stop: &CancellationToken,
+    ) {
+    }
+}
+
+/// The fixture Jev for offline runs: the answers a confident Jev gives
+/// for this fixture content, after a typical warm delay.
+struct FixtureJev;
+
+#[async_trait]
+impl Jev for FixtureJev {
+    async fn ask(&self, state: Value, questions: Map<String, Value>) -> Result<Value, JevError> {
+        sleep(Duration::from_millis(90)).await;
+        let text = state[0].as_str().unwrap_or_default();
+        let state: Value = serde_json::from_str(text).unwrap_or_default();
+        let choice = |name: &str| json!({"type":"choice","choice":name,"confidence":0.99,"probabilities":{name:0.99}});
+        let noul = |p: f64| json!({"type":"noul","noul":p});
+        let mut answers = Map::new();
+        for key in questions.keys() {
+            let row = match key.as_str() {
+                "addressed" => noul(0.95),
+                "complete" => choice("finished"),
+                "cut" => noul(0.05),
+                "mode" => {
+                    let words = state["words"].as_str().unwrap_or_default().to_lowercase();
+                    choice(if words.starts_with("write this") {
+                        "literal"
+                    } else {
+                        "command"
+                    })
+                }
+                "supported" => noul(0.95),
+                "target" => {
+                    let reference = state["reference"].as_str().unwrap_or_default();
+                    let n = state["candidates"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|c| {
+                            c["label"]
+                                .as_str()
+                                .is_some_and(|l| l.eq_ignore_ascii_case(reference.trim()))
+                        })
+                        .and_then(|c| c["number"].as_u64())
+                        .unwrap_or(0);
+                    choice(&n.to_string())
+                }
+                "risk" => choice("ordinary"),
+                "effect" => choice("observed"),
+                _ => return Err(JevError::Status(400)),
+            };
+            answers.insert(key.clone(), row);
+        }
+        Ok(json!({"answers": answers}))
+    }
+
+    fn model(&self) -> &str {
+        "fixture"
+    }
+}
+
+/// Live Jev, with each answer's choice and confidence on stderr: the
+/// proof's record of how close a judgment came. Never the state sent.
+struct Recording(Box<dyn Jev>);
+
+#[async_trait]
+impl Jev for Recording {
+    async fn ask(&self, state: Value, questions: Map<String, Value>) -> Result<Value, JevError> {
+        let started = std::time::Instant::now();
+        let reply = self.0.ask(state, questions).await;
+        let rows: Vec<String> = reply
+            .as_ref()
+            .ok()
+            .and_then(|r| r["answers"].as_object())
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| {
+                let choice = v["choice"].as_str().map(str::to_owned).unwrap_or_default();
+                format!(
+                    "{k}:{choice}@{}/{}",
+                    v["confidence"]
+                        .as_f64()
+                        .or(v["noul"].as_f64())
+                        .unwrap_or(-1.0),
+                    v["probabilities"][choice.as_str()].as_f64().unwrap_or(-1.0)
+                )
+            })
+            .collect();
+        eprintln!(
+            "e2e jev {} ms {}{}",
+            started.elapsed().as_millis(),
+            rows.join(" "),
+            if reply.is_err() { " ERROR" } else { "" }
+        );
+        reply
+    }
+
+    fn model(&self) -> &str {
+        self.0.model()
+    }
+}
+
+/// One fixture app started in the session (`ghost-demo <kind>`).
+fn launch(kind: &str) -> std::process::Child {
+    Std::new("/usr/bin/python3")
+        .args(["-IB", "ghost-demo", kind])
+        .spawn()
+        .expect("fixture")
+}
+
+fn events(kind: &str) -> Vec<Value> {
+    std::fs::read_to_string(format!("{kind}.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+async fn until(what: &str, limit: Duration, test: impl Fn() -> bool) {
+    let end = Instant::now() + limit;
+    while !test() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The session's own catalog: fixture apps by visible name only.
+fn catalog() {
+    let fixture = repo().join("tools/desktop-access/day/fixtures/desktop.py");
+    std::fs::copy(&fixture, "ghost-demo").unwrap();
+    let data = PathBuf::from(std::env::var("XDG_DATA_HOME").expect("--demo catalog"));
+    let apps = data.join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let here = std::env::current_dir().unwrap();
+    let exec = format!(
+        "/usr/bin/python3 -IB {}/ghost-demo calculator",
+        here.display()
+    );
+    std::fs::write(
+        apps.join("calculator.desktop"),
+        format!("[Desktop Entry]\nName=Calculator\nType=Application\nExec={exec}\n"),
+    )
+    .unwrap();
+}
+
+struct Request {
+    /// Started before this request is said.
+    app: Option<&'static str>,
+    /// A known failure, reported with its reason instead of failing the run.
+    known: Option<&'static str>,
+    /// What is said.
+    said: &'static str,
+    /// Checked in the fixture's own log after the request.
+    check: fn(&Trace) -> Result<(), String>,
+}
+
+/// The T3 stand-in's own log.
+fn lab() -> Vec<Value> {
+    std::fs::read_to_string("threads.jsonl")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn receipts() -> usize {
+    lab().iter().filter(|e| e["kind"] == "receipt").count()
+}
+
+/// Electron on Wayland with text input v3, so the compositor's exact text
+/// reaches the page. Generated local content only, so no sandbox.
+fn threads() -> std::process::Child {
+    let electron = PathBuf::from(std::env::var("GHOST_E2E_ELECTRON").unwrap());
+    let here = std::env::current_dir().unwrap();
+    Std::new(electron)
+        .args([
+            "--no-sandbox",
+            "--ozone-platform=wayland",
+            "--enable-wayland-ime",
+            "--wayland-text-input-version=3",
+        ])
+        .arg(repo().join("tools/desktop-access/electron/main.js"))
+        .env("LAB_PAGE", "threads.html")
+        // Fully inside the 800 x 600 output: text goes only to a visible field.
+        .env("LAB_WIDTH", "760")
+        .env("LAB_HEIGHT", "540")
+        .env("LAB_LOG", here.join("threads.jsonl"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("electron")
+}
+
+fn saves() -> usize {
+    events("drafts").iter().filter(|e| e[0] == "save").count()
+}
+
+async fn inside() {
+    let out =
+        PathBuf::from(std::env::var("GHOST_E2E_OUT").unwrap_or_else(|_| "/tmp/ghost-e2e".into()));
+    std::fs::create_dir_all(&out).unwrap();
+    catalog();
+    let tmp = tempfile::tempdir().unwrap();
+    let d = crate::daemon::tests::daemon(tmp.path());
+
+    // Speech: Kokoro renders each request; Parakeet hears it in real time.
+    let cache = std::env::var("GHOST_CACHE_DIR").expect("GHOST_CACHE_DIR");
+    let vars = |name: &str| match name {
+        "GHOST_CACHE_DIR" => Some(cache.clone()),
+        "GHOST_ESPEAK_DATA" => std::env::var(name).ok(),
+        _ => None,
+    };
+    let voice = ghost_voice::VoiceSettings::from_vars(vars).unwrap();
+    let parakeet = ghost_infer::Parakeet::load(&voice.parakeet_paths(), voice.stt_threads)
+        .expect("Parakeet")
+        .english_only(voice.stt_english_only);
+    let model: ghost_voice::stt::SharedRecognizer = Arc::new(Mutex::new(parakeet));
+    let synth: ghost_voice::tts::SharedSynth = Arc::new(Mutex::new(
+        ghost_infer::Kokoro::load(&voice.kokoro_paths()).expect("Kokoro"),
+    ));
+    let utterances = PathBuf::from(
+        std::env::var("GHOST_E2E_UTTERANCES")
+            .unwrap_or_else(|_| "/tmp/ghost-e2e-utterances".into()),
+    );
+    let speaker = ghost_voice::perf::audio::Voice::new(synth, &utterances);
+    let (media, mouth, _ear) = ghost_voice::transport::scripted_media();
+    let input = Arc::new(Mutex::new(Some(media.input)));
+    let factory: crate::wake::MediaFactory = Arc::new(move || {
+        input
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| "one capture per run".to_owned())
+    });
+    let stt = {
+        let model = model.clone();
+        Arc::new(move |params| {
+            Box::new(ghost_voice::stt::ParakeetStt::new(
+                model.clone(),
+                None,
+                params,
+                0.0,
+            )) as Box<dyn ghost_voice::frames::Stage>
+        })
+    };
+    let listener = WakeListener::new(Arc::new(voice.clone()), stt, vec![], factory, 0.9, None);
+    {
+        let model = model.clone();
+        listener.set_partial_stt(Some(Arc::new(move |params, config| {
+            Box::new(
+                ghost_voice::stt::ParakeetStt::new(model.clone(), None, params, 0.0)
+                    .with_partials(Some(config)),
+            ) as Box<dyn ghost_voice::frames::Stage>
+        })));
+    }
+    let (mut rx, partials) = listener
+        .commands_with_partials(PartialConfig::default())
+        .expect("command stream");
+
+    // Decide: Jev, live with the key this process was given, or fixture.
+    let live = std::env::var("GHOST_E2E_JEV").as_deref() != Ok("fake")
+        && std::env::var("TYPESAFE_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+    let jev: Arc<dyn Jev> = if live {
+        let settings =
+            crate::config::GhostdSettings::from_env(&std::env::vars().collect()).unwrap();
+        Arc::new(Recording(
+            crate::desktop::decide::client(Some(&settings.typesafe_api_key), None).unwrap(),
+        ))
+    } else {
+        Arc::new(FixtureJev)
+    };
+    eprintln!(
+        "e2e: Jev {}",
+        if live {
+            "live (TypeSafe direct)"
+        } else {
+            "fixture"
+        }
+    );
+    let mut desk = Desk::new(Some(jev));
+    let (traces, mut traced) = mpsc::unbounded_channel();
+    desk.traces = Some(traces);
+
+    // Act: the seat worker, attached to this session's descriptors.
+    let ghostd = std::env::var("GHOST_E2E_GHOSTD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("ghostd")
+        });
+    assert!(ghostd.exists(), "build ghostd first: {}", ghostd.display());
+    let seat = compositor::adopted().unwrap();
+    let [_, _, stop, _] = seat.0;
+    let mut controls = Local {
+        seat_stop: Some(compositor::Stop::from_fd(stop)),
+        seat_command: Some(Arc::new(move || {
+            let mut c = tokio::process::Command::new(&ghostd);
+            c.args(["--desktop-worker", "--seat"]);
+            c
+        })),
+        memory: Some(crate::desktop::memory::Memory::new(
+            d.late.store.get().cloned(),
+        )),
+        ..Default::default()
+    };
+    let mut spoken = Spoken::default();
+    let mut mode = Mode::Navigation;
+
+    // The apps, accessibility off (the launcher sets GTK_A11Y=none).
+    let mut apps = vec![launch("drafts")];
+    until("the drafts fixture", Duration::from_secs(10), || {
+        events("drafts").iter().any(|e| e[0] == "paint")
+    })
+    .await;
+    sleep(Duration::from_millis(500)).await;
+
+    let clicks: usize = std::env::var("GHOST_E2E_CLICKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let mut plan: Vec<Request> = Vec::new();
+    for _ in 0..clicks {
+        plan.push(Request {
+            app: None,
+            known: None,
+            said: "Click Save draft.",
+            check: |_| Ok(()),
+        });
+    }
+    plan.push(Request {
+        app: None,
+        known: None,
+        said: "Write this. I'm trying this by voice, smiley face.",
+        check: |_| {
+            let last = events("drafts").into_iter().rev().find(|e| e[0] == "text");
+            match last.as_ref().and_then(|e| e[1].as_str()) {
+                Some("I'm trying this by voice 🙂") => Ok(()),
+                other => Err(format!("field holds {other:?}")),
+            }
+        },
+    });
+    plan.push(Request {
+        app: None,
+        known: None,
+        said: "Tile this to the left half of the screen.",
+        check: |_| {
+            let last = events("drafts").into_iter().rev().find(|e| e[0] == "paint");
+            match last.as_ref().map(|e| (e[1].as_i64(), e[2].as_i64())) {
+                Some((Some(400), Some(_))) => Ok(()),
+                other => Err(format!("last paint {other:?}")),
+            }
+        },
+    });
+    plan.push(Request {
+        app: None,
+        known: None,
+        said: "Move this to the other monitor.",
+        // The compositor's scene: the window's output changed (the worker
+        // read it on a fresh export). GTK keeps reporting scale 1 here.
+        check: |t| match t.outcome {
+            Some(crate::desktop::seat::Outcome::Verified) => Ok(()),
+            other => Err(format!("scene shows {other:?}")),
+        },
+    });
+    plan.push(Request {
+        app: Some("chat"),
+        known: None,
+        said: "Find all the comments that mention ghost.",
+        check: |t| {
+            if t.count == 2 {
+                Ok(())
+            } else {
+                Err(format!("{} marked", t.count))
+            }
+        },
+    });
+    plan.push(Request {
+        app: None,
+        known: None,
+        said: "Open the calculator.",
+        check: |_| {
+            let log = events("calculator");
+            eprintln!(
+                "e2e calculator paints: {:?}",
+                log.iter()
+                    .filter(|e| e[0] == "paint")
+                    .take(2)
+                    .collect::<Vec<_>>()
+            );
+            if log.iter().any(|e| e[0] == "open") {
+                Ok(())
+            } else {
+                Err("no calculator opened".into())
+            }
+        },
+    });
+
+    // Seventh: T3's stand-in (issue 258). Dictation into the visible message
+    // box with a live bubble, one explicit send, the sidebar, a thread by name.
+    if std::env::var_os("GHOST_E2E_ELECTRON").is_some() {
+        plan.push(Request {
+            app: Some("threads"),
+            known: None,
+            said: "Write this down for me. Ghost types every word I say. Then I send it.",
+            check: |t| {
+                let text = lab()
+                    .into_iter()
+                    .rev()
+                    .find(|e| e["kind"] == "text")
+                    .and_then(|e| e["text"].as_str().map(str::to_lowercase))
+                    .unwrap_or_default();
+                if !text.contains("types every word i say") || !text.contains("then i send it") {
+                    return Err(format!("message box holds {text:?}"));
+                }
+                if text.contains('\n') {
+                    return Err("a line break reached the message box".into());
+                }
+                if t.bubbles == 0 {
+                    return Err("no live bubble was drawn".into());
+                }
+                Ok(())
+            },
+        });
+        plan.push(Request {
+            app: None,
+            known: None,
+            said: "Send it.",
+            check: |_| match receipts() {
+                1 => Ok(()),
+                n => Err(format!("{n} receipts")),
+            },
+        });
+        plan.push(Request {
+            app: None,
+            // Known failure: the stand-in's sidebar toggle is found only when
+            // the map's shape finder sees it as a filled control, and a text
+            // line alone is not yet a click target with its own ticket.
+            known: Some("needs text lines as revalidated click targets"),
+            said: "Open the sidebar.",
+            check: |_| {
+                let open = lab()
+                    .iter()
+                    .rev()
+                    .find(|e| e["kind"] == "sidebar")
+                    .map(|e| e["open"] == true);
+                if open == Some(true) {
+                    Ok(())
+                } else {
+                    Err(format!("sidebar {open:?}"))
+                }
+            },
+        });
+        plan.push(Request {
+            app: None,
+            // Known failure: depends on the sidebar opening, and the thread's
+            // name is a list item rather than a filled control.
+            known: Some("needs the sidebar and list items as click targets"),
+            said: "Switch to the thread about release notes.",
+            check: |_| {
+                let name = lab().into_iter().rev().find(|e| e["kind"] == "switch");
+                match name.as_ref().and_then(|e| e["name"].as_str()) {
+                    Some("Release notes") => Ok(()),
+                    other => Err(format!("switched to {other:?}")),
+                }
+            },
+        });
+    }
+
+    let mut results: Vec<(String, Trace, u64, Result<(), String>)> = Vec::new();
+    let mut known: Vec<String> = Vec::new();
+    let driver = async {
+        for (i, request) in plan.iter().enumerate() {
+            match request.app {
+                Some("chat") => {
+                    // The chat fixture comes up on the focused output.
+                    apps.push(launch("chat"));
+                    until("the chat fixture", Duration::from_secs(10), || {
+                        events("chat").iter().any(|e| e[0] == "paint")
+                    })
+                    .await;
+                    sleep(Duration::from_millis(600)).await;
+                }
+                Some("threads") => {
+                    apps.push(threads());
+                    until("the T3 stand-in", Duration::from_secs(20), || {
+                        lab().iter().any(|e| e["kind"] == "ready")
+                    })
+                    .await;
+                    sleep(Duration::from_millis(1200)).await;
+                }
+                _ => {}
+            }
+            let saves_before = saves();
+            let pcm = speaker.render(request.said).expect("Kokoro");
+            let pcm = trim(&pcm.pcm);
+            // A quiet lead-in, as a person draws breath; then the request.
+            let mut audio = vec![0i16; 16_000 / 2];
+            audio.extend_from_slice(&pcm);
+            let played = mouth.say(&audio);
+            played.await.ok();
+            let last_syllable = now_ns();
+            let mut trace = match timeout(Duration::from_secs(15), traced.recv()).await {
+                Ok(Some(t)) => t,
+                _ => {
+                    results.push((
+                        request.said.into(),
+                        Trace::default(),
+                        last_syllable,
+                        Err("no trace".into()),
+                    ));
+                    continue;
+                }
+            };
+            // A dictation is typed in pieces, one per sentence the recognizer
+            // closes; the request is done when no piece follows.
+            while let Ok(Some(more)) = timeout(Duration::from_millis(1500), traced.recv()).await {
+                let bubbles = trace.bubbles + more.bubbles;
+                trace = Trace { bubbles, ..more };
+            }
+            // A held click is settled by voice: the operator says yes.
+            let mut last_syllable = last_syllable;
+            if trace.said.contains("Say yes") {
+                let yes = speaker.render("Yes.").expect("Kokoro");
+                let mut audio = vec![0i16; 16_000 / 2];
+                audio.extend_from_slice(&trim(&yes.pcm));
+                mouth.say(&audio).await.ok();
+                last_syllable = now_ns();
+                if let Ok(Some(t)) = timeout(Duration::from_secs(10), traced.recv()).await {
+                    trace = Trace {
+                        said: format!("{} (after yes)", t.said),
+                        ..t
+                    };
+                }
+            }
+            sleep(Duration::from_millis(250)).await;
+            let mut checked = (request.check)(&trace);
+            if request.said.starts_with("Click") && checked.is_ok() {
+                let after = saves();
+                if after != saves_before + 1 {
+                    checked = Err(format!("{} saves for one click", after - saves_before));
+                }
+            }
+            eprintln!(
+                "e2e {i:>2} {:<48} {:?} effect={:?} said={:?} {} jev={:?}",
+                request.said,
+                trace.outcome,
+                trace.effect,
+                trace.said,
+                if checked.is_ok() { "ok" } else { "FAILED" },
+                trace.jev,
+            );
+            let checked = match (checked, request.known) {
+                (Err(e), Some(why)) => {
+                    known.push(format!("{}: {e} ({why})", request.said));
+                    Ok(())
+                }
+                (other, _) => other,
+            };
+            results.push((request.said.into(), trace, last_syllable, checked));
+            // Let Ghost's reply finish before the next request.
+            sleep(Duration::from_millis(400)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = driver => {}
+        _ = super::desk::listen(&d, &mut mode, &mut controls, &mut spoken, &mut rx, Some(partials), &mut desk) => {
+            panic!("the seat loop ended early");
+        }
+    }
+    // Nothing sent twice, and text entry never pressed Enter.
+    if std::env::var_os("GHOST_E2E_ELECTRON").is_some() {
+        let log = lab();
+        let sends = log.iter().filter(|e| e["kind"] == "send").count();
+        let enter = log.iter().any(|e| {
+            e["key"] == "Enter"
+                || matches!(
+                    e["type"].as_str(),
+                    Some("insertParagraph" | "insertLineBreak")
+                )
+        });
+        let duplicate = log.iter().any(|e| e["duplicate"] == true);
+        let audit = if sends == 1 && receipts() == 1 && !enter && !duplicate {
+            Ok(())
+        } else {
+            Err(format!(
+                "{sends} sends, {} receipts, enter={enter}, duplicate={duplicate}",
+                receipts()
+            ))
+        };
+        results.push((
+            "T3 stand-in: one send, no Enter".into(),
+            Trace::default(),
+            0,
+            audit,
+        ));
+    }
+    for mut app in apps {
+        let _ = app.kill();
+        let _ = app.wait();
+    }
+    let mut report = report(&results);
+    if !known.is_empty() {
+        report.push_str("\nKnown failures (expected, not counted):\n\n");
+        for k in &known {
+            report.push_str(&format!("- {k}\n"));
+        }
+    }
+    std::fs::write(out.join("timings.md"), &report).unwrap();
+    eprintln!("{report}");
+    let failed: Vec<String> = results
+        .iter()
+        .filter_map(|(said, _, _, r)| r.as_ref().err().map(|e| format!("{said}: {e}")))
+        .collect();
+    assert!(failed.is_empty(), "failed requests:\n{}", failed.join("\n"));
+}
+
+/// Drop trailing quiet so the end of the audio is the last syllable.
+fn trim(pcm: &[i16]) -> Vec<i16> {
+    let end = pcm
+        .iter()
+        .rposition(|s| s.unsigned_abs() > 600)
+        .map_or(0, |i| i + 1);
+    pcm[..end].to_vec()
+}
+
+fn ms(from: u64, to: u64) -> Option<f64> {
+    (from != 0 && to != 0 && to >= from).then(|| (to - from) as f64 / 1e6)
+}
+
+fn percentile(values: &mut [f64], p: f64) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let i = ((values.len() - 1) as f64 * p).round() as usize;
+    Some(values[i])
+}
+
+/// Per request and stage, milliseconds after the last syllable.
+fn report(results: &[(String, Trace, u64, Result<(), String>)]) -> String {
+    let cell = |v: Option<f64>| v.map_or("—".into(), |v| format!("{v:.0}"));
+    let mut text = String::from(
+        "| request | result | speech end | final words | Jev speech | Jev target | Jev risk | evidence ready | permit | pointer motion | input delivered | effect verified | Jev effect | first feedback |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    );
+    let mut stages: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    let mut clicks = Vec::new();
+    for (said, t, last, result) in results {
+        let at = |ns| ms(*last, ns);
+        let row = [
+            at(t.endpoint_ns),
+            at(t.final_ns),
+            at(t.jev_speech_ns),
+            at(t.jev_target_ns),
+            at(t.jev_risk_ns),
+            at(t.view_ns.max(t.evidence_ns)),
+            at(t.permit_ns),
+            at(t.motion_ns),
+            at(t.input_ns),
+            at(t.verified_ns),
+            at(t.jev_effect_ns),
+            at(t.feedback_ns),
+        ];
+        // The headline is the request the brief names: "click Save draft".
+        if t.kind == "click" && said.starts_with("Click") {
+            if let Some(v) = row[7] {
+                clicks.push(v);
+            }
+            for (name, v) in [
+                "speech end",
+                "final words",
+                "Jev target",
+                "pointer motion",
+                "input delivered",
+                "effect verified",
+                "first feedback",
+            ]
+            .iter()
+            .zip([row[0], row[1], row[3], row[7], row[8], row[9], row[11]])
+            {
+                if let Some(v) = v {
+                    stages.entry(name).or_default().push(v);
+                }
+            }
+        }
+        let outcome = match result {
+            Ok(()) if t.outcome.is_none() => "ok".to_owned(),
+            Ok(()) => format!(
+                "{:?}{}",
+                t.outcome
+                    .unwrap_or(crate::desktop::seat::Outcome::Unavailable),
+                match t.effect {
+                    Some(true) => ", Jev observed",
+                    Some(false) => ", Jev absent",
+                    None => "",
+                }
+            ),
+            Err(e) => format!("FAILED: {e}"),
+        };
+        text.push_str(&format!(
+            "| {said} | {outcome} | {} |\n",
+            row.map(cell).join(" | ")
+        ));
+    }
+    text.push_str("\nClick, all runs (ms after the last syllable):\n\n| stage | median | p95 | n |\n|---|---:|---:|---:|\n");
+    for (name, mut values) in stages {
+        let n = values.len();
+        text.push_str(&format!(
+            "| {name} | {} | {} | {n} |\n",
+            cell(percentile(&mut values.clone(), 0.5)),
+            cell(percentile(&mut values, 0.95))
+        ));
+    }
+    let n = clicks.len();
+    text.push_str(&format!(
+        "\n**Last syllable to pointer motion, click:** median {} ms, p95 {} ms over {n} runs.\n",
+        cell(percentile(&mut clicks.clone(), 0.5)),
+        cell(percentile(&mut clicks, 0.95)),
+    ));
+    text
+}

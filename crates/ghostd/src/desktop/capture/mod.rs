@@ -4,6 +4,7 @@
 
 mod geometry;
 mod native;
+mod seat;
 #[cfg(test)]
 mod tests;
 
@@ -16,8 +17,13 @@ use rustix::time::{ClockId, clock_gettime};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::AbortOnDropHandle;
 
+use super::compositor::Stamp;
 use super::portal::Session;
 pub use geometry::Point;
+/// The logical rectangle of a compositor export's output.
+pub fn seat_logical(stamp: &Stamp) -> [i32; 4] {
+    seat::logical(stamp)
+}
 use geometry::{Scene, Screen};
 
 const BUDGET: Duration = Duration::from_millis(400);
@@ -116,23 +122,60 @@ pub struct Observation {
     pub cursor: Option<Cursor>,
 }
 
+/// Where a frame came from: the GNOME Shell scene it was checked against,
+/// or the exact compositor export it was copied from (Ghost's own session).
+#[derive(Clone)]
+enum Place {
+    Shell { scene: Arc<Scene>, screen: Screen },
+    Seat(Stamp),
+}
+
+impl Place {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Shell { scene, screen },
+                Self::Shell {
+                    scene: s,
+                    screen: t,
+                },
+            ) => Arc::ptr_eq(scene, s) && screen == t,
+            (Self::Seat(a), Self::Seat(b)) => seat::same_mapping(a, b),
+            _ => false,
+        }
+    }
+}
+
 /// One immutable, tightly packed crop. No stride padding or pixels outside
-/// the crop survive the PipeWire callback. Never log or serialize this.
+/// the crop survive the producer's callback. Never log or serialize this.
 pub struct Frame {
-    scene: Arc<Scene>,
-    screen: Screen,
+    place: Place,
     image: Image,
     pixels: Vec<u8>,
 }
 
 impl Frame {
-    /// The PipeWire node of the monitor this crop came from.
+    /// The PipeWire node, or the compositor output, this crop came from.
     pub fn node(&self) -> u32 {
-        self.screen.node
+        match &self.place {
+            Place::Shell { screen, .. } => screen.node,
+            Place::Seat(stamp) => stamp.output as u32,
+        }
     }
     /// The monitor's logical rectangle on the stage.
     pub fn stage(&self) -> [i32; 4] {
-        self.screen.rect
+        match &self.place {
+            Place::Shell { screen, .. } => screen.rect,
+            Place::Seat(stamp) => seat::logical(stamp),
+        }
+    }
+    /// The compositor export this frame was copied from, in Ghost's own
+    /// session only. The input owner arms a permit with a *newer* stamp.
+    pub fn stamp(&self) -> Option<Stamp> {
+        match &self.place {
+            Place::Seat(stamp) => Some(*stamp),
+            Place::Shell { .. } => None,
+        }
     }
     /// Width and height of the crop in pixels.
     pub fn size(&self) -> [u32; 2] {
@@ -141,7 +184,12 @@ impl Frame {
     }
 
     pub(super) fn focused_monitor(&self) -> bool {
-        self.scene.focused_monitor(self.screen)
+        match &self.place {
+            Place::Shell { scene, screen } => scene.focused_monitor(*screen),
+            // Ghost's session reports focus per surface through INSPECT;
+            // every exported output is a candidate for reading.
+            Place::Seat(_) => true,
+        }
     }
 
     pub fn pixels(&self) -> &[u8] {
@@ -163,10 +211,7 @@ impl Frame {
     /// the reader used. Per-buffer damage would miss skipped frames.
     pub fn changed_since(&self, previous: &Self) -> Option<[u32; 4]> {
         let [_, _, w, h] = self.image.crop;
-        if !Arc::ptr_eq(&self.scene, &previous.scene)
-            || self.screen != previous.screen
-            || self.image != previous.image
-        {
+        if !self.place.same(&previous.place) || self.image != previous.image {
             return Some([0, 0, w, h]);
         }
         let stride = w as usize * 4;
@@ -213,6 +258,9 @@ struct State {
     signal: Arc<(Mutex<u64>, Condvar)>,
     /// Requests for a fresh buffer on a quiet screen.
     refresh: u64,
+    /// Ghost's own session: the newest export per output, even when its
+    /// pixels equal the frame already held.
+    seat: HashMap<u32, seat::Output>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -220,6 +268,7 @@ type Shared = Arc<Mutex<State>>;
 impl State {
     fn close(&mut self) {
         self.closed = true;
+        self.seat.clear();
         self.scene = None;
         self.bus = None;
         self.latest.clear();
@@ -238,6 +287,7 @@ impl State {
     fn lose(&mut self, node: u32) {
         self.latest.remove(&node);
         self.arrivals.remove(&node);
+        self.seat.remove(&node);
         self.gaps.insert(node);
     }
 
@@ -282,7 +332,7 @@ impl State {
 
     fn current(&self, frame: &Arc<Frame>) -> bool {
         self.latest
-            .get(&frame.screen.node)
+            .get(&frame.node())
             .is_some_and(|current| Arc::ptr_eq(current, frame))
     }
 }
@@ -358,14 +408,16 @@ fn accept(
     let frame = match previous {
         Some(old) if old.image == image && old.pixels == pixels => old,
         _ => Arc::new(Frame {
-            scene,
-            screen,
+            place: Place::Shell {
+                scene: scene.clone(),
+                screen,
+            },
             image,
             pixels,
         }),
     };
     let mut state = state.lock().unwrap();
-    if !Arc::ptr_eq(state.scene.as_ref()?, &frame.scene) {
+    if !Arc::ptr_eq(state.scene.as_ref()?, &scene) {
         return None;
     }
     let generation = state.generation;
@@ -415,7 +467,7 @@ async fn read(bus: &zbus::Connection) -> Option<Scene> {
 
 pub struct Capture {
     state: Shared,
-    _watch: AbortOnDropHandle<()>,
+    _watch: Option<AbortOnDropHandle<()>>,
 }
 
 impl Capture {
@@ -472,11 +524,16 @@ impl Capture {
         });
         Some(Self {
             state,
-            _watch: AbortOnDropHandle::new(task),
+            _watch: Some(AbortOnDropHandle::new(task)),
         })
     }
 
     async fn current(&self, frame: &Arc<Frame>) -> bool {
+        if frame.stamp().is_some() {
+            // The compositor's own export: current while it is the newest
+            // accepted buffer of its output. No Shell to ask again.
+            return self.state.lock().unwrap().current(frame);
+        }
         let bus = self.state.lock().unwrap().bus.clone();
         let Some(bus) = bus else {
             return false;
@@ -572,7 +629,10 @@ impl Capture {
         if !self.current(frame).await {
             return None;
         }
-        frame.scene.project(frame.screen, frame.image, pixel)
+        match &frame.place {
+            Place::Shell { scene, screen } => scene.project(*screen, frame.image, pixel),
+            Place::Seat(stamp) => seat::project(stamp, frame.image, pixel),
+        }
     }
 }
 

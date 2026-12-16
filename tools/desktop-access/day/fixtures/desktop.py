@@ -24,7 +24,49 @@ win = Gtk.Window(title=kind.title())
 win.set_decorated(False)
 win.set_default_size(620, 420)
 area = Gtk.DrawingArea()
-win.set_child(area)
+if kind == "drafts":
+    # A draft composer for the end-to-end proof: a message field and buttons
+    # over the drawn background (which logs the window size and scale).
+    # Accessibility is off; Ghost finds the buttons from pixels.
+    saved = 0
+    stack = Gtk.Overlay()
+    stack.set_child(area)
+    column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+    column.set_margin_top(40)
+    column.set_margin_start(40)
+    column.set_margin_end(40)
+    field = Gtk.Entry()
+    field.set_hexpand(True)
+    field.connect("changed", lambda e: log("text", e.get_text()))
+    row = Gtk.Box(spacing=24)
+    status = Gtk.Label(label="Not saved")
+
+    def save(_):
+        global saved
+        saved += 1
+        status.set_label(f"Saved {saved} times" if saved > 1 else "Saved once")
+        log("save", saved, field.get_text())
+
+    for label, handler in (("Save draft", save), ("Discard", lambda _: log("discard"))):
+        button = Gtk.Button(label=label)
+        button.set_focus_on_click(False)
+        button.connect("clicked", handler)
+        row.append(button)
+    row.append(status)
+    column.append(field)
+    column.append(row)
+    stack.add_overlay(column)
+    win.set_child(stack)
+    win.set_default_size(560, 260)
+    # Legible at 1x: Tesseract misses the default 14 px button text.
+    css = Gtk.CssProvider()
+    css.load_from_data(b"* { font-size: 20px; }", -1)
+    Gtk.StyleContext.add_provider_for_display(
+        win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+    field.grab_focus()
+else:
+    win.set_child(area)
 offset = tick = 0
 dragging = moved = False
 if kind == "folders":
@@ -81,9 +123,15 @@ def draw(_, cr, w, h):
         cr.rectangle(x, 90, 210, 80)
         cr.fill()
         text(x + 15, 140, "Review card" if kind == "board" else "report.txt")
+    elif kind == "drafts":
+        pass
+    elif kind == "calculator":
+        text(30, 60, "Calculator")
+        for i, key in enumerate("789456123"):
+            text(40 + (i % 3) * 70, 130 + (i // 3) * 60, key)
     else:
         text(30, 60, kind.title())
-    log("paint", w, h, tick)
+    log("paint", w, h, tick, area.get_scale_factor())
 
 
 def scroll(_, dx, dy):

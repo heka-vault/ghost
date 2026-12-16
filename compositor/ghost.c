@@ -116,6 +116,37 @@ static void sprite(struct wlr_output *out, struct frame *f, off_t base) {
 	}
 }
 
+#ifdef GHOST_FX
+static uint64_t pair_output;
+static size_t geometry(struct sway_output *o, struct window_geometry *records);
+
+static void plain(struct sway_output *o, struct frame *f, void *pixels, size_t size) {
+	if (!f->commit || pair_output != o->node.id) return;
+	pair_output = 0;
+	struct wlr_swapchain *chain = NULL;
+	if (!wlr_output_configure_primary_swapchain(o->wlr_output, NULL, &chain)) return;
+	struct wlr_buffer *buf = wlr_swapchain_acquire(chain);
+	if (buf && buf->width == f->width && buf->height == f->height &&
+			ghost_render_plain(o->scene_output, buf)) {
+		struct wlr_texture *texture = wlr_texture_from_buffer(o->wlr_output->renderer, buf);
+		struct window_geometry records[MAX_WINDOWS];
+		size_t count = geometry(o, records);
+		size_t bytes = count * sizeof(*records);
+		off_t base = (OUTPUTS + f->slot) * SLOT;
+		if (texture && wlr_texture_read_pixels(texture,
+				&(struct wlr_texture_read_pixels_options){.format = f->format,
+					.stride = f->stride, .data = pixels}) &&
+				pwrite(PIXELS, &(uint64_t){0}, 8, base) == 8 &&
+				pwrite(PIXELS, pixels, size, base + 8) == (ssize_t)size &&
+				pwrite(PIXELS, records, bytes, base + GEOMETRY) == (ssize_t)bytes &&
+				pwrite(PIXELS, &f->seq, 8, base) == 8) f->reserved = count + 1;
+		if (texture) wlr_texture_destroy(texture);
+	}
+	if (buf) wlr_buffer_unlock(buf);
+	wlr_swapchain_destroy(chain);
+}
+#endif
+
 static void capture(struct sway_output *o, struct wlr_output_state *state) {
 	struct wlr_output *out = o->wlr_output;
 	struct wlr_buffer *buf = state->buffer;
@@ -127,6 +158,22 @@ static void capture(struct sway_output *o, struct wlr_output_state *state) {
 		return;
 	}
 	void *pixels;
+#ifdef GHOST_FX
+	// A GBM swapchain need not be CPU-mappable. Read the composed texture
+	// before opening the separate presentation pass.
+	uint32_t fmt = DRM_FORMAT_ARGB8888;
+	size_t stride = buf->width * 4;
+	struct wlr_texture *texture = wlr_texture_from_buffer(out->renderer, buf);
+	pixels = malloc(stride * buf->height);
+	bool read = texture && pixels && wlr_texture_read_pixels(texture,
+		&(struct wlr_texture_read_pixels_options){.format = fmt, .stride = stride, .data = pixels});
+	if (texture) wlr_texture_destroy(texture);
+	if (!read) {
+		free(pixels);
+		o->ghost_lost++;
+		return;
+	}
+#else
 	uint32_t fmt;
 	size_t stride;
 	if (!wlr_buffer_begin_data_ptr_access(buf, WLR_BUFFER_DATA_PTR_ACCESS_READ,
@@ -134,6 +181,7 @@ static void capture(struct sway_output *o, struct wlr_output_state *state) {
 		o->ghost_lost++;
 		return;
 	}
+#endif
 	pixman_box32_t *d = pixman_region32_extents(&state->damage);
 	struct wlr_cursor *c = seat->cursor->cursor;
 	struct frame f = {.type = FRAME, .seq = ++sequence,
@@ -149,6 +197,9 @@ static void capture(struct sway_output *o, struct wlr_output_state *state) {
 	if ((fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_ARGB8888) &&
 			stride <= 4096 * 4 && pwrite(PIXELS, &(uint64_t){0}, 8, base) == 8 &&
 			pwrite(PIXELS, pixels, size, base + 8) == (ssize_t)size) {
+#ifdef GHOST_FX
+		plain(o, &f, pixels, size);
+#endif
 		sprite(out, &f, base);
 		if (pwrite(PIXELS, &f.seq, 8, base) == 8) {
 			o->ghost_seq = f.seq;
@@ -162,7 +213,11 @@ static void capture(struct sway_output *o, struct wlr_output_state *state) {
 			publish(o, &f);
 		}
 	}
+#ifdef GHOST_FX
+	free(pixels);
+#else
 	wlr_buffer_end_data_ptr_access(buf);
+#endif
 	if (!o->ghost_seq) o->ghost_lost++;
 }
 
@@ -180,7 +235,11 @@ static void preview(void *data) {
 		.swapchain = o->ghost_clean, .color_transform = o->color_transform};
 	if (o->ghost_clean->width == o->wlr_output->width && o->ghost_clean->height == o->wlr_output->height) {
 		scene->ghost_preview = true;
+#ifdef GHOST_FX
+		output_configure_scene(o, &root->root_scene->tree.node, false, NULL);
+#else
 		output_configure_scene(o, &root->root_scene->tree.node, 1.0f);
+#endif
 		clock_gettime(CLOCK_MONOTONIC, &scene->ghost_compose);
 		if (wlr_scene_output_build_state(scene, &state, &opts)) capture(o, &state);
 		scene->ghost_preview = false;
@@ -204,8 +263,19 @@ bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
 		o->ghost_seq = 0;
 		return false;
 	}
+#ifdef GHOST_FX
+	struct wlr_texture *overlay = NULL;
+	if (connected && !server.session_lock.lock && !ghost_overlay(o, &overlay)) {
+		wlr_texture_destroy(clean);
+		o->ghost_seq = 0;
+		return false;
+	}
+#endif
 	struct wlr_render_pass *pass = wlr_output_begin_render_pass(out, state, NULL);
 	if (!pass) {
+#ifdef GHOST_FX
+		if (overlay) wlr_texture_destroy(overlay);
+#endif
 		o->ghost_seq = 0;
 		wlr_texture_destroy(clean);
 		return false;
@@ -220,8 +290,14 @@ bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
 		}
 	}
 	wlr_output_add_software_cursors_to_render_pass(out, pass, NULL);
+#ifdef GHOST_FX
+	if (overlay) wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){.texture = overlay});
+	bool ok = wlr_render_pass_submit(pass);
+	if (overlay) wlr_texture_destroy(overlay);
+#else
 	bool ok = wlr_render_pass_submit(pass);
 	if (ok && connected && !server.session_lock.lock) ok = ghost_paint(o, state->buffer);
+#endif
 	if (!ok) o->ghost_seq = 0;
 	wlr_texture_destroy(clean);
 	pixman_region32_t full;
@@ -516,10 +592,12 @@ static int dispatch(struct request *r, struct sway_output *o) {
 		// GTK holds compressed motion behind a pending frame callback.
 		// The clean pass already sampled this client. Wake only the actual
 		// recipient, after queuing motion. Presentation remains separate.
-		if (o->ghost_early && seat->wlr_seat->pointer_state.focused_surface) {
+		if (seat->wlr_seat->pointer_state.focused_surface) {
 			struct timespec t;
 			clock_gettime(CLOCK_MONOTONIC, &t);
 			wlr_surface_send_frame_done(seat->wlr_seat->pointer_state.focused_surface, &t);
+			wl_client_flush(wl_resource_get_client(
+				seat->wlr_seat->pointer_state.focused_surface->resource));
 		}
 		serial++;
 		wlr_output_schedule_frame(out);
@@ -592,6 +670,21 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 	if (len == 8) memcpy(&other, r->literal, 8);
 	if (drag.id && r->op != DRAG) return CHANGED;
 	switch (r->op) {
+#ifdef GHOST_LAB
+	case 101: {
+		// Exercise the physical pointer handler on server decorations only.
+		struct wlr_cursor *c = seat->cursor->cursor;
+		double sx, sy;
+		struct wlr_surface *surface = NULL;
+		struct sway_node *node = node_at_coords(seat, r->a, r->b, &surface, &sx, &sy);
+		if (surface || !node || node->type != N_CONTAINER || held[272] ||
+				!wlr_cursor_warp(c, NULL, r->a, r->b)) return CHANGED;
+		seatop_pointer_motion(seat, now() / 1000000);
+		transition(272, true);
+		if (held[272]) transition(272, false);
+		return UNCERTAIN;
+	}
+#endif
 	case WINDOW:
 		return len == 8 ? manage(r, other) : UNAVAILABLE;
 	case LAUNCH:
@@ -649,6 +742,9 @@ static int command(int fd, uint32_t mask, void *data) {
 	struct request r = {0};
 	ssize_t len = recv(fd, &r, sizeof(r), MSG_DONTWAIT | MSG_TRUNC);
 	if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) || len < 64 || len > 4064) {
+#ifdef GHOST_FX
+		pair_output = 0;
+#endif
 		connected = false;
 		revoke_seat();
 		wl_event_source_remove(source);
@@ -703,6 +799,15 @@ static int command(int fd, uint32_t mask, void *data) {
 			mark.output = 0;
 			repaint();
 		}
+#ifdef GHOST_FX
+	} else if (r.op == PAIRED) {
+		if (!o || view.status || r.generation != generation) {
+			result.status = CHANGED;
+		} else {
+			pair_output = o->node.id;
+			wlr_output_schedule_frame(o->wlr_output);
+		}
+#endif
 	} else if (r.op == SAMPLE || r.op == MARK || r.op == CLEAR) {
 		if (r.op == MARK) {
 			if (o && r.generation == generation && !view.status &&

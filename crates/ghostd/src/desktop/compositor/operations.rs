@@ -67,7 +67,12 @@ pub enum Drag {
 
 impl Client {
     pub fn windows(&mut self, image: &Image) -> Result<Vec<Window>, Failure> {
-        self.call(17, Some(image.stamp), [0, 0], "")?
+        self.windows_at(image.stamp)
+    }
+
+    /// The scene's windows as of an exact export.
+    pub fn windows_at(&mut self, stamp: super::Stamp) -> Result<Vec<Window>, Failure> {
+        self.call(17, Some(stamp), [0, 0], "")?
             .payload
             .as_chunks::<320>()
             .0

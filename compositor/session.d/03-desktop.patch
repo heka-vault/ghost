@@ -1,0 +1,120 @@
+--- a/sway/main.c
++++ b/sway/main.c
+@@ -371 +371 @@
+-	ipc_init(NULL);
++	ipc_init(&server);
+--- a/sway/server.c
++++ b/sway/server.c
+@@ -0,0 +1 @@
++#include "shell.h"
+@@ -136 +137 @@
+-	// Privileged protocols are unavailable even to unsandboxed clients.
++	// Only the shell components that use each protocol see it.
+@@ -138,2 +139,20 @@
+-#ifdef GHOST_LAB
+-		if (global == server.xdg_output_manager_v1->global ||
++		pid_t pid;
++		wl_client_get_credentials(client, &pid, NULL, NULL);
++#ifdef GHOST_LAB
++		if (shell_program(pid, "/usr/bin/grim") &&
++				(global == server.screencopy_manager_v1->global ||
++				global == server.xdg_output_manager_v1->global)) return true;
++#endif
++		if (global == server.layer_shell->global) {
++			return shell_program(pid, "/usr/bin/waybar") || shell_program(pid, "/usr/bin/mako")
++				|| shell_program(pid, "/usr/bin/fuzzel") || shell_program(pid, "/usr/bin/swaybg")
++				|| shell_program(pid, "/usr/bin/slurp");
++		}
++		if (global == server.session_lock.manager->global) {
++			return shell_program(pid, "/usr/bin/swaylock");
++		}
++		if (global == server.output_manager_v1->global) {
++			return shell_program(pid, "/usr/bin/wdisplays");
++		}
++		if (global == server.ext_image_copy_capture_manager_v1->global ||
++				global == server.xdg_output_manager_v1->global ||
+@@ -140,0 +160,5 @@
++			if (shell_program(pid, "/usr/libexec/xdg-desktop-portal-wlr")) return true;
++		}
++		if (global == server.xdg_output_manager_v1->global &&
++				(shell_program(pid, "/usr/bin/waybar") || shell_program(pid, "/usr/bin/fuzzel")
++				|| shell_program(pid, "/usr/bin/swaybg") || shell_program(pid, "/usr/bin/slurp"))) {
+@@ -143 +167,3 @@
+-#endif
++		if (global == server.foreign_toplevel_manager->global) {
++			return shell_program(pid, "/usr/bin/waybar");
++		}
+--- a/sway/ipc-server.c
++++ b/sway/ipc-server.c
+@@ -0,0 +1 @@
++#define _GNU_SOURCE
+@@ -31,0 +33 @@
++#include "shell.h"
+@@ -163,0 +166,8 @@
++	struct ucred peer;
++	socklen_t size = sizeof(peer);
++	if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
++			!shell_program(peer.pid, "/usr/bin/waybar")) {
++		close(client_fd);
++		return 0;
++	}
++
+@@ -246 +256 @@
+-	if (received == -1) {
++	if (received != IPC_HEADER_SIZE) {
+@@ -260,0 +271,4 @@
++	if (client->pending_length > 4096) {
++		ipc_client_disconnect(client);
++		return 0;
++	}
+@@ -632,2 +646 @@
+-		if (received == -1)
+-		{
++		if (received != (ssize_t)payload_length || memchr(buf, 0, payload_length)) {
+@@ -640,0 +654,40 @@
++
++	// Waybar may select a numbered workspace. Never pass arbitrary text to
++	// execute_command, even from the approved peer.
++	if (payload_type == IPC_COMMAND) {
++		char expected[192];
++		bool allowed = false;
++		for (int i = 1; i <= 9; ++i) {
++			int n = snprintf(expected, sizeof(expected),
++				"workspace --no-auto-back-and-forth \"%d\"", i);
++			bool match = !strcmp(buf, expected);
++			snprintf(expected + n, sizeof(expected) - n,
++				"; move workspace to output \"\"; workspace --no-auto-back-and-forth \"%d\"", i);
++			match |= !strcmp(buf, expected);
++			snprintf(expected, sizeof(expected), "workspace  \"%d\"", i);
++			if (match || !strcmp(buf, expected)) {
++				free(buf);
++				buf = calloc(32, 1);
++				if (!buf) {
++					ipc_client_disconnect(client);
++					return;
++				}
++				snprintf(buf, 32, "workspace number %d", i);
++				payload_length = strlen(buf);
++				allowed = true;
++				break;
++			}
++		}
++		if (!allowed) {
++			sway_log(SWAY_ERROR, "Declined non-workspace panel command");
++			free(buf);
++			ipc_client_disconnect(client);
++			return;
++		}
++	} else if (payload_type != IPC_GET_WORKSPACES && payload_type != IPC_GET_OUTPUTS &&
++			payload_type != IPC_SUBSCRIBE && payload_type != IPC_GET_TREE &&
++			payload_type != IPC_GET_VERSION) {
++		free(buf);
++		ipc_client_disconnect(client);
++		return;
++	}
+--- a/sway/input/seatop_move_floating.c
++++ b/sway/input/seatop_move_floating.c
+@@ -4,0 +5 @@
++#include "snap.h"
+@@ -16,0 +18 @@
++	snap_edges(e->con, seat->cursor->cursor);

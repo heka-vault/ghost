@@ -60,8 +60,22 @@ fn main() -> anyhow::Result<()> {
     ghostd::timing::mark_process_start();
     // Private desktop child. No daemon settings, logging or vault access.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-worker")) {
+        if std::env::args_os().any(|a| a == "--seat") {
+            return ghostd::desktop::worker::serve(ghostd::desktop::worker::Pixels)
+                .map_err(Into::into);
+        }
         return ghostd::desktop::worker::serve(ghostd::desktop::worker::Native::default())
             .map_err(Into::into);
+    }
+    // The packaged session asks which descriptor contract this build takes.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("desktop-session-abi")) {
+        println!("{}", ghostd::desktop::compositor::ABI);
+        return Ok(());
+    }
+    // Ghost's own session hands its owner four descriptors at 80–83. Take
+    // them before any thread or child exists (compositor/README.md).
+    if ghostd::desktop::compositor::adopt() {
+        eprintln!("ghostd: attached to Ghost's desktop session");
     }
     // `settings.env` first, so every command (and the log level) reads it however Ghost was
     // started: a plain `ghostd run` from a shell, or a launcher that loaded it already.

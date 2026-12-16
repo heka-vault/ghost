@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+prefix=/usr/lib/ghost-desktop
+test -x "$prefix/bin/ghost-session"
+grep -Fx 'Name=Ghost Desktop' /usr/share/wayland-sessions/ghost-desktop.desktop
+grep -Fx "Exec=$prefix/bin/ghost-session" /usr/share/wayland-sessions/ghost-desktop.desktop
+grep -Fx 'default=gtk' /usr/share/xdg-desktop-portal/ghost-portals.conf
+"$prefix/bin/sway" --version
+libraries=(libwlroots-0.19.so)
+if grep -qx swayfx "$prefix/bin/ghost-base"; then
+    libraries=(libscenefx-0.5.so libwlroots-0.20.so)
+fi
+mapfile -t resolved < <(ldd "$prefix/bin/sway" | awk '/lib(scenefx|wlroots)-/ {print $3}')
+for i in "${!libraries[@]}"; do
+    [[ $(realpath "${resolved[i]}") == "$prefix/lib/${libraries[i]}" ]]
+    echo "Private ${libraries[i]} verified"
+done
+timeout -k 5s 20s "$prefix/bin/ghost-headless" "$prefix" /usr/bin/python3 -I /usr/share/ghost-desktop/install-client.py
+echo 'Pass. The installed compositor supplied a fixture window and frame to its private client.'

@@ -48,3 +48,12 @@ struct window_info {
 	char name[64], app[64], title[128];
 };
 struct match_box { uint16_t x, y, width, height; };
+
+// PAIRED schedules one committed frame with a second, plain slot.
+// FRAME word 31 is one plus the number of geometry records, zero if absent.
+enum { PAIRED = 25, GEOMETRY = SPRITE + 256 * 256 * 4 };
+struct window_geometry {
+	uint64_t id;
+	int64_t x, y, width, height, radius, left, top, right, bottom;
+};
+_Static_assert(GEOMETRY + MAX_WINDOWS * sizeof(struct window_geometry) <= SLOT, "geometry fits");

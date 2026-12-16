@@ -1,0 +1,26 @@
+#!/bin/bash
+# Production variant of ../build. Keep source pins in that script.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+prefix=${1:?provide a fresh private prefix}
+if [[ -n ${GHOST_COMPOSITOR_BUILD_ROOT:-} ]]; then
+    work=$GHOST_COMPOSITOR_BUILD_ROOT/patches
+    mkdir "$work"
+else
+    work=$(mktemp -d)
+fi
+trap 'rm -rf "$work"' EXIT
+cp "$here"/../{build,*.patch,ghost.c,ghost.h,protocol.h,drawing.c,windows.inc,open.c,xim-locale.c} "$work"
+cp -r "$here/../themes" "$work/"
+base=${GHOST_BASE:-swayfx}
+[[ $base == sway || $base == swayfx ]]
+# Keep the source pins, verification, and patch order shared with the lab.
+patch --batch --fuzz=0 -d "$work" -p1 <"$here/ozone.patch"
+if [[ $base == sway ]]; then cat "$here/pixman-drm.patch" >>"$work/01-wlroots.patch"; fi
+pieces=$here/../session.d
+cat "$pieces/03-desktop.patch" >>"$work/02-$base.patch"
+for file in sway/shell.h sway/input/snap.h; do
+    diff -u --label /dev/null --label "b/$file" /dev/null "$pieces/${file##*/}" \
+        >>"$work/02-$base.patch" || [[ $? == 1 ]]
+done
+GHOST_COMPOSITOR_SOURCE_DIR=${2:-} "$work/build" "$prefix" --production

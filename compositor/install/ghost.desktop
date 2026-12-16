@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Ghost
+Comment=The Ghost voice desktop
+Exec=/usr/local/bin/ghost-wayland-session
+TryExec=/usr/local/bin/ghost-wayland-session
+Type=Application
+DesktopNames=Ghost

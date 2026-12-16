@@ -369,3 +369,19 @@ bundle: ## tauri build: the daemon, the two app binaries, the ONNX Runtime and t
 
 sidecars: ## only the bundle's binaries, the runtime library and the model files, into apps/desktop/src-tauri/ (tauri build does this itself)
 	@scripts/sidecars.sh
+
+##@ The Ghost Wayland session
+
+.PHONY: ghost-session-install ghost-session-system ghost-session-uninstall ghost-session-check
+ghost-session-install: ## build and install the private Ghost desktop
+	@compositor/install/manage install $(GHOST_SESSION_ARGS)
+
+ghost-session-system: ## install Ubuntu dependencies and register Ghost with GDM
+	@compositor/install/manage system $(GHOST_SESSION_ARGS)
+
+ghost-session-uninstall: ## remove the private Ghost desktop and its GDM entry
+	@compositor/install/manage uninstall $(GHOST_SESSION_ARGS)
+
+ghost-session-check: ## check the installed Ghost desktop with a disposable headless fixture
+	@if [ "$(GHOST_SESSION_ARGS)" = --deb ]; then /usr/bin/ghost-desktop-check; \
+	else compositor/install/manage check $(GHOST_SESSION_ARGS); fi

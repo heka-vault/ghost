@@ -1,0 +1,136 @@
+#!/bin/bash
+# Inside a disposable Ubuntu 26.04 amd64 container, with an output mount.
+set -euo pipefail
+. /etc/os-release
+[[ $ID == ubuntu && $VERSION_ID == 26.04 && $(dpkg --print-architecture) == amd64 ]]
+export LC_ALL=C.UTF-8 TZ=UTC DEBIAN_FRONTEND=noninteractive
+umask 022
+here=$(dirname "$(realpath "$0")")
+root=$(realpath "$here/../..")
+out=$(realpath "${1:?provide an output directory}")
+version=${2:?provide the Ghost application version}
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:?set to the release commit timestamp}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $SOURCE_DATE_EPOCH =~ ^[0-9]+$ ]]
+# Stable build paths keep compiler output independent of mktemp names.
+work=/tmp/ghost-desktop-build
+mkdir "$work"
+trap 'rm -rf "$work"' EXIT
+
+apt-get update -qq
+mapfile -t runtime < <(cat "$here/depends" "$here/recommends")
+apt-cache policy "${runtime[@]}" libwayland-dev wayland-protocols libdisplay-info-dev libdrm-dev
+mapfile -t build_deps < <(sed '/^python3$/,$d' "$root/compositor/install/packages")
+apt-get install -y -qq --no-install-recommends "${build_deps[@]}" hwdata \
+    dpkg-dev file lintian patch patchelf python3 xwayland >/dev/null
+
+stage=$work/stage
+prefix=/usr/lib/ghost-desktop
+private=$stage$prefix
+share=$stage/usr/share/ghost-desktop
+doc=$stage/usr/share/doc/ghost-desktop
+mkdir -p "$stage/DEBIAN" "$doc" "$share" "$work/tmp"
+# Preserve the existing production build's verified source pins and patch order.
+export GHOST_COMPOSITOR_BUILD_ROOT=$work/tmp
+"$root/compositor/install/build" "$private" "$work/source"
+install -m755 "$root/compositor/install/launch.py" "$private/bin/ghost-session"
+install -m755 "$root/compositor/install/ozone" "$private/bin/ghost-ozone"
+install -m755 "$root/compositor/session" "$private/bin/ghost-headless"
+install -m755 "$root/tools/desktop-access/stack/install-client.py" "$share/install-client.py"
+install -m644 "$root/compositor/install/sway.conf" "$share/sway.conf"
+GHOST_THEME_SOURCE_DIR="$work/source" XDG_CONFIG_HOME="$share/desktop" "$root/compositor/session.d/prepare"
+# Kvantum reads its selector from XDG_CONFIG_DIRS but looks up the
+# selected assets in a fixed system path. Use our own theme name.
+if [[ -d "$share/desktop/Kvantum/Dracula" ]]; then
+    for ext in kvconfig svg; do
+        install -Dm644 "$share/desktop/Kvantum/Dracula/Dracula.$ext" \
+            "$stage/usr/share/Kvantum/GhostDracula/GhostDracula.$ext"
+    done
+    sed -i 's/^theme=Dracula$/theme=GhostDracula/' "$share/desktop/Kvantum/kvantum.kvconfig"
+    rm -r "$share/desktop/Kvantum/Dracula"
+fi
+find "$share/desktop" -type d -exec chmod 0755 {} +
+find "$share/desktop" -type f -exec chmod 0644 {} +
+install -Dm644 "$root/compositor/session.d/portals.conf" \
+    "$stage/usr/share/xdg-desktop-portal/ghost-portals.conf"
+install -Dm644 "$here/ghost-desktop.desktop" "$stage/usr/share/wayland-sessions/ghost-desktop.desktop"
+install -Dm755 "$here/check" "$stage/usr/bin/ghost-desktop-check"
+mkdir -p "$stage/usr/share/man/man1"
+gzip -9n < "$here/ghost-desktop-check.1" > "$stage/usr/share/man/man1/ghost-desktop-check.1.gz"
+install -Dm755 "$here/postinst" "$stage/DEBIAN/postinst"
+
+rm -r "$private/include" "$private/lib/pkgconfig"
+patchelf --set-rpath '$ORIGIN/../lib' "$private/bin/sway"
+if [[ -f "$private/lib/libscenefx-0.5.so" ]]; then
+    patchelf --set-rpath '$ORIGIN' "$private/lib/libscenefx-0.5.so"
+fi
+strip --strip-unneeded -R .comment "$private/bin/"{sway,ghost-open} "$private/lib/"*.so*
+chmod 0644 "$private/lib/"*.so*
+# dpkg-shlibdeps resolves the internal wlroots SONAME but omits it from Depends.
+mkdir "$work/debian"
+printf 'Source: ghost-desktop\n\nPackage: ghost-desktop\nArchitecture: any\nDescription: Ghost Desktop\n' > "$work/debian/control"
+libs=$(cd "$work" && dpkg-shlibdeps -O -l"$private/lib" --ignore-missing-info \
+    "$private/bin/sway" "$private/bin/ghost-open" "$private/lib/"*.so*)
+export version libs
+python3 - "$here" "$stage" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+packaging, stage = map(Path, sys.argv[1:])
+libs = os.environ["libs"].removeprefix("shlibs:Depends=")
+assert re.search(r"\blibc6\b", libs), libs
+depends = (packaging / "depends").read_text().split() + [libs]
+recommends = (packaging / "recommends").read_text().split()
+control = (packaging / "control").read_text().format(
+    version=os.environ["version"],
+    depends=", ".join(depends),
+    recommends=", ".join(recommends),
+)
+(stage / "DEBIAN/control").write_text(control)
+PY
+
+{
+    cat "$here/copyright"
+    printf '\nGhost MIT license\n\n'
+    cat "$root/LICENSE"
+    printf '\nSway MIT license\n\n'
+    cat "$work/source/LICENSE.Sway"
+    if [[ -f "$work/source/LICENSE.SceneFX" ]]; then
+        printf '\nSceneFX MIT license\n\n'
+        cat "$work/source/LICENSE.SceneFX"
+    fi
+    if [[ -f "$work/source/dracula-gtk.tar.gz" ]]; then
+        printf '\nDracula ports (MIT) and GTK assets (GPL-3.0)\n\n'
+        cat "$root/compositor/themes/dracula"/LICENSE.*
+        printf '\nDracula GTK, cursor and Kvantum assets from dracula/gtk.\nSee /usr/share/common-licenses/GPL-3 and dracula-gtk.tar.gz in upstream-source.tar.gz.\n'
+        rm "$share/desktop/dracula/share/themes/Dracula/LICENSE"
+    fi
+    printf '\nwlroots MIT license\n\n'
+    cat "$work/source/LICENSE.wlroots"
+    printf '\npnp.ids copyright and XFree86 1.0 license\n\n'
+    cat /usr/share/doc/pnp.ids/copyright "$here/LICENSE.XFree86"
+    printf '\nUbuntu wayland-protocols copyright\n\n'
+    cat /usr/share/doc/wayland-protocols/copyright
+} > "$doc/copyright"
+cp -r /usr/share/wayland-protocols "$work/source/"
+cp /usr/share/wayland/wayland.xml /usr/share/hwdata/pnp.ids "$work/source/"
+tar --sort=name --mode=u+rwX,go=rX --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+    -C "$work/source" -cf - . | gzip -n > "$doc/upstream-source.tar.gz"
+(
+    cd "$root"
+    tar --sort=name --mode=u+rwX,go=rX --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+        -cf - LICENSE compositor/build compositor/*.{c,h,inc,patch} \
+        compositor/session compositor/themes compositor/install compositor/session.d compositor/debian \
+        tools/desktop-access/stack/install-client.py
+) | gzip -n > "$doc/ghost-source.tar.gz"
+printf 'ghost-desktop (%s) resolute; urgency=medium\n\n  * Package the Ghost Desktop Wayland session.\n\n -- Eric Polerecky <detroitpro@gmail.com>  %s\n' \
+    "$version" "$(date -Ru -d "@$SOURCE_DATE_EPOCH")" | gzip -9n > "$doc/changelog.gz"
+
+deb=$out/ghost-desktop_${version}_amd64.deb
+(cd "$stage" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+dpkg-deb --root-owner-group -Zxz --build "$stage" "$deb"
+lintian --allow-root --display-info "$deb"
+dpkg-deb --contents "$deb"
+stat --format='%s bytes %n' "$deb"

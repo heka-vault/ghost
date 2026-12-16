@@ -1,0 +1,15 @@
+font=Ubuntu 12
+background-color=#282a36f5
+text-color=#f8f8f2ff
+border-color=#bd93f9
+border-size=2
+border-radius=14
+margin=14
+padding=15
+width=340
+height=125
+default-timeout=4500
+anchor=top-right
+[urgency=critical]
+border-color=#ff5555
+default-timeout=0

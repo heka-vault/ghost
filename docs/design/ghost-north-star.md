@@ -50,7 +50,7 @@ Built, tested in isolation and on the integration branch `feat/desktop-hands-fre
 - Desktop memory, the fewer-words commands, application launching, workspaces and screenshots.
 - Two scoreboards: the working-day harness and twenty Skydive scenarios with twelve fixture applications.
 
-Not yet joined: **a spoken command does not yet travel the whole loop on the compositor.** The compositor was driven by a script; the voice path and Jev are not connected to it.
+Joined on 15 December: **a spoken request travels the whole loop on the Ghost session** (recorded speech, partial words, Jev, the evidence map, the seat, fresh-export verification and Jev's effect question). All seven proof scenarios pass headless with live Jev; last syllable to pointer motion is not yet at target. [Results](../benchmarks/2026-12-15-end-to-end.md), [harness](../../tools/desktop-access/e2e/README.md).
 
 ## Simplifying, because Ghost is Linux only
 

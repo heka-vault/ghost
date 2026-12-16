@@ -2,6 +2,7 @@
 //! down the old worker and starting a new one. No operation crosses that
 //! boundary. After an uncertain action, inspect the effect before accepting
 //! a new instruction.
+mod desk;
 mod server;
 pub(crate) mod wire;
 
@@ -23,8 +24,8 @@ use tokio_util::sync::CancellationToken;
 pub use super::atspi::Failure as ObservationError;
 use super::targets::{Choice, Context, Outcome};
 use super::windows;
-use super::{browser, edit, hands, overlay, pointer, portal, reader, shell};
-pub use server::{Backend, Native, serve};
+use super::{browser, compositor, edit, hands, overlay, pointer, portal, reader, seat, shell};
+pub use server::{Backend, Native, Pixels, serve};
 use wire::{Reply, Request, receive, send};
 
 const OWNER: &str = "GHOST_DESKTOP_OWNER";
@@ -100,7 +101,28 @@ impl Worker {
     /// Pass a command for the internal `ghostd --desktop-worker` entry
     /// point or a disposable harness using [serve]. No public listener.
     pub async fn start(command: Command, deadlines: Deadlines) -> io::Result<Self> {
-        Self::launch(command, deadlines, None).await
+        Self::launch(command, deadlines, None, None).await
+    }
+
+    /// A worker for Ghost's own session: one copy of the compositor's four
+    /// descriptors at 80–83 of the child, nothing else inherited. The
+    /// command must run `serve` with `--seat` (`ghostd --desktop-worker --seat`).
+    pub async fn start_seat(
+        command: Command,
+        deadlines: Deadlines,
+        seat: compositor::Descriptors,
+    ) -> io::Result<Self> {
+        Self::launch(command, deadlines, None, Some(seat)).await
+    }
+
+    /// `ghostd --desktop-worker --seat` beside this executable.
+    pub async fn start_native_seat(
+        seat: compositor::Descriptors,
+        deadlines: Deadlines,
+    ) -> io::Result<Self> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command.args(["--desktop-worker", "--seat"]);
+        Self::start_seat(command, deadlines, seat).await
     }
 
     /// Only the native desktop child receives a portal socket. Its stdout
@@ -112,7 +134,7 @@ impl Worker {
     ) -> io::Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
         command.arg("--desktop-worker");
-        Self::launch(command, deadlines, vault.map(|v| (v, mode))).await
+        Self::launch(command, deadlines, vault.map(|v| (v, mode)), None).await
     }
 
     pub fn grants(&self) -> watch::Receiver<portal::Status> {
@@ -123,7 +145,15 @@ impl Worker {
         mut command: Command,
         deadlines: Deadlines,
         grant: Option<(Arc<Passwords>, portal::Mode)>,
+        seat: Option<compositor::Descriptors>,
     ) -> io::Result<Self> {
+        let seated = seat.is_some();
+        if let Some(seat) = seat {
+            // SAFETY: only dup2 and fcntl run between fork and exec.
+            unsafe {
+                command.pre_exec(move || seat.place_in_child());
+            }
+        }
         let (stdout, portal_socket) = if grant.is_some() {
             let (owner, peer) = UnixStream::pair()?;
             command.arg("--portal");
@@ -137,9 +167,16 @@ impl Worker {
             .env_clear()
             .envs(crate::passwords::child_env())
             .env(OWNER, std::process::id().to_string())
+            .envs(seated.then_some((compositor::ENV, "1")))
             .stdin(Stdio::from(OwnedFd::from(child)))
             .stdout(stdout)
-            .stderr(Stdio::null())
+            // Diagnostics for a disposable session only (GHOST_SEAT_DEBUG):
+            // kinds and numbers, never words or pixels.
+            .stderr(if std::env::var_os("GHOST_SEAT_DEBUG").is_some() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .kill_on_drop(true)
             .spawn()?;
         let generation = match timeout(deadlines.startup, receive(&mut stream)).await {
@@ -174,6 +211,30 @@ impl Worker {
             mailbox,
             task,
         })
+    }
+
+    /// One request to Ghost's own session. A lost reply to an action can't
+    /// say whether input landed, so this generation is retired.
+    pub async fn seat(&self, request: seat::Request) -> seat::Reply {
+        let look = matches!(request, seat::Request::Look);
+        let budget = match request {
+            seat::Request::Look => self.deadlines.observe.max(Duration::from_secs(6)),
+            // An application may take seconds to map its first window.
+            seat::Request::Launch(_) => self.deadlines.perform.max(Duration::from_secs(10)),
+            _ => self.deadlines.perform.max(Duration::from_secs(6)),
+        };
+        match self.submit(Request::Seat(request), budget).await {
+            Ok(Reply::Seat(reply)) => reply,
+            Err(Failure::Busy | Failure::Stopped) if look => seat::Reply::Look(None),
+            _ if look => seat::Reply::Look(None),
+            Err(Failure::Busy | Failure::Stopped) => {
+                seat::Reply::Done(seat::Done::refused(seat::Outcome::Unavailable))
+            }
+            _ => {
+                self.cancel();
+                seat::Reply::Done(seat::Done::refused(seat::Outcome::Uncertain))
+            }
+        }
     }
 
     pub(super) async fn screen(&self, changes: bool) -> Option<String> {
@@ -516,7 +577,8 @@ async fn supervise(
                 | (Request::Perform { .. }, Reply::Performed(_))
                 | (Request::Pointer { .. }, Reply::Pointer(_))
                 | (Request::Point { .. }, Reply::Pointed(_))
-                | (Request::Focused, Reply::Focused(_)) => Ok(reply),
+                | (Request::Focused, Reply::Focused(_))
+                | (Request::Seat(_), Reply::Seat(_)) => Ok(reply),
                 (Request::Shell(_) | Request::ChooseApp { .. }, Reply::Shelled(_, id))
                     if id.generation == generation =>
                 {
