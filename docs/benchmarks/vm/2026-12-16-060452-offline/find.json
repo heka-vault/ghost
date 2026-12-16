@@ -1,0 +1,58 @@
+{
+  "name": "find",
+  "text": "Find all the comments that mention ghost",
+  "expected": "Two visible matching lines marked in Chat",
+  "passed": true,
+  "ms": 7698,
+  "first_event_ms": null,
+  "played": "Find all the comments that mention ghosts.",
+  "events": {
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "find",
+      "",
+      "done",
+      "receipt",
+      4150
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 17 labels on 1 outputs",
+    "seat: look: output 3 text Partial, 44 shapes, 18 named",
+    "seat: look took 2399 ms",
+    "seat: find: 27 lines, 0 hits on output 3",
+    "seat: find: 27 lines, 2 hits on output 3",
+    "seat: refused on a busy export; arming again",
+    "seat: find took 4146 ms",
+    "2026-12-16T11:09:09.013130Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:09:09.036208Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "chat_at_start": [
+    [
+      "open",
+      "chat"
+    ],
+    [
+      "paint",
+      620,
+      420,
+      0,
+      1
+    ],
+    [
+      "focus",
+      true
+    ]
+  ],
+  "said": [
+    {
+      "at": 13.71,
+      "text": ""
+    }
+  ]
+}

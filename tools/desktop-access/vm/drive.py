@@ -1,5 +1,6 @@
 """Play real-time speech through QEMU. Never inject an action or a transcript."""
 
+import array
 import json
 import subprocess
 import sys
@@ -21,6 +22,33 @@ EXPECTED = {
     "sidebar": "Sidebar becomes visible",
     "switch": "The selected thread changes to Release notes",
 }
+
+
+# The recorder's format (`parec`'s default): 44.1 kHz, 16-bit, stereo.
+SPEAKER_BYTES_PER_SECOND = 44100 * 2 * 2
+QUIET_PEAK = 330  # about -40 dBFS
+QUIET_SECONDS = 2.0
+
+
+def silent(chunk):
+    """True when no sample in this stretch of the recording is louder than QUIET_PEAK."""
+    samples = array.array("h", chunk[: len(chunk) // 2 * 2])
+    return not samples or max(map(abs, samples)) < QUIET_PEAK
+
+
+def wait_quiet(speaker, limit=40):
+    """Wait, as a person would, until Ghost has stopped speaking. Returns ms waited."""
+    start = time.monotonic()
+    need = int(QUIET_SECONDS * SPEAKER_BYTES_PER_SECOND) // 4 * 4
+    while time.monotonic() - start < limit:
+        size = speaker.stat().st_size
+        if size > need + 44:
+            with speaker.open("rb") as f:
+                f.seek(size - size % 4 - need)
+                if silent(f.read(need)):
+                    break
+        time.sleep(0.5)
+    return round((time.monotonic() - start) * 1000)
 
 
 def vm(*args):
@@ -51,9 +79,15 @@ def matches(name, events, journal, lines, attached, width):
     if name == "calculator":
         return {"open", "paint"} <= {e[0] for e in events.get("calculator", [])}
     if name == "dictate":
+        # As coordinator/e2e.rs judges it: both sentences, any case and
+        # punctuation, on one line, and nothing sent.
         texts = [e["text"] for e in lab if e["kind"] == "text" and e["thread"] == "login"]
-        return texts[-1:] == ["Ghost types every word I say. Then I send it."] and not any(
-            e["kind"] == "send" for e in lab
+        text = texts[-1].lower() if texts else ""
+        return (
+            "types every word i say" in text
+            and "then i send it" in text
+            and "\n" not in text
+            and not any(e["kind"] == "send" for e in lab)
         )
     if name == "send":
         sends = [e for e in lab if e["kind"] == "send"]
@@ -111,8 +145,10 @@ def step(out, name, text, width, began):
         if matches(name, width=width, **change):
             elapsed = round((time.monotonic() - start) * 1000)
             break
-    # Include late events and duplicate actions. Give spoken feedback time to finish.
+    # Include late events and duplicate actions, and let Ghost finish speaking:
+    # the next request is not played over Ghost's reply.
     time.sleep(3)
+    quiet = wait_quiet(out / "speaker.wav")
     change = delta(before, observe())
     passed = matches(name, width=width, **change)
     if name == "wake":
@@ -127,6 +163,7 @@ def step(out, name, text, width, began):
         ms=elapsed,
         first_event_ms=first_event,
         played=played,
+        quiet_wait_ms=quiet,
         **change,
     )
 

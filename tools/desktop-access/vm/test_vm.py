@@ -137,6 +137,30 @@ class VoiceChecks(unittest.TestCase):
                 with self.subTest(script=script, call=call):
                     self.assertIn("DPkg::Lock::Timeout=", call)
 
+    def test_dictation_is_judged_as_the_repository_judges_it(self):
+        def lab(text, *more):
+            return {"threads": [dict(kind="text", thread="login", text=text), *more]}
+
+        sent = dict(kind="send", thread="login", key="k", duplicate=False, text="")
+        for events, expected in [
+            (lab("Ghost types every word I say. Then I send it."), True),
+            (lab("Ghost types every word I say, then I send it"), True),
+            (lab("Ghost types every word I say."), False),
+            (lab("Ghost types every word I say.\nThen I send it."), False),
+            (lab("Ghost types every word I say. Then I send it.", sent), False),
+        ]:
+            with self.subTest(events=events):
+                self.assertEqual(matches("dictate", events, [], [], True, 1280), expected)
+
+    def test_quiet_means_no_sample_over_the_peak(self):
+        import array
+
+        from drive import QUIET_PEAK, silent
+
+        self.assertTrue(silent(b""))
+        self.assertTrue(silent(array.array("h", [0, QUIET_PEAK - 1, -QUIET_PEAK + 1]).tobytes()))
+        self.assertFalse(silent(array.array("h", [0, -QUIET_PEAK, 0]).tobytes()))
+
     def test_lost_worker_is_an_action_failure(self):
         from report import describe
 
