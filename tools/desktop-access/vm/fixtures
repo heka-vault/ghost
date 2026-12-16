@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+root=$HOME/vm/ghost
+zip=electron-v44.4.2-linux-x64.zip
+if [[ ! -f $root/$zip ]]; then
+    curl -fsSL --retry 3 "https://github.com/electron/electron/releases/download/v44.4.2/$zip" -o "$root/$zip.part"
+    mv "$root/$zip.part" "$root/$zip"
+fi
+echo "ad71063e77da29a647f872b090478f9fa9ccffd67de7b2ae6315409cf1f13436  $root/$zip" | sha256sum -c -
+./vm ssh 'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3-gi-cairo unzip libnss3 libxss1 libatk-bridge2.0-0 libgbm1 libasound2t64'
+tar -cf - launch-fixture fixture_jev.py -C "$root" "$zip" -C "$PWD/../day/fixtures" desktop.py \
+    -C "$PWD/../electron" main.js threads.html threads.js | ./vm ssh 'tar -xf -'
+./vm ssh bash -se <<'GUEST'
+mkdir -p ghost-seat-fixtures electron-lab .local/share/applications
+mv main.js threads.html threads.js electron-lab/
+unzip -qo electron-v44.4.2-linux-x64.zip -d electron
+cat >.local/share/applications/calculator.desktop <<APP
+[Desktop Entry]
+Name=Calculator
+Type=Application
+Exec=$HOME/launch-fixture calculator
+APP
+sudo install -Dm644 .local/share/applications/calculator.desktop /usr/local/share/applications/calculator.desktop
+GUEST
