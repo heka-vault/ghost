@@ -25,6 +25,7 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(DAY))
 sys.path.insert(0, str(HERE))
 
+import fixture_state as adapters  # noqa: E402
 import score  # noqa: E402
 
 # Plain-language titles and "what should happen" sentences for every capability gap.
@@ -221,11 +222,35 @@ GAP_PLAIN = {
 }
 
 
-def find_latest_scorecard():
-    cards = sorted((REPO / "docs/benchmarks").glob("*-skydive-real.md"))
+def _card_run_id(path):
+    try:
+        head = path.read_text(encoding="utf-8")[:500]
+    except OSError:
+        return ""
+    m = re.search(r"run `([^`]+)`", head)
+    return m.group(1) if m else ""
+
+
+def find_latest_scorecard(run_id=None):
+    bench = REPO / "docs/benchmarks"
+    cards = sorted(bench.glob("*-skydive-real*.md"))
     if not cards:
         return None
-    return cards[-1]
+    if run_id:
+        for card in reversed(cards):
+            if _card_run_id(card) == run_id:
+                return card
+    return max(cards, key=lambda c: (_card_run_id(c), c.name))
+
+
+def resolve_published_scorecard(scorecard_path, run_id=None):
+    """Return the published scorecard under docs/benchmarks/, never a bare temp scorecard.md."""
+    bench = (REPO / "docs/benchmarks").resolve()
+    if scorecard_path is not None:
+        resolved = Path(scorecard_path).resolve()
+        if resolved.parent == bench and resolved.exists():
+            return resolved
+    return find_latest_scorecard(run_id)
 
 
 def parse_headline_score(scorecard_path):
@@ -236,82 +261,138 @@ def parse_headline_score(scorecard_path):
     return m.group(1) if m else None
 
 
+def _entry_misfires(entry):
+    """Return concrete unrequested-change descriptions for `entry`, ignoring bookkeeping/Stop."""
+    if entry.get("wrong_changes"):
+        return [score._format_misfire(m) for m in entry["wrong_changes"]]
+    if entry.get("outcome") == "wrong":
+        return list(entry.get("evidence") or [])
+    # Cycle 1+ ledger entries record `wrong_changes` explicitly; empty means no misfire.
+    if "wrong_changes" in entry:
+        return []
+    # Legacy pre-Cycle-1 entries lacked `wrong_changes`; filter fixture_changed honestly.
+    said_lower = [s.strip().lower() for s in (entry.get("said") or [])]
+    is_stop = said_lower == ["stop"]
+    out = []
+    for item in entry.get("fixture_changed") or []:
+        key = item.split(":", 1)[0].strip()
+        if adapters.is_bookkeeping(key):
+            continue
+        if is_stop and (
+            (key == "input_state" and '-> "released"' in item)
+            or key in ("stop_releases", "keys_held", "buttons_held")
+        ):
+            continue
+        out.append(item)
+    return out
+
+
+def _short_quote(text, limit=78):
+    clean = " ".join(str(text).split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 3] + "..."
+
+
+def _format_actions(entries):
+    counts = Counter()
+    for e in entries:
+        did = e.get("ghost_did") or []
+        if not did:
+            counts["no seat action"] += 1
+            continue
+        last = did[-1]
+        kind = last.get("kind") or "action"
+        outcome = last.get("outcome")
+        label = f"{kind} ({outcome})" if outcome else kind
+        counts[label] += 1
+    parts = [f"{label} on {n}" if len(entries) > 1 else label for label, n in counts.most_common(2)]
+    return ", ".join(parts)
+
+
+def _sample_quotes(entries, max_quotes=2):
+    seen = []
+    for e in entries:
+        line = " ".join(s.strip() for s in (e.get("ghost_said") or []) if s and s.strip())
+        if not line:
+            continue
+        q = _short_quote(line)
+        if q not in seen:
+            seen.append(q)
+        if len(seen) >= max_quotes:
+            break
+    return seen
+
+
 def summarize_now(entries):
-    """Build one plain-language sentence describing what actually happens now."""
+    """Build one specific plain-language sentence from what Ghost actually said and did."""
+    n = len(entries)
     stages = Counter(e.get("stage", "Jev") for e in entries)
-    top_stage, top_count = stages.most_common(1)[0]
-    misfires = [e for e in entries if e.get("outcome") == "wrong" or e.get("fixture_changed")]
-    help_hits = sum(
-        1 for e in entries if any("Desktop mode. Say" in s for s in (e.get("ghost_said") or []))
-    )
-    silent_hits = sum(1 for e in entries if not (e.get("ghost_said") or []))
-    not_seen_hits = sum(
-        1
-        for e in entries
-        if any(s.startswith(("I don't see", "I can't see")) for s in (e.get("ghost_said") or []))
-    )
-    unknown_app_hits = sum(
-        1
-        for e in entries
-        if any("I don't know an app called" in s for s in (e.get("ghost_said") or []))
-    )
+    top_stage, _ = stages.most_common(1)[0]
+    misfires = [(e, _entry_misfires(e)) for e in entries]
+    misfires = [(e, mf) for e, mf in misfires if mf]
 
     if misfires:
-        m = misfires[0]
-        changed = "; ".join(m.get("fixture_changed") or m.get("evidence") or [])
+        m, mf = misfires[0]
+        changed = "; ".join(mf)
+        quotes = _sample_quotes([m], 1)
+        said_part = f" (saying '{quotes[0]}')" if quotes else ""
         return (
-            f"Ghost misses {len(entries)} step(s) here (most often at {top_stage}) and even"
-            f" misfired on {m['scenario']} step {m['step']} ({changed[:120]})."
+            f"Ghost misses {n} step(s) here and misfired on {m['scenario']} step {m['step']}"
+            f"{said_part}: {changed[:130]}."
         )
-    if silent_hits == len(entries):
+
+    silent_hits = sum(1 for e in entries if not any(e.get("ghost_said") or []))
+    if silent_hits == n:
         return (
-            f"Ghost stays silent on all {len(entries)} step(s) here instead of confirming the"
-            " action or reporting state."
+            f"Ghost stayed silent with {_format_actions(entries)} on"
+            f" {'this step' if n == 1 else f'all {n} steps'}."
         )
-    if help_hits >= max(1, len(entries) // 2):
-        return (
-            "Ghost does not recognize these requests yet and replies with the generic desktop"
-            f" help prompt on {help_hits} of {len(entries)} step(s)."
-        )
-    if not_seen_hits >= max(1, len(entries) // 2):
-        return (
-            "Ghost understands the command class but cannot visually locate the target on"
-            f" {not_seen_hits} of {len(entries)} step(s) ('I don't see ...')."
-        )
-    if unknown_app_hits >= max(1, len(entries) // 2):
-        return (
-            "Ghost misparses the phrasing as an unknown app name ('I don't know an app"
-            f" called ...') on {unknown_app_hits} of {len(entries)} step(s)."
-        )
+
+    quotes = _sample_quotes(entries, 2)
+    quote_text = " or ".join(f"'{q}'" for q in quotes)
+    actions = _format_actions(entries)
+
     if top_stage == "hearing":
-        return (
-            f"Speech recognition drops or splits key words on {top_count} of {len(entries)}"
-            " step(s) before Ghost can act."
-        )
+        sample = next((e for e in entries if e.get("stage") == "hearing"), entries[0])
+        said = _short_quote(" / ".join(sample.get("said") or []), 45)
+        heard = _short_quote(" / ".join(sample.get("heard") or []) or "(nothing)", 45)
+        prefix = f"On {n} step(s) (hearing), " if n > 1 else ""
+        return f"{prefix}Parakeet heard '{heard}' instead of '{said}' before Ghost could act."
+
     if top_stage == "verifying":
+        ev = next((item for e in entries for item in (e.get("evidence") or []) if item), "")
+        ev_short = _short_quote(ev, 85) if ev else "the fixture showed no verified outcome"
+        if n == 1:
+            return (
+                f"Ghost ran {actions} and replied {quote_text}, but verification failed"
+                f" ({ev_short})."
+            )
         return (
-            f"Ghost performs an action and says it succeeded on {top_count} of {len(entries)}"
-            " step(s), but the target fixture shows no verified outcome."
+            f"Across {n} steps, Ghost ran {actions} (for example replying {quote_text}),"
+            f" but verification failed (e.g. {ev_short})."
         )
+
     if top_stage == "acting":
+        if n == 1:
+            return f"Ghost attempted {actions} and replied {quote_text}."
+        return f"Across {n} steps, Ghost stopped at acting ({actions}), replying {quote_text}."
+
+    if n == 1:
+        if actions == "no seat action":
+            return f"Ghost took no seat action and replied {quote_text}."
+        return f"Ghost tried {actions} and replied {quote_text}."
+
+    stage_breakdown = ", ".join(f"{cnt} {st}" for st, cnt in stages.most_common(2))
+    if all(not (e.get("ghost_did") or []) for e in entries):
         return (
-            f"Ghost refuses before delivering input on {top_count} of {len(entries)} step(s)"
-            " because the screen changed or the target could not be bound."
+            f"Across {n} steps ({stage_breakdown}), Ghost took no seat action and replied"
+            f" e.g. {quote_text}."
         )
-    sample = next((s for e in entries for s in (e.get("ghost_said") or []) if s), "")
-    if sample:
-        short = sample if len(sample) <= 90 else sample[:87] + "..."
-        return (
-            f"Ghost fails at {top_stage} on {top_count} of {len(entries)} step(s)"
-            f" (for example replying: '{short}')."
-        )
-    return (
-        f"Ghost fails at {top_stage} on {top_count} of {len(entries)} step(s)"
-        " without completing the task."
-    )
+    return f"Across {n} steps ({stage_breakdown}), Ghost ran {actions}, replying e.g. {quote_text}."
 
 
-def generate(ledger_path, scorecard_path=None):
+def generate(ledger_path, scorecard_path=None, out_path=None):
     prof = score.profile()
     by_name = {score.load(f)["name"]: score.load(f) for f in score.scenario_files()}
     total_steps = sum(len(s["step"]) for s in by_name.values())
@@ -363,18 +444,30 @@ def generate(ledger_path, scorecard_path=None):
         key=lambda kv: (-len(kv[1]), -gap_weight[kv[0]], kv[0]),
     )
 
-    headline = parse_headline_score(scorecard_path) or "see latest scorecard"
-    stages = Counter(e.get("stage", "Jev") for e in entries)
-    misfire_entries = [
-        e for e in entries if e.get("outcome") == "wrong" or e.get("fixture_changed")
-    ]
-    card_rel = (
-        scorecard_path.relative_to(REPO).as_posix()
-        if scorecard_path and scorecard_path.is_relative_to(REPO)
-        else str(scorecard_path or "")
+    published_card = resolve_published_scorecard(scorecard_path, run_id=latest_run)
+    headline = (
+        parse_headline_score(scorecard_path)
+        or parse_headline_score(published_card)
+        or "see latest scorecard"
     )
+    stages = Counter(e.get("stage", "Jev") for e in entries)
+    misfire_entries = [(e, _entry_misfires(e)) for e in entries]
+    misfire_entries = [(e, mf) for e, mf in misfire_entries if mf]
     commit_short = str(sample_entry.get("commit", ""))[:8]
-    card_name = Path(card_rel).name
+    if published_card is not None:
+        base_dir = (
+            Path(out_path).resolve().parent
+            if out_path is not None
+            else (REPO / "docs/benchmarks").resolve()
+        )
+        try:
+            card_href = published_card.resolve().relative_to(base_dir).as_posix()
+        except ValueError:
+            card_href = published_card.name
+        card_label = published_card.name
+        card_link = f"[{card_label}]({card_href})"
+    else:
+        card_link = "no published scorecard yet"
 
     lines = [
         "# Ghost Desktop rough edges",
@@ -389,7 +482,7 @@ def generate(ledger_path, scorecard_path=None):
         "",
         f"- **Latest real-loop run:** `{latest_run}` ({sample_entry.get('date', '')},"
         f" commit `{commit_short}`, Jev `{sample_entry.get('jev', 'unknown')}`)",
-        f"- **Latest scorecard:** [{card_name}]({card_name}) — **{headline}**"
+        f"- **Latest scorecard:** {card_link} — **{headline}**"
         f" ({len(entries)} failing steps logged across {total_scenarios} scenarios"
         f" / {total_steps} steps)",
         "- **Ledger:** [skydive-real.md](ledger/skydive-real.md)"
@@ -409,8 +502,8 @@ def generate(ledger_path, scorecard_path=None):
             "## Safety misfires observed",
             "",
         ]
-        for m in misfire_entries:
-            changes = "; ".join(m.get("fixture_changed") or m.get("evidence") or [])
+        for m, mf in misfire_entries:
+            changes = "; ".join(mf)
             req = " / ".join(m.get("said", []))
             lines.append(
                 f"- **{m['scenario']} step {m['step']}** (requested: *{req}*): "
@@ -460,7 +553,7 @@ def main(argv=None):
     p.add_argument(
         "--scorecard",
         type=Path,
-        default=find_latest_scorecard(),
+        default=None,
     )
     p.add_argument(
         "--out",
@@ -468,7 +561,7 @@ def main(argv=None):
         default=REPO / "docs/benchmarks/rough-edges.md",
     )
     args = p.parse_args(argv)
-    report = generate(args.ledger, args.scorecard)
+    report = generate(args.ledger, args.scorecard, out_path=args.out)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(report, encoding="utf-8")
     print(f"Wrote {args.out} ({len(report.splitlines())} lines)")

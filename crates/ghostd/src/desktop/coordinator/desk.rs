@@ -8,7 +8,15 @@
 //! the observation it was asked about; an answer for another view, step or
 //! revision is dropped. Nothing is dispatched before the final words.
 
+mod adapter;
+mod calendar;
+mod gestures;
+mod proof;
 mod queue;
+#[cfg(test)]
+mod recovery_tests;
+mod resume;
+mod windows;
 use super::understand;
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,7 +89,7 @@ pub struct Trace {
 
 /// A click held for the operator's yes: the task, until when a yes may
 /// confirm it, and the view and number it was chosen from.
-type Held = (Task, Instant, Option<(View, u64)>);
+type Held = (Task, Instant, Option<(View, u64, String)>);
 
 /// What was prepared from the newest read while the person was speaking.
 #[derive(Default)]
@@ -90,6 +98,8 @@ struct Early {
     /// The words a target was prepared for, the view and Jev's number.
     target: Option<(String, u64, u64)>,
     speech: Option<(String, Answer, u64)>,
+    /// A held confirmation keeps the reviewed expected result with its view.
+    receipt: String,
     /// The view was just looked at for these final words: no second look.
     fresh: bool,
 }
@@ -118,6 +128,14 @@ pub(crate) struct Desk {
     confirmed: bool,
     /// Never read an unrelated OCR line back as the last edit.
     readback: Option<[u8; 32]>,
+    /// A prior save receipt can identify a show control, never authorize a save.
+    saved: Option<[u8; 32]>,
+    mark: Option<gestures::Anchor>,
+    /// An incomplete draft request can accept a spoken destination only.
+    draft_until: Option<Instant>,
+    /// The last natural request did not end in a verified window change, so
+    /// "that one" no longer names a window the person just pointed at.
+    reference_unsettled: bool,
 }
 
 impl Desk {
@@ -137,7 +155,44 @@ impl Desk {
             held: None,
             confirmed: false,
             readback: None,
+            saved: None,
+            mark: None,
+            draft_until: None,
+            reference_unsettled: false,
         }
+    }
+
+    fn stopped(
+        &mut self,
+        controls: &mut dyn Controls,
+        heard: &Utterance,
+        interrupted: bool,
+    ) -> Reply {
+        controls.cancel();
+        self.epoch += 1;
+        self.held = None;
+        self.confirmed = false;
+        self.literal = None;
+        self.continuing = false;
+        self.draft_until = None;
+        self.readback = None;
+        self.early = Early::default();
+        let line = if interrupted {
+            "Stopped. I cancelled the rest. The last change is unconfirmed."
+        } else {
+            "Stopped. I cancelled pending actions."
+        };
+        if let Some(tx) = &self.traces {
+            let _ = tx.send(Trace {
+                kind: "stop",
+                endpoint_ns: mono(heard.endpoint),
+                final_ns: mono(heard.recognized),
+                feedback_ns: now_ns(),
+                said: line.into(),
+                ..Default::default()
+            });
+        }
+        Reply::say(line)
     }
 
     fn context(&self, revision: u64) -> Context {
@@ -254,7 +309,7 @@ impl Desk {
         {
             // Partial decisions only warm the proposals. Final words
             // get a fresh observation even if the transcript is identical.
-            let _ = self.accepts(&p, revision).await;
+            let _ = self.select(&p, revision).await;
             return;
         }
         let label = match seat_task(words) {
@@ -318,16 +373,17 @@ impl Desk {
     /// and number it was held on. The worker still checks the target is
     /// current before input, and a changed screen looks again; an unchanged
     /// one saves the Look (about 0.7 s).
-    fn confirm(&mut self, task: &Task, kept: Option<(View, u64)>) {
+    fn confirm(&mut self, task: &Task, kept: Option<(View, u64, String)>) {
         self.confirmed = true;
         let label = match task {
             Task::Send => "send",
             Task::Click(label) => label.as_str(),
             _ => return,
         };
-        if let Some((view, number)) = kept {
+        if let Some((view, number, receipt)) = kept {
             self.early = Early {
                 target: Some((normal(label), view.view, number)),
+                receipt,
                 view: Some((view, Instant::now())),
                 fresh: true,
                 ..Early::default()
@@ -363,7 +419,10 @@ impl Desk {
             },
         };
         let Some(view) = view else {
-            return Err(Box::new(("I can't see the screen right now.".into(), None)));
+            return Err(Box::new((
+                "I can't see the screen. I didn't click.".into(),
+                Some(Done::refused(Outcome::Unavailable)),
+            )));
         };
         trace.view_ns = view.ready_ns;
         let (candidates, exact) = choices(&view, label);
@@ -389,10 +448,36 @@ impl Desk {
             eprintln!("e2e labels: {seen:?}");
         }
         match exact.len() {
-            0 => return Err(Box::new((format!("I don't see {label}."), refused()))),
+            0 => {
+                use crate::desktop::vision::locate;
+                // A dialog in front: nothing behind it is offered, so say
+                // what is in front instead of only what is missing.
+                let line = match locate::in_front(&view.windows) {
+                    Some(_) => {
+                        let on: Vec<&str> = view
+                            .labels
+                            .iter()
+                            .filter(|l| l.words.len() <= 32)
+                            .map(|l| l.words.as_str())
+                            .take(4)
+                            .collect();
+                        if on.is_empty() {
+                            format!("A dialog is in front, so I won't press {label} behind it.")
+                        } else {
+                            format!(
+                                "A dialog is in front, so I won't press {label} behind it. It shows {}.",
+                                on.join(", ")
+                            )
+                        }
+                    }
+                    None => format!("I don't see {label}. I didn't click."),
+                };
+                return Err(Box::new((line, refused())));
+            }
             1 => {}
             n => {
-                let line = format!("I see {n} called {label}. Say which one.");
+                let n = crate::desktop::vision::locate::count_word(n);
+                let line = format!("I see {n} called {label}. I didn't click. Say which one.");
                 return Err(Box::new((line, refused())));
             }
         }
@@ -410,7 +495,21 @@ impl Desk {
             .map(|(_, w)| w.as_str())
             .take(16)
             .collect();
-        let action = format!("click {label}");
+        // Ghost presses the words on screen. When they are not literally
+        // the spoken name (a close reading, a longer label, a dialog's own
+        // dismissal), Jev binds and judges those words, never the spoken
+        // ones: "click No thanks", not "click Dismiss".
+        let seen = view
+            .labels
+            .iter()
+            .find(|l| l.number == number)
+            .map_or(label, |l| l.words.as_str());
+        let reference = if normal(seen) == normal(label) {
+            label
+        } else {
+            seen
+        };
+        let action = format!("click {reference}");
         let prepared = early
             .target
             .filter(|(l, v, n)| *l == normal(label) && *v == view.view && *n == number);
@@ -422,7 +521,7 @@ impl Desk {
                 return (Some(Answer::Target(number)), now_ns());
             }
             let q = Question::Target {
-                reference: label,
+                reference,
                 candidates: &names,
                 pointed: None,
                 highlighted: None,
@@ -467,7 +566,7 @@ impl Desk {
         }
         if self.jev.is_some() {
             if target.0 != Some(Answer::Target(number)) {
-                let line = format!("I couldn't be sure which {label}. Say it again.");
+                let line = "I couldn't be sure which one. I didn't click. Say it again.".into();
                 return Err(Box::new((line, refused())));
             }
             // Uncertain or consequential: hold input and settle it by voice.
@@ -484,7 +583,7 @@ impl Desk {
             // credentials at RISK_FLAG) or by the label's own words. "Send
             // it" is the operator's own send. A request that does not name
             // its target still needs Jev to call it ordinary.
-            let kept = Some((view.clone(), number));
+            let kept = Some((view.clone(), number, early.receipt));
             match (&risk.0, consequence(label)) {
                 _ if self.confirmed => {}
                 (Some(Answer::Risk(decide::Risk::Send)), _) if sending => {}
@@ -533,6 +632,16 @@ impl Desk {
         task: Task,
         heard: &Utterance,
     ) -> (Reply, Trace) {
+        self.run_reviewed(controls, task, heard, None).await
+    }
+
+    async fn run_reviewed(
+        &mut self,
+        controls: &mut dyn Controls,
+        task: Task,
+        heard: &Utterance,
+        step: Option<&queue::Bound>,
+    ) -> (Reply, Trace) {
         self.turn += 1;
         self.step += 1;
         let words: &str = &heard.words;
@@ -553,7 +662,38 @@ impl Desk {
             _ => None,
         };
         let started = Instant::now();
-        let (done, label) = match &task {
+        let receipt = std::mem::take(&mut early.receipt);
+        let marker = step.map_or(receipt.as_str(), |b| b.contains.as_str());
+        let prior = if self.confirmed && !marker.is_empty() {
+            early.view.as_ref().map(|(v, _)| v.clone())
+        } else if !marker.is_empty() || matches!(task, Task::Launch(_)) {
+            let Some(view) = self.inspect(controls).await else {
+                return self.finish(
+                    controls,
+                    &task,
+                    trace,
+                    "I can't see the starting screen. I didn't act.".into(),
+                    Some(Done::refused(Outcome::Refused)),
+                    None,
+                    started,
+                );
+            };
+            if matches!(task, Task::Click(_)) {
+                early = Early {
+                    view: Some((view.clone(), Instant::now())),
+                    receipt: marker.to_owned(),
+                    fresh: true,
+                    ..Early::default()
+                };
+            }
+            Some(view)
+        } else {
+            None
+        };
+        if matches!(&task, Task::Click(label) if normal(label)=="save") {
+            self.saved = None;
+        }
+        let (mut done, label) = match &task {
             Task::Click(label) => {
                 let first = self
                     .click(controls, label, words, early, speech, &mut trace, false)
@@ -561,7 +701,11 @@ impl Desk {
                 // The view from speech onset was out of date: nothing was
                 // sent, so look again and decide once more.
                 let first = match first {
-                    Ok(done) if done.outcome == Outcome::Changed => {
+                    Ok(done)
+                        if done.outcome == Outcome::Changed
+                            && marker.is_empty()
+                            && !self.confirmed =>
+                    {
                         self.click(
                             controls,
                             label,
@@ -595,7 +739,27 @@ impl Desk {
                     }
                 }
             }
-            Task::Type(text) => (act(controls, seat::typed_request(text, words)).await, None),
+            Task::Type(text) => {
+                let request = match step {
+                    Some(b) if !b.destination.is_empty() => {
+                        Request::Type(text.clone(), Some(b.destination.clone()))
+                    }
+                    Some(_) => Request::Type(text.clone(), None),
+                    None => seat::typed_request(text, words),
+                };
+                (act(controls, request).await, None)
+            }
+            Task::Window(Placement::Full) if spoken_words == "make this full screen" => (
+                act(
+                    controls,
+                    Request::ManageWindow(seat::WindowAction::Fullscreen(
+                        seat::WindowTarget::Focused,
+                        true,
+                    )),
+                )
+                .await,
+                None,
+            ),
             Task::Window(place) => (act(controls, Request::Window(*place)).await, None),
             Task::Launch(name) => (
                 act(controls, Request::Launch(name.clone())).await,
@@ -606,43 +770,30 @@ impl Desk {
                 Some(w.clone()),
             ),
         };
-        // Jev's effect question on the two crops the worker took of the
-        // same rectangle, before and after. Bound to this step.
-        let crops = done.crops.as_ref().and_then(seat::Crops::decode);
-        let judged = matches!(done.outcome, Outcome::Verified | Outcome::Unverified);
-        let effect = match crops {
-            Some((before, after)) if judged => {
-                let expectation = expectation(&task, label.as_deref());
-                let b = self.observation(1, 0);
-                let a = self.observation(2, 0);
-                let question = Question::Effect {
-                    expectation: &expectation,
-                    before: Crop {
-                        observation: b,
-                        privacy: Privacy::Clear,
-                        png: &before,
-                    },
-                    after: Crop {
-                        observation: a,
-                        privacy: Privacy::Clear,
-                        png: &after,
-                    },
-                };
-                let answer = self.ask(a, question, Privacy::Clear).await;
-                trace.jev_effect_ns = now_ns();
-                trace.jev.push(format!("effect={answer:?}"));
-                match answer {
-                    Some(Answer::Effect(decide::Effect::Observed)) => Some(true),
-                    Some(Answer::Effect(decide::Effect::Absent)) => Some(false),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
+        let effect = self
+            .verify(
+                controls,
+                &task,
+                &mut done,
+                &mut trace,
+                prior.as_ref(),
+                marker,
+            )
+            .await;
         if std::mem::take(&mut self.bubbling) {
             let _ = controls.seat(Request::Bubble(None)).await;
         }
-        let line = spoken(&task, label.as_deref(), &done, effect);
+        let line = if marker == "saved"
+            && matches!(done.outcome, Outcome::Unavailable | Outcome::Uncertain)
+            && let Some(old) = prior.as_ref()
+            && let Some(line) = self
+                .reconcile_save(controls, old, done.times.input_ns)
+                .await
+        {
+            line
+        } else {
+            spoken(&task, label.as_deref(), &done, effect)
+        };
         self.finish(controls, &task, trace, line, Some(done), effect, started)
     }
 
@@ -661,15 +812,7 @@ impl Desk {
         self.epoch += 1;
         self.confirmed = false;
         if let Some(done) = &done {
-            trace.outcome = Some(done.outcome);
-            trace.count = done.count;
-            let t = done.times;
-            trace.evidence_ns = t.evidence_ns;
-            trace.permit_ns = t.permit_ns;
-            trace.motion_ns = t.motion_ns;
-            trace.input_ns = t.input_ns;
-            trace.fresh_ns = t.fresh_ns;
-            trace.verified_ns = t.verified_ns;
+            trace.record(done);
             if let Some(m) = controls.memory() {
                 let record = super::super::memory::record::seat(
                     task,
@@ -714,11 +857,10 @@ fn kind(task: &Task) -> &'static str {
     }
 }
 
-fn expectation(task: &Task, label: Option<&str>) -> String {
+fn expectation(task: &Task) -> String {
     match task {
-        Task::Click(_) => format!(
-            "the {} control was pressed and the window responded",
-            label.unwrap_or("named")
+        Task::Click(label) => format!(
+            "The result of activating {label} is newly visible. A pointer, hover or focus change alone is insufficient."
         ),
         Task::Type(_) => "new text appeared in the focused text field".into(),
         Task::Window(Placement::OtherMonitor) => {
@@ -734,17 +876,24 @@ fn expectation(task: &Task, label: Option<&str>) -> String {
 /// Ghost's sentence for an outcome. Never repeats what was typed.
 fn spoken(task: &Task, label: Option<&str>, done: &Done, effect: Option<bool>) -> String {
     if let Some(reason) = &done.reason {
-        return reason.spoken();
+        return match reason {
+            seat::Reason::NoField(_) | seat::Reason::SeveralWindows(..)
+                if matches!(task, Task::Type(_)) =>
+            {
+                format!("{} I didn't type anything.", reason.spoken())
+            }
+            _ => reason.spoken(),
+        };
     }
     let seen = done.outcome == Outcome::Verified && effect != Some(false);
     match done.outcome {
         Outcome::Verified | Outcome::Unverified if !seen => match task {
-            Task::Click(l) => format!("I clicked {l}, but I couldn't see it change."),
+            Task::Click(l) => format!("I clicked {l} once. I couldn't confirm the result."),
             Task::Type(_) => {
                 "I typed it, but I couldn't confirm it landed. Check the field.".into()
             }
             Task::Window(_) => "I asked for that, but the window didn't end up there.".into(),
-            Task::Launch(n) => format!("I asked to open {n}, but no window appeared yet."),
+            Task::Launch(n) => format!("I asked to open {n}, but I couldn't confirm its window."),
             Task::Find(w) => format!("I don't see {w} on screen."),
             Task::Send => {
                 "I pressed Send, but I couldn't see it go. Check before sending again.".into()
@@ -761,17 +910,19 @@ fn spoken(task: &Task, label: Option<&str>, done: &Done, effect: Option<bool>) -
             },
             Task::Send => "Sent.".into(),
         },
-        Outcome::Changed => "The screen changed before I could act. Say it again.".into(),
+        Outcome::Changed => "The screen changed. I didn't act.".into(),
         Outcome::Refused => match task {
-            Task::Type(_) => "There's no text field in focus.".into(),
-            Task::Launch(n) => format!("I don't know an app called {n}."),
-            Task::Window(_) => "There's no window in focus.".into(),
+            Task::Type(_) => "There's no text field in focus. I didn't type.".into(),
+            Task::Launch(n) => format!("I don't know an app called {n}. I didn't open anything."),
+            Task::Window(_) => "There's no window in focus. I didn't move anything.".into(),
             _ => format!(
                 "I couldn't do that{}.",
                 label.map(|l| format!(" with {l}")).unwrap_or_default()
             ),
         },
-        Outcome::Unavailable => "The desktop session isn't available.".into(),
+        Outcome::Unavailable => {
+            "The desktop session isn't available. I couldn't confirm the action.".into()
+        }
         Outcome::Uncertain => "I'm not sure that went through. Check before trying again.".into(),
     }
 }
@@ -850,16 +1001,13 @@ fn normal(s: &str) -> String {
         .to_lowercase()
 }
 
-/// Up to sixteen numbered labels for Jev (the exact ones first, then those
-/// sharing a word), and the numbers whose label equals the spoken name.
+/// Up to sixteen numbered labels for Jev (the matching ones first, then
+/// those sharing a word), and the numbers the spoken name can mean
+/// (`vision::locate`: the same words, a close reading, or a dialog's own
+/// dismissing control).
 fn choices(view: &View, label: &str) -> (Vec<(u64, String)>, Vec<u64>) {
     let wanted = normal(label);
-    let exact: Vec<u64> = view
-        .labels
-        .iter()
-        .filter(|l| normal(&l.words) == wanted)
-        .map(|l| l.number)
-        .collect();
+    let exact: Vec<u64> = crate::desktop::vision::locate::locate(view, label).numbers;
     let words: Vec<&str> = wanted.split(' ').collect();
     let mut out: Vec<(u64, String)> = view
         .labels
@@ -1046,29 +1194,30 @@ pub(super) async fn listen(
             desk.literal = Some(heard.endpoint + CONTINUE);
             desk.continuing = true;
         }
+        if let Some(until) = desk.draft_until.take()
+            && heard.began <= until
+            && !local
+            && !typing
+            && let Some(completed) = understand::complete_draft(&heard.words)
+        {
+            *heard.words = completed;
+        }
         // A held click: the operator's own yes presses it once; anything
         // else lets it go.
+        let mut confirmed = None;
         if let Some((task, until, kept)) = desk.held.take()
+            && !local
             && Instant::now() < until
         {
             use ghost_core::confirmation::{Verdict, classify_confirmation};
             match classify_confirmation(&heard.words) {
                 Verdict::Affirmative => {
                     desk.confirm(&task, kept);
-                    let (reply, mut trace) = desk.run(controls, task, &heard).await;
-                    if !reply.line.is_empty() {
-                        trace.feedback_ns = now_ns();
-                        let cancel = d.stop.child_token();
-                        output.say(&reply.line, d, &cancel).await;
-                    }
-                    if let Some(t) = &desk.traces {
-                        let _ = t.send(trace);
-                    }
-                    continue;
+                    confirmed = Some(task);
                 }
                 Verdict::Negative => {
                     let cancel = d.stop.child_token();
-                    output.say("Okay, I left it.", d, &cancel).await;
+                    output.say("I cancelled that click.", d, &cancel).await;
                     continue;
                 }
                 _ => {}
@@ -1077,43 +1226,18 @@ pub(super) async fn listen(
         if *mode == Mode::Navigation
             && !local
             && !typing
-            && desk.held.is_none()
+            && confirmed.is_none()
             && fast(&heard.words).is_none()
         {
             deferred = gather(&mut heard, rx, &mut partials).await;
         }
         let reply = match route(&heard.words, None) {
-            _ if literal.is_some() => {
-                let task = literal.unwrap();
-                let (reply, mut trace) = desk.run(controls, task, &heard).await;
-                if !reply.line.is_empty() {
-                    trace.feedback_ns = now_ns();
-                    let cancel = d.stop.child_token();
-                    output.say(&reply.line, d, &cancel).await;
-                }
-                if let Some(t) = &desk.traces {
-                    let _ = t.send(trace);
-                }
-                continue;
-            }
             Action::Stop(_) => {
-                controls.cancel();
-                desk.readback = None;
-                desk.early = Early::default();
+                let reply = desk.stopped(controls, &heard, false);
                 if let Some(b) = d.late.voice_bridge.get() {
                     b.silence();
                 }
-                if let Some(tx) = &desk.traces {
-                    let _ = tx.send(Trace {
-                        kind: "stop",
-                        endpoint_ns: mono(heard.endpoint),
-                        final_ns: mono(heard.recognized),
-                        feedback_ns: now_ns(),
-                        said: "Stopped. What next?".into(),
-                        ..Default::default()
-                    });
-                }
-                Reply::say("Stopped. What next?")
+                reply
             }
             Action::Exit => return None,
             Action::Off => {
@@ -1132,11 +1256,11 @@ pub(super) async fn listen(
                 Reply::say("Desktop commands are on.")
             }
             _ if *mode == Mode::Paused => continue,
-            Action::Note(kind, first) if first.trim().is_empty() => {
+            Action::Note(kind, first) if first.trim().is_empty() && literal.is_none() => {
                 return Some(PassiveWake::Note(kind, first));
             }
             other => {
-                let fast = fast(&heard.words);
+                let fast = confirmed.or(literal).or_else(|| fast(&heard.words));
                 if fast.is_none()
                     && matches!(
                         other,
@@ -1153,7 +1277,7 @@ pub(super) async fn listen(
                     if reply.line == super::HELP
                         && !matches!(route(&heard.words, None), Action::Help)
                     {
-                        Reply::say(super::skills::clarify(&heard.words, None))
+                        Reply::say(super::skills::clarify(&[], None))
                     } else {
                         reply
                     }
@@ -1179,29 +1303,30 @@ pub(super) async fn listen(
                                     if std::env::var_os("GHOST_E2E_OUT").is_some() {
                                         HEARD.lock().unwrap().push(u.words.to_string());
                                     }
-                                    if matches!(route(&u.words,None),Action::Stop(_)){break None;}
+                                    if matches!(route(&u.words,None),Action::Stop(_)){break Err(u);}
                                 }
-                                r=&mut work=>break Some(r),
+                                r=&mut work=>break Ok(r),
                             }
                         }
                     };
-                    if let Some((reply, traces)) = finished {
-                        if let Some(t) = &desk.traces {
-                            for mut trace in traces {
-                                trace.feedback_ns = now_ns();
-                                let _ = t.send(trace);
+                    match finished {
+                        Ok((reply, traces)) => {
+                            if let Some(t) = &desk.traces {
+                                for mut trace in traces {
+                                    trace.feedback_ns = now_ns();
+                                    let _ = t.send(trace);
+                                }
                             }
+                            reply
                         }
-                        reply
-                    } else {
-                        controls.cancel();
-                        deferred = None;
-                        desk.readback = None;
-                        desk.early = Early::default();
-                        desk.held = None;
-                        desk.confirmed = false;
-                        desk.literal = None;
-                        Reply::say("Stopped. I didn't continue the remaining steps.")
+                        Err(stop) => {
+                            deferred = None;
+                            let reply = desk.stopped(controls, &stop, true);
+                            if let Some(b) = d.late.voice_bridge.get() {
+                                b.silence();
+                            }
+                            reply
+                        }
                     }
                 }
             }
@@ -1237,12 +1362,20 @@ fn fast(words: &str) -> Option<Task> {
                 && !lower.starts_with("write this")
                 && (lower.contains(" in the ")
                     || lower.contains(" into ")
-                    || lower.contains(" next to ")) =>
+                    || lower.contains(" next to ")
+                    || lower.contains(" beside ")) =>
         {
             None
         }
         Task::Type(_) => Some(task),
         _ if understand::compound(&plain) => None,
+        Task::Launch(_) | Task::Click(_)
+            if super::skills::offers(&plain)
+                .iter()
+                .any(|c| c.skill.family == "window") =>
+        {
+            None
+        }
         Task::Launch(app) if app.contains(' ') || lower.starts_with("start ") && app == "draft" => {
             None
         }
@@ -1260,7 +1393,10 @@ async fn gather(
 ) -> Option<Utterance> {
     let until = Instant::now() + Duration::from_secs(15);
     for _ in 0..7 {
-        let gap = if understand::needs_destination(&strip_address(&heard.words)) {
+        let plain = strip_address(&heard.words);
+        let gap = if understand::needs_destination(&plain)
+            || understand::pending_duration(&plain).is_some()
+        {
             Duration::from_secs(3)
         } else {
             CONTINUE
@@ -1328,7 +1464,7 @@ mod tests {
     use std::sync::Mutex;
 
     /// Jev with one consequences answer (or none), confident elsewhere.
-    struct Judge(Option<(&'static str, f64)>);
+    pub(super) struct Judge(pub(super) Option<(&'static str, f64)>);
 
     #[async_trait]
     impl Jev for Judge {
@@ -1343,8 +1479,8 @@ mod tests {
             let mut answers = Map::new();
             for key in questions.keys() {
                 let row = match key.as_str() {
-                    "partition" | "skill" | "slots" => choice("match", 0.99),
-                    "family" => choice(state["operation"].as_str().unwrap(), 0.99),
+                    "partition" | "skill" => choice("1", 0.99),
+                    "family" => choice(state["options"][0]["operation"].as_str().unwrap(), 0.99),
                     "addressed" => json!({"type":"noul","noul":0.95}),
                     "complete" => choice("finished", 0.99),
                     "cut" => json!({"type":"noul","noul":0.05}),
@@ -1365,6 +1501,7 @@ mod tests {
                             .unwrap_or(0);
                         choice(&n.to_string(), 0.99)
                     }
+                    "effect" => choice("observed", 0.99),
                     "risk" => match self.0 {
                         Some((name, p)) => choice(name, p),
                         None => return Err(JevError::Status(503)),
@@ -1381,10 +1518,13 @@ mod tests {
     }
 
     /// A seat that shows one label and presses what it is asked to.
-    struct Seat {
+    #[derive(Default)]
+    pub(super) struct Seat {
+        pub(super) script: std::collections::VecDeque<Option<SeatReply>>,
+        pub(super) cancels: usize,
         label: String,
-        looks: usize,
-        presses: Arc<Mutex<Vec<(u64, u64)>>>,
+        pub(super) looks: usize,
+        pub(super) presses: Arc<Mutex<Vec<(u64, u64)>>>,
     }
 
     #[async_trait]
@@ -1418,11 +1558,23 @@ mod tests {
         ) -> super::super::Outcome {
             super::super::Outcome::Blocked
         }
-        fn cancel(&mut self) {}
+        fn cancel(&mut self) {
+            self.cancels += 1;
+        }
         fn seat_mode(&self) -> bool {
             true
         }
         async fn seat(&mut self, request: Request) -> Option<SeatReply> {
+            if let Some(reply) = self.script.pop_front() {
+                match request {
+                    Request::Click { view, number } => {
+                        self.presses.lock().unwrap().push((view, number))
+                    }
+                    Request::Look => self.looks += 1,
+                    other => panic!("Unexpected request {other:?}"),
+                }
+                return reply;
+            }
             Some(match request {
                 Request::Look => {
                     self.looks += 1;
@@ -1445,14 +1597,27 @@ mod tests {
                 }
                 Request::Click { view, number } => {
                     self.presses.lock().unwrap().push((view, number));
-                    SeatReply::Done(Done::refused(Outcome::Verified))
+                    let mut done = Done::refused(Outcome::Verified);
+                    done.times = seat::Times {
+                        evidence_ns: 1,
+                        input_ns: 2,
+                        fresh_ns: 3,
+                        verified_ns: 4,
+                        ..Default::default()
+                    };
+                    let png = b"\x89PNG\r\n\x1a\nabcdefgh\x00\x00\x01\x20\x00\x00\x01\x20";
+                    done.crops = Some(seat::Crops::new(
+                        png,
+                        &[png.as_slice(), b"changed"].concat(),
+                    ));
+                    SeatReply::Done(done)
                 }
                 _ => SeatReply::Done(Done::refused(Outcome::Unavailable)),
             })
         }
     }
 
-    fn heard(words: &str) -> Utterance {
+    pub(super) fn heard(words: &str) -> Utterance {
         let now = Instant::now();
         Utterance {
             words: zeroize::Zeroizing::new(words.to_owned()),
@@ -1549,6 +1714,7 @@ mod tests {
                 label: label.into(),
                 looks: 0,
                 presses: presses.clone(),
+                ..Default::default()
             };
             let mut desk = Desk::new(Some(Arc::new(Judge(risk))));
             let (reply, _) = desk.run(&mut seat, task.clone(), &heard(said)).await;
@@ -1706,6 +1872,7 @@ mod tests {
                 label: label.into(),
                 looks: 0,
                 presses: presses.clone(),
+                ..Default::default()
             };
             let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
             let (reply, _) = desk.natural(&mut seat, &heard(words)).await;

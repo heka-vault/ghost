@@ -309,6 +309,25 @@ fn shapes_in(
                 parent,
             });
         } else {
+            // A large outline that is not one box (windows stacked with an
+            // offset, a dialog over its parent's edge) still holds controls:
+            // look inside it as inside a surface.
+            if w >= 100
+                && h >= 100
+                && depth < MAX_INNER_DEPTH
+                && let Some(interior) = inset(c.rect, 2)
+            {
+                let fill = plane.mode(interior);
+                let _ = shapes_in(
+                    plane,
+                    interior,
+                    fill,
+                    [u32::MAX, u32::MAX],
+                    Some(c.rect),
+                    depth + 1,
+                    out,
+                );
+            }
             out.push(Shape {
                 kind: Kind::Mark,
                 rect: c.rect,
@@ -371,6 +390,9 @@ pub fn detect(
     let mut out = Vec::new();
     shapes_in(&plane, area, bg, [width, height], None, 0, &mut out)?;
     sort(&mut out);
+    // An area looked into from two containers (a surface and an outline
+    // around it) yields the same shapes twice: one control, never twins.
+    out.dedup_by(|a, b| a.kind == b.kind && a.rect == b.rect);
     Ok(out)
 }
 

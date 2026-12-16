@@ -4,16 +4,17 @@
     "Draw an arrow from that to the chart"
   ],
   "family": "draw",
-  "pattern": "(?:draw|point) an arrow from (?<from>.+?) to (?:the )?(?<target>.+?)",
+  "pattern": "(?:draw|point) an arrow from (?:the )?(?<from>.+?) to (?:the )?(?<target>.+?)(?: once it settles)?",
   "slots": [
     "from",
     "target"
   ],
   "steps": [
     {
-      "op": "draw",
-      "target": "Arrow from $from to $target",
-      "expect": "changed"
+      "op": "arrow",
+      "target": "$from",
+      "expect": "changed",
+      "destination": "$target"
     }
   ],
   "forbid": []

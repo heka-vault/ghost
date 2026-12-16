@@ -4,6 +4,7 @@
     "Look for parking"
   ],
   "family": "find",
+  "fallback": true,
   "pattern": "(?:look for|search for|find|highlight|mark) (?:the )?(?<query>.+?)",
   "slots": [
     "query"

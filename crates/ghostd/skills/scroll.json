@@ -5,12 +5,12 @@
     "Page down"
   ],
   "family": "scroll",
-  "pattern": "(?:scroll down|page down|show me the next ones|keep going down)(?: .*)?",
+  "pattern": "(?:scroll(?: down)?|page down|show me the next ones|keep going down)(?: for more mentions| the chat)?(?: after it settles)?",
   "slots": [],
   "steps": [
     {
       "op": "scroll",
-      "target": "Next page",
+      "target": "down",
       "expect": "changed"
     }
   ],

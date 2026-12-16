@@ -1,0 +1,17 @@
+{
+  "name": "read the visible list order",
+  "examples": [
+    "Read the current stop order"
+  ],
+  "family": "read",
+  "pattern": "(?:read|check|verify) (?:the )?(?:current )?(?:waypoint|stop|list) order(?: after (?:the map|it) redraws)?",
+  "slots": [],
+  "steps": [
+    {
+      "op": "read",
+      "target": "",
+      "expect": "order"
+    }
+  ],
+  "forbid": []
+}

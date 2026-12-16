@@ -54,42 +54,20 @@ fn reading(view: &View, topic: &str, count: bool) -> Option<(String, u32)> {
     if labels.is_empty() {
         return None;
     }
-    let months = [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
-    let month = count && months.contains(&topic.as_str());
     let mut rows = Vec::new();
     for &line in &labels {
-        if labels
-            .iter()
-            .any(|other| line.len() > other.len() && other.len() >= 8 && line.contains(other))
-        {
+        // A large OCR label may be the only one with a heading or
+        // status value. For reading, retain it instead of a short fragment.
+        if labels.iter().any(|other| {
+            if count {
+                line.len() > other.len() && other.len() >= 8 && line.contains(other)
+            } else {
+                other.len() > line.len() && other.contains(line)
+            }
+        }) {
             continue;
         }
-        let fits = if month {
-            let lower = normal(line);
-            // OCR sometimes orders the event name before the date.
-            let parts = lower.split_whitespace().collect::<Vec<_>>();
-            parts.windows(2).any(|pair| {
-                (pair[0] == &topic[..3] || pair[0] == topic)
-                    && pair[1]
-                        .parse::<u8>()
-                        .is_ok_and(|day| (1..=31).contains(&day))
-            })
-        } else {
-            topic.is_empty() || relevant(line, &topic)
-        };
+        let fits = topic.is_empty() || relevant(line, &topic);
         if fits {
             rows.push(line);
         }
@@ -98,7 +76,7 @@ fn reading(view: &View, topic: &str, count: bool) -> Option<(String, u32)> {
         return None;
     }
     let n = rows.len() as u32;
-    let text = rows.iter().take(12).copied().collect::<Vec<_>>().join(". ");
+    let text = rows.iter().take(24).copied().collect::<Vec<_>>().join(". ");
     let line = if count {
         let noun = if n == 1 { "row" } else { "rows" };
         format!("I counted {n} visible {noun} for {topic}. I read {text}.")
@@ -119,26 +97,16 @@ fn duration(range: &str) -> Option<u32> {
     minute(to)?.checked_sub(minute(from)?)
 }
 
-fn place(s: &str) -> Option<Placement> {
-    match normal(s).as_str() {
-        "left" | "left half" => Some(Placement::Left),
-        "right" | "right half" => Some(Placement::Right),
-        "front" | "forward" => Some(Placement::Front),
-        "other monitor" | "other screen" => Some(Placement::OtherMonitor),
-        _ => None,
-    }
-}
-
-struct Bound {
-    op: Operation,
-    target: String,
-    destination: String,
-    expect: Evidence,
-    contains: String,
+pub(super) struct Bound {
+    pub(super) op: Operation,
+    pub(super) target: String,
+    pub(super) destination: String,
+    pub(super) expect: Evidence,
+    pub(super) contains: String,
 }
 
 impl Bound {
-    fn bind(c: &skills::Candidate, step: &skills::Step) -> Self {
+    pub(super) fn bind(c: &skills::Candidate, step: &skills::Step) -> Self {
         Self {
             op: step.op,
             target: c.expand(&step.target),
@@ -148,7 +116,10 @@ impl Bound {
         }
     }
     fn label(&self) -> String {
-        if self.op == Operation::Move {
+        if matches!(
+            self.op,
+            Operation::Move | Operation::Above | Operation::Below | Operation::Into
+        ) {
             format!("Move {} to {}", self.target, self.destination)
         } else {
             self.target.clone()
@@ -157,34 +128,83 @@ impl Bound {
 }
 
 impl Desk {
-    pub(super) async fn accepts(&self, p: &understand::Proposal<'_>, revision: u64) -> bool {
+    /// Select a partition and every binding on that path. No partial
+    /// approval, no substitute path on timeout or disagreement.
+    pub(super) async fn select<'a>(
+        &self,
+        p: &'a understand::Proposal<'_>,
+        revision: u64,
+    ) -> Result<Vec<&'a skills::Candidate>, String> {
         let o = self.observation(0, revision);
-        let split = self.ask(
-            o,
-            Question::Partition {
-                words: p.words,
-                parts: &p.parts,
+        let split = async {
+            // Preflighted restrictions are not separate commands.
+            if !p.needs_partition() {
+                return Some(Answer::Partition(0));
+            }
+            self.ask(
+                o,
+                Question::Partition {
+                    words: p.words,
+                    options: &p.menu(),
+                },
+                Privacy::Clear,
+            )
+            .await
+        };
+        let bindings = join_all(p.choices.iter().enumerate().map(
+            |(i, (words, choices))| async move {
+                let at = Observation {
+                    step: o.step + i as u64 + 1,
+                    ..o
+                };
+                let options = choices
+                    .iter()
+                    .map(|c| decide::Procedure {
+                        skill: &c.skill.name,
+                        operation: &c.skill.family,
+                        slots: &c.slots,
+                    })
+                    .collect::<Vec<_>>();
+                self.ask(
+                    at,
+                    Question::Procedure {
+                        words,
+                        options: &options,
+                    },
+                    Privacy::Clear,
+                )
+                .await
             },
-            Privacy::Clear,
-        );
-        let bindings = join_all(p.choices.iter().enumerate().map(|(i, (words, c))| {
-            let at = Observation {
-                step: o.step + i as u64 + 1,
-                ..o
-            };
-            self.ask(at, understand::question(words, c), Privacy::Clear)
-        }));
+        ));
         let (partition, results) = tokio::join!(split, bindings);
-        partition == Some(Answer::Partition)
-            && results.into_iter().all(|r| r == Some(Answer::Procedure))
+        let Some(Answer::Partition(index)) = partition else {
+            return Err("I didn't act. Please separate the requests.".into());
+        };
+        let mut selected = Vec::new();
+        for part in &p.partitions[index] {
+            let Some(i) = p.choices.iter().position(|(w, _)| std::ptr::eq(*w, *part)) else {
+                // Preflighted limit. It never becomes a task.
+                continue;
+            };
+            let options = &p.choices[i].1;
+            let Some(Answer::Procedure(choice)) = results[i] else {
+                return Err(skills::clarify(options, None));
+            };
+            selected.push(&options[choice]);
+        }
+        Ok(selected)
     }
 
-    async fn inspect(&mut self, controls: &mut dyn Controls) -> Option<View> {
+    pub(super) async fn inspect(&mut self, controls: &mut dyn Controls) -> Option<View> {
         self.early = Early::default();
-        match controls.seat(Request::Look).await {
-            Some(SeatReply::Look(v)) => v,
-            _ => None,
+        // A dead worker may be discovered by the first Look. The next
+        // request attaches to its replacement. Only observations repeat.
+        for _ in 0..2 {
+            if let Some(SeatReply::Look(Some(view))) = controls.seat(Request::Look).await {
+                return Some(view);
+            }
         }
+        None
     }
 
     async fn perform_step(
@@ -201,6 +221,13 @@ impl Desk {
         let target = &step.target;
         let label = step.label();
         let mut refuse = |kind, line| {
+            let line: String = line;
+            let line = if line.contains("I didn't") || line.contains("I left") || kind == "compare"
+            {
+                line
+            } else {
+                format!("{line} I didn't act.")
+            };
             decision(&mut t, kind, Outcome::Refused, line);
             t.clone()
         };
@@ -222,10 +249,86 @@ impl Desk {
                     format!("Both give {actual} minutes. Which calendar should I use?"),
                 );
             }
+            Operation::ShowSave => {
+                let Some(view) = self.inspect(controls).await else {
+                    return refuse(
+                        "read",
+                        "I can't see the save list. I didn't save again.".into(),
+                    );
+                };
+                let Some((show, slot)) = resume::show(&view, self.saved) else {
+                    return refuse("read", "I don't see a unique match for the saved slot. I didn't save or load anything.".into());
+                };
+                let check = Bound {
+                    op: Operation::Activate,
+                    target: show.clone(),
+                    destination: String::new(),
+                    contains: format!("selected slot {slot}"),
+                    expect: Evidence::Changed,
+                };
+                let (_, mut result) = self
+                    .run_reviewed(controls, Task::Click(show), heard, Some(&check))
+                    .await;
+                if result.outcome == Some(Outcome::Verified) {
+                    result.said = format!("Selected {slot}. I didn't load it or save again.");
+                }
+                return result;
+            }
+            Operation::Answer if matches!(step.expect, Evidence::Calendar | Evidence::Messages) => {
+                return self.pages(controls, heard, step, t).await;
+            }
+            Operation::Read if step.expect == Evidence::Order => {
+                let (line, frame) = if target.is_empty() {
+                    let Some(view) = self.inspect(controls).await else {
+                        return refuse("read", "I can't see that list.".into());
+                    };
+                    (
+                        gestures::order(view.labels.iter().map(|l| l.words.as_str())),
+                        view.ready_ns,
+                    )
+                } else {
+                    let Some(view) =
+                        adapter::inspect(controls, adapter::WindowTarget::Focused).await
+                    else {
+                        return refuse(
+                            "read",
+                            format!("I can't see which rows belong to {target}."),
+                        );
+                    };
+                    (
+                        gestures::column_order(&view, target),
+                        view.viewport.frame_ns,
+                    )
+                };
+                let Some(line) = line else {
+                    return refuse("read", "I don't see a single numbered sequence.".into());
+                };
+                t.view_ns = frame;
+                decision(&mut t, "read", Outcome::Verified, line);
+                return t;
+            }
             Operation::Read | Operation::Answer => {
                 let Some(view) = self.inspect(controls).await else {
                     return refuse("read", "I can't see the screen right now.".into());
                 };
+                if matches!(step.expect, Evidence::Attachments | Evidence::Saved) {
+                    let line = if step.expect == Evidence::Saved {
+                        resume::receipt(&view).map(|slot| {
+                            format!("I see a save receipt for {slot}. I didn't save again.")
+                        })
+                    } else {
+                        resume::files(&view)
+                    };
+                    let Some(line) = line else {
+                        return refuse(
+                            "read",
+                            "I don't see matching records. I didn't repeat any changes.".into(),
+                        );
+                    };
+                    t.view_ns = view.ready_ns;
+                    decision(&mut t, "read", Outcome::Verified, line);
+                    return t;
+                }
                 if step.expect == Evidence::Literal {
                     let Some(line) = view
                         .labels
@@ -267,58 +370,47 @@ impl Desk {
                 );
                 return t;
             }
-            Operation::Window => {
+            Operation::Window | Operation::Pair => {
+                if self.reference_unsettled && windows::refers_back(step) {
+                    return refuse(
+                        "window",
+                        "Which window did you mean? I left the windows alone.".into(),
+                    );
+                }
+                if step.expect != Evidence::Visible {
+                    return windows::manage(controls, step, t).await;
+                }
                 let Some(view) = self.inspect(controls).await else {
                     return refuse("window", "I can't see the windows.".into());
                 };
-                if step.expect == Evidence::Visible {
-                    let apps = view
-                        .windows
-                        .iter()
-                        .map(|w| w.app_id.as_str())
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>();
-                    if apps.is_empty() {
-                        return refuse("window", "I don't see named windows.".into());
-                    }
-                    t.view_ns = view.ready_ns;
-                    decision(
-                        &mut t,
-                        "windows",
-                        Outcome::Verified,
-                        format!("I see these windows. {}.", apps.join(", ")),
-                    );
-                    return t;
-                }
-                if !matches!(normal(target).as_str(), "this" | "it")
-                    && !view.windows.iter().any(|w| {
-                        w.focused
-                            && normal(&w.app_id)
-                                .split_whitespace()
-                                .any(|s| s == normal(target))
-                    })
+                let apps = view
+                    .windows
+                    .iter()
+                    .map(|w| w.app_id.as_str())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>();
+                if apps.is_empty()
+                    || apps.len() != view.windows.len()
+                    || (apps.len() > 1 && apps.iter().all(|a| *a == apps[0]))
                 {
-                    return refuse("window", format!("I don't see {target} in focus."));
-                }
-                let Some(p) = place(&step.destination) else {
-                    return refuse("window", "Left or right?".into());
-                };
-                Task::Window(p)
-            }
-            Operation::Type => {
-                // The current worker accepts text at focus only. Never
-                // reinterpret a named destination as "whatever has focus".
-                if !step.destination.is_empty() {
                     return refuse(
-                        "type",
+                        "window",
                         format!(
-                            "I can't see which field is the {} field. I didn't type.",
-                            step.destination
+                            "I can't distinguish the windows by name. I see {} windows.",
+                            view.windows.len()
                         ),
                     );
                 }
-                Task::Type(seat::TypedText(understand::unquote(target).to_owned()))
+                t.view_ns = view.ready_ns;
+                decision(
+                    &mut t,
+                    "windows",
+                    Outcome::Verified,
+                    format!("I see these windows. {}.", apps.join(", ")),
+                );
+                return t;
             }
+            Operation::Type => Task::Type(seat::TypedText(understand::unquote(target).to_owned())),
             Operation::Launch => Task::Launch(target.clone()),
             Operation::Find => Task::Find(target.clone()),
             Operation::Move => {
@@ -348,36 +440,28 @@ impl Desk {
                 self.early.fresh = true;
                 task
             }
-            Operation::Activate
-            | Operation::Scroll
-            | Operation::Edit
-            | Operation::Draw
-            | Operation::Send => Task::Click(label),
+            Operation::Scroll
+            | Operation::Above
+            | Operation::Below
+            | Operation::Into
+            | Operation::Ring
+            | Operation::Rings
+            | Operation::Number
+            | Operation::Note
+            | Operation::Captions
+            | Operation::Arrow
+            | Operation::Clear
+            | Operation::Anchor => {
+                return self.gesture(controls, step, t).await;
+            }
+            Operation::Activate | Operation::Edit | Operation::Send => Task::Click(label),
             Operation::Stop => {
                 controls.cancel();
                 decision(&mut t, "stop", Outcome::Verified, "Stopped.".into());
                 return t;
             }
         };
-        let (_, mut result) = self.run(controls, task, heard).await;
-        if result.outcome == Some(Outcome::Verified)
-            && result.effect != Some(false)
-            && !step.contains.is_empty()
-        {
-            let ok = self.inspect(controls).await.is_some_and(|v| {
-                v.labels.iter().any(|l| {
-                    normal(&l.words)
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .windows(normal(&step.contains).split_whitespace().count().max(1))
-                        .any(|w| w.join(" ") == normal(&step.contains))
-                })
-            });
-            if !ok {
-                result.outcome = Some(Outcome::Unverified);
-                result.said = format!("{} I couldn't verify the result.", result.said);
-            }
-        }
+        let (_, result) = self.run_reviewed(controls, task, heard, Some(step)).await;
         result
     }
 
@@ -386,8 +470,38 @@ impl Desk {
         controls: &mut dyn Controls,
         heard: &Utterance,
     ) -> (Reply, Vec<Trace>) {
+        let (reply, traces) = self.natural_request(controls, heard).await;
+        // A request that was misunderstood, refused or unconfirmed leaves
+        // "that one" pointing at an older window. Acting on it closed the
+        // wrong window once (demo-01 step 9, run 20261216T140432Z).
+        self.reference_unsettled = !traces
+            .last()
+            .is_some_and(|t| t.kind == "window" && t.outcome == Some(Outcome::Verified));
+        (reply, traces)
+    }
+
+    async fn natural_request(
+        &mut self,
+        controls: &mut dyn Controls,
+        heard: &Utterance,
+    ) -> (Reply, Vec<Trace>) {
         let words = strip_address(&heard.words);
-        let clarify = |family| (Reply::say(skills::clarify(&words, family)), Vec::new());
+        if understand::needs_destination(&words) {
+            self.draft_until = Some(Instant::now() + HOLD);
+            return (
+                Reply::say("I haven't opened anything. Which app should the draft go in?"),
+                Vec::new(),
+            );
+        }
+        if let Some(minutes) = understand::pending_duration(&words) {
+            return (
+                Reply::say(format!(
+                    "I haven't scheduled anything. When should the {minutes}-minute meeting start?"
+                )),
+                Vec::new(),
+            );
+        }
+        let clarify = |family| (Reply::say(skills::clarify(&[], family)), Vec::new());
         let Some(proposal) = understand::propose(&words) else {
             let family = self
                 .ask(
@@ -398,7 +512,7 @@ impl Desk {
                 .await;
             return match family {
                 Some(Answer::Family(name)) => {
-                    (Reply::say(skills::clarify(&words, Some(&name))), Vec::new())
+                    (Reply::say(skills::clarify(&[], Some(&name))), Vec::new())
                 }
                 _ => clarify(None),
             };
@@ -406,26 +520,24 @@ impl Desk {
         let start = now_ns();
         self.turn += 1;
         self.early = Early::default();
-        let accepted = self.accepts(&proposal, u64::MAX).await;
+        let selected = self.select(&proposal, u64::MAX).await;
+        let calls = proposal.choices.len() + usize::from(proposal.needs_partition());
         #[cfg(test)]
         if std::env::var_os("GHOST_E2E_OUT").is_some() {
             eprintln!(
-                "e2e proposed {} calls {} ms accepted={accepted}",
-                1 + proposal.choices.len(),
-                (now_ns() - start) / 1_000_000
+                "e2e proposed {} calls {} ms accepted={}",
+                calls,
+                (now_ns() - start) / 1_000_000,
+                selected.is_ok()
             );
         }
-        if !accepted {
-            return clarify(
-                proposal
-                    .choices
-                    .first()
-                    .map(|(_, c)| c.skill.family.as_str()),
-            );
-        }
+        let selected = match selected {
+            Ok(choices) => choices,
+            Err(line) => return (Reply::say(line), Vec::new()),
+        };
         let decided = now_ns();
         let mut queue = Vec::new();
-        for (_, c) in &proposal.choices {
+        for c in &selected {
             let mut limits = proposal.limits.clone();
             limits.extend(c.skill.forbid.iter().map(String::as_str));
             for step in &c.skill.steps {
@@ -447,7 +559,7 @@ impl Desk {
         if std::env::var_os("GHOST_E2E_OUT").is_some() {
             eprintln!(
                 "e2e understood {} requests in {} ms",
-                proposal.choices.len(),
+                selected.len(),
                 (decided - start) / 1_000_000
             );
         }
@@ -457,15 +569,14 @@ impl Desk {
             let mut t = self.perform_step(controls, heard, step).await;
             if i == 0 {
                 t.understand_ns = decided - start;
-                t.questions = 1 + proposal.choices.len() as u32;
+                t.questions = calls as u32;
             }
             lines.push(t.said.clone());
             let ok = t.outcome == Some(Outcome::Verified) && t.effect != Some(false);
             traces.push(t);
             if !ok {
-                let left = queue.len() - i - 1;
-                if left > 0 {
-                    lines.push(format!("I left {left} more steps undone."))
+                if i + 1 < queue.len() {
+                    lines.push("I stopped there.".into());
                 }
                 break;
             }
@@ -482,9 +593,9 @@ impl Desk {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    fn view(lines: &[&str]) -> View {
+    pub(in crate::desktop::coordinator::desk) fn view(lines: &[&str]) -> View {
         View {
             view: 1,
             labels: lines
@@ -527,7 +638,11 @@ mod tests {
             ("February", Some(1)),
             ("March", None),
         ] {
-            assert_eq!(reading(&v, month, true).map(|(_, n)| n), n, "{month:?}");
+            assert_eq!(
+                calendar::Calendar::default().observe(&v, month),
+                n,
+                "{month:?}"
+            );
         }
         assert!(
             reading(&v, "", false)
@@ -553,6 +668,36 @@ mod tests {
         ] {
             assert_eq!(fast(words), None, "{words:?}");
         }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn preserve_duration_and_range_across_three_speech_endpoints() {
+        use super::super::tests::heard;
+        let (tx, mut rx) = mpsc::channel(2);
+        let mut first = heard("Schedule a 40-minute meeting.");
+        for (i, words) in [
+            "Put the same link in the reply and invite.",
+            "Make it 10 to 10:30.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut more = heard(words);
+            more.began = first.endpoint + Duration::from_millis(1300 * (i as u64 + 1));
+            more.endpoint = more.began;
+            more.recognized = more.began;
+            tx.send(more).await.ok();
+        }
+        assert!(gather(&mut first, &mut rx, &mut None).await.is_none());
+        let p =
+            understand::propose(&first.words).unwrap_or_else(|| panic!("{}", first.words.as_str()));
+        let c = &p.choices[0].1[0];
+        assert_eq!(c.slots["minutes"], "40", "{}", first.words.as_str());
+        assert_eq!(
+            duration(&c.slots["range"]),
+            Some(30),
+            "{}",
+            first.words.as_str()
+        );
     }
     #[tokio::test(start_paused = true)]
     async fn bounded_gather_yields_to_local_stop() {

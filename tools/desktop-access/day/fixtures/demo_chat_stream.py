@@ -109,8 +109,6 @@ def main():
         margin_end=12,
     )
 
-    canvas = Gtk.DrawingArea(content_width=600, content_height=370, hexpand=True, vexpand=True)
-
     def draw(_area, cr, width, height):
         cr.set_source_rgb(0.09, 0.1, 0.13)
         cr.rectangle(0, 0, width, height)
@@ -151,7 +149,7 @@ def main():
                 cr.move_to(width - 42, y + 21)
                 cr.show_text(f"({num})")
 
-    canvas.set_draw_func(draw)
+    canvas = common.make_cairo_canvas(600, 370, draw, hexpand=True, vexpand=True)
 
     def scroll_next(_b=None):
         def _do():

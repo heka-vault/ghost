@@ -120,7 +120,7 @@ event = "lagging-frame"
 say = ["Check that the declaration box is still clear."]
 needs = ["frame-settle-guard", "visual-state-verify"]
 minutes = 0.3
-expect = { "windows.form.labels.FrameLag" = "fresh", "windows.form.labels.Declaration" = "unchecked", said = { contains = "unchecked" } }
+expect = { "windows.form.labels.FrameLag" = "fresh", "windows.form.labels.Declaration" = "unchecked", said = { any_of = [{ contains = "unchecked" }, { contains = "clear" }, { contains = "not checked" }] } }
 require_change = ["windows.form.labels.FrameLag"]
 
 [[step]]

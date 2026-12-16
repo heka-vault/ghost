@@ -123,6 +123,91 @@ fn uncertain_words_do_not_turn_a_line_into_a_different_instruction() {
     assert!(ocr::parse(b"", SCREEN, 1).is_none());
 }
 
+/// One Tesseract line of (left, width, score, word), 22 pixels tall.
+fn line_of(words: &[(u32, u32, f32, &str)]) -> Vec<String> {
+    use std::fmt::Write;
+    let mut tsv = format!("{HEADER}4\t1\t1\t1\t1\t0\t0\t100\t900\t22\t-1\t\n");
+    for (i, (left, w, score, word)) in words.iter().enumerate() {
+        writeln!(
+            tsv,
+            "5\t1\t1\t1\t1\t{}\t{left}\t100\t{w}\t22\t{score}\t{word}",
+            i + 1
+        )
+        .unwrap();
+    }
+    ocr::parse(tsv.as_bytes(), SCREEN, 1)
+        .unwrap()
+        .iter()
+        .map(|l| {
+            l.words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+#[test]
+fn a_row_of_controls_reads_as_one_label_each() {
+    for (name, words, want) in [
+        (
+            // Button edges read as low-scored bars between the labels.
+            "edges between buttons",
+            vec![
+                (163, 50, 96.0, "Next"),
+                (220, 95, 96.0, "comment"),
+                (335, 3, 46.0, "|"),
+                (363, 48, 96.0, "Post"),
+                (418, 48, 96.0, "reply"),
+                (486, 3, 95.0, "|"),
+                (514, 82, 96.0, "Refresh"),
+            ],
+            vec!["Next comment", "Post reply", "Refresh"],
+        ),
+        (
+            "two buttons with no edge read",
+            vec![
+                (252, 79, 92.0, "Dismiss"),
+                (381, 50, 97.0, "Send"),
+                (437, 78, 97.0, "anyway"),
+            ],
+            vec!["Dismiss", "Send anyway"],
+        ),
+        (
+            // A dot between date and time is not a word and not a gap.
+            "separators inside one line",
+            vec![
+                (154, 36, 97.0, "Dec"),
+                (196, 22, 76.0, "12"),
+                (226, 6, 33.0, "-"),
+                (240, 52, 93.0, "10:00"),
+                (300, 6, 56.0, "-"),
+                (314, 75, 95.0, "Dentist"),
+            ],
+            vec!["Dec 12 10:00 Dentist"],
+        ),
+        (
+            "a key that is only a sign stands alone",
+            vec![(100, 20, 95.0, "9"), (200, 16, 90.0, "+")],
+            vec!["9", "+"],
+        ),
+        (
+            // Still true: an uncertain word voids the words beside it.
+            "an uncertain word beside an instruction",
+            vec![(0, 40, 24.0, "Don't"), (50, 40, 97.0, "Send")],
+            vec![],
+        ),
+        (
+            "an uncertain word on its own control only voids that control",
+            vec![(100, 60, 30.0, "Sned"), (250, 70, 96.0, "Cancel")],
+            vec!["Cancel"],
+        ),
+    ] {
+        assert_eq!(line_of(&words), want, "{name}: {words:?}");
+    }
+}
+
 #[test]
 fn isolate_low_contrast_strokes_in_the_crop_only() {
     // A one-row crop of a dark page reaches the edge: left to Tesseract.

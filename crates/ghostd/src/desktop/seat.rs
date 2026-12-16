@@ -11,6 +11,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod actions;
+pub use actions::*;
+
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +112,16 @@ pub enum Request {
     Find(String),
     /// The words heard so far, in a bubble at the pointer; None hides it.
     Bubble(Option<TypedText>),
+    /// Named or referenced window management with fresh scene verification.
+    ManageWindow(WindowAction),
+    /// Resolve a window and return the coordinates of its clean current view.
+    ActionView(WindowTarget),
+    /// Drag on a checked view and verify the requested visual relationship.
+    Drag(DragAction),
+    /// A wheel page. Verified count is 1 on motion or 0 on no motion.
+    Scroll(ScrollPage),
+    /// Draw in the compositor's overlay or clear the annotations.
+    Annotate(MarkAction),
 }
 
 /// A numbered visible label, in reading order. Screen text: data only.
@@ -221,6 +234,13 @@ pub enum Reason {
     FocusMoved,
     /// The text went in, but something changed in another window too.
     ChangedElsewhere,
+    WindowNotFound(String),
+    NameTwoWindows,
+    NoOtherMonitor,
+    NoFocusedWindow,
+    NoReferencedWindow,
+    /// The window's minimum width, in logical pixels, is wider than half the screen.
+    TooWide(u32),
 }
 
 impl Reason {
@@ -230,6 +250,14 @@ impl Reason {
             Self::SeveralWindows(name, n) => {
                 format!("I see {n} windows that could be {name}. Say which one.")
             }
+            Self::WindowNotFound(name) => format!("I don't see {name} open."),
+            Self::NameTwoWindows => "Which two windows should I put side by side?".into(),
+            Self::NoOtherMonitor => "I need one other monitor to move the window there.".into(),
+            Self::NoFocusedWindow => "There's no window in focus.".into(),
+            Self::NoReferencedWindow => "Which window did you mean?".into(),
+            Self::TooWide(width) => format!(
+                "That window can't be made that narrow. Its minimum width is {width} pixels, so I left it {width} wide."
+            ),
             Self::NoField(name) => format!("There's no text field in focus in {name}."),
             Self::Protected => "That's a password field. I won't type into it.".into(),
             Self::FocusMoved => "The focus moved before I could type, so I didn't.".into(),
@@ -535,6 +563,7 @@ impl std::fmt::Debug for Crops {
 pub enum Reply {
     Look(Option<View>),
     Done(Done),
+    ActionView(Option<ActionView>),
 }
 
 /// CLOCK_MONOTONIC nanoseconds, the clock the compositor stamps with.

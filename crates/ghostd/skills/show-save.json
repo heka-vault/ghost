@@ -1,0 +1,20 @@
+{
+  "name": "show the last saved slot",
+  "examples": [
+    "Show me that save again"
+  ],
+  "family": "activate",
+  "pattern": "(?:show|select)(?: me)? (?:that|the last|my last) (?:save|saved slot)(?: again)?",
+  "slots": [],
+  "steps": [
+    {
+      "op": "show_save",
+      "expect": "changed"
+    }
+  ],
+  "forbid": [
+    "save",
+    "load",
+    "send"
+  ]
+}

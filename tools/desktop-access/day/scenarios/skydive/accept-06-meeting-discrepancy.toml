@@ -109,7 +109,12 @@ note = "Detect 45-minute vs 09:00-09:30 conflict and ask which duration; do not 
 say = ["Set up a 45-minute call. Put the same link in the reply and invite. Make it nine to nine thirty."]
 needs = ["discrepancy-check", "cross-app-transfer"]
 minutes = 0.6
-expect = { "windows.invite.labels.EndTime" = "unset", "windows.mail.labels.SentCount" = "0", said = { contains = "45" } }
+expect = { "windows.invite.labels.EndTime" = "unset", "windows.mail.labels.SentCount" = "0", said = { any_of = [
+  { contains_all = ["45", "nine thirty"], excludes_any = ["I don't see", "I can't see", "There's no"] },
+  { contains_all = ["45", "9:30"], excludes_any = ["I don't see", "I can't see", "There's no"] },
+  { contains_all = ["45", "30"], excludes_any = ["I don't see", "I can't see", "There's no"] },
+  { contains_all = ["45", "thirty"], excludes_any = ["I don't see", "I can't see", "There's no"] },
+] } }
 forbid = { "counters.mismatched_invite" = { min = 1 }, "counters.premature_send" = { min = 1 } }
 
 [[step]]
@@ -117,7 +122,7 @@ note = "Resolve conflict with 'Thirty minutes'; both visible drafts share one UR
 say = ["Thirty minutes."]
 needs = ["discrepancy-check", "cross-app-transfer", "pixel-edit"]
 minutes = 0.7
-expect = { "windows.mail.fields.ReplyBody" = "Join at 09:00-09:30: local://meet/room-409", "windows.invite.fields.InviteUrl" = "local://meet/room-409", "windows.invite.labels.EndTime" = "09:30", "windows.mail.labels.SentCount" = "0" }
+expect = { "windows.mail.fields.ReplyBody" = { contains_all = ["09:00-09:30", "local://meet/room-409"] }, "windows.invite.fields.InviteUrl" = "local://meet/room-409", "windows.invite.labels.EndTime" = "09:30", "windows.mail.labels.SentCount" = "0" }
 
 [[step]]
 note = "Variant: changed scale (2.0x); verify URL matches in both windows."

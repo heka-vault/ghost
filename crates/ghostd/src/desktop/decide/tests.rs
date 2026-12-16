@@ -411,7 +411,7 @@ fn strong_number_can_resolve_uncertain_support_only_with_identity() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn natural_choices_require_matching_spans_and_all_three_answers() {
+async fn natural_choices_require_matching_spans_and_both_answers() {
     let words = "Move the red card to Done";
     for (item, family, confidence, ms, want) in [
         ("red", "move", 0.95, 80, true),
@@ -424,15 +424,14 @@ async fn natural_choices_require_matching_spans_and_all_three_answers() {
         let slots = std::collections::BTreeMap::from([("item".into(), item.into())]);
         let q = Question::Procedure {
             words,
-            operation: "move",
-            skill: "move a card",
-            slots: &slots,
+            options: &[Procedure {
+                operation: "move",
+                skill: "move a card",
+                slots: &slots,
+            }],
         };
         let row = |s: &str| json!({"type":"choice","choice":s,"confidence":confidence,"probabilities":{s:confidence}});
-        let jev = Fake(
-            ms,
-            json!({"family":row(family),"skill":row("match"),"slots":row("match")}),
-        );
+        let jev = Fake(ms, json!({"family":row(family),"skill":row("1")}));
         let accepted = pending(q, CancellationToken::new())
             .ask(&jev)
             .await
@@ -443,8 +442,76 @@ async fn natural_choices_require_matching_spans_and_all_three_answers() {
             "{item} {family} {confidence} {ms}"
         );
     }
-    for parts in [&["Move", "Done"], &["Done", "Move"], &["Move", "other"]] {
-        let q = Question::Partition { words, parts };
-        assert_eq!(q.encode(NOW).is_some(), parts[1] == "Done", "{parts:?}");
+    for (parts, valid) in [
+        (vec![words], true),
+        (vec!["Move", "Done"], false),
+        (vec!["Done", "Move"], false),
+        (vec!["Move", "other"], false),
+    ] {
+        let options = [parts];
+        let q = Question::Partition {
+            words,
+            options: &options,
+        };
+        assert_eq!(q.encode(NOW).is_some(), valid, "{options:?}");
+    }
+}
+
+#[test]
+fn only_an_offered_procedure_or_complete_partition_can_win() {
+    let slots = std::collections::BTreeMap::new();
+    let words = "Move the red card into Done";
+    let options = [
+        Procedure {
+            skill: "move an item",
+            operation: "move",
+            slots: &slots,
+        },
+        Procedure {
+            skill: "move a card",
+            operation: "move",
+            slots: &slots,
+        },
+    ];
+    let q = Question::Procedure {
+        words,
+        options: &options,
+    };
+    let (_, questions) = q.encode(NOW).unwrap();
+    assert_eq!(
+        questions["family"]["criteria"].as_object().unwrap().len(),
+        2
+    );
+    assert_eq!(questions["skill"]["criteria"]["2"], "move a card");
+    let row =
+        |name: &str| json!({"type":"choice","choice":name,"confidence":1,"probabilities":{name:1}});
+    for (name, want) in [
+        ("2", Some(Answer::Procedure(1))),
+        ("0", None),
+        ("01", None),
+        ("none", None),
+        ("3", None),
+    ] {
+        let rows = json!({"family":row("move"), "skill":row(name)});
+        assert_eq!(q.decode(rows.as_object().unwrap()), want, "{name}");
+    }
+    let words = "Go back to April and confirm the count";
+    let options = [vec![words], vec!["Go back to April", "confirm the count"]];
+    let q = Question::Partition {
+        words,
+        options: &options,
+    };
+    assert!(q.encode(NOW).is_some());
+    for (name, want) in [
+        ("1", Some(Answer::Partition(0))),
+        ("2", Some(Answer::Partition(1))),
+        ("3", None),
+        ("none", None),
+    ] {
+        assert_eq!(
+            q.decode(json!({"partition":row(name)}).as_object().unwrap()),
+            want,
+            "{name}"
+        );
     }
 }

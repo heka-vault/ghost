@@ -57,6 +57,26 @@ pub(super) fn image(
     scale: u32,
     masks: &[Rect],
 ) -> Option<Vec<u8>> {
+    let (grey, w, h) = grey(pixels, width, format, crop, scale, masks)?;
+    Some(pgm(&grey, w, h))
+}
+
+/// A PGM page of packed grey pixels.
+pub(super) fn pgm(grey: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut bytes = format!("P5\n{w} {h}\n255\n").into_bytes();
+    bytes.extend_from_slice(grey);
+    bytes
+}
+
+/// The grey pixels of [image], with their width and height.
+pub(super) fn grey(
+    pixels: &[u8],
+    width: u32,
+    format: VideoFormat,
+    crop: Rect,
+    scale: u32,
+    masks: &[Rect],
+) -> Option<(Vec<u8>, usize, usize)> {
     if !(1..=4).contains(&scale) {
         return None;
     }
@@ -91,9 +111,7 @@ pub(super) fn image(
     } else {
         (grey, w, h)
     };
-    let mut bytes = format!("P5\n{w} {h}\n255\n").into_bytes();
-    bytes.extend_from_slice(&grey);
-    Some(bytes)
+    Some((grey, w, h))
 }
 
 /// Bilinear enlargement by a whole factor, sampling pixel centres.
@@ -382,6 +400,66 @@ pub(super) fn parse(bytes: &[u8], [x, y, width, height]: Rect, scale: u32) -> Op
             confidence,
         });
     }
-    lines.retain(|line| !line.words.is_empty() && line.confidence >= MIN_SCORE);
-    Some(lines)
+    let mut out = Vec::new();
+    for line in lines {
+        out.extend(segments(line));
+    }
+    out.retain(|line| !line.words.is_empty() && line.confidence >= MIN_SCORE);
+    Some(out)
+}
+
+/// A word with no letter or digit: a box's edge or a separator dot read as
+/// "|", "[", "—" or "-". It carries no reading, so it neither joins words
+/// nor makes their line uncertain.
+fn mark(text: &str) -> bool {
+    !text.chars().any(char::is_alphanumeric)
+}
+
+/// One Tesseract line as the separate runs of text it reads across: a new
+/// run wherever the gap between words is wider than the line is tall many
+/// times over (a control's edge, not a space). Marks are not words: one
+/// beside words (a border between two buttons, a dot between a date and a
+/// time) is dropped without joining them or lowering their score; one
+/// standing alone (a calculator's "+") is its own run. Each run keeps its
+/// own lowest score, so an uncertain word still voids the words beside it.
+fn segments(line: Line) -> Vec<Line> {
+    let (words, marks): (Vec<Word>, Vec<Word>) =
+        line.words.into_iter().partition(|w| !mark(&w.text));
+    let tall = words
+        .iter()
+        .chain(&marks)
+        .map(|w| w.rect[3])
+        .max()
+        .unwrap_or(0);
+    let wide = (tall * 9 / 5).max(24);
+    let near = |a: Rect, b: Rect| a[0] <= b[0] + b[2] + wide && b[0] <= a[0] + a[2] + wide;
+    let mut out: Vec<Line> = Vec::new();
+    let mut end = 0;
+    for word in &words {
+        let [x, _, w, _] = word.rect;
+        match out.last_mut() {
+            Some(run) if x <= end + wide => {
+                run.rect = union(run.rect, word.rect);
+                run.confidence = run.confidence.min(word.confidence);
+                run.words.push(word.clone());
+            }
+            _ => out.push(Line {
+                rect: word.rect,
+                confidence: word.confidence,
+                words: vec![word.clone()],
+            }),
+        }
+        end = x + w;
+    }
+    for m in marks {
+        if !words.iter().any(|w| near(w.rect, m.rect)) {
+            out.push(Line {
+                rect: m.rect,
+                confidence: m.confidence,
+                words: vec![m],
+            });
+        }
+    }
+    out.sort_by_key(|l| l.rect[0]);
+    out
 }

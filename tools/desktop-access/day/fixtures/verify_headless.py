@@ -79,6 +79,10 @@ def run_inside_session(out_dir):
             raise RuntimeError(
                 f"{script} {' '.join(extra)} exited {proc.returncode}: {proc.stderr}"
             )
+        if "Couldn't find foreign struct converter" in proc.stderr or "TypeError:" in proc.stderr:
+            raise RuntimeError(
+                f"{script} {' '.join(extra)} logged Python/Cairo error on stderr: {proc.stderr}"
+            )
         if not log_path.exists():
             raise RuntimeError(f"{script} wrote no log file")
         entries = [

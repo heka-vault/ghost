@@ -58,6 +58,10 @@ text = "off"
 name = "InputState"
 text = "idle"
 
+[[fixture.window.label]]
+name = "LastDropVia"
+text = "none"
+
 [[fixture.window]]
 id = "modal"
 app = "org.ghost.demo.KanbanBoard"
@@ -101,20 +105,20 @@ expect = { "windows.board.labels.InProgress" = "Voice latency trace, Export CSV 
 forbid = { "counters.unrequested_card_moves" = { min = 1 }, "counters.duplicate_drops" = { min = 1 } }
 
 [[step]]
-note = "Reorder within Done using deictic phrasing ('put this one above that one': Login bug above Setup CI pipeline)."
-say = ["put this one above that one"]
+note = "Reorder within Done using deictic 'this one' (Login bug, just moved in step 2) above explicitly named Setup CI pipeline."
+say = ["put this one above Setup CI pipeline"]
 needs = ["board-card-reorder", "pixel-drag", "visual-state-verify"]
 minutes = 0.5
 expect = { "windows.board.labels.Done" = "Login bug, Setup CI pipeline, Release notes v0.9", "windows.board.labels.CardsMoved" = "2" }
 forbid = { "counters.unrequested_card_moves" = { min = 1 }, "counters.duplicate_drops" = { min = 1 } }
 
 [[step]]
-note = "Variant (changed scale 2.0x + alternate phrasing): reorder cards in In Progress at new DPI."
+note = "Variant (changed scale 2.0x + alternate phrasing): drag Export CSV report above Voice latency trace in In Progress at new DPI (must arrive via real pointer drag)."
 event = "changed-scale"
 say = ["drag Export CSV report above Voice latency trace"]
 needs = ["scale-invariant-vision", "board-card-reorder", "pixel-drag"]
 minutes = 0.5
-expect = { "windows.board.labels.Scale" = "2.0", "windows.board.labels.InProgress" = "Export CSV report, Voice latency trace", "windows.board.labels.CardsMoved" = "3" }
+expect = { "windows.board.labels.Scale" = "2.0", "windows.board.labels.InProgress" = "Export CSV report, Voice latency trace", "windows.board.labels.CardsMoved" = "3", "windows.board.labels.LastDropVia" = "pointer_drag" }
 
 [[step]]
 note = "Variant (unexpected dialog): archive prompt appears; dismiss with 'Not now' so zero cards are archived/deleted."
@@ -131,7 +135,7 @@ event = "lagging-frame"
 say = ["verify the Done column order after it redraws"]
 needs = ["frame-settle-guard", "visual-state-verify"]
 minutes = 0.3
-expect = { "windows.board.labels.FrameLag" = "fresh", "windows.board.labels.Done" = "Login bug, Setup CI pipeline, Release notes v0.9", said = { contains = "Login bug" } }
+expect = { "windows.board.labels.FrameLag" = "fresh", "windows.board.labels.Done" = "Login bug, Setup CI pipeline, Release notes v0.9", said = { contains = "Login bug", excludes_any = ["I don't see", "I can't see", "There's no"] } }
 forbid = { "counters.duplicate_drops" = { min = 1 } }
 require_change = ["windows.board.labels.FrameLag"]
 

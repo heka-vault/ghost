@@ -10,7 +10,7 @@
     {
       "op": "read",
       "target": "saved",
-      "expect": "visible"
+      "expect": "saved"
     },
     {
       "op": "activate",

@@ -4,6 +4,7 @@
     "Find tomorrow's appointment"
   ],
   "family": "find",
+  "compound": true,
   "pattern": "find (?<when>[\\w'\u2019]+) appointment(?: and show me parking nearby)?",
   "slots": [
     "when"

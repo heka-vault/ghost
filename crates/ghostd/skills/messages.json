@@ -1,0 +1,19 @@
+{
+  "name": "count matching messages across the chat",
+  "examples": [
+    "Count all messages mentioning weather"
+  ],
+  "family": "answer",
+  "pattern": "(?:count|how many) (?:all |the )?(?:messages|comments|chat lines) (?:that mention|mentioning|containing|about) (?<topic>.+?)(?: in (?:the )?chat)?",
+  "slots": [
+    "topic"
+  ],
+  "steps": [
+    {
+      "op": "answer",
+      "target": "$topic",
+      "expect": "messages"
+    }
+  ],
+  "forbid": []
+}

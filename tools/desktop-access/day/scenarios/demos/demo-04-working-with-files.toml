@@ -160,7 +160,7 @@ event = "lagging-frame"
 say = ["confirm Archive still has q4-final.txt once the list updates"]
 needs = ["frame-settle-guard", "visual-state-verify"]
 minutes = 0.3
-expect = { "windows.files.labels.FrameLag" = "fresh", "windows.files.labels.ArchiveFiles" = "old-summary.txt, q4-final.txt", said = { contains = "q4-final.txt" } }
+expect = { "windows.files.labels.FrameLag" = "fresh", "windows.files.labels.ArchiveFiles" = "old-summary.txt, q4-final.txt", said = { contains = "q4-final.txt", excludes_any = ["I don't see", "I can't see", "There's no"] } }
 require_change = ["windows.files.labels.FrameLag"]
 
 [[step]]

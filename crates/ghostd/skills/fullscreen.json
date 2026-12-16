@@ -1,0 +1,21 @@
+{
+  "name": "make a window full screen",
+  "examples": [
+    "Make the browser full screen",
+    "Put that one in fullscreen"
+  ],
+  "family": "window",
+  "pattern": "(?:make|put) (?:the )?(?<target>this|this window|it|that one|that window|that|[\\w-]+)(?: window)? (?:in )?full ?screen",
+  "slots": [
+    "target"
+  ],
+  "steps": [
+    {
+      "op": "window",
+      "target": "$target",
+      "destination": "fullscreen",
+      "expect": "focused"
+    }
+  ],
+  "forbid": []
+}

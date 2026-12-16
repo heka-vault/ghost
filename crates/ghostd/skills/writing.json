@@ -1,5 +1,5 @@
 {
-  "name": "choose a draft field",
+  "name": "write text in a named draft",
   "examples": [
     "Write a launch note in the Typefully draft"
   ],
@@ -10,11 +10,6 @@
     "app"
   ],
   "steps": [
-    {
-      "op": "read",
-      "target": "$app",
-      "expect": "visible"
-    },
     {
       "op": "type",
       "target": "$text",

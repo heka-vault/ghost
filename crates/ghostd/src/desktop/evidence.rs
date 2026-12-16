@@ -15,6 +15,8 @@
 //! or a moved look-alike is a refusal or a refresh, never an old answer.
 //! Needs no accessibility bus.
 
+#[cfg(test)]
+mod frames;
 pub mod map;
 #[cfg(test)]
 mod replay;
@@ -31,13 +33,16 @@ use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
+use std::collections::HashMap;
+
 use super::capture::{Capture, Frame};
-use super::perception::Index;
+use super::perception::{self, Index};
 pub use map::{
     Candidate, Coverage, Effect, Expect, Id, Mark, PointerReading, Seen, Snapshot, Source,
     TextCoverage, Ticket, Verdict, Why, Words,
 };
 pub use shapes::Kind;
+use tiles::Rect;
 
 use map::{Arrival, Layout, Map, Pixels, Pointer, TextIn};
 
@@ -191,6 +196,7 @@ fn record(shared: &Shared, stop: &AtomicBool, consumed: &watch::Sender<u64>) {
 /// have not changed since the frame it read.
 async fn read_text(shared: Arc<Shared>, mut consumed: watch::Receiver<u64>) {
     let mut indexes: Vec<(u32, Index)> = Vec::new();
+    let mut known = Known::new();
     // Start after the monitor read last, so a monitor that changes all the
     // time (a blinking caret, a clock) cannot starve the others.
     let mut last: Option<u32> = None;
@@ -238,34 +244,141 @@ async fn read_text(shared: Arc<Shared>, mut consumed: watch::Receiver<u64>) {
                     &mut indexes.last_mut().unwrap().1
                 }
             };
-            if index.update(obs.frame.clone()).await.is_none() {
+            if read_once(
+                &shared.map,
+                index,
+                &mut known,
+                node,
+                mark,
+                &obs.frame,
+                whole,
+            )
+            .await
+            .is_none()
+            {
                 continue;
             }
-            let lines: Vec<TextIn> = index
-                .lines(&obs.frame)
-                .unwrap_or_default()
-                .iter()
-                .map(|line| TextIn {
-                    rect: line.rect,
-                    words: Words(
-                        line.words
-                            .iter()
-                            .map(|w| w.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    ),
-                    confidence: line.confidence,
-                })
-                .collect();
-            shared
-                .map
-                .lock()
-                .unwrap()
-                .attach_text(node, mark, whole, lines);
             last = Some(node);
             // One job per change notification: newer frames go first.
             break;
         }
+    }
+}
+
+/// Control crops already read, by output, place and pixels.
+type Known = HashMap<(u32, Rect, u64), Vec<TextIn>>;
+
+/// One OCR job on one frame: the whole page through the perception index,
+/// then what it left unread (boxed controls, stray lines of glyphs), each
+/// read on its own, and only then both attached, so a Look never sees the
+/// page's text without them.
+async fn read_once(
+    map: &Mutex<Map<Frame>>,
+    index: &mut Index,
+    known: &mut Known,
+    node: u32,
+    mark: Mark,
+    frame: &Arc<Frame>,
+    whole: Rect,
+) -> Option<()> {
+    index.update(frame.clone()).await?;
+    let boxes = map.lock().unwrap().boxes(node);
+    let lines: Vec<TextIn> = index
+        .lines(frame)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|l| at_edges(l, &boxes))
+        .map(|l| text_in(&l))
+        .collect();
+    let rects: Vec<Rect> = lines.iter().map(|l| l.rect).collect();
+    let unread = map.lock().unwrap().unread(node, mark, &rects);
+    let [fw, _] = frame.size();
+    let keyed: Vec<(Rect, u64)> = unread
+        .iter()
+        .map(|&r| (r, tiles::digest(frame.pixels(), fw, r)))
+        .collect();
+    let missing: Vec<Rect> = keyed
+        .iter()
+        .filter(|(r, d)| !known.contains_key(&(node, *r, *d)))
+        .map(|(r, _)| *r)
+        .collect();
+    if !missing.is_empty() {
+        // What the page found protected stays masked in the crops too.
+        let hidden = index.protected(frame).unwrap_or_default().to_vec();
+        if let Some(read) = perception::controls(frame.clone(), missing, hidden).await {
+            if known.len() > 512 {
+                known.clear();
+            }
+            for (rect, got) in read {
+                let d = tiles::digest(frame.pixels(), fw, rect);
+                known.insert((node, rect, d), got.iter().map(text_in).collect());
+            }
+        }
+    }
+    let controls: Vec<(Rect, Vec<TextIn>)> = keyed
+        .iter()
+        .filter_map(|(r, d)| {
+            let got = known.get(&(node, *r, *d))?;
+            (!got.is_empty()).then(|| (*r, got.iter().map(TextIn::copy).collect()))
+        })
+        .collect();
+    let mut map = map.lock().unwrap();
+    map.attach_text(node, mark, whole, lines);
+    // Each crop's words replace only the page's lines they overlap (a line
+    // run across a control's edge), never a neighbour the crop's margin
+    // touched.
+    for (_, got) in controls {
+        if let Some(area) = got.iter().map(|l| l.rect).reduce(tiles::union) {
+            map.attach_text(node, mark, area, got);
+        }
+    }
+    Some(())
+}
+
+/// A line as the runs of words that share a box: a word inside a control
+/// never joins a word outside it, or one inside another control, however
+/// closely the page set them ("December 2026" beside a "December" button).
+fn at_edges(line: &perception::Line, boxes: &[Rect]) -> Vec<perception::Line> {
+    let within = |r: Rect| {
+        boxes
+            .iter()
+            .filter(|b| tiles::contains(**b, r))
+            .min_by_key(|b| b[2] * b[3])
+            .copied()
+    };
+    let mut out: Vec<(Option<Rect>, perception::Line)> = Vec::new();
+    for word in &line.words {
+        let home = within(word.rect);
+        match out.last_mut() {
+            Some((h, run)) if *h == home => {
+                run.rect = tiles::union(run.rect, word.rect);
+                run.confidence = run.confidence.min(word.confidence);
+                run.words.push(word.clone());
+            }
+            _ => out.push((
+                home,
+                perception::Line {
+                    rect: word.rect,
+                    confidence: word.confidence,
+                    words: vec![word.clone()],
+                },
+            )),
+        }
+    }
+    out.into_iter().map(|(_, l)| l).collect()
+}
+
+fn text_in(line: &perception::Line) -> TextIn {
+    TextIn {
+        rect: line.rect,
+        words: Words(
+            line.words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        confidence: line.confidence,
     }
 }
 

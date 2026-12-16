@@ -76,7 +76,7 @@ class Seat:
         surface, box = self.bound(op, f)
         self.permit += 1
         data = self.send(op, f, a, b, surface, box, text, self.permit)
-        if op in (17, 21):
+        if op in (17, 21, 26, 27, 30):
             return struct.unpack("12q", data[:96]), data[96:]
         return struct.unpack(f"{len(data) // 8}q", data)
 

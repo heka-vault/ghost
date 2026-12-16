@@ -10,13 +10,110 @@ at startup via CLI flags or live via --control JSON-lines commands.
 
 import argparse
 import json
+import os
+import sys
 import time
 from pathlib import Path
 
 import gi
 
+
+def _ensure_gi_cairo():
+    """Load gi._gi_cairo from the compositor prefix when the system Python lacks it."""
+    try:
+        gi.require_foreign("cairo")
+        return True
+    except ImportError:
+        pass
+    candidates = []
+    for var in ("GHOST_E2E_PREFIX", "GHOST_SHELL_PREFIX"):
+        val = os.environ.get(var)
+        if val:
+            p = Path(val)
+            candidates.append(p / "usr/lib/python3/dist-packages")
+            candidates.append(p / "lib/python3/dist-packages")
+    for entry in os.environ.get("PATH", "").split(":"):
+        if entry:
+            candidates.append(Path(entry).parent / "lib/python3/dist-packages")
+    for entry in os.environ.get("PYTHONPATH", "").split(":"):
+        if entry:
+            candidates.append(Path(entry))
+    seen = set()
+    for dist in candidates:
+        key = str(dist)
+        if key in seen or not dist.is_dir():
+            continue
+        seen.add(key)
+        gi_dir = dist / "gi"
+        if gi_dir.is_dir() and any(gi_dir.glob("_gi_cairo*.so")):
+            if key not in sys.path:
+                sys.path.append(key)
+            gi_str = str(gi_dir)
+            if gi_str not in gi.__path__:
+                gi.__path__.append(gi_str)
+            try:
+                gi.require_foreign("cairo")
+                return True
+            except ImportError:
+                pass
+    return False
+
+
+HAS_GI_CAIRO = _ensure_gi_cairo()
+gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+
+class CairoCanvas(Gtk.Picture):
+    """Pure-pycairo + Gdk.MemoryTexture canvas when gi._gi_cairo is absent."""
+
+    def __init__(self, width, height, draw_fn, hexpand=True, vexpand=True):
+        super().__init__(hexpand=hexpand, vexpand=vexpand)
+        self._width = int(width)
+        self._height = int(height)
+        self._draw_fn = draw_fn
+        self._redraw_pending = False
+        self.set_size_request(self._width, self._height)
+        self.set_can_shrink(False)
+        self.set_content_fit(Gtk.ContentFit.FILL)
+        self._render()
+
+    def _render(self):
+        import cairo
+
+        self._redraw_pending = False
+        w = max(self._width, self.get_width() or 0)
+        h = max(self._height, self.get_height() or 0)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        cr = cairo.Context(surf)
+        self._draw_fn(self, cr, w, h)
+        surf.flush()
+        tex = Gdk.MemoryTexture.new(
+            w,
+            h,
+            Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
+            GLib.Bytes.new(bytes(surf.get_data())),
+            surf.get_stride(),
+        )
+        self.set_paintable(tex)
+        return False
+
+    def queue_draw(self):
+        if not self._redraw_pending:
+            self._redraw_pending = True
+            GLib.idle_add(self._render)
+
+
+def make_cairo_canvas(width, height, draw_fn, hexpand=True, vexpand=True):
+    """Create a GTK4 Cairo canvas that works with or without gi._gi_cairo."""
+    if HAS_GI_CAIRO:
+        area = Gtk.DrawingArea(
+            content_width=width, content_height=height, hexpand=hexpand, vexpand=vexpand
+        )
+        area.set_draw_func(draw_fn)
+        return area
+    return CairoCanvas(width, height, draw_fn, hexpand=hexpand, vexpand=vexpand)
 
 
 class FixtureLog:
@@ -362,12 +459,15 @@ class FixtureRuntime:
 
         def on_visible(w, _pspec):
             self.windows_open[wid] = bool(w.get_visible())
+            if not self.windows_open[wid]:
+                self.buttons_held = 0
             self.record("window_visibility", window=wid, open=self.windows_open[wid])
 
         win.connect("notify::visible", on_visible)
 
         click = Gtk.GestureClick()
         click.set_button(0)
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
         def on_pressed(ctrl, _count, x, y):
             self.buttons_held += 1
@@ -394,8 +494,20 @@ class FixtureRuntime:
                 y=round(y, 1),
             )
 
+        def on_unpaired(_ctrl, _x, _y, _button, _seq):
+            self.buttons_held = max(0, self.buttons_held - 1)
+
+        def on_cancel(_ctrl, _seq):
+            self.buttons_held = max(0, self.buttons_held - 1)
+
+        def on_stopped(_ctrl):
+            self.buttons_held = 0
+
         click.connect("pressed", on_pressed)
         click.connect("released", on_released)
+        click.connect("unpaired-release", on_unpaired)
+        click.connect("cancel", on_cancel)
+        click.connect("stopped", on_stopped)
         win.add_controller(click)
 
         drag = Gtk.GestureDrag()
@@ -711,6 +823,7 @@ def run_loop(
     on_event=None,
     on_danger=None,
     hidden=(),
+    on_close=None,
 ):
     loop = GLib.MainLoop()
     ready_logged = {"done": False}
@@ -724,7 +837,14 @@ def run_loop(
         apply_visual_style(win, runtime.scale)
         runtime._attach_window(wid, win)
         runtime.scan_widgets(wid, win)
-        win.connect("close-request", lambda *_: (loop.quit(), False)[1])
+
+        def _handle_close(w, _wid=wid):
+            if on_close is not None and on_close(_wid, w, runtime):
+                return True
+            loop.quit()
+            return False
+
+        win.connect("close-request", _handle_close)
 
     def on_map(_win):
         if ready_logged["done"]:
@@ -755,18 +875,29 @@ def run_loop(
                 lambda: (runtime.record("shutdown"), loop.quit(), False)[2],
             )
 
-    # Connect map on the first visible window.
-    first_visible = next(
-        (win for wid, win in runtime.windows.items() if wid not in hidden_set),
-        runtime.primary,
+    # Connect map on the first visible window (the declared initial focused window).
+    first_visible_item = next(
+        ((wid, win) for wid, win in runtime.windows.items() if wid not in hidden_set),
+        (next(iter(runtime.windows)), runtime.primary),
     )
+    first_wid, first_visible = first_visible_item
     first_visible.connect("map", on_map)
+    # Present secondary visible windows first and the declared primary window
+    # last (after secondary surfaces map) so Wayland/Sway gives initial focus
+    # to `windows[0]`.
+    secondary_visible = []
     for wid, win in runtime.windows.items():
         if wid in hidden_set:
             win.set_visible(False)
             runtime.windows_open[wid] = False
-        else:
+        elif wid != first_wid:
             win.present()
             runtime.windows_open[wid] = True
+            secondary_visible.append(win)
+    runtime.windows_open[first_wid] = True
+    if secondary_visible:
+        GLib.timeout_add(60, lambda: (first_visible.present(), False)[1])
+    else:
+        first_visible.present()
     loop.run()
     return runtime

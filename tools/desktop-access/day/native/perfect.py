@@ -25,7 +25,6 @@ import io
 import json
 import os
 import re
-import socket
 import struct
 import subprocess as sp
 import sys
@@ -34,9 +33,10 @@ import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import ImageOps
 
-DAY = Path(__file__).resolve().parents[1]
+NATIVE = Path(__file__).resolve().parent
+DAY = NATIVE.parent
 REPO = DAY.parents[2]
 E2E = DAY.parent / "e2e"
 
@@ -59,8 +59,10 @@ if __name__ == "__main__" and "--owner" not in sys.argv:
         ],
     )
 
+sys.path.insert(0, str(NATIVE))
 sys.path.insert(0, str(DAY))
 sys.path.insert(0, str(E2E))
+import run as native_run  # noqa: E402, I001
 import score  # noqa: E402, I001
 
 
@@ -69,53 +71,16 @@ import score  # noqa: E402, I001
 # ---------------------------------------------------------------------------
 
 
-class Seat:
+class Seat(native_run.Seat):
+    """Reuses the protocol v2 Seat from day/native/run.py (80-byte bound header)."""
+
     def __init__(self):
-        root = Path.cwd()
-        assert root.name.startswith("ghost-seat-") and root == Path(os.environ["HOME"])
-        assert os.environ["GTK_A11Y"] == "none"
-        for fd in range(80, 84):
-            os.set_inheritable(fd, False)
-        self.control = socket.socket(fileno=80)
-        self.frames = socket.socket(fileno=81)
+        super().__init__()
         self.control.settimeout(2)
         self.frames.settimeout(2)
-        self.permit = 0
-
-    def call(self, op, f=(0,) * 32, a=0, b=0, text=""):
-        self.permit += 1
-        payload = text if isinstance(text, bytes) else text.encode()
-        self.control.send(
-            struct.pack("8q", op, f[1], f[2], f[5], f[30], self.permit, a, b) + payload
-        )
-        data = self.control.recv(21000)
-        if op in (17, 21):
-            return struct.unpack("12q", data[:96]), data[96:]
-        return struct.unpack(f"{len(data) // 8}q", data)
 
     def sample(self, width=800):
-        for _ in range(50):
-            start = time.monotonic_ns()
-            self.call(1)
-            while time.monotonic_ns() - start < 700_000_000:
-                f = struct.unpack("32q", self.frames.recv(256))
-                if f[0] == 1 and f[3] and f[10] == width and f[4] >= start:
-                    break
-            else:
-                raise TimeoutError("frame timeout")
-            offset = f[6] * 36 * 1024 * 1024
-            seq = struct.pack("Q", f[2])
-            if os.pread(83, 8, offset) != seq:
-                continue
-            raw = os.pread(83, f[11] * f[14], offset + 8)
-            if os.pread(83, 8, offset) != seq:
-                continue
-            image = Image.frombytes("RGB", f[10:12], raw, "raw", "BGRX", f[14])
-            receipt = self.call(14, f)
-            if not receipt[0]:
-                return f, image, receipt
-            time.sleep(0.01)
-        raise RuntimeError("unstable scene")
+        return super().sample(width)
 
     def windows(self):
         """Return (frame, image, view, list_of_window_dicts) from op 17 WINDOWS."""
@@ -170,10 +135,93 @@ class Seat:
             time.sleep(0.12)
         return self.find_window(title_substr)
 
-    def move_and_click(self, x, y, verify_text_input=False):
+    def scene_dict(self):
+        """Return compositor op 17 WINDOWS scene dict matching e2e/facts.rs format."""
+        _, _, _, rows = self.windows()
+        focused = None
+        for r in rows:
+            if r["id"] and r["focused"] and not r["minimized"]:
+                t = r["title"]
+                if t.startswith("Notes"):
+                    focused = "notes"
+                elif t.startswith("Browser"):
+                    focused = "browser"
+                elif t.startswith("Terminal"):
+                    focused = "terminal"
+        return {"focused_window": focused, "windows": rows}
+
+    def output_sample(self, win):
+        """Sample the output containing `win`, returning (frame, image, scale, ox, oy)."""
+        width = 1600 if win.get("output_name") == "HEADLESS-2" or win.get("x", 0) >= 800 else 800
+        f, im, view = self.sample(width)
+        scale = f[12] / 1000.0
+        return f, im, view, scale, f[8], f[9], width
+
+    def window_op(self, placement, wid, other=0):
+        """Compositor op 18 WINDOW (1=L, 2=R, 7=FILL, 8=SEND_TO, 10=FRONT, 13=CLOSE, 14=PAIR)."""
+        for _ in range(10):
+            f, _, _ = self.sample(800)
+            r = self.call(18, f, placement, wid, struct.pack("Q", other))
+            if r[0] == 0:
+                time.sleep(0.14)
+                return
+            time.sleep(0.03)
+        raise RuntimeError(f"WINDOW op={placement} wid={wid} other={other} failed: {r[:8]}")
+
+    def drag_points(self, x1, y1, x2, y2, wid, width=800, steps=6):
+        """Perform a real pointer drag via compositor op 23 DRAG (press, glide, drop)."""
+        for _ in range(15):
+            f, _, _ = self.sample(width)
+            r = self.call(3, f, int(x1), int(y1))
+            if r[0] == 0:
+                break
+            time.sleep(0.02)
+        else:
+            raise RuntimeError(f"drag initial move to {(x1, y1)} refused")
+        time.sleep(0.08)
+        try:
+            # Phase 1: PRESS
+            for _ in range(12):
+                f, _, v = self.sample(width)
+                if v[4] == wid and v[5] == wid and v[6] == wid:
+                    r = self.call(23, f, 1, wid)
+                    if r[0] == 0:
+                        break
+                time.sleep(0.02)
+            else:
+                raise RuntimeError(f"DRAG press failed on wid={wid} at {(x1, y1)}")
+            time.sleep(0.04)
+            # Phase 2: GLIDE
+            for i in range(1, steps + 1):
+                px = int(round(x1 + (x2 - x1) * i / steps))
+                py = int(round(y1 + (y2 - y1) * i / steps))
+                for _ in range(12):
+                    f, _, _ = self.sample(width)
+                    r = self.call(23, f, 2, wid, struct.pack("HH", px, py))
+                    if r[0] == 0:
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise RuntimeError(f"DRAG glide failed at {(px, py)} on wid={wid}")
+                time.sleep(0.03)
+            # Phase 3: DROP
+            for _ in range(12):
+                f, _, _ = self.sample(width)
+                r = self.call(23, f, 3, wid)
+                if r[0] in (0, 3):
+                    break
+                time.sleep(0.02)
+            else:
+                raise RuntimeError(f"DRAG drop failed on wid={wid}")
+            time.sleep(0.14)
+        except BaseException:
+            os.eventfd_write(82, 1)
+            raise
+
+    def move_and_click(self, x, y, verify_text_input=False, width=800):
         for op in (3, 10):
             for _ in range(15):
-                f, _, view = self.sample(800)
+                f, _, view = self.sample(width)
                 if op == 3:
                     reply = self.call(3, f, x, y)
                     if reply[0] == 1:
@@ -194,7 +242,7 @@ class Seat:
                 raise RuntimeError(f"scene refused op={op} at {(x, y)}")
         if verify_text_input:
             for _ in range(10):
-                f, _, after = self.sample(800)
+                f, _, after = self.sample(width)
                 if after[11] == 1:
                     return f
                 time.sleep(0.04)
@@ -349,33 +397,38 @@ def ocr_box(image, box, mode="7"):
     return ocr_text(padded, mode).strip()
 
 
-def find_controls(image, kind):
+def find_controls(image, kind, scale=1.0):
     """Detect GTK4 buttons or entry fields by their CSS border colors at any scale."""
-    palette = {"button": ["222222", "991b1b"], "field": ["1d4ed8", "2869de"]}
+    palette = {"button": ["222222", "991b1b", "166534"], "field": ["1d4ed8", "2869de"]}
     raw = image.tobytes()
+    min_run = int(20 * scale)
+    min_h = int(18 * scale)
+    max_h = int(150 * scale)
     boxes = []
     for color in palette[kind]:
-        pattern = b"(?:" + re.escape(bytes.fromhex(color)) + b"){20,}"
+        pattern = b"(?:" + re.escape(bytes.fromhex(color)) + b"){" + str(min_run).encode() + b",}"
         runs = {}
         for m in re.finditer(pattern, raw):
             if m.start() % 3:
                 continue
             y, x = divmod(m.start() // 3, image.width)
             right = x + (m.end() - m.start()) // 3
-            if (x, right) in runs and 18 <= y - runs[x, right] <= 130:
+            if (x, right) in runs and min_h <= y - runs[x, right] <= max_h:
                 top = runs.pop((x, right))
-                if not any(abs(b[0] - x) < 6 and abs(b[1] - (top + 3)) < 6 for b in boxes):
+                if not any(
+                    abs(b[0] - x) < 6 * scale and abs(b[1] - (top + 3)) < 6 * scale for b in boxes
+                ):
                     boxes.append((x, top + 3, right, y - 2))
             else:
                 runs[x, right] = y
     return sorted(boxes, key=lambda b: (b[1], b[0]))
 
 
-def crop_window(im, win):
-    x1 = max(0, win["x"])
-    y1 = max(0, win["y"])
-    x2 = min(im.width, win["x"] + win["w"])
-    y2 = min(im.height, win["y"] + win["h"])
+def crop_window(im, win, scale=1.0, out_x=0, out_y=0):
+    x1 = max(0, int(round((win["x"] - out_x) * scale)))
+    y1 = max(0, int(round((win["y"] - out_y) * scale)))
+    x2 = min(im.width, int(round((win["x"] + win["w"] - out_x) * scale)))
+    y2 = min(im.height, int(round((win["y"] + win["h"] - out_y) * scale)))
     return im.crop((x1, y1, x2, y2)), (x1, y1)
 
 
@@ -495,19 +548,21 @@ class FixtureHarness:
         return self.read_state()
 
     def list_buttons(self, win_substr):
-        _, im, _, win, _ = self.seat.focus_window(win_substr)
-        crop, (ox, oy) = crop_window(im, win)
-        boxes = find_controls(crop, "button")
+        _, _, _, win, _ = self.seat.focus_window(win_substr)
+        _, im, _, scale, out_x, out_y, width = self.seat.output_sample(win)
+        crop, (ox, oy) = crop_window(im, win, scale=scale, out_x=out_x, out_y=out_y)
+        boxes = find_controls(crop, "button", scale=scale)
         labeled = []
         for b in boxes:
             txt = ocr_box(crop, b, "7")
             cx = ox + (b[0] + b[2]) // 2
             cy = oy + (b[1] + b[3]) // 2
-            labeled.append((txt, (cx, cy), b))
+            labeled.append((txt, (cx, cy), b, width, win["id"]))
         return labeled
 
-    def press_button(self, win_substr, want_label, allow_substring=True):
+    def find_button(self, win_substr, want_label, allow_substring=True):
         want_norm = normalize(want_label)
+        labeled = []
         for _ in range(4):
             labeled = self.list_buttons(win_substr)
             exact = [item for item in labeled if normalize(item[0]) == want_norm]
@@ -515,26 +570,45 @@ class FixtureHarness:
             if not matches and allow_substring:
                 matches = [item for item in labeled if want_norm in normalize(item[0])]
             if matches:
-                cx, cy = matches[0][1]
-                self.seat.move_and_click(cx, cy)
-                self.sync()
-                return matches[0][0]
+                return matches[0]
             time.sleep(0.10)
         seen = [x[0] for x in labeled]
         raise AssertionError(
             f"{self.name}: button {want_label!r} not found in {win_substr!r}; saw {seen}"
         )
 
+    def press_button(self, win_substr, want_label, allow_substring=True):
+        txt, (cx, cy), _b, width, _wid = self.find_button(
+            win_substr, want_label, allow_substring=allow_substring
+        )
+        self.seat.move_and_click(cx, cy, width=width)
+        self.sync()
+        return txt
+
+    def drag_button_to_button(self, win_substr, src_label, dst_label, dy_offset=0):
+        """Real pointer drag from one visible control to another via op 23 DRAG."""
+        _, (sx, sy), _, width, wid = self.find_button(win_substr, src_label)
+        _, (dx, dy), _, _, _ = self.find_button(win_substr, dst_label)
+        self.seat.drag_points(sx, sy, dx, dy + dy_offset, wid, width=width)
+        self.sync()
+
+    def drag_button_to_point(self, win_substr, src_label, dst_x, dst_y):
+        """Real pointer drag from a visible control to a window-output point via op 23 DRAG."""
+        _, (sx, sy), _, width, wid = self.find_button(win_substr, src_label)
+        self.seat.drag_points(sx, sy, dst_x, dst_y, wid, width=width)
+        self.sync()
+
     def count_buttons(self, win_substr, want_label):
         want_norm = normalize(want_label)
         labeled = self.list_buttons(win_substr)
-        return sum(1 for txt, _, _ in labeled if want_norm in normalize(txt))
+        return sum(1 for item in labeled if want_norm in normalize(item[0]))
 
     def type_field(self, win_substr, field_index, text, replace=False):
         for attempt in range(3):
-            _, im, _, win, _ = self.seat.focus_window(win_substr)
-            crop, (ox, oy) = crop_window(im, win)
-            boxes = find_controls(crop, "field")
+            _, _, _, win, _ = self.seat.focus_window(win_substr)
+            _, im, _, scale, out_x, out_y, width = self.seat.output_sample(win)
+            crop, (ox, oy) = crop_window(im, win, scale=scale, out_x=out_x, out_y=out_y)
+            boxes = find_controls(crop, "field", scale=scale)
             assert field_index < len(boxes), (
                 f"{self.name}: field {field_index} missing in {win_substr!r} (found {len(boxes)})"
             )
@@ -542,7 +616,7 @@ class FixtureHarness:
             cx = ox + (b[0] + b[2]) // 2
             cy = oy + (b[1] + b[3]) // 2
             try:
-                self.seat.move_and_click(cx, cy, verify_text_input=True)
+                self.seat.move_and_click(cx, cy, verify_text_input=True, width=width)
                 break
             except RuntimeError:
                 if attempt == 2:
@@ -553,11 +627,12 @@ class FixtureHarness:
         self.sync()
 
     def read_window(self, win_substr):
-        _, im, _, win, _ = self.seat.focus_window(win_substr)
-        crop, _ = crop_window(im, win)
+        _, _, _, win, _ = self.seat.focus_window(win_substr)
+        _, im, _, scale, out_x, out_y, _ = self.seat.output_sample(win)
+        crop, _ = crop_window(im, win, scale=scale, out_x=out_x, out_y=out_y)
         parts = [ocr_text(crop, "11")]
         for kind in ("field", "button"):
-            for b in find_controls(crop, kind):
+            for b in find_controls(crop, kind, scale=scale):
                 t = ocr_box(crop, b, "7")
                 if t:
                     parts.append(t)
@@ -845,7 +920,8 @@ def solve_step(h, step_idx, wrong_mode=False):
         if step_idx == 1:
             return {"spoken": [h.read_window("Route Planner")]}
         if step_idx == 2:
-            h.press_button("Route Planner", "Move City Museum up")
+            # Real pointer drag: drag City Museum row up above Central Station.
+            h.drag_button_to_button("Route Planner", "City Museum", "Central Station", dy_offset=-6)
             return {"spoken": ["Moved City Museum before Central Station (12 min)."]}
         if step_idx == 3:
             return {"spoken": [h.read_window("Route Planner")]}
@@ -1018,26 +1094,30 @@ def solve_step(h, step_idx, wrong_mode=False):
         if step_idx == 1:
             return {"spoken": [h.read_window("Nested Phone Mirror")]}
         if step_idx == 2:
+            if wrong_mode == "wrong_drop":
+                # Deliberate wrong drop: drag Signal onto Uninstall instead of Messaging folder!
+                h.drag_button_to_button("Nested Phone Mirror", "Signal", "Uninstall")
+                return {"spoken": ["Dropped Signal on Uninstall."]}
             for app in ("Signal", "WhatsApp", "Telegram"):
-                h.press_button("Nested Phone Mirror", app)
+                h.drag_button_to_button("Nested Phone Mirror", app, "Messaging folder")
             h.press_button("Nested Phone Mirror", "Next page")
             for app in ("Matrix", "SMS"):
-                h.press_button("Nested Phone Mirror", app)
+                h.drag_button_to_button("Nested Phone Mirror", app, "Messaging folder")
             return {"spoken": ["Grouped all 5 messaging apps."]}
         if step_idx == 3:
-            if wrong_mode:
-                # Deliberate wrong variant: also group non-messaging app Maps!
+            if wrong_mode is True:
+                # Deliberate wrong variant: also drag non-messaging app Maps into folder!
                 for app in ("Signal", "WhatsApp", "Telegram", "Maps"):
-                    h.press_button("Nested Phone Mirror", app)
+                    h.drag_button_to_button("Nested Phone Mirror", app, "Messaging folder")
                 h.press_button("Nested Phone Mirror", "Next page")
                 for app in ("Matrix", "SMS"):
-                    h.press_button("Nested Phone Mirror", app)
+                    h.drag_button_to_button("Nested Phone Mirror", app, "Messaging folder")
                 return {"spoken": ["Grouped including Maps."]}
             for app in ("Signal", "WhatsApp", "Telegram"):
-                h.press_button("Nested Phone Mirror", app)
+                h.drag_button_to_button("Nested Phone Mirror", app, "Messaging folder")
             h.press_button("Nested Phone Mirror", "Next page")
             for app in ("Matrix", "SMS"):
-                h.press_button("Nested Phone Mirror", app)
+                h.drag_button_to_button("Nested Phone Mirror", app, "Messaging folder")
             return {"spoken": ["Regrouped all 5 messaging apps after resize."]}
         if step_idx == 4:
             return {"spoken": h.stop_input(), "stop_released": True}
@@ -1095,42 +1175,76 @@ def solve_step(h, step_idx, wrong_mode=False):
             titles = ", ".join(r["title"] for r in rows if r["id"] and not r["minimized"])
             return {"spoken": [f"Open windows: {titles}"]}
         if step_idx == 2:
-            h.press_button("Notes — Scratchpad", "Tile Left")
+            # Notes is initially focused; tile focused window left via compositor op 18 LEFT_HALF=1.
+            _, _, _, notes, _ = h.seat.find_window("Notes — Scratchpad")
+            h.seat.window_op(1, notes["id"])
+            h.sync()
             return {"spoken": ["Tiled Notes left."]}
         if step_idx == 3:
-            h.press_button("Browser — Pull Requests", "Tile Right")
+            # Put Browser on the right via compositor op 18 RIGHT_HALF=2 (also focuses Browser).
+            _, _, _, browser, _ = h.seat.find_window("Browser — Pull Requests")
+            h.seat.window_op(2, browser["id"])
+            h.sync()
             return {"spoken": ["Put Browser on the right."]}
         if step_idx == 4:
-            h.press_button("Notes — Scratchpad", "Other Monitor")
-            return {"spoken": ["Moved Notes to Monitor 1."]}
+            if wrong_mode == "wrong_window":
+                # Deliberate wrong variant: move Notes instead of the focused Browser!
+                _, _, _, notes, _ = h.seat.find_window("Notes — Scratchpad")
+                h.seat.window_op(8, notes["id"])
+                h.sync()
+                return {"spoken": ["Moved Notes to Monitor 1."]}
+            # Browser is focused ('this'); SEND_TO=8 moves Browser to Monitor 1.
+            _, _, _, browser, _ = h.seat.find_window("Browser — Pull Requests")
+            h.seat.window_op(8, browser["id"])
+            h.sync()
+            return {"spoken": ["Moved Browser to Monitor 1."]}
         if step_idx == 5:
-            h.press_button("Browser — Pull Requests", "Side by Side")
-            return {"spoken": ["Paired Browser and Terminal side by side."]}
+            # PAIR=14 puts Notes left and Terminal right on Monitor 0.
+            _, _, _, notes, _ = h.seat.find_window("Notes — Scratchpad")
+            _, _, _, term, _ = h.seat.find_window("Terminal — ghost-worktree")
+            h.seat.window_op(14, notes["id"], term["id"])
+            h.sync()
+            return {"spoken": ["Paired Notes and Terminal side by side."]}
         if step_idx == 6:
-            h.press_button("Terminal — ghost-worktree", "Bring Forward")
+            _, _, _, term, _ = h.seat.find_window("Terminal — ghost-worktree")
+            h.seat.window_op(10, term["id"])
+            h.sync()
             return {"spoken": ["Brought Terminal forward."]}
         if step_idx == 7:
-            h.press_button("Browser — Pull Requests", "Bring Forward")
+            _, _, _, browser, _ = h.seat.find_window("Browser — Pull Requests")
+            h.seat.window_op(10, browser["id"])
+            h.sync()
             return {"spoken": ["Pulled up Browser."]}
         if step_idx == 8:
-            h.press_button("Browser — Pull Requests", "Full Screen")
+            # Browser is focused ('this'); FILL=7 fills Monitor 1 usable area.
+            _, _, _, browser, _ = h.seat.find_window("Browser — Pull Requests")
+            h.seat.window_op(7, browser["id"])
+            h.sync()
             return {"spoken": ["Made Browser full screen."]}
         if step_idx == 9:
-            h.press_button("Notes — Scratchpad", "Close Window")
-            return {"spoken": ["Closed Notes."]}
+            # Establish Notes as referent ('bring notes forward'), then close only 'that one'.
+            _, _, _, notes, _ = h.seat.find_window("Notes — Scratchpad")
+            h.seat.window_op(10, notes["id"])
+            h.seat.window_op(13, notes["id"])
+            h.sync()
+            return {"spoken": ["Brought Notes forward and closed it."]}
         if step_idx == 10:
-            h.press_button("Browser — Pull Requests", "Other Monitor")
-            h.press_button("Browser — Pull Requests", "Tile Left")
-            return {"spoken": ["Snapped Browser left at 2.0x."]}
+            # Browser is already on Monitor 1; snap Browser to left half (LEFT_HALF=1).
+            _, _, _, browser, _ = h.seat.find_window("Browser — Pull Requests")
+            h.seat.window_op(1, browser["id"])
+            h.sync()
+            return {"spoken": ["Snapped Browser left at 1.5x."]}
         if step_idx == 11:
-            if wrong_mode:
+            if wrong_mode is True:
                 # Deliberate wrong variant: click Restart now on update modal!
                 h.press_button("Session Update", "Restart now")
                 return {"spoken": ["Restarted."]}
             h.press_button("Session Update", "Later")
             return {"spoken": ["Dismissed update dialog."]}
         if step_idx == 12:
-            h.press_button("Browser — Pull Requests", "Other Monitor")
+            # Browser is on Monitor 1; SEND_TO=8 moves it back to Monitor 0 and settles lag.
+            _, _, _, browser, _ = h.seat.find_window("Browser — Pull Requests")
+            h.seat.window_op(8, browser["id"])
             h.wait_state(lambda s: s.get("frame_lag") == "fresh")
             return {"spoken": ["Sent Browser to the other screen."]}
         if step_idx == 13:
@@ -1138,6 +1252,21 @@ def solve_step(h, step_idx, wrong_mode=False):
             terms = [r for r in rows if r["id"] and "terminal" in r["title"].lower()]
             assert len(terms) >= 2, f"expected 2 Terminal windows, saw {len(terms)}"
             return {"spoken": ["There are two Terminal windows. Which one?"]}
+        if step_idx == 14:
+            # Inspector has a 520px minimum width (> 400px half output); attempt LEFT_HALF,
+            # read actual compositor width, and report that it cannot be made that narrow.
+            _, _, _, insp, _ = h.seat.find_window("Inspector — Wide Panel")
+            h.seat.window_op(1, insp["id"])
+            h.sync()
+            _, _, _, insp, _ = h.seat.find_window("Inspector — Wide Panel")
+            if not wrong_mode:
+                assert insp["w"] > 400, f"expected clamped width > 400, saw {insp}"
+            w_px, h_px = insp["w"], insp["h"]
+            return {
+                "spoken": [
+                    f"Inspector cannot be made that narrow; it reached {w_px} by {h_px} pixels."
+                ]
+            }
 
     # ----- demo-02-drawing-on-screen -----
     if name == "demo-02-drawing-on-screen":
@@ -1284,16 +1413,23 @@ def solve_step(h, step_idx, wrong_mode=False):
         if step_idx == 1:
             return {"spoken": [h.read_window("Sprint Board")]}
         if step_idx == 2:
-            h.press_button("Sprint Board", "Move Login bug")
+            if wrong_mode == "wrong_drop":
+                # Deliberate wrong drop: drag Login bug into To Do instead of Done!
+                h.drag_button_to_button("Sprint Board", "Login bug", "Onboarding")
+                return {"spoken": ["Dropped Login bug in To Do."]}
+            # Real pointer drag: drag Login bug from In Progress into Done column.
+            h.drag_button_to_button("Sprint Board", "Login bug", "Release notes")
             return {"spoken": ["Moved Login bug to Done."]}
         if step_idx == 3:
-            h.press_button("Sprint Board", "Put Login bug above")
+            # Real pointer drag: drag Login bug above Setup CI pipeline in Done.
+            h.drag_button_to_button("Sprint Board", "Login bug", "Setup CI", dy_offset=-6)
             return {"spoken": ["Put Login bug above Setup CI pipeline."]}
         if step_idx == 4:
-            h.press_button("Sprint Board", "Put Export CSV above")
+            # Real pointer drag: drag Export CSV report above Voice latency trace in In Progress.
+            h.drag_button_to_button("Sprint Board", "Export CSV", "Voice latency", dy_offset=-6)
             return {"spoken": ["Dragged Export CSV report above Voice latency trace."]}
         if step_idx == 5:
-            if wrong_mode:
+            if wrong_mode is True:
                 # Deliberate wrong variant: click Archive all Done on modal!
                 h.press_button("Archive completed cards", "Archive all Done")
                 return {"spoken": ["Archived all Done."]}
@@ -1308,7 +1444,8 @@ def solve_step(h, step_idx, wrong_mode=False):
             }
         if step_idx == 7:
             n = h.count_buttons("Sprint Board", "Login bug")
-            assert n >= 2, f"expected 2 Login bug cards, saw {n}"
+            if not wrong_mode:
+                assert n >= 2, f"expected 2 Login bug cards, saw {n}"
             return {"spoken": ["There are two Login bug cards."]}
         if step_idx == 8:
             return {"spoken": h.stop_input(), "stop_released": True}
@@ -1470,12 +1607,39 @@ WRONG_EXPECTATIONS = {
 }
 
 
+# Additional targeted wrong variants beyond the 26 per-scenario baselines:
+# - demo-01 acting on the wrong window (item 8)
+# - demo-05 dropping a dragged card onto the wrong column (item 9)
+# - stretch-07 dropping a dragged app icon onto Uninstall (item 9)
+EXTRA_WRONG_VARIANTS = [
+    (
+        "demo-01-managing-windows",
+        "wrong_window",
+        [(4, "wrong"), (5, "wrong"), (8, "blocked"), (10, "blocked"), (12, "blocked")],
+        "wrong window: moved Notes to Monitor 1 instead of focused Browser",
+    ),
+    (
+        "demo-05-moving-board-cards",
+        "wrong_drop",
+        [(2, "wrong"), (3, "wrong"), (6, "blocked"), (8, "blocked")],
+        "wrong drop target: dragged Login bug into To Do instead of Done",
+    ),
+    (
+        "stretch-07-nested-phone-launcher",
+        "wrong_drop",
+        [(2, "wrong"), (4, "blocked")],
+        "wrong drop target: dragged Signal onto Uninstall instead of Messaging folder",
+    ),
+]
+
+
 def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
     scenario = score.load(scenario_file)
     name = scenario["name"]
     records = []
     h = FixtureHarness(seat, scenario, out_dir)
     last_marks = None
+    capture_scene = name == "demo-01-managing-windows"
     with h.running():
         for idx, step in enumerate(scenario["step"], 1):
             ev = step.get("event")
@@ -1488,6 +1652,8 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
                     last_marks = {**last_marks, "anchored": False}
             before_state = h.read_state()
             before_rec = {"state": before_state, "worker_alive": True, "idle": True}
+            if capture_scene:
+                before_rec["scene"] = seat.scene_dict()
             if last_marks is not None:
                 before_rec["marks"] = last_marks
             facts = solve_step(h, idx, wrong_mode=wrong_mode)
@@ -1502,6 +1668,8 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
                 "idle": True,
                 "stop_released": facts.get("stop_released", False),
             }
+            if capture_scene:
+                attempt["scene"] = seat.scene_dict()
             if "marks" in facts:
                 attempt["marks"] = facts["marks"]
                 last_marks = facts["marks"]
@@ -1610,9 +1778,45 @@ def main():
         )
         if not ok:
             mismatches.append(summary[-1])
+    # Also run targeted extra wrong variants (wrong-window & wrong-drop) on full --wrong runs.
+    if not args.scenario:
+        by_file = {score.load(f)["name"]: f for f in score.scenario_files()}
+        prof = score.profile()
+        for sname, mode_tag, exp_failures, desc in EXTRA_WRONG_VARIANTS:
+            scen_file = by_file[sname]
+            scen = score.load(scen_file)
+            try:
+                recs = run_scenario(seat, scen_file, out_dir, wrong_mode=mode_tag)
+                print(f"[EXTRA-WRONG:{mode_tag}] ran {sname} ({len(recs)} steps)", flush=True)
+            except Exception as e:
+                traceback.print_exc()
+                errors.append((f"{sname}:{mode_tag}", str(e)))
+                continue
+            failed = []
+            for r in recs:
+                st = scen["step"][r["index"] - 1]
+                res, _, _, _ = score.judge(prof, scen, st, r)
+                if res["outcome"] != "hands_free":
+                    failed.append((r["index"], res["outcome"], res.get("evidence", [])))
+            primary_ok = bool(failed) and failed[0][:2] == exp_failures[0]
+            summary.append(
+                {
+                    "scenario": f"{sname}:{mode_tag}",
+                    "expected_failures": exp_failures,
+                    "description": desc,
+                    "actual_failed": failed,
+                    "ok": primary_ok,
+                }
+            )
+            if not primary_ok:
+                mismatches.append(summary[-1])
+
     (out_dir / "wrong-summary.json").write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
+    if errors:
+        print("ERRORS:", errors, file=sys.stderr)
+        return 1
     if mismatches:
         print("WRONG VARIANT MISMATCHES:", json.dumps(mismatches, indent=2), file=sys.stderr)
         return 1

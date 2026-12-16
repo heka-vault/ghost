@@ -4,7 +4,7 @@
     "Yes, attach both files to the payroll draft"
   ],
   "family": "edit",
-  "pattern": "(?:yes,? )?attach (?<count>both|two|2) files to (?:the )?(?<name>[\\w ]+?) draft",
+  "pattern": "(?:yes,? )?attach (?<count>both|two|2) files to (?:the )?(?<name>[\\w ]+?)[. ]+draft",
   "slots": [
     "count",
     "name"
@@ -17,7 +17,7 @@
     },
     {
       "op": "edit",
-      "target": "Attach both files",
+      "target": "Attach exported files",
       "expect": "changed",
       "contains": "attachments"
     }

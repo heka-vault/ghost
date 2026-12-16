@@ -120,6 +120,16 @@ pub struct TextIn {
     pub confidence: f32,
 }
 
+impl TextIn {
+    pub fn copy(&self) -> Self {
+        Self {
+            rect: self.rect,
+            words: self.words.clone(),
+            confidence: self.confidence,
+        }
+    }
+}
+
 /// What the decision layer holds to ask “is this still what I saw”.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ticket {
@@ -221,6 +231,9 @@ pub struct Coverage {
     pub shapes: usize,
     pub text: TextCoverage,
     pub pointer: PointerReading,
+    /// The frame the newest whole-page read was made from (or an identical
+    /// later one). Everything that changed before it has been read.
+    pub page: Option<Mark>,
 }
 
 #[derive(Clone, Debug)]
@@ -293,6 +306,8 @@ struct Monitor<P> {
     /// The frame the last whole-monitor OCR read, lines or none: an output
     /// with nothing to read is read, not unread.
     read: Option<Mark>,
+    /// The frame the newest whole-page read was made from.
+    page: Option<Mark>,
     history: VecDeque<(u64, Tiles)>,
     overflow: bool,
     pointer: Option<Pointer>,
@@ -463,6 +478,7 @@ impl<P: Pixels> Map<P> {
             },
             text: Vec::new(),
             read: None,
+            page: None,
             history: VecDeque::new(),
             overflow,
             pointer: None,
@@ -513,6 +529,9 @@ impl<P: Pixels> Map<P> {
             }
             if m.read == Some(m.mark) {
                 m.read = Some(a.mark);
+            }
+            if m.page == Some(m.mark) {
+                m.page = Some(a.mark);
             }
             m.mark = a.mark;
             m.fresh = a.mark.pts;
@@ -733,6 +752,7 @@ impl<P: Pixels> Map<P> {
             shapes: m.entries.len(),
             text,
             pointer: self.read_pointer(node, now),
+            page: m.page,
         };
         let candidates = if usable.is_ok() {
             m.entries.iter().map(|e| self.candidate(m, e)).collect()
@@ -791,6 +811,77 @@ impl<P: Pixels> Map<P> {
         }
     }
 
+    /// What the whole page left unread on the frame `made`, as the crops to
+    /// read on their own: each box of control size that no line in `read`
+    /// lies inside (its edge inset, so the border is not read as a letter),
+    /// then each line of glyphs outside every box that no line in `read`
+    /// touches (padded a little, so no stroke is cut). Containers (a box
+    /// holding another such box) are left out, and so is anything whose
+    /// pixels changed since `made`. Boxes first, then the widest lines,
+    /// bounded.
+    pub fn unread(&self, node: u32, made: Mark, read: &[Rect]) -> Vec<Rect> {
+        let Some(m) = self.monitor(node) else {
+            return Vec::new();
+        };
+        if m.mark.generation != made.generation {
+            return Vec::new();
+        }
+        let [iw, ih] = m.image.size();
+        let boxes = self.boxes(node);
+        let mut crops: Vec<Rect> = boxes
+            .iter()
+            .copied()
+            .filter(|&b| {
+                !read.iter().any(|&r| tiles::contains(b, r))
+                    && !boxes.iter().any(|&o| o != b && tiles::contains(b, o))
+                    && self.unchanged_since(m, made.sequence, b)
+            })
+            .filter(|&[_, _, w, h]| w > 10 && h > 10)
+            .map(|[x, y, w, h]| [x + 3, y + 3, w - 6, h - 6])
+            .collect();
+        crops.sort_by_key(|r| std::cmp::Reverse(r[2] * r[3]));
+        let mut lines: Vec<Rect> = m
+            .entries
+            .iter()
+            .filter(|e| e.shape.kind == Kind::Text)
+            .map(|e| e.shape.rect)
+            .filter(|&[_, _, w, h]| (6..=60).contains(&h) && w >= 16 && w >= h)
+            .filter(|&t| {
+                !read.iter().any(|&r| tiles::overlaps(t, r))
+                    && !boxes.iter().any(|&b| tiles::contains(b, t))
+                    && self.unchanged_since(m, made.sequence, t)
+            })
+            .map(|[x, y, w, h]| {
+                let (left, top) = (x.saturating_sub(4), y.saturating_sub(4));
+                [
+                    left,
+                    top,
+                    (x + w + 4).min(iw) - left,
+                    (y + h + 4).min(ih) - top,
+                ]
+            })
+            .collect();
+        lines.sort_by_key(|r| std::cmp::Reverse(r[2]));
+        crops.extend(lines);
+        crops.truncate(crate::desktop::perception::MAX_CONTROLS);
+        crops
+    }
+
+    /// Boxes of control size on the monitor's current frame: a button, a
+    /// field or a key, whatever their outline looked like to the finder.
+    pub fn boxes(&self, node: u32) -> Vec<Rect> {
+        let sized = |[_, _, w, h]: Rect| (30..=640).contains(&w) && (20..=120).contains(&h);
+        self.monitor(node).map_or_else(Vec::new, |m| {
+            m.entries
+                .iter()
+                .filter(|e| {
+                    matches!(e.shape.kind, Kind::Control | Kind::Mark) && sized(e.shape.rect)
+                })
+                .map(|e| e.shape.rect)
+                .collect()
+        })
+    }
+
     /// Whether an OCR job made from `made` over `crop` can still be useful.
     /// Check before starting it and again before parsing its output.
     pub fn ocr_wanted(&self, node: u32, made: Mark, crop: Rect) -> bool {
@@ -840,8 +931,12 @@ impl<P: Pixels> Map<P> {
             .collect();
         let unchanged = self.unchanged_since(&self.monitors[i], made.sequence, crop);
         let m = &mut self.monitors[i];
-        if unchanged && crop == [0, 0, m.grid.width, m.grid.height] {
+        let page = crop == [0, 0, m.grid.width, m.grid.height];
+        if unchanged && page {
             m.read = Some(m.mark);
+        }
+        if page && m.page.is_none_or(|p| made.sequence >= p.sequence) {
+            m.page = Some(if unchanged { m.mark } else { made });
         }
         m.text.retain(|l| !tiles::overlaps(crop, l.rect));
         let n = fresh.len();

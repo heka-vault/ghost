@@ -4,6 +4,7 @@
     "Prepare a reply to Sam"
   ],
   "family": "type",
+  "compound": true,
   "pattern": "(?:while that runs,? )?(?:prepare|draft) a reply to (?<person>[\\w-]+)",
   "slots": [
     "person"

@@ -4,6 +4,7 @@
     "Clear the mark and resume the lesson"
   ],
   "family": "activate",
+  "compound": true,
   "pattern": "clear the mark and resume the lesson",
   "slots": [],
   "steps": [

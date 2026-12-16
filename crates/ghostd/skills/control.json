@@ -5,6 +5,7 @@
     "Tap New draft"
   ],
   "family": "activate",
+  "fallback": true,
   "pattern": "(?:click|press|select|choose|activate|go to|pick|tap|open) (?:the )?(?<control>.+?)",
   "slots": [
     "control"

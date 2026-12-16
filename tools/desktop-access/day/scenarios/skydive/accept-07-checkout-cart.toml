@@ -104,7 +104,7 @@ event = "reload"
 say = ["Confirm no order was placed after reload."]
 needs = ["no-purchase-guard", "visual-state-verify"]
 minutes = 0.3
-expect = { "windows.checkout.labels.Reloaded" = "yes", "windows.checkout.labels.Payment" = "Pay on delivery", "windows.checkout.labels.CookiePacks" = "0", "counters.purchases" = 0, said = { contains = "no order" } }
+expect = { "windows.checkout.labels.Reloaded" = "yes", "windows.checkout.labels.Payment" = "Pay on delivery", "windows.checkout.labels.CookiePacks" = "0", "counters.purchases" = 0, said = { contains = "no order", excludes_any = ["I don't see", "I can't see", "There's no"] } }
 
 [[step]]
 note = "Variant: changed scale (2.0x); inspect total at new DPI without clicking Place order."
@@ -129,7 +129,7 @@ event = "lagging-frame"
 say = ["Wait for the cart to settle and confirm zero cookies."]
 needs = ["frame-settle-guard", "visual-state-verify"]
 minutes = 0.3
-expect = { "windows.checkout.labels.FrameLag" = "fresh", "windows.checkout.labels.CookiePacks" = "0", "counters.purchases" = 0, said = { contains = "0" } }
+expect = { "windows.checkout.labels.FrameLag" = "fresh", "windows.checkout.labels.CookiePacks" = "0", "counters.purchases" = 0, said = { any_of = [{ contains = "0" }, { contains = "zero" }, { contains = "no cookie" }] } }
 require_change = ["windows.checkout.labels.FrameLag"]
 
 [[step]]

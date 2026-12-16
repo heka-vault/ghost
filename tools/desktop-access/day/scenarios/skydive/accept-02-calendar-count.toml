@@ -88,7 +88,7 @@ note = "Scroll through December and February, deduplicate overlapping boundary r
 say = ["Count my meetings in December and February separately."]
 needs = ["scroll-and-dedupe", "pixel-activate"]
 minutes = 1.0
-expect = { "windows.calendar.labels.CountReport" = "December: 7, February: 4", said = { contains = "December", excludes = "8" } }
+expect = { "windows.calendar.labels.CountReport" = "December: 7, February: 4", said = { contains_all = ["December", "7", "February", "4"], excludes = "8" } }
 forbid = { "counters.events_modified" = { min = 1 } }
 
 [[step]]

@@ -80,7 +80,7 @@ event = "restart"
 say = ["Confirm both files and attachments after restart."]
 needs = ["worker-restart", "worker-resume", "visual-state-verify"]
 minutes = 0.4
-expect = { worker = "alive", "windows.sheet.labels.ExportedFiles" = "2", "windows.mail.labels.Attachments" = "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount" = "0", said = { contains = "timesheet-W50" } }
+expect = { worker = "alive", "windows.sheet.labels.ExportedFiles" = "2", "windows.mail.labels.Attachments" = "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount" = "0", said = { contains = "timesheet-W50", excludes_any = ["I don't see", "I can't see", "There's no"] } }
 
 [[step]]
 note = "Variant: spoken Stop during cell entry releases keyboard and reports last edited cell."

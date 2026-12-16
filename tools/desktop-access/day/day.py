@@ -215,7 +215,14 @@ def matches(actual, want):
     checks = {
         "equals": lambda v: actual == v,
         "contains": lambda v: isinstance(actual, str) and v.lower() in actual.lower(),
+        "contains_all": lambda v: (
+            isinstance(actual, str) and all(s.lower() in actual.lower() for s in v)
+        ),
         "excludes": lambda v: isinstance(actual, str) and v.lower() not in actual.lower(),
+        "excludes_any": lambda v: (
+            isinstance(actual, str) and all(s.lower() not in actual.lower() for s in v)
+        ),
+        "any_of": lambda v: any(matches(actual, sub) for sub in v),
         "min": lambda v: isinstance(actual, (int, float)) and actual >= v,
         "max": lambda v: isinstance(actual, (int, float)) and actual <= v,
     }

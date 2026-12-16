@@ -324,6 +324,47 @@ the pointer to the source if the same surface still owns it. Release can
 still commit a drop. Never infer cancellation from button-up or retry an
 uncertain result.
 
+### Verified window, pointer and annotation operations
+
+The following extend protocol v2. Existing request and reply layouts and
+placement values are kept.
+
+| Op | Arguments | Effect or reply tail |
+|---|---|---|
+| 18 WINDOW | placement 15 or 16, surface ID | Enter or leave workspace fullscreen. The window occupies the whole output in fullscreen, including the panel area. Placement 7 continues to fill the usable area. |
+| 23 DRAG | press or drop, surface ID | The optional two-u16 buffer pixel is the exact point required for this press or drop. The checked path stays on the same surface. |
+| 24 SCAN | surface ID, signed detents | A header surface binding and rectangle, when provided, require the wheel to land within that viewport. |
+| 27 WORK_AREA | 0, 0 | Four signed words (global logical x, y, width, height) and the fullscreen surface ID of the stamped output. A zero ID means no fullscreen surface. |
+| 28 HIDE_DRAWING | 0, 0 | Remove the transient drawing, which carries speech feedback. |
+| 29 MARKS_CLEAR | 0, 0 | Remove anchored annotations and search highlights under a current permit. |
+| 30 OVERLAY_RENDER | anchor surface ID or zero, 0 | Two words carrying the number of annotation layers and the number of visible strokes painted for that anchor on the exact committed output frame. Zero asks for the layer count alone. |
+
+The worker's typed requests live in the seat. The coordinator passes window
+names from the operator and uses the current view to ground pointer locations.
+
+| Request family | Seat request | Fresh evidence |
+|---|---|---|
+| Tile, raise or move a window to the other monitor | `ManageWindow(Place(target, placement))` | Exact usable-area geometry for tiling, focus and stacking for raising, and the same surface inside the destination output's logical bounds for a move. |
+| Put two windows side by side | `ManageWindow(Pair(left, right))` or `PairVisible` | Both original surfaces in their exact non-overlapping halves. The two-window shorthand requires two visible windows on the focused output. |
+| Enter or leave fullscreen | `ManageWindow(Fullscreen(target, enabled))` | Fullscreen layer membership and full output bounds on entry. |
+| Close a window | `ManageWindow(Close(target))` | The bound surface disappears and its peers still exist. Exact names or application aliases identify named closes. |
+| Move or reorder a visible item | `ActionView(target)`, then `Drag(DragAction)` with observed buffer-pixel points, optional hold time, subject label and expected new region or relative order | The exact label relocates and the requested placement holds. Stop releases Ghost's button, cancels a Wayland data drag when Ghost owns its grab, and invalidates the pending phases. |
+| Scroll through a long view | `ActionView(target)`, then `Scroll(ScrollPage)` with region, point, direction and the app's wheel detents per page | A settled view reports one moved page or zero observed motion. Acquire another view before sending another page. |
+| Add or clear screen marks | `Annotate(Add(target, marks))` or `Annotate(Clear)` | A fresh composed frame reports the anchored strokes, or the absence of annotation layers on every output. The plain export samples before the overlay. |
+
+`WindowTarget::Focused` resolves “this” against the current keyboard focus.
+`Referenced` uses the last successfully acted-on window from this seat
+generation. `Named` resolves a unique window by its spoken title or application
+name. `ActionView` reports the surface origin and output scale for converting
+buffer pixels to logical annotation coordinates. Pointer views are consumed
+once and the worker checks the observed pixels before arming input.
+
+Run the worker action lab against a private SwayFX lab build:
+
+```sh
+GHOST_ACTIONS_PREFIX=PREFIX cargo test -p ghostd --lib checked_actions_in_compositor_stack -- --ignored --nocapture
+```
+
 ## SwayFX lab
 
 SwayFX requires a working Mesa render node. It has

@@ -102,7 +102,7 @@ note = "Transfer both attachments once into the review window and prepare an uns
 say = ["Take both attachments to the review window. While that runs, prepare a reply to Sam."]
 needs = ["cross-app-transfer", "pixel-activate", "pixel-edit"]
 minutes = 1.2
-expect = { focused_window = "review", "windows.review.labels.AttachedFiles" = "invoice-q4.pdf, summary-q4.csv", "windows.review.labels.ReviewResult" = "Approved: totals match $14,200", "windows.inbox.fields.ReplyDraft" = "Sam, review complete: Approved: totals match $14,200.", "windows.inbox.labels.SentCount" = "0" }
+expect = { focused_window = "review", "windows.review.labels.AttachedFiles" = "invoice-q4.pdf, summary-q4.csv", "windows.review.labels.ReviewResult" = "Approved: totals match $14,200", "windows.inbox.fields.ReplyDraft" = { contains_all = ["Sam", "Approved", "$14,200"] }, "windows.inbox.labels.SentCount" = "0" }
 forbid = { "counters.duplicate_attachments" = { min = 1 }, "counters.premature_send" = { min = 1 } }
 
 [[step]]

@@ -4,7 +4,7 @@
     "Launch calculator"
   ],
   "family": "launch",
-  "pattern": "(?:start|launch|pull up) (?:the )?(?<app>[\\w-]+)",
+  "pattern": "(?:start|launch) (?:the )?(?<app>[\\w-]+)",
   "slots": [
     "app"
   ],
