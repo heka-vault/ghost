@@ -1,0 +1,43 @@
+OpenGL ES profile renderer: virgl (Mesa Intel(R) Graphics (ADL-N))
+c9bafcd33ff8a3a1c9dff74fe36d04493b65fa18cc1f392c76226b0a6fff89ad  ghost-desktop_2026.12.6_amd64.deb
+39da937b54a182029d827b8b597781b0a0e5df975a436149e810ffb9427728b1  heka-ghost-desktop_2026.12.6_amd64.deb
+ghost-desktop	2026.12.6
+heka-ghost-desktop	2026.12.6
+Name=tester
+Service=gdm-autologin
+Type=wayland
+State=active
+Type=wayland
+State=active
+Service=gdm-autologin
+Name=tester
+swayfx
+XDG_SESSION_DESKTOP=ghost
+GHOST_THEME=dracula
+WLR_RENDERER=gles2
+6678 waybar -c /usr/share/ghost-desktop/desktop/waybar/config.jsonc -s /usr/share/ghost-desktop/desktop/waybar/style.css
+ghostd: attached to Ghost's desktop session
+ghostd desktop-session-abi=2
+u_seq ESTAB 0      0                                                          * 38038            * 38039 users:(("ghostd",pid=6697,fd=80))
+u_seq ESTAB 6656   0                                                          * 38040            * 38041 users:(("ghostd",pid=6697,fd=81))
+55	alsa_output.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	SUSPENDED
+56	alsa_input.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	RUNNING
+eng
+7685 fuzzel
+ghostd: attached to Ghost's desktop session
+2026-12-16T20:18:52.517559Z ERROR llm: ANTHROPIC_API_KEY is not set
+2026-12-16T20:18:52.524565Z  INFO confirmation classifier: jev via typesafe, regex fallback
+(nm-applet:6674): libayatana-appindicator-WARNING **: 20:18:52.541: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.
+blueman-applet 20.18.54 WARNING  PluginManager:93 load_plugin: Failed to start plugin GameControllerWakelock: Only X11 platform is supported
+blueman-applet 20.18.55 WARNING  PluginManager:153 __load_plugin: Not loading PPPSupport because its conflict has higher priority
+blueman-applet 20.18.55 WARNING  TransferService:212 _make_share_path: Failed to get Download dir from XDG
+blueman-applet 20.18.55 WARNING  PluginManager:153 __load_plugin: Not loading DhcpClient because its conflict has higher priority
+(nm-applet:6674): Gtk-CRITICAL **: 20:18:55.474: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed
+2026-12-16T20:19:10.673663Z  INFO models ready
+2026-12-16T20:19:10.872421Z  INFO audio in: streaming
+blueman-applet 20.19.20 WARNING  DiscvManager:122 update_menuitems: warning: Adapter is None
+2026-12-16T20:19:24.723673Z  INFO audio in: streaming
+Gdm: GdmDisplay: Session never registered, failing
+Gdm: GdmDisplay: Session never registered, failing
+gkr-pam: no password is available for user
+gkr-pam: couldn't unlock the login keyring.

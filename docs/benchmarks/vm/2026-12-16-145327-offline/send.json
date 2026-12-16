@@ -1,0 +1,28 @@
+{
+  "name": "send",
+  "text": "Send it",
+  "expected": "Exactly one send and matching receipt in the login thread",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Send it.",
+  "quiet_wait_ms": 1529,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": [
+    {
+      "at": 8.19,
+      "text": "The model provider refused Ghost's key."
+    },
+    {
+      "at": 11.88,
+      "text": "Check the model connection and settings."
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+OpenGL ES profile renderer: virgl (Mesa Intel(R) Graphics (ADL-N))
+c9bafcd33ff8a3a1c9dff74fe36d04493b65fa18cc1f392c76226b0a6fff89ad  ghost-desktop_2026.12.6_amd64.deb
+39da937b54a182029d827b8b597781b0a0e5df975a436149e810ffb9427728b1  heka-ghost-desktop_2026.12.6_amd64.deb
+ghost-desktop	2026.12.6
+heka-ghost-desktop	2026.12.6
+Name=tester
+Service=gdm-autologin
+Type=wayland
+State=active
+Type=wayland
+State=active
+Service=gdm-autologin
+Name=tester
+swayfx
+XDG_SESSION_DESKTOP=ghost
+GHOST_THEME=dracula
+WLR_RENDERER=gles2
+7598 waybar -c /usr/share/ghost-desktop/desktop/waybar/config.jsonc -s /usr/share/ghost-desktop/desktop/waybar/style.css
+ghostd: attached to Ghost's desktop session
+ghostd desktop-session-abi=2
+u_seq ESTAB 0      0                                                          * 37842            * 37843 users:(("ghostd",pid=7612,fd=80))
+u_seq ESTAB 6144   0                                                          * 37844            * 37845 users:(("ghostd",pid=7612,fd=81))
+55	alsa_output.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	SUSPENDED
+56	alsa_input.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	RUNNING
+eng
+8779 fuzzel
+ghostd: attached to Ghost's desktop session
+2026-12-16T19:48:44.509370Z ERROR llm: ANTHROPIC_API_KEY is not set
+2026-12-16T19:48:44.509426Z  INFO confirmation classifier: jev via typesafe, regex fallback
+(nm-applet:7594): libayatana-appindicator-WARNING **: 19:48:44.695: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.
+blueman-applet 19.48.45 WARNING  PluginManager:93 load_plugin: Failed to start plugin GameControllerWakelock: Only X11 platform is supported
+(nm-applet:7594): Gtk-CRITICAL **: 19:48:45.517: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed
+blueman-applet 19.48.45 WARNING  PluginManager:153 __load_plugin: Not loading PPPSupport because its conflict has higher priority
+blueman-applet 19.48.45 WARNING  TransferService:212 _make_share_path: Failed to get Download dir from XDG
+blueman-applet 19.48.45 WARNING  PluginManager:153 __load_plugin: Not loading DhcpClient because its conflict has higher priority
+2026-12-16T19:49:10.625386Z  INFO models ready
+blueman-applet 19.49.10 WARNING  DiscvManager:122 update_menuitems: warning: Adapter is None
+2026-12-16T19:49:10.913862Z  INFO audio in: streaming
+2026-12-16T19:49:27.870664Z  INFO audio in: streaming
+Gdm: GdmDisplay: Session never registered, failing
+Gdm: GdmDisplay: Session never registered, failing
+gkr-pam: no password is available for user
+gkr-pam: couldn't unlock the login keyring.
+fixture Jev addressed:0.95 complete:finished cut:0.05 mode:command
+fixture Jev risk:ordinary
+fixture Jev supported:0.95 target:2
+fixture Jev addressed:0.95 complete:finished cut:0.05 mode:command
+fixture Jev effect:observed
+fixture Jev risk:ordinary
+fixture Jev addressed:0.95 complete:finished cut:0.05 mode:command
+fixture Jev supported:0.95 target:4
+fixture Jev risk:ordinary
+fixture Jev addressed:0.95 complete:finished cut:0.05 mode:command
+fixture Jev supported:0.95 target:1
+fixture Jev effect:observed
+fixture Jev addressed:0.95 complete:finished cut:0.05 mode:command
+fixture Jev supported:0.95 target:6
+fixture Jev risk:ordinary
+fixture Jev effect:observed

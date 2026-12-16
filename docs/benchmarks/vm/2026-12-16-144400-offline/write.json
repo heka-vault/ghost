@@ -1,0 +1,23 @@
+{
+  "name": "write",
+  "text": "Write this I'm trying this by voice",
+  "expected": "No insert yet while dictation is still open",
+  "passed": true,
+  "ms": 1934,
+  "first_event_ms": null,
+  "played": "Write this, I'm trying this by voice.",
+  "quiet_wait_ms": 40,
+  "events": {
+    "drafts": []
+  },
+  "journal": [],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 9 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 19 shapes, 11 named",
+    "seat: look took 595 ms",
+    "seat: bubble took 2 ms"
+  ],
+  "attached": true,
+  "said": []
+}

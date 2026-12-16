@@ -1,0 +1,44 @@
+{
+  "name": "save",
+  "text": "Click Save draft",
+  "expected": "One Save draft click and no discard",
+  "passed": true,
+  "ms": 2452,
+  "first_event_ms": 2452,
+  "played": "Click Save Draft.",
+  "quiet_wait_ms": 7,
+  "events": {
+    "drafts": [
+      [
+        "save",
+        1,
+        ""
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try click",
+      "Save draft",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "click",
+      "Save draft",
+      "done",
+      "effect",
+      2627
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 10 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 19 shapes, 12 named",
+    "seat: look took 195 ms",
+    "seat: click took 2159 ms"
+  ],
+  "attached": true,
+  "said": []
+}

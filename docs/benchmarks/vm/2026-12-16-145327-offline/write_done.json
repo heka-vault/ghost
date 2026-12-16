@@ -1,0 +1,30 @@
+{
+  "name": "write_done",
+  "text": "Ghost, stop dictating.",
+  "expected": "The field contains exactly \u201cI'm trying this by voice.\u201d after Ghost, stop dictating.",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Ghost stop dictating.",
+  "quiet_wait_ms": 4588,
+  "events": {
+    "drafts": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-16T19:58:48.796238Z  INFO wake phrase: \"ghost\"",
+    "2026-12-16T19:58:49.228391Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T19:58:49.261359Z  INFO audio out: streaming"
+  ],
+  "attached": false,
+  "said": [
+    {
+      "at": 10.77,
+      "text": "The model provider refused Ghost's key."
+    },
+    {
+      "at": 14.79,
+      "text": "Check the model connection and settings."
+    }
+  ]
+}

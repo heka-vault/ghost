@@ -1,0 +1,47 @@
+{
+  "name": "sidebar",
+  "text": "Open the sidebar",
+  "expected": "Sidebar becomes visible",
+  "passed": true,
+  "ms": 2352,
+  "first_event_ms": 2352,
+  "played": "Open the sidebar.",
+  "quiet_wait_ms": 8,
+  "events": {
+    "threads": [
+      {
+        "kind": "sidebar",
+        "thread": "login",
+        "open": true
+      }
+    ],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try click",
+      "Sidebar",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "click",
+      "Sidebar",
+      "done",
+      "effect",
+      1355
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 17 shapes, 6 named",
+    "seat: look took 169 ms",
+    "seat: click took 934 ms"
+  ],
+  "attached": true,
+  "said": []
+}

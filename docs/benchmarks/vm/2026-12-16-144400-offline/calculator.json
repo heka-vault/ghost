@@ -1,0 +1,82 @@
+{
+  "name": "calculator",
+  "text": "Open the calculator",
+  "expected": "The Calculator fixture opens and paints",
+  "passed": true,
+  "ms": 9115,
+  "first_event_ms": 9115,
+  "played": "Open the calculator.",
+  "quiet_wait_ms": 5,
+  "events": {
+    "drafts": [],
+    "calculator": [
+      [
+        "open",
+        "calculator"
+      ],
+      [
+        "paint",
+        620,
+        420,
+        0,
+        1
+      ],
+      [
+        "focus",
+        true
+      ]
+    ],
+    "chat": [
+      [
+        "focus",
+        false
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try open",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "open",
+      "calculator",
+      "done",
+      "receipt",
+      9267
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 22 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 44 shapes, 23 named",
+    "seat: look took 5129 ms",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: new surface 6",
+    "seat: launch took 3754 ms",
+    "seat: look: cold",
+    "seat: look: 9 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 36 shapes, 9 named",
+    "seat: look took 370 ms"
+  ],
+  "attached": true,
+  "said": []
+}

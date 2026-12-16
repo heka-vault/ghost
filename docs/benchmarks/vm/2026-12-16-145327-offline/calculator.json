@@ -1,0 +1,27 @@
+{
+  "name": "calculator",
+  "text": "Open the calculator",
+  "expected": "The Calculator fixture opens and paints",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Open the calculator.",
+  "quiet_wait_ms": 6140,
+  "events": {
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": [
+    {
+      "at": 12.48,
+      "text": "The model provider refused Ghost's key."
+    },
+    {
+      "at": 16.08,
+      "text": "Check the model connection and settings."
+    }
+  ]
+}

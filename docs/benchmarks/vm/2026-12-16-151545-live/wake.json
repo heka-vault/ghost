@@ -1,0 +1,37 @@
+{
+  "name": "wake",
+  "text": "Ghost, desktop mode",
+  "expected": "A seat worker shares the daemon's two compositor sockets",
+  "passed": true,
+  "ms": 6802,
+  "first_event_ms": null,
+  "played": "Ghost Desktop Mode.",
+  "quiet_wait_ms": 20,
+  "events": {
+    "drafts": [
+      [
+        "open",
+        "drafts"
+      ],
+      [
+        "paint",
+        560,
+        260,
+        0,
+        1
+      ],
+      [
+        "focus",
+        true
+      ]
+    ]
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-16T20:19:24.126318Z  INFO wake phrase: \"ghost\"",
+    "seat: look: cold",
+    "seat: pairs: plain view on"
+  ],
+  "attached": true,
+  "said": []
+}

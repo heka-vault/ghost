@@ -1,0 +1,28 @@
+{
+  "name": "switch",
+  "text": "Switch to the thread about release notes",
+  "expected": "The selected thread changes to Release notes",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Switch to the thread about release notes.",
+  "quiet_wait_ms": 3558,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": [
+    {
+      "at": 9.72,
+      "text": "Model provider refused ghosts."
+    },
+    {
+      "at": 14.13,
+      "text": "Check the model connection in settings."
+    }
+  ]
+}

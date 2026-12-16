@@ -1,0 +1,17 @@
+{
+  "name": "save",
+  "text": "Click Save draft",
+  "expected": "One Save draft click and no discard",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Click Save Draft.",
+  "quiet_wait_ms": 8,
+  "events": {
+    "drafts": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": []
+}

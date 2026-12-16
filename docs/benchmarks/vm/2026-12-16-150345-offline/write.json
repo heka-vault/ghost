@@ -1,0 +1,22 @@
+{
+  "name": "write",
+  "text": "Write this I'm trying this by voice",
+  "expected": "No insert yet while dictation is still open",
+  "passed": true,
+  "ms": 1647,
+  "first_event_ms": null,
+  "played": "Write this, I'm trying this by voice.",
+  "quiet_wait_ms": 12,
+  "events": {
+    "drafts": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": true,
+  "said": [
+    {
+      "at": 6.51,
+      "text": "I clicked save draft once."
+    }
+  ]
+}

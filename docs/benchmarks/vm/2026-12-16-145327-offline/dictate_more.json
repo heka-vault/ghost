@@ -1,0 +1,32 @@
+{
+  "name": "dictate_more",
+  "text": "Then I send it.",
+  "expected": "Still no input; the second sentence is dictated text, never a command",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Then I send it.",
+  "quiet_wait_ms": 6104,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": [
+    {
+      "at": 2.28,
+      "text": "Check the model connection in settings."
+    },
+    {
+      "at": 13.65,
+      "text": "Model provider refused ghosts."
+    },
+    {
+      "at": 16.56,
+      "text": "Check the model connection in settings."
+    }
+  ]
+}

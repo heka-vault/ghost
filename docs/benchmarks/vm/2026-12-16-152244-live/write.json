@@ -1,0 +1,25 @@
+{
+  "name": "write",
+  "text": "Write this I'm trying this by voice",
+  "expected": "No insert yet while dictation is still open",
+  "passed": true,
+  "ms": 1191,
+  "first_event_ms": null,
+  "played": "Write this, I'm trying this by voice.",
+  "quiet_wait_ms": 4,
+  "events": {
+    "drafts": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-16T20:29:34.023340Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T20:29:34.074530Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 4.38,
+      "text": "I clicked save draft once, I couldn't confirm the result."
+    }
+  ]
+}

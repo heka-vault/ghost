@@ -1,0 +1,51 @@
+{
+  "name": "tile",
+  "text": "Tile this to the left half of the screen",
+  "expected": "Drafts repaints in the left half",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": 7303,
+  "played": "Tile this to the left half of the screen.",
+  "quiet_wait_ms": 15,
+  "events": {
+    "drafts": [
+      [
+        "paint",
+        640,
+        758,
+        0,
+        1
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try place",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "place",
+      "",
+      "unchanged",
+      "unverified",
+      1775
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 11 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 21 shapes, 13 named",
+    "seat: look took 6849 ms",
+    "seat: window took 1765 ms"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 17.73,
+      "text": "I asked for that, but the window didn't end up there."
+    }
+  ]
+}

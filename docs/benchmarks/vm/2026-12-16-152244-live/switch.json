@@ -1,0 +1,44 @@
+{
+  "name": "switch",
+  "text": "Switch to the thread about release notes",
+  "expected": "The selected thread changes to Release notes",
+  "passed": true,
+  "ms": 3772,
+  "first_event_ms": 3772,
+  "played": "Switch to the thread about release notes.",
+  "quiet_wait_ms": 10,
+  "events": {
+    "threads": [
+      {
+        "kind": "switch",
+        "thread": "notes",
+        "name": "Release notes"
+      },
+      {
+        "kind": "focus",
+        "thread": "notes"
+      }
+    ],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try click",
+      "Release notes",
+      "uncertain",
+      "unverified",
+      0
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 8 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 20 shapes, 9 named",
+    "seat: look took 445 ms",
+    "seat: click took 4170 ms"
+  ],
+  "attached": true,
+  "said": []
+}

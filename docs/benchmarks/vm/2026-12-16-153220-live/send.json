@@ -1,0 +1,64 @@
+{
+  "name": "send",
+  "text": "Send it",
+  "expected": "Exactly one send and matching receipt in the login thread",
+  "passed": true,
+  "ms": 3455,
+  "first_event_ms": 3455,
+  "played": "Send it.",
+  "quiet_wait_ms": 4,
+  "events": {
+    "threads": [
+      {
+        "kind": "send",
+        "thread": "login",
+        "via": "button",
+        "key": "login:2",
+        "text": "Ghost types every word I say. Then I send it.",
+        "duplicate": false
+      },
+      {
+        "kind": "receipt",
+        "thread": "login",
+        "key": "login:2",
+        "receipts": 1
+      }
+    ],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try send",
+      "Send",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "send",
+      "send",
+      "done",
+      "receipt",
+      4396
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 18 shapes, 6 named",
+    "seat: look took 166 ms",
+    "seat: look: warm",
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 18 shapes, 6 named",
+    "seat: look took 433 ms",
+    "seat: click took 3628 ms",
+    "seat: look: cold",
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 17 shapes, 6 named",
+    "seat: look took 124 ms"
+  ],
+  "attached": true,
+  "said": []
+}

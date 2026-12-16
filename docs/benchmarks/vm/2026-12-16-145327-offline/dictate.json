@@ -1,0 +1,24 @@
+{
+  "name": "dictate",
+  "text": "Write this down for me. Ghost types every word I say.",
+  "expected": "No input yet while dictation is still open",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Write this down for me. Ghost types every word I say.",
+  "quiet_wait_ms": 10,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": [
+    {
+      "at": 15.24,
+      "text": "The model provider refused Ghost's key."
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "name": "write_done",
+  "text": "Ghost, stop dictating.",
+  "expected": "The field contains exactly \u201cI'm trying this by voice.\u201d after Ghost, stop dictating.",
+  "passed": true,
+  "ms": 5531,
+  "first_event_ms": 5531,
+  "played": "Ghost stop dictating.",
+  "quiet_wait_ms": 10,
+  "events": {
+    "drafts": [
+      [
+        "text",
+        "I'm trying this by voice."
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try type",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "type",
+      "",
+      "done",
+      "receipt",
+      617
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 8 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 19 shapes, 10 named",
+    "seat: look took 670 ms",
+    "seat: bubble took 8 ms",
+    "seat: bubble took 0 ms",
+    "seat: look: warm",
+    "seat: look: 10 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 19 shapes, 12 named",
+    "seat: look took 2612 ms",
+    "seat: text submitted, serial 1",
+    "seat: type took 614 ms"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 0.0,
+      "text": ""
+    }
+  ]
+}

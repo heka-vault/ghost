@@ -1,0 +1,57 @@
+{
+  "name": "dictate_done",
+  "text": "Ghost, stop dictating.",
+  "expected": "Exactly one insert in the login thread holding \u201cGhost types every word I say. Then I send it.\u201d, without sending",
+  "passed": true,
+  "ms": 3637,
+  "first_event_ms": 3637,
+  "played": "Ghost stop dictating.",
+  "quiet_wait_ms": 3,
+  "events": {
+    "threads": [
+      {
+        "kind": "input",
+        "thread": "login",
+        "type": "insertText",
+        "composing": false
+      },
+      {
+        "kind": "text",
+        "thread": "login",
+        "text": "Ghost types every word I say. Then I send it.",
+        "revision": 2,
+        "inserts": 1
+      }
+    ],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try type",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "type",
+      "",
+      "done",
+      "receipt",
+      2633
+    ]
+  ],
+  "lines": [
+    "seat: bubble took 0 ms",
+    "seat: look: warm",
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 18 shapes, 6 named",
+    "seat: look took 809 ms",
+    "seat: text submitted, serial 2",
+    "seat: type took 2629 ms"
+  ],
+  "attached": true,
+  "said": []
+}

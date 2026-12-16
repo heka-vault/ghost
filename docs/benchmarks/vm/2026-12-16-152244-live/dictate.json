@@ -1,0 +1,31 @@
+{
+  "name": "dictate",
+  "text": "Write this down for me. Ghost types every word I say.",
+  "expected": "No input yet while dictation is still open",
+  "passed": true,
+  "ms": 1264,
+  "first_event_ms": null,
+  "played": "Write this down for me. Ghost types every word I say.",
+  "quiet_wait_ms": 4,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 1 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 18 shapes, 1 named",
+    "seat: look took 351 ms",
+    "seat: look: warm",
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 18 shapes, 6 named",
+    "seat: look took 2520 ms",
+    "seat: bubble took 3 ms",
+    "seat: bubble took 20 ms"
+  ],
+  "attached": true,
+  "said": []
+}

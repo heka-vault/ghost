@@ -1,0 +1,22 @@
+{
+  "name": "dictate",
+  "text": "Write this down for me. Ghost types every word I say.",
+  "expected": "No input yet while dictation is still open",
+  "passed": true,
+  "ms": 1286,
+  "first_event_ms": null,
+  "played": "Write this down for me. Ghost types every word I say.",
+  "quiet_wait_ms": 4,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "seat: look: cold"
+  ],
+  "attached": true,
+  "said": []
+}

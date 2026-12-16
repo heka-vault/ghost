@@ -1,0 +1,60 @@
+{
+  "name": "find",
+  "text": "Find all the comments that mention ghost",
+  "expected": "Two visible matching lines marked in Chat",
+  "passed": true,
+  "ms": 11332,
+  "first_event_ms": null,
+  "played": "Find all the comments that mention ghosts.",
+  "quiet_wait_ms": 16,
+  "events": {
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try find",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "find",
+      "",
+      "done",
+      "receipt",
+      6142
+    ]
+  ],
+  "lines": [
+    "seat: find: 28 lines, 2 hits on output 3",
+    "seat: find took 6141 ms",
+    "2026-12-16T20:13:43.810190Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T20:13:43.822321Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "chat_at_start": [
+    [
+      "open",
+      "chat"
+    ],
+    [
+      "paint",
+      620,
+      420,
+      0,
+      1
+    ],
+    [
+      "focus",
+      true
+    ]
+  ],
+  "said": [
+    {
+      "at": 14.46,
+      "text": "Two places mention ghosts, they are numbered."
+    }
+  ]
+}

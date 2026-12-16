@@ -1,0 +1,28 @@
+{
+  "name": "dictate_done",
+  "text": "Ghost, stop dictating.",
+  "expected": "Exactly one insert in the login thread holding \u201cGhost types every word I say. Then I send it.\u201d, without sending",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Ghost stop dictating.",
+  "quiet_wait_ms": 1529,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": [
+    {
+      "at": 8.43,
+      "text": "The model provider refused Ghost's key."
+    },
+    {
+      "at": 11.58,
+      "text": "Check the model connection in ZX."
+    }
+  ]
+}

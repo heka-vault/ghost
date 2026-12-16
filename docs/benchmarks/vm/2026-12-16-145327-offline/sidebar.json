@@ -1,0 +1,28 @@
+{
+  "name": "sidebar",
+  "text": "Open the sidebar",
+  "expected": "Sidebar becomes visible",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Open the sidebar.",
+  "quiet_wait_ms": 1538,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [],
+  "attached": false,
+  "said": [
+    {
+      "at": 11.13,
+      "text": "The model provider refused ghosts."
+    },
+    {
+      "at": 16.2,
+      "text": "Check the model connection in settings."
+    }
+  ]
+}

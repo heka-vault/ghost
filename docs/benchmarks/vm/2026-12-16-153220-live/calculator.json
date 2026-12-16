@@ -1,0 +1,77 @@
+{
+  "name": "calculator",
+  "text": "Open the calculator",
+  "expected": "The Calculator fixture opens and paints",
+  "passed": true,
+  "ms": 6910,
+  "first_event_ms": 6910,
+  "played": "Open the calculator.",
+  "quiet_wait_ms": 6,
+  "events": {
+    "drafts": [],
+    "calculator": [
+      [
+        "open",
+        "calculator"
+      ],
+      [
+        "paint",
+        620,
+        420,
+        0,
+        1
+      ],
+      [
+        "focus",
+        true
+      ]
+    ],
+    "chat": [
+      [
+        "focus",
+        false
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try open",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "open",
+      "calculator",
+      "done",
+      "receipt",
+      4416
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look took 4672 ms",
+    "seat: look: cold",
+    "seat: look: 22 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 44 shapes, 23 named",
+    "seat: look took 1237 ms",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 1 new of [(0, 3, false), (4, 3, false), (5, 3, false), (6, 3, false)]",
+    "seat: launch took 3040 ms",
+    "seat: look: cold",
+    "seat: look: 13 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 36 shapes, 13 named",
+    "seat: look took 135 ms"
+  ],
+  "attached": true,
+  "said": []
+}

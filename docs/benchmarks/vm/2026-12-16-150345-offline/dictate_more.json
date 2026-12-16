@@ -1,0 +1,22 @@
+{
+  "name": "dictate_more",
+  "text": "Then I send it.",
+  "expected": "Still no input; the second sentence is dictated text, never a command",
+  "passed": true,
+  "ms": 1504,
+  "first_event_ms": null,
+  "played": "Then I send it.",
+  "quiet_wait_ms": 6,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "seat: bubble took 1 ms"
+  ],
+  "attached": true,
+  "said": []
+}
