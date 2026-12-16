@@ -247,6 +247,22 @@ def publish(raw, mode, reports=None):
         was = {True: "pass", False: "fail"}.get(last.get(name), "—")
         said = spoken(row).replace("|", "/") or "—"
         lines.append(f"| {words} | {status} | {was} | {duration} | {said} | {shot} | {evidence} |")
+    still = [json.loads(s) for s in read(raw / "stillness.jsonl").splitlines()]
+    if still:
+        lines += ["", "## Stillness", ""]
+        lines.append(
+            "QEMU frames half a second apart with no request in flight. Ghost refuses input when "
+            "its target changes between its look and the press, so a region that changes on its "
+            "own matters."
+        )
+        lines.append("")
+        for row in still:
+            moving = sum(1 for b in row["changes"] if b)
+            region = row["region"] or "nothing"
+            lines.append(
+                f"- {row['label']}: {moving} of {len(row['changes'])} intervals changed; "
+                f"region {region}"
+            )
     lines += [
         "",
         "## Failure ledger",

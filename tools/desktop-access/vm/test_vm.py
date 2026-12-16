@@ -161,6 +161,12 @@ class VoiceChecks(unittest.TestCase):
         self.assertTrue(silent(array.array("h", [0, QUIET_PEAK - 1, -QUIET_PEAK + 1]).tobytes()))
         self.assertFalse(silent(array.array("h", [0, -QUIET_PEAK, 0]).tobytes()))
 
+    def test_changed_region_is_the_union(self):
+        from drive import changed
+
+        self.assertIsNone(changed([None, None]))
+        self.assertEqual(changed([(10, 20, 30, 40), None, (5, 25, 12, 60)]), [5, 20, 30, 60])
+
     def test_lost_worker_is_an_action_failure(self):
         from report import describe
 

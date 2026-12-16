@@ -1,0 +1,43 @@
+{
+  "name": "switch",
+  "text": "Switch to the thread about release notes",
+  "expected": "The selected thread changes to Release notes",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Switch to the thread about release notes.",
+  "quiet_wait_ms": 8,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "click",
+      "release notes",
+      "not_found",
+      "unverified",
+      964
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 4 labels on 1 outputs",
+    "seat: look: output 3 text Current, 11 shapes, 4 named",
+    "seat: look took 957 ms",
+    "seat: look: cold",
+    "seat: look: 4 labels on 1 outputs",
+    "seat: look: output 3 text Current, 11 shapes, 4 named",
+    "seat: look took 961 ms",
+    "2026-12-16T11:18:59.360944Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:18:59.392697Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 10.89,
+      "text": "I don't see release note."
+    }
+  ]
+}

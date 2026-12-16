@@ -1,0 +1,41 @@
+{
+  "name": "send",
+  "text": "Send it",
+  "expected": "Exactly one send and matching receipt in the login thread",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Send it.",
+  "quiet_wait_ms": 2545,
+  "events": {
+    "threads": [
+      {
+        "kind": "send",
+        "thread": "login",
+        "via": "button",
+        "key": "login:1",
+        "text": "",
+        "duplicate": false
+      }
+    ],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-16T11:18:23.950804Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:18:23.988206Z  INFO audio out: streaming",
+    "seat: look: cold",
+    "seat: look: 4 labels on 1 outputs",
+    "seat: look: output 3 text Partial, 12 shapes, 4 named",
+    "seat: look took 435 ms",
+    "seat: click: renewing the target: Refresh(Context)"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 11.61,
+      "text": "Did you mean to compare a call length with its time range, or find matching to"
+    }
+  ]
+}

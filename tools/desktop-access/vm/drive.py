@@ -168,6 +168,40 @@ def step(out, name, text, width, began):
     )
 
 
+def changed(boxes):
+    """The union of the regions that changed between consecutive frames, or None."""
+    boxes = [b for b in boxes if b]
+    if not boxes:
+        return None
+    return [min(b[0] for b in boxes), min(b[1] for b in boxes)] + [
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    ]
+
+
+def stillness(out, label, frames=6, gap=0.5):
+    """What changes on screen while nobody is asking for anything.
+
+    Ghost refuses input when its target changed between its look and the
+    press (seat protocol v2), so a region that changes on its own is a
+    cause to know about. QEMU's frames, never Ghost's.
+    """
+    from PIL import Image, ImageChops
+
+    shots = []
+    for i in range(frames):
+        path = out / f".still-{label}-{i}.png"
+        vm("shot", path)
+        shots.append(Image.open(path).convert("RGB"))
+        path.unlink()
+        time.sleep(gap)
+    boxes = [ImageChops.difference(a, b).getbbox() for a, b in zip(shots, shots[1:], strict=False)]
+    row = dict(label=label, gap=gap, changes=boxes, region=changed(boxes))
+    with (out / "stillness.jsonl").open("a") as file:
+        print(json.dumps(row), file=file)
+    return row
+
+
 def main(out):
     # Only the run needs Pillow; the scoring is tested without it.
     from PIL import Image
@@ -184,6 +218,11 @@ def main(out):
                     name=name, text=text, expected=EXPECTED[name], passed=False, error=str(error)
                 )
             vm("shot", out / f"{name}.png")
+            if name in ("wake", "find"):
+                try:
+                    stillness(out, f"after-{name}")
+                except (subprocess.SubprocessError, OSError) as error:
+                    print("stillness", error, flush=True)
             with (out / "results.jsonl").open("a") as file:
                 print(json.dumps(row), file=file)
             print(name, row["passed"], row.get("ms"), flush=True)

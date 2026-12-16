@@ -1,0 +1,46 @@
+{
+  "name": "write",
+  "text": "Write this I'm trying this by voice",
+  "expected": "The field contains exactly \u201cI'm trying this by voice\u201d",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Write this, I'm trying this by voice.",
+  "quiet_wait_ms": 4,
+  "events": {
+    "drafts": []
+  },
+  "journal": [
+    [
+      "type",
+      "",
+      "moved",
+      "unverified",
+      500
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 10 labels on 1 outputs",
+    "seat: look: output 3 text Current, 19 shapes, 12 named",
+    "seat: look took 482 ms",
+    "seat: type: inspect Changed, asking again",
+    "seat: type: inspect Changed, asking again",
+    "seat: type: inspect Changed, asking again",
+    "seat: type: no current export to resolve the field on",
+    "seat: type took 495 ms",
+    "2026-12-16T11:16:40.987627Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:16:41.006493Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 11.37,
+      "text": "The screen changed before I could act."
+    },
+    {
+      "at": 13.59,
+      "text": "Say it again."
+    }
+  ]
+}
