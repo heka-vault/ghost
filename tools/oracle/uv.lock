@@ -349,7 +349,7 @@ wheels = [
 
 [[package]]
 name = "ghost-oracle"
-version = "2026.12.5"
+version = "2026.12.6"
 source = { editable = "." }
 dependencies = [
     { name = "aiortc" },
