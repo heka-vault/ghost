@@ -10,3 +10,5 @@ xwayland
 libgl1-mesa-dri
 libegl-mesa0
 swaybg
+tesseract-ocr
+tesseract-ocr-eng
