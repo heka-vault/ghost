@@ -35,9 +35,10 @@ fn contains(line: &str, marker: &str) -> bool {
 }
 
 fn changed_row<'a>(old: &View, new: &'a View, marker: &str) -> Option<&'a str> {
-    new.labels.iter().map(|l| l.words.as_str()).find(|line| {
-        contains(line, marker) && !old.labels.iter().any(|l| normal(&l.words) == normal(line))
-    })
+    if old.partial || new.partial {
+        return None;
+    }
+    rows(new).find(|line| contains(line, marker) && !rows(old).any(|l| normal(l) == normal(line)))
 }
 
 /// A repaint of a counter is insufficient. One additional draft or
@@ -46,8 +47,11 @@ fn incremented(old: &View, new: &View, marker: &str) -> bool {
     use std::collections::BTreeMap;
     fn counters(view: &View, marker: &str) -> Option<BTreeMap<String, u32>> {
         let mut counts = BTreeMap::new();
-        for label in &view.labels {
-            let line = normal(&label.words);
+        if view.partial {
+            return None;
+        }
+        for label in rows(view) {
+            let line = normal(label);
             let words = line.split_whitespace().collect::<Vec<_>>();
             for (i, pair) in words.windows(2).enumerate() {
                 if pair[0] != marker {
@@ -77,6 +81,24 @@ fn incremented(old: &View, new: &View, marker: &str) -> bool {
         }
     }
     increments == 1
+}
+
+fn sent(old: &View, new: &View) -> bool {
+    // Both values must be read, even zero. A redacted composer elsewhere
+    // on the page need not invalidate a separately observed receipt.
+    fn count(view: &View) -> Option<u32> {
+        let mut counts = rows(view).filter_map(|row| {
+            let line = normal(row);
+            if line == "no receipts" {
+                Some(0)
+            } else {
+                line.strip_prefix("receipts ")?.parse::<u32>().ok()
+            }
+        });
+        let first = counts.next()?;
+        counts.next().is_none().then_some(first)
+    }
+    matches!((count(old),count(new)),(Some(a),Some(b)) if a.checked_add(1)==Some(b))
 }
 
 fn launched(view: &View, old: &View, name: &str) -> bool {
@@ -140,8 +162,11 @@ impl Desk {
         {
             return None;
         }
+        // Look carries the newest sample across all outputs. The seat's
+        // evidence is for one display and may reuse an unchanged image.
+        // Both must precede input, in either order.
         if !ordered(&done.times)
-            || prior.is_some_and(|v| v.frame_ns == 0 || v.frame_ns > done.times.evidence_ns)
+            || prior.is_some_and(|v| v.frame_ns == 0 || v.frame_ns >= done.times.input_ns)
         {
             done.outcome = Outcome::Unverified;
             return None;
@@ -160,7 +185,15 @@ impl Desk {
                 "A new or changed result row containing {marker} is visible. A hover or focus change alone is insufficient."
             )
         };
-        let effect = if launch {
+        // The composer can occupy either crop of a type or submission.
+        // Verify those locally. Never send dictated words back as pixels.
+        let private = matches!(task, Task::Type(_) | Task::Send)
+            || matches!(task,Task::Click(l) if is_submission(l));
+        // An explicit result row can be anywhere on the screen. A crop of
+        // the pressed button missed the new project heading in both live
+        // runs. Require the fresh row itself after a verified delivery.
+        let receipt = !marker.is_empty() && done.outcome == Outcome::Verified;
+        let effect = if launch || private || receipt {
             None
         } else {
             self.judge_effect(done, &expectation, trace).await
@@ -177,6 +210,8 @@ impl Desk {
                 {
                     if let Task::Launch(name) = task {
                         launched(&new, old, name)
+                    } else if marker == "receipts" {
+                        sent(old, &new)
                     } else if matches!(marker, "drafts" | "replies" | "comment") {
                         incremented(old, &new, marker)
                     } else {
@@ -209,6 +244,55 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_needs_a_new_focused_window_with_the_app_name() {
+        for (app, focused, seen, ok) in [
+            ("t3", true, false, true),
+            ("t3", true, true, false),
+            ("t3", false, false, false),
+            ("T33", true, false, false),
+            ("electron", true, false, false),
+        ] {
+            let mut current = View::default();
+            current.windows.push(seat::WindowInfo {
+                id: 2,
+                output: 1,
+                focused,
+                bounds: [0, 0, 400, 300],
+                app_id: app.into(),
+                title: "T3 — Lab threads".into(),
+            });
+            let old = if seen {
+                current.clone()
+            } else {
+                View::default()
+            };
+            assert_eq!(
+                launched(&current, &old, "t3"),
+                ok,
+                "{app} focus={focused} seen={seen}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_one_new_receipt_can_confirm_a_send() {
+        use super::super::queue::tests::view;
+        let mut old = view(&["No receipts", "Send"]);
+        old.partial = true;
+        let mut missing = view(&["Send"]);
+        missing.partial = true;
+        assert!(!sent(&missing, &view(&["Receipts 1"])));
+        for (lines, ok) in [
+            (vec!["Receipts 1"], true),
+            (vec!["Receipts 2"], false),
+            (vec!["Send"], false),
+            (vec!["Receipts 1", "Receipts 1"], false),
+        ] {
+            assert_eq!(sent(&old, &view(&lines)), ok, "{lines:?}");
+        }
+    }
+
     #[test]
     fn one_write_requires_one_matching_counter_change() {
         use super::super::queue::tests::view;

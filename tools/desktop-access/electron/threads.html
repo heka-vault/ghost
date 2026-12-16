@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
-<title>Lab threads</title>
+<title>T3 — Lab threads</title>
 <style>
   body { font: 18px/1.5 sans-serif; margin: 0; display: flex; height: 100vh; }
   #sidebar { width: 230px; background: #eef1f5; padding: 16px; display: none; }
   #sidebar.open { display: block; }
   #sidebar button { display: block; width: 100%; margin: 8px 0; text-align: left; }
   main { flex: 1; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
-  header { display: flex; gap: 16px; align-items: center; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
   /* Plain, high-contrast controls: Ghost reads them from pixels. */
   /* Filled, high-contrast controls, as GTK draws them: Ghost reads them
      from pixels (its shape finder looks for filled controls). */
@@ -32,12 +32,14 @@
 <main>
   <header>
     <button id="toggle" type="button">Sidebar</button>
+    <button id="new-ghost" type="button">New thread in Ghost</button>
     <h1 id="title">Fix login</h1>
   </header>
   <div id="composer" class="composer" contenteditable="true" role="textbox"
        aria-multiline="true" aria-placeholder="Ask anything"></div>
   <div><button id="send" type="button">Send</button></div>
   <p id="receipt" role="status">No receipts</p>
+  <p id="standin-note" style="margin:0; font-size:13px; color:#555;">Stand-in fixture for T3 (offline lab)</p>
 </main>
 <script src="threads.js"></script>
 </body>

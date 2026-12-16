@@ -1,0 +1,39 @@
+{
+  "name": "calculator",
+  "text": "Open the calculator",
+  "expected": "The Calculator fixture opens and paints",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Open the calculator.",
+  "quiet_wait_ms": 3040,
+  "events": {
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "open",
+      "calculator",
+      "moved",
+      "unverified",
+      228
+    ]
+  ],
+  "lines": [
+    "seat: launch took 1 ms",
+    "2026-12-16T11:17:43.576446Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:17:43.599782Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 0.0,
+      "text": ""
+    },
+    {
+      "at": 13.02,
+      "text": "The screen changed before I could act. Say it again."
+    }
+  ]
+}

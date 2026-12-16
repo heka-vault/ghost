@@ -27,6 +27,20 @@ DAYS = [
     "W2 Fri",
 ]
 
+# Visible "New hours" source values for Stretch 6 (9 * 7.5 + 9.0 = 76.5 total).
+NEW_HOURS = {
+    "W1 Mon": 7.5,
+    "W1 Tue": 7.5,
+    "W1 Wed": 7.5,
+    "W1 Thu": 7.5,
+    "W1 Fri": 7.5,
+    "W2 Mon": 7.5,
+    "W2 Tue": 7.5,
+    "W2 Wed": 7.5,
+    "W2 Thu": 7.5,
+    "W2 Fri": 9.0,
+}
+
 
 def main():
     parser = common.base_parser("Spreadsheet-like grid fixture")
@@ -56,11 +70,12 @@ def main():
         return {
             **state,
             "hours": dict(state["hours"]),
+            "new_hours": dict(NEW_HOURS),
             "exported_files": list(state["exported_files"]),
             "mail_attachments": list(state["mail_attachments"]),
         }
 
-    win = Gtk.Window(title="Timesheet 2026-W50 (Fixture)", default_width=560, default_height=420)
+    win = Gtk.Window(title="Timesheet 2026-W50 (Fixture)", default_width=600, default_height=480)
     box = Gtk.Box(
         orientation=Gtk.Orientation.VERTICAL,
         spacing=6,
@@ -70,6 +85,17 @@ def main():
         margin_end=10,
     )
     box.append(Gtk.Label(label="Template: fortnight-2026-W48 · Formula: =SUM(B2:B11)", xalign=0))
+
+    # Visible "New hours" source panel so a voice-only agent reading pixels sees
+    # the exact fortnight hours to enter (sum = 76.5).
+    src_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    src_box.add_css_class("banner")
+    src_box.append(Gtk.Label(label="New hours (W50):", xalign=0))
+    w1_line = ", ".join(f"{d.split()[1]} {NEW_HOURS[d]:g}" for d in DAYS[:5])
+    w2_line = ", ".join(f"{d.split()[1]} {NEW_HOURS[d]:g}" for d in DAYS[5:])
+    src_box.append(Gtk.Label(label=f"Week 1: {w1_line}", xalign=0))
+    src_box.append(Gtk.Label(label=f"Week 2: {w2_line}", xalign=0))
+    box.append(src_box)
 
     total_lbl = Gtk.Label(label="Total hours: 0.0", xalign=0)
     export_lbl = Gtk.Label(label="Exported files: 0", xalign=0)

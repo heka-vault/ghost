@@ -7,7 +7,9 @@ import resource
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -151,16 +153,27 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
         config.write_text(config.read_text() + themes.read_text())
     if args.immediate:
         backend["GHOST_IMMEDIATE"] = "1"
+    # Slow-machine lab: injected compositor latency (lab builds only) and
+    # Mesa's software renderer, passed to Sway alone.
+    for name in (
+        "GHOST_LAB_REPLY_DELAY_MS",
+        "GHOST_LAB_FRAME_DELAY_MS",
+        "LIBGL_ALWAYS_SOFTWARE",
+        "GALLIUM_DRIVER",
+    ):
+        if name in os.environ:
+            backend[name] = os.environ[name]
     if args.nested:
         parent = Path(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
         backend = dict(WLR_BACKENDS="wayland", WAYLAND_DISPLAY=str(parent))
     ime, bridge = socket.socketpair(type=socket.SOCK_SEQPACKET)
     supervisor, broker = socket.socketpair(type=socket.SOCK_SEQPACKET)
 
-    def endpoints():
+    def endpoints(stop=None):
         control, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
         frames, stream = socket.socketpair(type=socket.SOCK_SEQPACKET)
-        stop = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
+        if stop is None:
+            stop = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
         pixels = os.memfd_create("ghost-clean")
         os.ftruncate(pixels, 8 * 36 * 1024 * 1024)
         reader = os.open(f"/proc/self/fd/{pixels}", os.O_RDONLY)
@@ -196,6 +209,53 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
     os.close(pixels)
     previous = []
     owner = daemon = helper = xim = None
+    brokering = threading.Lock()
+
+    def serve_renewals(line):
+        """The owner's renewal line (fd 84): new endpoints for its next
+        worker, sharing the Stop eventfd it sends (crates/ghostd
+        compositor::renew). Ends when the owner closes its end."""
+        while True:
+            try:
+                message, fds, _flags, _address = socket.recv_fds(line, 1, 1)
+            except OSError:
+                return
+            if not message:
+                return
+            new = None
+            try:
+                with brokering:
+                    if message != b"N" or len(fds) != 1:
+                        raise RuntimeError("malformed renewal request")
+                    supervisor.settimeout(3)
+                    if supervisor.recv(1) != b"D":
+                        raise RuntimeError("compositor did not revoke the connection")
+                    new = endpoints(fds[0])
+                    c, f, s, r, p, st, px = new
+                    socket.send_fds(supervisor, [b"R"], [p.fileno(), st.fileno(), s, px])
+                    p.close()
+                    st.close()
+                    os.close(px)
+                    if supervisor.recv(1) != b"R":
+                        raise RuntimeError("renewed endpoints refused")
+                    socket.send_fds(line, [b"R"], [c.fileno(), f.fileno(), s, r])
+            except (OSError, RuntimeError) as error:
+                print(f"session: renewal failed: {error}", file=sys.stderr)
+                try:
+                    line.send(b"F")
+                except OSError:
+                    pass
+            finally:
+                if new is None:
+                    for fd in fds:
+                        os.close(fd)
+                else:
+                    c, f, s, r = new[:4]
+                    c.close()
+                    f.close()
+                    os.close(s)
+                    os.close(r)
+
     try:
         control.settimeout(5)
         wayland, display = control.recv(128).rstrip(b"\0").decode().split(" ")
@@ -238,16 +298,20 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
             os.close(84)
         bridge.close()
         for attempt in range(2):
+            line, owner_line = socket.socketpair(type=socket.SOCK_SEQPACKET)
             owner = start(
                 args.owner,
-                (control.fileno(), frames.fileno(), stop, reader),
+                (control.fileno(), frames.fileno(), stop, reader, owner_line.fileno()),
                 WAYLAND_DISPLAY=wayland,
                 DISPLAY=display,
                 GHOST_REPLACEMENT=str(attempt),
                 # The owner adopts 80-83 only when this marks it as the seat owner.
                 GHOST_SEAT="1",
+                GHOST_SEAT_RENEWAL="84",
                 **{k: os.environ[k] for k in args.keep_env if k in os.environ},
             )
+            owner_line.close()
+            threading.Thread(target=serve_renewals, args=(line,), daemon=True).start()
             control.close()
             frames.close()
             os.close(reader)
@@ -257,16 +321,18 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
                 raise SystemExit(code)
             # Preserve apps in the first owner's process group until session exit.
             previous.append(owner.pid)
-            supervisor.settimeout(3)
-            if supervisor.recv(1) != b"D":
-                raise RuntimeError("compositor did not revoke the previous owner")
-            control, frames, stop, reader, peer, stream, pixels = endpoints()
-            socket.send_fds(supervisor, [b"R"], [peer.fileno(), stream.fileno(), stop, pixels])
-            peer.close()
-            stream.close()
-            os.close(pixels)
-            if supervisor.recv(1) != b"R":
-                raise RuntimeError("replacement endpoints refused")
+            line.close()
+            with brokering:
+                supervisor.settimeout(3)
+                if supervisor.recv(1) != b"D":
+                    raise RuntimeError("compositor did not revoke the previous owner")
+                control, frames, stop, reader, peer, stream, pixels = endpoints()
+                socket.send_fds(supervisor, [b"R"], [peer.fileno(), stream.fileno(), stop, pixels])
+                peer.close()
+                stream.close()
+                os.close(pixels)
+                if supervisor.recv(1) != b"R":
+                    raise RuntimeError("replacement endpoints refused")
     finally:
         for group in previous:
             try:

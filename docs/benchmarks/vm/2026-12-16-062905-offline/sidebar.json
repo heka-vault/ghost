@@ -1,0 +1,62 @@
+{
+  "name": "sidebar",
+  "text": "Open the sidebar",
+  "expected": "Sidebar becomes visible",
+  "passed": true,
+  "ms": 6797,
+  "first_event_ms": 6797,
+  "played": "Open the sidebar.",
+  "quiet_wait_ms": 2544,
+  "events": {
+    "threads": [
+      {
+        "kind": "sidebar",
+        "thread": "login",
+        "open": true
+      }
+    ],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "click",
+      "sidebar",
+      "done",
+      "effect",
+      4839
+    ]
+  ],
+  "lines": [
+    "2026-12-16T11:36:45.139537Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:36:45.157632Z  INFO audio out: streaming",
+    "seat: look: cold",
+    "seat: look: 5 labels on 1 outputs",
+    "seat: look: output 3 text Current, 12 shapes, 5 named",
+    "seat: look took 1684 ms",
+    "seat: click took 919 ms",
+    "seat: look: cold",
+    "seat: look: 3 labels on 1 outputs",
+    "seat: look: output 3 text Partial, 12 shapes, 3 named",
+    "seat: look took 272 ms",
+    "seat: click took 1649 ms",
+    "2026-12-16T11:36:54.620488Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:36:54.635793Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 0.09,
+      "text": "The screen changed before I could ask."
+    },
+    {
+      "at": 2.28,
+      "text": "Say it again."
+    },
+    {
+      "at": 9.57,
+      "text": "Click sidebar."
+    }
+  ]
+}

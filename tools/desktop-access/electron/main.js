@@ -13,6 +13,14 @@ const mode = process.env.LAB_A11Y || "none";
 // object a line, so a check reads the fixture's own log.
 const page = process.env.LAB_PAGE || "composer.html";
 const logFile = process.env.LAB_LOG;
+const stateFile = process.env.LAB_STATE;
+const windowTitle = process.env.LAB_TITLE || "Lab threads";
+if (process.env.LAB_APP_NAME) {
+  app.setName(process.env.LAB_APP_NAME);
+}
+if (process.env.LAB_DESKTOP_NAME && typeof app.setDesktopName === "function") {
+  app.setDesktopName(process.env.LAB_DESKTOP_NAME);
+}
 
 function reply(message) {
   process.stdout.write(JSON.stringify(message) + "\n");
@@ -26,15 +34,26 @@ app.whenReady().then(async () => {
   const window = new BrowserWindow({
     width: Number(process.env.LAB_WIDTH) || 900,
     height: Number(process.env.LAB_HEIGHT) || 600,
-    title: "Lab threads",
+    title: windowTitle,
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  if (logFile) {
+  if (process.env.LAB_TITLE) {
+    window.on("page-title-updated", (event) => {
+      event.preventDefault();
+      window.setTitle(windowTitle);
+    });
+  }
+  if (logFile || stateFile) {
     const fs = require("node:fs");
     window.webContents.on("console-message", (event, _level, legacy) => {
       const message = typeof event.message === "string" ? event.message : legacy;
-      if (typeof message === "string" && message.startsWith("lab:")) {
+      if (typeof message !== "string") return;
+      if (logFile && message.startsWith("lab:")) {
         fs.appendFileSync(logFile, message.slice(4) + "\n");
+      } else if (stateFile && message.startsWith("lab-state:")) {
+        const tmp = `${stateFile}.tmp`;
+        fs.writeFileSync(tmp, message.slice(10) + "\n");
+        fs.renameSync(tmp, stateFile);
       }
     });
   }

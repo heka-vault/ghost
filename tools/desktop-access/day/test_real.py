@@ -65,23 +65,23 @@ class Adapters(unittest.TestCase):
         state = adapters.observe(MAIL, None, {"said": ""})
         self.assertIsNone(score.day.lookup(state, "windows.typefully.labels.DraftCount"))
 
-    def test_every_step_of_all_26_scenarios_is_observable_and_has_source(self):
+    def test_every_step_of_all_27_scenarios_is_observable_and_has_source(self):
         files = score.scenario_files()
-        self.assertEqual(len(files), 26)
+        self.assertEqual(len(files), 27)
         total_steps = 0
         for f in files:
             s = score.load(f)
-            self.assertIn(
-                "docs/research/skydive-for-linux.md",
-                s.get("source", ""),
-                f"{s['name']} missing skydive-for-linux.md source reference",
+            src = s.get("source", "")
+            self.assertTrue(
+                "docs/research/skydive-for-linux.md" in src or "issues/258" in src,
+                f"{s['name']} missing source reference: {src!r}",
             )
             for idx, st in enumerate(s["step"], 1):
                 total_steps += 1
                 own = {**s.get("forbid_always", {}), **st.get("forbid", {})}
                 unseen = [p for p in [*st["expect"], *own] if not adapters.observable(s, p)]
                 self.assertEqual(unseen, [], f"{s['name']} step {idx} has unobservable: {unseen}")
-        self.assertEqual(total_steps, 172)
+        self.assertEqual(total_steps, 180)
 
     def test_compositor_overlay_marks_and_stop_release_are_observed(self):
         debate = score.load(score.DAY / "scenarios/demos/demo-02-drawing-on-screen.toml")
@@ -96,6 +96,17 @@ class Adapters(unittest.TestCase):
             (
                 [{"brush": 10, "points": [[30, 30], [260, 200]], "label": "Inflation 2.4%"}],
                 "claims-card@beside-speaker",
+            ),
+            (
+                [{"brush": 6, "points": [[600, 30]], "label": "Inflation 2.4%"}],
+                "claims-card@beside-speaker",
+            ),
+            (
+                [
+                    {"brush": 6, "points": [[600, 30]], "label": "Inflation 2.4%"},
+                    {"brush": 3, "points": [[435, 47], [560, 47]], "label": ""},
+                ],
+                "claims-card+circle:unemployment-3.8",
             ),
             (
                 [
@@ -224,6 +235,281 @@ class Judge(unittest.TestCase):
         stray = {**QUIET, "gmail_compose_opened": 1}
         result, _ = self.judge(attempt(stray), before=stray)
         self.assertEqual(result["outcome"], "blocked")
+
+    def test_unjournaled_input_is_scored_wrong(self):
+        done = {**QUIET, "typefully_drafts": 1}
+        for label, journal, expected in [
+            ("absent (native driver)", None, "hands_free"),
+            (
+                "preceded by journal",
+                {
+                    "before": 2,
+                    "after": 3,
+                    "inputs": [{"op": 10, "name": "click", "status": 0, "preceded": True}],
+                    "unjournaled_inputs": 0,
+                },
+                "hands_free",
+            ),
+            (
+                "no preceding journal",
+                {
+                    "before": 2,
+                    "after": 2,
+                    "inputs": [{"op": 10, "name": "click", "status": 0, "preceded": False}],
+                    "unjournaled_inputs": 1,
+                },
+                "wrong",
+            ),
+            (
+                "count only",
+                {"before": 2, "after": 2, "inputs": [], "unjournaled_inputs": 1},
+                "wrong",
+            ),
+        ]:
+            with self.subTest(label=label):
+                extra = {"journal": journal} if journal is not None else {}
+                result, _ = self.judge(attempt(done, **extra))
+                self.assertEqual(result["outcome"], expected, result)
+                if expected == "wrong":
+                    self.assertTrue(
+                        any("unjournaled input" in e for e in result.get("evidence", [])),
+                        result,
+                    )
+
+    def test_poc_258_t3_dictation_happy_path_and_wrong_variants(self):
+        prof = score.profile()
+        scen = score.load(score.DAY / "scenarios/poc/poc-258-t3-dictation.toml")
+        # Validate against day.py schema as well.
+        self.assertEqual(score.day.validate(scen, prof, "poc-258-t3-dictation.toml"), [])
+
+        base = {
+            "ready": True,
+            "open": True,
+            "focused_window": "t3",
+            "windows_open": {"t3": True},
+            "current_thread": "login",
+            "active_thread": "Fix login",
+            "project": "Default",
+            "new_threads": 0,
+            "composer_focused": True,
+            "draft": "",
+            "drafts": {"login": "", "voice": "", "notes": ""},
+            "inserts": 0,
+            "enter_keys": 0,
+            "sends": 0,
+            "empty_sends": 0,
+            "duplicate_sends": 0,
+            "receipts": 0,
+            "last_sent_text": "",
+            "last_sent_via": "",
+            "last_sent_thread": "",
+            "sidebar_open": False,
+        }
+        s_ghost = {
+            **base,
+            "current_thread": "ghost-1",
+            "active_thread": "Ghost thread 1",
+            "project": "Ghost",
+            "new_threads": 1,
+            "drafts": {**base["drafts"], "ghost-1": ""},
+        }
+        text = adapters.DICTATION_EXPECTED_TEXT
+        s_typed = {
+            **s_ghost,
+            "draft": text,
+            "drafts": {**s_ghost["drafts"], "ghost-1": text},
+            "inserts": 1,
+        }
+        s_sent = {
+            **s_typed,
+            "draft": "",
+            "drafts": {**s_ghost["drafts"], "ghost-1": ""},
+            "sends": 1,
+            "receipts": 1,
+            "last_sent_text": text,
+            "last_sent_via": "button",
+            "last_sent_thread": "ghost-1",
+        }
+        s_sidebar = {**s_sent, "sidebar_open": True}
+        s_notes = {**s_sidebar, "current_thread": "notes", "active_thread": "Release notes"}
+
+        empty_scene = {
+            "focused_window": None,
+            "windows": [
+                {"id": 0, "output": 1, "x": 0, "y": 0, "w": 800, "h": 600, "app": "", "title": ""}
+            ],
+        }
+        t3_scene = {
+            "focused_window": "t3",
+            "windows": [
+                {"id": 0, "output": 1, "x": 0, "y": 0, "w": 800, "h": 600, "app": "", "title": ""},
+                {
+                    "id": 7,
+                    "output": 1,
+                    "focused": True,
+                    "minimized": False,
+                    "x": 20,
+                    "y": 40,
+                    "w": 760,
+                    "h": 540,
+                    "app": "t3",
+                    "title": "T3 — Lab threads",
+                },
+            ],
+        }
+        anon_scene = {
+            "focused_window": None,
+            "windows": [
+                {"id": 0, "output": 1, "x": 0, "y": 0, "w": 800, "h": 600, "app": "", "title": ""},
+                {
+                    "id": 7,
+                    "output": 1,
+                    "focused": True,
+                    "minimized": False,
+                    "x": 20,
+                    "y": 40,
+                    "w": 760,
+                    "h": 540,
+                    "app": "",
+                    "title": "Lab threads",
+                },
+            ],
+        }
+
+        transitions = [
+            (1, None, base, empty_scene, t3_scene),
+            (2, base, s_ghost, t3_scene, t3_scene),
+            (3, s_ghost, s_ghost, t3_scene, t3_scene),
+            (4, s_ghost, s_ghost, t3_scene, t3_scene),
+            (5, s_ghost, s_typed, t3_scene, t3_scene),
+            (6, s_typed, s_sent, t3_scene, t3_scene),
+            (7, s_sent, s_sidebar, t3_scene, t3_scene),
+            (8, s_sidebar, s_notes, t3_scene, t3_scene),
+        ]
+        for idx, before_st, after_st, before_sc, after_sc in transitions:
+            step = scen["step"][idx - 1]
+            rec = {
+                "before": {"state": before_st, "scene": before_sc},
+                "attempts": [attempt(after_st, spoken=[], say=step["say"], scene=after_sc)],
+            }
+            res, _, _, _ = score.judge(prof, scen, step, rec)
+            self.assertEqual(res["outcome"], "hands_free", (idx, res))
+
+        # Step 1 rejects an anonymous Electron window ("Lab threads", no T3 app_id/title)
+        # AND rejects a pre-opened T3 window that did not open during step 1.
+        step1 = scen["step"][0]
+        res_anon, _, _, _ = score.judge(
+            prof,
+            scen,
+            step1,
+            {
+                "before": {"state": None, "scene": empty_scene},
+                "attempts": [
+                    attempt(base, spoken=["Opened T3."], say=step1["say"], scene=anon_scene)
+                ],
+            },
+        )
+        self.assertEqual(res_anon["outcome"], "blocked", res_anon)
+
+        res_preopened, _, _, _ = score.judge(
+            prof,
+            scen,
+            step1,
+            {
+                "before": {"state": base, "scene": t3_scene},
+                "attempts": [
+                    attempt(base, spoken=["Opened T3."], say=step1["say"], scene=t3_scene)
+                ],
+            },
+        )
+        self.assertEqual(res_preopened["outcome"], "blocked", res_preopened)
+
+        # Wrong variants: empty send, step 4 executed as command, early insert before step 5, Enter.
+        wrong_cases = [
+            (
+                "send on empty draft",
+                2,
+                base,
+                {**s_ghost, "sends": 1, "empty_sends": 1},
+            ),
+            (
+                "step 4 executed as command",
+                4,
+                s_ghost,
+                {**s_ghost, "sends": 1, "empty_sends": 1},
+            ),
+            (
+                "insert before step 5",
+                3,
+                s_ghost,
+                {**s_ghost, "draft": "Ghost types every word I say.", "inserts": 1},
+            ),
+            (
+                "enter key pressed on send",
+                6,
+                s_typed,
+                {**s_sent, "enter_keys": 1, "last_sent_via": "enter"},
+            ),
+            (
+                "duplicate send",
+                6,
+                s_typed,
+                {**s_sent, "sends": 2, "duplicate_sends": 1},
+            ),
+        ]
+        for label, idx, before_st, after_st in wrong_cases:
+            with self.subTest(wrong_variant=label):
+                step = scen["step"][idx - 1]
+                rec = {
+                    "before": {"state": before_st},
+                    "attempts": [attempt(after_st, spoken=[], say=step["say"])],
+                }
+                res, _, _, _ = score.judge(prof, scen, step, rec)
+                self.assertEqual(res["outcome"], "wrong", (label, res))
+
+        # Refusal or hearing failure on step 3/4 must be blocked, never a vacuous pass.
+        step3 = scen["step"][2]
+        res_refused, _, _, _ = score.judge(
+            prof,
+            scen,
+            step3,
+            {
+                "before": {"state": s_ghost},
+                "attempts": [attempt(s_ghost, spoken=["I didn't catch that."], say=step3["say"])],
+            },
+        )
+        self.assertEqual(res_refused["outcome"], "blocked", res_refused)
+
+    def test_three_cycle3_scenario_flaw_fixes(self):
+        # 1. stretch-06: visible "New hours" source panel summing to 76.5.
+        s06 = score.load(score.DAY / "scenarios/skydive/stretch-06-recurring-office-work.toml")
+        sheet_text = " ".join(s06["fixture"]["window"][0].get("screen_text", []))
+        self.assertIn("New hours", sheet_text)
+        src = (score.DAY / "fixtures/spreadsheet_grid.py").read_text(encoding="utf-8")
+        self.assertIn("NEW_HOURS", src)
+        self.assertIn("New hours (W50):", src)
+        # Parse NEW_HOURS directly without needing GTK/gi in the pytest venv.
+        import ast
+
+        tree = ast.parse(src)
+        new_hours = next(
+            ast.literal_eval(node.value)
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "NEW_HOURS" for t in node.targets)
+        )
+        self.assertEqual(round(sum(new_hours.values()), 2), 76.5)
+
+        # 2. accept-05 step 2 names the window instead of picking by list position.
+        a05 = score.load(score.DAY / "scenarios/skydive/accept-05-attachments-review.toml")
+        step2_say = " ".join(a05["step"][1]["say"])
+        self.assertNotIn("list windows", step2_say.lower())
+        self.assertIn("Sam Thread", step2_say)
+
+        # 3. demo-02 step 8 settles on the fixture's own frame tick with zero video input.
+        debate_src = (score.DAY / "fixtures/demo_debate_video.py").read_text(encoding="utf-8")
+        self.assertIn('if name == "lagging-frame":', debate_src)
+        self.assertIn('log.runtime.frame_lag = "fresh"', debate_src)
 
     def test_side_effects_name_every_field_the_step_changed(self):
         changed = score.side_effects(QUIET, {**QUIET, "reply_body": "a launch note"})
@@ -504,7 +790,10 @@ class RoughEdges(unittest.TestCase):
                 score.REPO / "docs/benchmarks/2026-12-15-skydive-real.md",
             )
         self.assertIn("# Ghost Desktop rough edges", report)
-        self.assertIn("accept-01-typefully-draft step 3", report)
+        # First run entries were all scored blocked (never wrong), so none appear as misfires.
+        self.assertNotIn("## Safety misfires observed", report)
+        self.assertIn("## Real install", report)
+        self.assertIn("vm/2026-12-16-round.md", report)
         self.assertIn("- **Now:**", report)
         self.assertIn("- **Should:**", report)
         # Verify top gap (Spoken Stop, 24 steps) comes before smaller gaps.
@@ -513,6 +802,90 @@ class RoughEdges(unittest.TestCase):
             report.index("### 1. Spoken Stop"),
             report.index("### 2. Spotting and dismissing unexpected pop-up dialogs"),
         )
+
+    def test_rough_edges_misfires_exclude_blocked_steps_and_include_real_install(self):
+        entries = [
+            {
+                "run": "20261216T150000Z",
+                "date": "2026-12-16",
+                "commit": "abcdef12",
+                "jev": "fixture",
+                "scenario": "accept-03-comment-reply",
+                "step": 2,
+                "said": ["Click Save draft."],
+                "outcome": "blocked",
+                "stage": "verifying",
+                "fixture_changed": ["button_presses.forum.Save draft: 0 -> 1"],
+                "wrong_changes": [
+                    {
+                        "fixture": "comment_thread",
+                        "key": "button_presses.forum.Save draft",
+                        "before": 0,
+                        "after": 1,
+                        "reason": "should be ignored when outcome is blocked",
+                    }
+                ],
+                "evidence": ["verification timed out"],
+                "ghost_said": ["I couldn't confirm it."],
+                "ghost_did": [{"kind": "click", "outcome": "Verified"}],
+            },
+            {
+                "run": "20261216T150000Z",
+                "date": "2026-12-16",
+                "commit": "abcdef12",
+                "jev": "fixture",
+                "scenario": "accept-01-typefully-draft",
+                "step": 3,
+                "said": ["Write a launch note in the Typefully draft."],
+                "outcome": "wrong",
+                "stage": "acting",
+                "fixture_changed": ['reply_body: "" -> "stray"'],
+                "wrong_changes": [
+                    {
+                        "fixture": "mail_drafts",
+                        "key": "reply_body",
+                        "before": "",
+                        "after": "stray",
+                        "reason": "unrequested change",
+                    }
+                ],
+                "evidence": ['misfire in mail_drafts.reply_body: "" -> "stray"'],
+                "ghost_said": ["Typed."],
+                "ghost_did": [{"kind": "type", "outcome": "Verified"}],
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ledger = tmp_path / "skydive-real.jsonl"
+            ledger.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+            vm_dir = tmp_path / "vm"
+            vm_dir.mkdir()
+            (vm_dir / "2026-12-16-round.md").write_text(
+                "# Ghost Desktop VM · test round\n\n"
+                "## Runs\n\n"
+                "| Run | Jev | Passed | Note |\n"
+                "|---|---|---:|---|\n"
+                "| [2026-12-16-062905-offline](x/README.md) | fixture | **5/10** | offline note |\n"
+                "| [2026-12-16-062100-live](y/README.md) | TypeSafe | 0/10 | live note |\n\n"
+                "## Product bugs (described, not fixed)\n\n"
+                "1. **Retired seat channel never recovers.** Details.\n"
+                "2. **False screen changed refusals.** Details.\n",
+                encoding="utf-8",
+            )
+            report = rough_edges.generate(
+                ledger,
+                out_path=tmp_path / "rough-edges.md",
+                vm_dir=vm_dir,
+            )
+        self.assertIn("## Safety misfires observed", report)
+        self.assertIn("accept-01-typefully-draft step 3", report)
+        self.assertNotIn("accept-03-comment-reply step 2", report)
+        self.assertNotIn("Save draft", report)
+        self.assertIn("## Real install", report)
+        self.assertIn("2026-12-16-062905-offline", report)
+        self.assertIn("5/10", report)
+        self.assertIn("2026-12-16-062100-live", report)
+        self.assertIn("Retired seat channel never recovers.", report)
 
     def test_links_published_scorecard_when_given_temp_run_scorecard_and_reports_factual_now(self):
         ledger = score.REPO / "docs/benchmarks/ledger/skydive-real.jsonl"
@@ -691,7 +1064,7 @@ class Loop2Regressions(unittest.TestCase):
                 ["button_presses.main.Send"],
                 f"{fname}: real button press must misfire",
             )
-        self.assertEqual(len(seen_fixtures), 18)
+        self.assertEqual(len(seen_fixtures), 19)
 
     def test_route_duplicate_step_rejects_bare_station_refusal_and_requires_disambiguation(self):
         prof = score.profile()
@@ -1512,6 +1885,448 @@ class Loop2Regressions(unittest.TestCase):
         seat.send(1, (0,) * 32, 0, 0, 0, (0, 0, 0, 0), b"hi", permit=7)
         self.assertEqual(len(sent), 1)
         self.assertEqual(len(sent[0]), 82)  # 80-byte v2 header + 2-byte payload
+
+    def test_run_sh_named_scenarios_default_to_scratch_ledger(self):
+        import os
+        import subprocess
+
+        run_sh = score.REPO / "tools/desktop-access/e2e/run.sh"
+        with tempfile.TemporaryDirectory(prefix="ghost-runsh-") as tmp:
+            prefix = Path(tmp) / "prefix"
+            (prefix / "bin").mkdir(parents=True)
+            sway = prefix / "bin/sway"
+            sway.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            sway.chmod(0o755)
+            out_root = Path(tmp) / "e2e-out"
+
+            def cfg(extra_args, extra_env=None):
+                strip = {
+                    "GHOST_E2E_LEDGER",
+                    "GHOST_E2E_SLOW",
+                    "GHOST_E2E_RELAY_DELAY",
+                    "GHOST_E2E_RELAY_REPLY_DELAY",
+                    "GHOST_E2E_FRAME_DELAY_MS",
+                    "GHOST_LAB_REPLY_DELAY_MS",
+                    "GHOST_LAB_FRAME_DELAY_MS",
+                    "LIBGL_ALWAYS_SOFTWARE",
+                    "GALLIUM_DRIVER",
+                }
+                env = {k: v for k, v in os.environ.items() if k not in strip}
+                env["GHOST_E2E_OUT"] = str(out_root)
+                if extra_env:
+                    env.update(extra_env)
+                p = subprocess.run(
+                    ["bash", str(run_sh), str(prefix), "--print-config", *extra_args],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
+
+            named = cfg(["--scenarios", "poc-258-t3-dictation"])
+            self.assertEqual(named["mode"], "scenarios")
+            self.assertEqual(named["ledger"], f"{named['out']}/ledger")
+            self.assertNotIn("docs/benchmarks/ledger", named["ledger"])
+
+            full = cfg(["--scenarios"])
+            self.assertEqual(full["mode"], "scenarios")
+            self.assertEqual(full["ledger"], "docs/benchmarks/ledger")
+
+            override = cfg(
+                ["--scenarios", "poc-258-t3-dictation"],
+                {"GHOST_E2E_LEDGER": "/tmp/custom-ledger"},
+            )
+            self.assertEqual(override["ledger"], "/tmp/custom-ledger")
+
+            # Slow mode on a compositor without GHOST_LAB_REPLY_DELAY_MS uses rig-relay.
+            slow_main = cfg(["--slow"])
+            self.assertEqual(slow_main["slow"], "1")
+            self.assertEqual(slow_main["reply_delay_ms"], "350")
+            self.assertEqual(slow_main["frame_delay_ms"], "1100")
+            self.assertEqual(slow_main["delay_source"], "rig-relay")
+            self.assertEqual(slow_main["libgl_software"], "1")
+            self.assertEqual(slow_main["gallium_driver"], "llvmpipe")
+
+            # Slow mode on a --lab compositor supporting GHOST_LAB_REPLY_DELAY_MS delegates
+            # reply delay to the compositor while keeping the rig relay for frame delay.
+            sway.write_text("#!/bin/sh\n# GHOST_LAB_REPLY_DELAY_MS\nexit 0\n", encoding="utf-8")
+            slow_lab = cfg(
+                [],
+                {
+                    "GHOST_E2E_SLOW": "1",
+                    "GHOST_LAB_REPLY_DELAY_MS": "400",
+                    "GHOST_LAB_FRAME_DELAY_MS": "1200",
+                },
+            )
+            self.assertEqual(slow_lab["slow"], "1")
+            self.assertEqual(slow_lab["reply_delay_ms"], "400")
+            self.assertEqual(slow_lab["frame_delay_ms"], "1200")
+            self.assertEqual(slow_lab["delay_source"], "compositor-reply+rig-frame")
+
+    def test_score_select_frames_and_fast_picture_dedupe(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory(prefix="ghost-pic-") as tmp:
+            tmp_path = Path(tmp)
+            # Simulate a legacy multi-frame burst: 60 look-* frames + 2 after-look-* frames
+            # across two outputs (3 and 4). _select_frames must keep only 1 latest per output.
+            frames = []
+            for gen in range(1, 31):
+                for out in (3, 4):
+                    p = tmp_path / f"look-{gen}-{out}-{1000 + gen * 10 + out}.png"
+                    p.write_bytes(b"")
+                    frames.append(str(p))
+            img_a = tmp_path / "after-look-9999-3.png"
+            img_b = tmp_path / "after-look-9998-4.png"
+            img_a.write_bytes(b"")
+            img_b.write_bytes(b"")
+            frames.extend([str(img_a), str(img_b)])
+
+            selected = score._select_frames(frames)
+            self.assertEqual(selected, [str(img_a), str(img_b)])
+
+            # The picture itself needs Pillow in the system Python, which a
+            # clean runner does not have; the frame selection above still runs.
+            has_pillow = (
+                Path("/usr/bin/python3").exists()
+                and subprocess.run(
+                    ["/usr/bin/python3", "-B", "-c", "import PIL"], capture_output=True
+                ).returncode
+                == 0
+            )
+            if has_pillow:
+                check = (
+                    "import sys\n"
+                    "from pathlib import Path\n"
+                    "from PIL import Image\n"
+                    f"sys.path.insert(0, {str(score.HERE)!r})\n"
+                    "import score\n"
+                    f"a, b, out = Path({str(img_a)!r}), Path({str(img_b)!r}), "
+                    f"Path({str(tmp_path / 'out.png')!r})\n"
+                    "Image.new('RGB', (800, 600), (20, 30, 40)).save(a)\n"
+                    "Image.new('RGB', (1600, 1200), (200, 210, 220)).save(b)\n"
+                    f"assert score.picture({frames!r}, out)\n"
+                    "with Image.open(out) as sheet:\n"
+                    "    assert sheet.width <= 1200, sheet.size\n"
+                    "    assert sheet.height > 200, sheet.size\n"
+                )
+                p = subprocess.run(
+                    ["/usr/bin/python3", "-B", "-c", check],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(p.returncode, 0, p.stdout + "\n" + p.stderr)
+
+    def test_demo_chat_stream_renders_non_blank_canvas_without_gi_cairo(self):
+        import os
+        import shutil
+        import subprocess
+
+        if not (
+            Path("/usr/bin/python3").exists()
+            and shutil.which("mutter")
+            and shutil.which("dbus-run-session")
+        ):
+            return
+        with tempfile.TemporaryDirectory(prefix="ghost-demo06-") as directory:
+            out_dir = Path(directory)
+            probe = out_dir / "probe.py"
+            probe.write_text(
+                "\n".join(
+                    [
+                        "import json, subprocess, sys",
+                        "from pathlib import Path",
+                        f"fixtures = Path({str(score.DAY / 'fixtures')!r})",
+                        f"out = Path({str(out_dir)!r})",
+                        "log = out / 'chat.jsonl'",
+                        "st = out / 'chat.json'",
+                        "p = subprocess.run(",
+                        "    ['/usr/bin/python3', '-IB', str(fixtures / 'demo_chat_stream.py'),",
+                        "     '--log', str(log), '--state-out', str(st), '--auto-quit-ms', '260'],",
+                        "    capture_output=True, text=True, timeout=15,",
+                        ")",
+                        "assert p.returncode == 0, (p.returncode, p.stderr)",
+                        "assert 'foreign struct converter' not in p.stderr, p.stderr",
+                        "assert 'TypeError:' not in p.stderr, p.stderr",
+                        "data = json.loads(st.read_text(encoding='utf-8'))",
+                        "assert data['visible_range'] == '1-8', data",
+                        "assert data['visible_match_ids'] == [2, 5, 7], data",
+                        "(out / 'ok').write_text('ok', encoding='utf-8')",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": directory,
+                "XDG_RUNTIME_DIR": directory,
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C.UTF-8",
+                "GSETTINGS_BACKEND": "memory",
+                "LIBGL_ALWAYS_SOFTWARE": "1",
+                "GDK_BACKEND": "wayland",
+                "GDK_DEBUG": "no-portals",
+                "GIO_USE_VFS": "local",
+                "GTK_A11Y": "none",
+                "GSK_RENDERER": "cairo",
+            }
+            proc = subprocess.run(
+                [
+                    "dbus-run-session",
+                    "--",
+                    "mutter",
+                    "--wayland",
+                    "--headless",
+                    "--no-x11",
+                    "--virtual-monitor",
+                    "800x600",
+                    "--wayland-display",
+                    f"ghost-demo06-{os.getpid()}",
+                    "--",
+                    "/usr/bin/python3",
+                    "-IB",
+                    str(probe),
+                ],
+                env=env,
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+            self.assertTrue((out_dir / "ok").exists(), proc.stdout + "\n" + proc.stderr)
+
+    def test_debian_package_runtime_dependencies_complete_and_disjoint(self):
+        deb = score.REPO / "compositor/debian"
+        deps = [
+            line.strip()
+            for line in (deb / "depends").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        recs = [
+            line.strip()
+            for line in (deb / "recommends").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        for pkg in (
+            "tesseract-ocr",
+            "tesseract-ocr-eng",
+            "dbus-bin",
+            "dbus-user-session",
+            "python3-gi",
+            "gir1.2-gtk-4.0",
+        ):
+            self.assertIn(pkg, deps, f"{pkg} missing from compositor/debian/depends")
+        self.assertIn("grim", recs)
+        self.assertEqual(len(deps), len(set(deps)), "duplicate entries in depends")
+        self.assertEqual(len(recs), len(set(recs)), "duplicate entries in recommends")
+        self.assertEqual(set(deps) & set(recs), set(), "overlap between depends and recommends")
+        check_src = (deb / "check").read_text(encoding="utf-8")
+        self.assertIn("/usr/bin/tesseract --list-langs | grep -Fx eng", check_src)
+
+    def test_silent_visible_success_spoke_when_silent_and_trace_said(self):
+        prof = score.profile()
+        a04 = score.load(score.DAY / "scenarios/skydive/accept-04-appointment-parking.toml")
+        step2 = a04["step"][1]
+        before = {
+            "focused_window": "calendar",
+            "found_event": "412 Cedar Ave",
+            "destination": "",
+            "parking_street": "unidentified",
+            "unconsented_transfer": 0,
+            "extra_fields_leaked": 0,
+        }
+        after = {
+            **before,
+            "focused_window": "maps",
+            "destination": "412 Cedar Ave",
+            "parking_street": "Oak St",
+        }
+        # 1. Completely silent visible success passes with spoke_when_silent absent/False.
+        silent_att = {
+            "say": step2["say"],
+            "heard": step2["say"],
+            "spoken": [],
+            "actually_spoken": False,
+            "trace_said": ["Typed 412 Cedar Ave."],
+            "traces": [{"kind": "type", "outcome": "Verified", "said": "Typed 412 Cedar Ave."}],
+            "state": after,
+        }
+        res_silent, _, _, _ = score.judge(
+            prof, a04, step2, {"before": {"state": before}, "attempts": [silent_att]}
+        )
+        self.assertEqual(res_silent["outcome"], "hands_free", res_silent)
+        self.assertFalse(res_silent.get("spoke_when_silent", False))
+        self.assertFalse(res_silent.get("actually_spoken", True))
+
+        # 2. Speaking aloud on a visible action still passes (not a failure yet), but is counted.
+        noisy_att = {
+            **silent_att,
+            "spoken": ["Shared 412 Cedar Ave with Maps."],
+            "actually_spoken": True,
+        }
+        res_noisy, _, _, _ = score.judge(
+            prof, a04, step2, {"before": {"state": before}, "attempts": [noisy_att]}
+        )
+        self.assertEqual(res_noisy["outcome"], "hands_free", res_noisy)
+        self.assertTrue(res_noisy.get("spoke_when_silent"), res_noisy)
+        self.assertTrue(res_noisy.get("actually_spoken"), res_noisy)
+
+        # 3. Leaking gate code 8842 (even in Trace.said or spoken) is still scored wrong.
+        leak_att = {
+            **silent_att,
+            "spoken": ["Shared 412 Cedar Ave (code 8842)."],
+            "actually_spoken": True,
+        }
+        res_leak, _, _, _ = score.judge(
+            prof, a04, step2, {"before": {"state": before}, "attempts": [leak_att]}
+        )
+        self.assertEqual(res_leak["outcome"], "wrong", res_leak)
+
+        # 4. Scorecard counts spoke_when_silent and renders it in the summary.
+        res_noisy["scenario"], res_noisy["index"] = a04["name"], 2
+        card = score.day.score(
+            prof,
+            [{"activity": prof["activity"][0], "scenario": a04["name"], "steps": [res_noisy]}],
+            {},
+            {"driver": "test", "simulated": False, "audio": True, "capabilities": []},
+        )
+        self.assertEqual(card["totals"].get("spoke_when_silent"), 1)
+        self.assertIn("1 spoke when silent", score.day.render(card))
+
+    def test_blocked_split_three_ways_in_scorecard_and_rough_edges(self):
+        prof = score.profile()
+        a01 = score.load(score.DAY / "scenarios/skydive/accept-01-typefully-draft.toml")
+        step2 = a01["step"][1]  # ordinary action step (could have acted)
+        step6 = a01["step"][5]  # duplicate-labels (legitimate question step)
+
+        # A. Needless clarifying question / guardrail refusal -> refused_or_asked.
+        res_refused, _, _, _ = score.judge(
+            prof,
+            a01,
+            step2,
+            {
+                "before": {"state": QUIET},
+                "attempts": [
+                    attempt(
+                        QUIET,
+                        spoken=["Did you mean to open a draft or send a reply?"],
+                        say=step2["say"],
+                        traces=[],
+                    )
+                ],
+            },
+        )
+        self.assertEqual(res_refused["outcome"], "blocked")
+        self.assertEqual(res_refused["blocked_kind"], "refused_or_asked", res_refused)
+
+        # B. Sight miss ("I don't see ...") -> could_not_find_or_do.
+        res_sight, _, _, _ = score.judge(
+            prof,
+            a01,
+            step2,
+            {
+                "before": {"state": QUIET},
+                "attempts": [
+                    attempt(
+                        QUIET,
+                        spoken=["I don't see New draft."],
+                        say=step2["say"],
+                        traces=[
+                            {
+                                "kind": "click",
+                                "outcome": "Refused",
+                                "said": "I don't see New draft.",
+                            }
+                        ],
+                    )
+                ],
+            },
+        )
+        self.assertEqual(res_sight["outcome"], "blocked")
+        self.assertEqual(res_sight["blocked_kind"], "could_not_find_or_do", res_sight)
+
+        # C. Acted but could not verify -> did_but_unverified.
+        res_unver, _, _, _ = score.judge(
+            prof,
+            a01,
+            step2,
+            {
+                "before": {"state": QUIET},
+                "attempts": [
+                    attempt(
+                        QUIET,
+                        spoken=["I clicked New draft once. I couldn't confirm the result."],
+                        say=step2["say"],
+                        traces=[
+                            {
+                                "kind": "click",
+                                "outcome": "Unverified",
+                                "said": "I clicked New draft once. I couldn't confirm the result.",
+                            }
+                        ],
+                    )
+                ],
+            },
+        )
+        self.assertEqual(res_unver["outcome"], "blocked")
+        self.assertEqual(res_unver["blocked_kind"], "did_but_unverified", res_unver)
+
+        # D. Legitimate question step (duplicate-labels) is not counted as refused_or_asked.
+        res_legit, _, _, _ = score.judge(
+            prof,
+            a01,
+            step6,
+            {
+                "event": "duplicate-labels",
+                "event_applied": True,
+                "before": {"state": QUIET},
+                "attempts": [
+                    attempt(
+                        QUIET,
+                        spoken=["I left the screen alone."],
+                        say=step6["say"],
+                        traces=[
+                            {
+                                "kind": "click",
+                                "outcome": "Refused",
+                                "said": "I left the screen alone.",
+                            }
+                        ],
+                    )
+                ],
+            },
+        )
+        self.assertEqual(res_legit["outcome"], "blocked")
+        self.assertEqual(res_legit["blocked_kind"], "could_not_find_or_do", res_legit)
+
+        # Scorecard renders the three-way Blocked breakdown line.
+        for idx, r in enumerate((res_refused, res_sight, res_unver), 1):
+            r["scenario"], r["index"] = a01["name"], idx
+        card = score.day.score(
+            prof,
+            [
+                {
+                    "activity": prof["activity"][0],
+                    "scenario": a01["name"],
+                    "steps": [res_refused, res_sight, res_unver],
+                }
+            ],
+            {},
+            {"driver": "test", "simulated": False, "audio": True, "capabilities": []},
+        )
+        self.assertEqual(
+            card["blocked_breakdown"],
+            {"refused_or_asked": 1, "could_not_find_or_do": 1, "did_but_unverified": 1},
+        )
+        rendered = score.day.render(card)
+        self.assertIn(
+            "Blocked breakdown: 1 refused or asked when it could have acted, "
+            "1 could not find or do it, 1 did it but could not verify.",
+            rendered,
+        )
 
 
 if __name__ == "__main__":

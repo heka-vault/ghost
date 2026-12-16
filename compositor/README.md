@@ -134,18 +134,26 @@ repaint and damages the whole presented output. Cursor-only movement can
 therefore be observed even when no client repaints.
 
 For input, echo the observed output, sequence, epoch and generation. Send
-a strictly increasing permit, consumed even on refusal. The age limit is
-100 ms. Word 8 binds the input to the surface the request resolved to,
+a strictly increasing permit, consumed even on refusal. The named export
+need not be the newest ("Fresh evidence" below). Word 8 binds the input to the surface the request resolved to,
 and the box words give its target in buffer pixels of the output (v2,
 "Bound input" below). MOVE takes buffer pixels, RELATIVE logical deltas, BUTTON and KEY
 Linux codes and a down bit, CLICK and TAP a single code, WHEEL and AXIS
 an orientation (0 vertical, 1 horizontal) and signed steps or continuous
 delta. Zero ends a continuous axis. TEXT appends literal bytes to the header.
 The seat checks again on its event loop. Send a new permit after hover.
-HEARTBEAT at least every 200 ms while active. Expiry is 500 ms.
+HEARTBEAT at least every 200 ms while active. Expiry is 500 ms, counted
+from the last request processed. It revokes the seat only while Ghost
+holds a key, a button, an axis or a drag, and never with a request waiting
+in the queue: a loop held up by a slow render is not a dead owner, and
+with nothing held there is nothing to release (16 December).
 
 Status 0 means submitted, 1 changed, 2 unavailable, 3 uncertain. Inspect
-the application after submission. A lost reply retires the connection.
+the application after submission. A late reply retires its request, never
+the connection: the compositor answers every request once, in order, so
+the client drops each owed reply before sending again and reports the
+late request as uncertain. A reply that does not parse, or a peer that
+hangs up, ends the connection.
 Never replay on timeout, on uncertain release or after reconnect. A release
 can finish a drop. Already queued events cannot be withdrawn. The X bridge
 checks X focus and a 50 ms deadline, but cannot prove IM context ownership.
@@ -223,11 +231,62 @@ the sole action owner. The coordinator's seat loop
 `seat::Request` at a time. Stop writes the eventfd from the coordinator
 before anything else. Each channel's permit counter starts at the
 monotonic clock, so a replacement worker is above every permit before it.
-A reply has 300 ms; a later one retires the connection and the next
-request starts a worker that attaches again. A refusal with nothing sent
+A reply has 2 s at first and twice the slowest reply seen after (at most
+6 s); a later one retires that request only (`wire::Channel`). A worker
+whose connection ended exits after its reply, and the owner starts the
+next one on new endpoints from the session supervisor ("Renewal" below),
+never on a copy of the old connection. A refusal with nothing sent
 (`Changed`, as while a caret's damage is pending) is armed again on a
 newer export within 600 ms. The proof is
 `tools/desktop-access/e2e/run.sh` ([results](../docs/benchmarks/2026-12-15-end-to-end.md)).
+
+## Fresh evidence (16 December)
+
+The VM round of 16 December refused clicks, typing, tiling and launching
+as "the screen changed" on a still screen: an input had to name the
+output's newest export, under 100 ms old, so any repaint between the look
+and the press (Ghost's own pair requests every 150 ms, a caret elsewhere,
+a software renderer's slow frames) refused it. Each output now keeps its
+last 16 exports and the damage that reached the output since each
+(`exports` in ghost.c: the frame's buffer damage and the ring's pending
+damage, unioned into every earlier record before anything can fail). An
+input, INSPECT, FIELDS, WINDOWS, LIST_MARKS or WORK_AREA may name any of
+them while the epoch and generation hold; a pointer input also needs no
+damage inside its box since that export (any damage with an empty box),
+and TEXT, KEY and TAP go by identity as before. A record is trusted for
+10 s at most. OVERLAY_RENDER still needs the exact presented frame. A frame
+rendered without an export forgets the output's records.
+
+## Renewal (descriptor ABI 2, 16 December)
+
+The owner also gets a seqpacket line to the session supervisor at 84,
+named by `GHOST_SEAT_RENEWAL=84`. Before starting a replacement worker the
+owner shuts its control socket down (Sway revokes the seat and says `D`
+on FD 85) and sends `N` with its Stop eventfd. The supervisor builds new
+control, frames and pixel endpoints around that same eventfd, hands Sway
+its ends with `R`, and answers `R` with the owner's four, or `F`. Every
+Stop handle the owner gave out still reaches Sway. Sway withdraws its
+input grant on a reconnect, so the new worker reconciles HEARTBEAT and
+sends AUTHORIZE on a committed export; it starts only for the operator's
+own spoken request. `compositor/session`, `session.d/try` and the
+packaged `install/launch.py` serve the line. `ghostd desktop-session-abi`
+prints 2 and the packaged supervisor refuses any other answer with a
+sentence in the session log. An owner without the line (an older
+launcher) falls back to copying the adopted descriptors.
+
+## Slow-machine lab
+
+A `--lab` build reads `GHOST_LAB_REPLY_DELAY_MS` (the loop sleeps that
+long before each control request, as a busy loop would) and
+`GHOST_LAB_FRAME_DELAY_MS` (once per frame cycle, on the first output's
+displayed frame, holding Sway's loop as a slow renderer does) once at
+start.
+`compositor/session` passes them, `LIBGL_ALWAYS_SOFTWARE` and
+`GALLIUM_DRIVER` to Sway. The packaged build ignores them. The lab tests
+`slow_compositor_lab` and `killed_worker_lab`
+([session_lab.rs](../crates/ghostd/src/desktop/seat/session_lab.rs)) run
+on them; results in
+[2026-12-16-session-robustness.md](../docs/benchmarks/2026-12-16-session-robustness.md).
 
 ## Worker integration contract
 

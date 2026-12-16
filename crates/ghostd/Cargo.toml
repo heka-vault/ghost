@@ -55,7 +55,7 @@ base64.workspace = true
 rand.workspace = true
 percent-encoding.workspace = true
 async-trait.workspace = true
-nix.workspace = true
+nix = { workspace = true, features = ["uio"] }
 # Worker-local desktop video on the granted portal remote (ADR 0082).
 pipewire.workspace = true
 zbus.workspace = true

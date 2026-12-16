@@ -6,7 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const SLOT: u64 = 36 * 1024 * 1024;
-const REPLY: Duration = Duration::from_millis(300);
+/// The first wait for a reply. The compositor answers from its own event
+/// loop, which a frame's render and readback of every output can hold:
+/// tens of milliseconds on a GPU, several hundred on a software-rendered
+/// or virtual machine (the VM round of 16 December missed 300 ms). Nothing
+/// waits on this but the request itself: Stop has its own descriptor, and
+/// a request is never replayed, so a generous wait costs only latency.
+pub(super) const REPLY: Duration = Duration::from_secs(2);
+/// The longest wait the budget adapts to (twice the slowest reply seen).
+/// Past it the request is retired as uncertain and the channel carries on.
+const REPLY_MOST: Duration = Duration::from_secs(6);
 
 fn monotonic_ns() -> u64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
@@ -426,15 +435,46 @@ pub struct Channel {
     pub(super) stop: Stop,
     permit: u64,
     pub(super) closed: bool,
+    /// Replies still owed for requests whose wait ran out. The compositor
+    /// answers every request exactly once, in order, on this seqpacket
+    /// socket (compositor/README.md), so these are read and dropped before
+    /// the next request is sent: a late reply retires its own request,
+    /// never the channel, and is never read as a later request's receipt.
+    owed: u32,
+    /// When the oldest owed request was sent, to measure how late it was.
+    owed_since: Option<std::time::Instant>,
+    /// The current wait for one reply: [REPLY] at first, then twice the
+    /// slowest reply seen, up to [REPLY_MOST].
+    budget: Duration,
+    /// The slowest recent reply in ns, decaying by a quarter per reply:
+    /// how busy the compositor's loop is, for the worker's waits.
+    pace: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Why an exchange failed, for the adapter's mapping to `pointer::Failure`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// The request was sent and its reply did not come within the budget:
+    /// whether it acted is unknown. The channel stays open.
+    Late,
+    /// Nothing was sent: an earlier request's reply is still owed.
+    Busy,
+    /// The channel is closed: the peer went away or broke the protocol.
+    Closed,
 }
 
 impl Channel {
     pub fn open(socket: UnixDatagram, event: File) -> io::Result<Self> {
+        Self::with_budget(socket, event, REPLY)
+    }
+
+    /// A channel whose first reply wait is `budget` (tests scale it down).
+    pub(super) fn with_budget(
+        socket: UnixDatagram,
+        event: File,
+        budget: Duration,
+    ) -> io::Result<Self> {
         socket.set_write_timeout(Some(Duration::from_millis(20)))?;
-        // A reply waits for the compositor's own loop, which may be painting
-        // two outputs on a loaded machine. A reply later than this retires
-        // the channel, so the bound is generous; Stop never waits on it.
-        socket.set_read_timeout(Some(REPLY))?;
         Ok(Self {
             socket,
             stop: Stop(Arc::new(event)),
@@ -443,15 +483,95 @@ impl Channel {
             // monotonic clock in nanoseconds only grows.
             permit: monotonic_ns(),
             closed: false,
+            owed: 0,
+            owed_since: None,
+            budget,
+            pace: Arc::default(),
         })
+    }
+
+    /// The slowest recent reply, shared so a waiter never takes the lock.
+    pub fn pace(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.pace.clone()
+    }
+
+    fn replied(&self, took: Duration) {
+        let took = took.as_nanos().min(u128::from(u64::MAX)) as u64;
+        let _ = self.pace.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |old| Some(took.max(old - old / 4)),
+        );
+    }
+
+    /// How long the next reply may take before its request is retired.
+    pub fn budget(&self) -> Duration {
+        self.budget
+    }
+
+    /// Replies still owed for retired requests.
+    pub fn owed(&self) -> u32 {
+        self.owed
     }
 
     pub fn close(&mut self) {
         if !self.closed {
             self.closed = true;
             let _ = self.stop.signal();
+            // Tells the compositor this connection is over: it revokes the
+            // seat and asks the session supervisor for new endpoints, which
+            // the owner fetches for the next worker (`inherit::renew`).
             let _ = self.socket.shutdown(std::net::Shutdown::Both);
         }
+    }
+
+    /// Wait up to `limit` for one datagram. `Ok(None)`: none came in time.
+    fn receive(&self, buf: &mut [u8], limit: Duration) -> io::Result<Option<usize>> {
+        self.socket
+            .set_read_timeout(Some(limit.max(Duration::from_millis(1))))?;
+        match self.socket.recv(buf) {
+            // A seqpacket peer that shut down reads as an empty datagram.
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => Ok(Some(n)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Read and drop every reply still owed, waiting up to one budget for
+    /// each. A late reply teaches the budget how slow the compositor is.
+    fn settle(&mut self, buf: &mut [u8]) -> Result<(), Lost> {
+        while self.owed > 0 {
+            match self.receive(buf, self.budget) {
+                Ok(Some(_)) => {
+                    self.owed -= 1;
+                    if let Some(since) = self.owed_since.take() {
+                        self.learn(since.elapsed());
+                    }
+                    if self.owed > 0 {
+                        self.owed_since = Some(std::time::Instant::now());
+                    }
+                }
+                Ok(None) => return Err(Lost::Busy),
+                Err(_) => {
+                    self.close();
+                    return Err(Lost::Closed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn learn(&mut self, took: Duration) {
+        self.budget = self.budget.max((took * 2).min(REPLY_MOST));
+        self.replied(took);
     }
 
     pub fn exchange(
@@ -462,10 +582,32 @@ impl Channel {
         bind: Bind,
         literal: &[u8],
     ) -> io::Result<Receipt> {
-        if self.closed || literal.len() > 4000 {
-            return Err(invalid());
+        self.call(op, frame, args, bind, literal)
+            .map_err(|lost| match lost {
+                Lost::Late => io::ErrorKind::TimedOut.into(),
+                Lost::Busy => io::ErrorKind::WouldBlock.into(),
+                Lost::Closed => invalid(),
+            })
+    }
+
+    /// One request and its reply, with the reason when there is none.
+    pub fn call(
+        &mut self,
+        op: u64,
+        frame: Option<Stamp>,
+        args: [i64; 2],
+        bind: Bind,
+        literal: &[u8],
+    ) -> Result<Receipt, Lost> {
+        if self.closed {
+            return Err(Lost::Closed);
         }
-        self.permit = self.permit.checked_add(1).ok_or_else(invalid)?;
+        if literal.len() > 4000 {
+            return Err(Lost::Busy);
+        }
+        let mut buf = [0; 8 * HEADER + 320 * 64 + FIELD * 128 + 1];
+        self.settle(&mut buf)?;
+        self.permit = self.permit.checked_add(1).ok_or(Lost::Closed)?;
         let [output, seq, epoch, generation] =
             frame.map_or([0; 4], |f| [f.output, f.sequence, f.epoch, f.generation]);
         let mut request = Vec::with_capacity(REQUEST + literal.len());
@@ -486,12 +628,42 @@ impl Channel {
             request.extend_from_slice(&v.to_le_bytes());
         }
         request.extend_from_slice(literal);
-        let mut buf = [0; 8 * HEADER + 320 * 64 + FIELD * 128 + 1];
-        let result = (|| {
-            if self.socket.send(&request)? != request.len() {
-                return Err(invalid());
+        match self.socket.send(&request) {
+            Ok(n) if n == request.len() => {}
+            // A seqpacket send is whole or nothing: a full queue sent nothing.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(Lost::Busy);
             }
-            let n = self.socket.recv(&mut buf)?;
+            _ => {
+                self.close();
+                return Err(Lost::Closed);
+            }
+        }
+        let sent = std::time::Instant::now();
+        let n = match self.receive(&mut buf, self.budget) {
+            Ok(Some(n)) => {
+                self.replied(sent.elapsed());
+                n
+            }
+            Ok(None) => {
+                // Retire the request, not the channel: its reply is owed
+                // and dropped before the next request. It may have acted;
+                // the caller says so and never replays it.
+                self.owed += 1;
+                self.owed_since.get_or_insert(sent);
+                return Err(Lost::Late);
+            }
+            Err(_) => {
+                self.close();
+                return Err(Lost::Closed);
+            }
+        };
+        let result = (|| {
             if matches!(op, 17 | 21 | 26 | 27 | 30) && n >= HEADER * 8 && buf[..8] == [0; 8] {
                 let mut receipt = decode(&buf[..HEADER * 8])?;
                 let bytes = &buf[HEADER * 8..n];
@@ -510,11 +682,12 @@ impl Channel {
                 decode(&buf[..n])
             }
         })();
-        // A late reply must never be mistaken for a subsequent receipt.
-        if result.is_err() {
+        // A reply that does not parse means the two sides disagree about the
+        // protocol: nothing later on this connection can be trusted.
+        result.map_err(|_| {
             self.close();
-        }
-        result
+            Lost::Closed
+        })
     }
 }
 
@@ -525,7 +698,7 @@ impl Drop for Channel {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[test]
     fn reject_truncation_excess_and_oversize() {
@@ -680,6 +853,116 @@ mod tests {
         assert_eq!((f.purpose, f.hint, f.scale_milli), (9, 128, 2000));
         assert_eq!((f.visible, f.cursor), ([-4, 2, 300, 40], [10, 12, 2, 18]));
         assert!(fields(&data[..100]).is_err());
+    }
+
+    /// A connected pair like the compositor's: seqpacket, so a shutdown
+    /// reaches the other end as an empty read.
+    pub(in crate::desktop) fn seqpacket() -> (UnixDatagram, UnixDatagram) {
+        use nix::sys::socket::{AddressFamily, SockFlag, SockType, socketpair};
+        let (a, b) = socketpair(
+            AddressFamily::Unix,
+            SockType::SeqPacket,
+            None,
+            SockFlag::SOCK_CLOEXEC,
+        )
+        .unwrap();
+        (UnixDatagram::from(a), UnixDatagram::from(b))
+    }
+
+    /// A stand-in compositor: answers every request once, in order, after
+    /// `delay(marker)`, echoing the request's first argument as the serial
+    /// so a test can tell whose receipt it holds.
+    pub(in crate::desktop) fn slow_peer(
+        peer: UnixDatagram,
+        delay: impl Fn(u64) -> Duration + Send + 'static,
+    ) -> std::thread::JoinHandle<Vec<u64>> {
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut buf = [0; REQUEST + 4001];
+            while let Ok(n) = peer.recv(&mut buf) {
+                if n < REQUEST {
+                    break;
+                }
+                let marker = u64::from_le_bytes(buf[48..56].try_into().unwrap());
+                seen.push(marker);
+                std::thread::sleep(delay(marker));
+                let mut reply = [0u8; 96];
+                reply[24..32].copy_from_slice(&marker.to_le_bytes());
+                if peer.send(&reply).is_err() {
+                    break;
+                }
+            }
+            seen
+        })
+    }
+
+    /// The VM round's bug 1: a reply later than the wait shut the socket
+    /// down, and every request after it failed. Latencies are the injected
+    /// 0.3, 1 and 3 s scaled to a 200 ms test budget (the real one is 2 s).
+    #[test]
+    fn a_late_reply_retires_its_request_not_the_channel() {
+        let budget = Duration::from_millis(200);
+        for (latency_ms, first_late) in [(30u64, false), (100, false), (300, true)] {
+            let (a, b) = seqpacket();
+            let mut channel =
+                Channel::with_budget(a, File::open("/dev/null").unwrap(), budget).unwrap();
+            let peer = slow_peer(b, move |_| Duration::from_millis(latency_ms));
+            let mut late = 0;
+            for marker in 1..=4u64 {
+                match channel.call(14, None, [marker as i64, 0], Bind::default(), b"") {
+                    Ok(receipt) => assert_eq!(
+                        receipt.serial, marker,
+                        "{latency_ms} ms: request {marker} read another request's receipt"
+                    ),
+                    Err(Lost::Late) => late += 1,
+                    Err(other) => panic!("{latency_ms} ms: request {marker} lost: {other:?}"),
+                }
+                assert!(
+                    !channel.closed,
+                    "{latency_ms} ms: channel retired at {marker}"
+                );
+            }
+            assert_eq!(late > 0, first_late, "{latency_ms} ms: late replies {late}");
+            // A slow compositor teaches the wait: only the first is late.
+            assert!(
+                late <= 1,
+                "{latency_ms} ms: {late} late with an adapted budget"
+            );
+            assert!(
+                channel.budget() >= Duration::from_millis(latency_ms),
+                "{latency_ms} ms"
+            );
+            drop(channel);
+            assert_eq!(
+                peer.join().unwrap(),
+                vec![1, 2, 3, 4],
+                "{latency_ms} ms: each once"
+            );
+        }
+    }
+
+    /// Nothing is sent while an earlier reply is owed, so at most one
+    /// request is ever in flight and none is replayed.
+    #[test]
+    fn nothing_is_sent_while_a_reply_is_still_owed() {
+        let budget = Duration::from_millis(40);
+        let (a, b) = seqpacket();
+        let mut channel =
+            Channel::with_budget(a, File::open("/dev/null").unwrap(), budget).unwrap();
+        // The first reply takes ten budgets: late once, then busy once.
+        let peer = slow_peer(b, |m| Duration::from_millis(if m == 1 { 400 } else { 0 }));
+        let call = |c: &mut Channel, m: u64| c.call(14, None, [m as i64, 0], Bind::default(), b"");
+        assert_eq!(call(&mut channel, 1).err(), Some(Lost::Late));
+        assert_eq!(
+            call(&mut channel, 2).err(),
+            Some(Lost::Busy),
+            "nothing sent"
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(call(&mut channel, 3).unwrap().serial, 3);
+        assert!(!channel.closed);
+        drop(channel);
+        assert_eq!(peer.join().unwrap(), vec![1, 3], "request 2 was never sent");
     }
 
     #[test]

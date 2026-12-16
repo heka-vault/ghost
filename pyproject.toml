@@ -24,7 +24,7 @@ exclude = ["tools/oracle", "tools/voice-trial", "tools/wake-train"]
 dev = ["pytest>=8.3", "ruff>=0.8"]
 
 [tool.pytest.ini_options]
-testpaths = ["tools/tests", "tools/desktop-access/engines", "tools/desktop-access/day"]
+testpaths = ["tools/tests", "tools/desktop-access/engines", "tools/desktop-access/day", "tools/desktop-access/vm"]
 
 [tool.ruff]
 extend-exclude = ["docs/benchmarks/scripts"]

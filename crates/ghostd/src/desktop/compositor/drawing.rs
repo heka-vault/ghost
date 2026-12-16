@@ -151,7 +151,11 @@ impl Client {
 
     pub fn anchor(&mut self, id: u64, style: Style, list: &[Drawing<'_>]) -> Result<(), Failure> {
         let frame = self.take()?;
-        let bytes = encode([65536; 2], list).ok_or(Failure::Unavailable)?;
+        let bytes = if list.is_empty() {
+            Vec::new()
+        } else {
+            encode([65536; 2], list).ok_or(Failure::Unavailable)?
+        };
         self.request(
             20,
             Some(frame),

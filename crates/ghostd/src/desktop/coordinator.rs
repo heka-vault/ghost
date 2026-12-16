@@ -403,6 +403,8 @@ struct Local {
     memory: Option<memory::Memory>,
     retiring: Option<JoinHandle<std::io::Result<()>>>,
     modules: modules::Modules,
+    /// A seat worker ran before: the next one starts on new endpoints.
+    seat_started: bool,
 }
 
 impl Local {
@@ -423,6 +425,18 @@ impl Local {
         }
         if self.worker.is_none() {
             self.reap().await?;
+            // A replacement never gets a copy of the last worker's
+            // connection, which may be closed or still owe a reply: the
+            // session supervisor hands over new endpoints. Only a session
+            // without that line (an older supervisor) reuses the old ones.
+            if std::mem::replace(&mut self.seat_started, true) {
+                match tokio::task::spawn_blocking(super::compositor::renew).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}
+                    // Asked again on the next request.
+                    _ => return Err(Failure::Lost),
+                }
+            }
             let fds = super::compositor::adopted().ok_or(Failure::Lost)?;
             let worker = match &self.seat_command {
                 Some(command) => Worker::start_seat(command(), Default::default(), fds).await,

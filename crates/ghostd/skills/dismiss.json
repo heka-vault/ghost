@@ -5,7 +5,7 @@
     "Close the reminder"
   ],
   "family": "activate",
-  "pattern": "(?:dismiss|close|cancel) (?:the |this )?(?<notice>(?:[\\w-]+ )*(?:notice|alert|dialog|dialogue|reminder|warning|popup|prompt))",
+  "pattern": "(?:dismiss|close|cancel) (?:the |this )?(?<notice>(?:[\\w-]+ )*(?:notice|alert|dialog|dialogue|reminder|warning|popup|prompt|offer))",
   "slots": [
     "notice"
   ],

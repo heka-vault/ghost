@@ -8,11 +8,6 @@
   "slots": [],
   "steps": [
     {
-      "op": "activate",
-      "target": "Reload cart",
-      "expect": "changed"
-    },
-    {
       "op": "read",
       "target": "orders placed",
       "expect": "visible"

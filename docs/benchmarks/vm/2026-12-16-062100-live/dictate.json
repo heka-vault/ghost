@@ -1,0 +1,36 @@
+{
+  "name": "dictate",
+  "text": "Write this down for me. Ghost types every word I say. Then I send it.",
+  "expected": "The login thread holds the dictated sentences without sending",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Write this down for me. Ghost types every word I say, then I send it.",
+  "quiet_wait_ms": 9,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "type",
+      "",
+      "blocked",
+      "unverified",
+      211
+    ]
+  ],
+  "lines": [
+    "seat: channel retired",
+    "2026-12-16T11:26:05.756009Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:26:05.779814Z  INFO audio out: streaming"
+  ],
+  "attached": false,
+  "said": [
+    {
+      "at": 8.73,
+      "text": "The desktop session isn't available."
+    }
+  ]
+}

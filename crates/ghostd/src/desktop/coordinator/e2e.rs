@@ -31,6 +31,9 @@ use crate::desktop::{compositor, seat::now_ns};
 use crate::wake::{PartialConfig, WakeListener};
 
 const NAME: &str = "desktop::coordinator::e2e::spoken_requests_travel_the_whole_loop";
+/// Single place for the #258 dictation punctuation rule: the recogniser's
+/// sentence punctuation is kept (consistent with local voice notes).
+const DICTATION_EXPECTED_TEXT: &str = "Ghost types every word I say. Then I send it.";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -60,6 +63,14 @@ fn spoken_requests_travel_the_whole_loop() {
             "GHOST_SEAT_DEBUG",
             "GHOST_SEAT_DEBUG_FRAMES",
             "GHOST_E2E_PLAN",
+            "GHOST_E2E_SLOW",
+            "GHOST_E2E_RELAY_DELAY",
+            "GHOST_E2E_RELAY_REPLY_DELAY",
+            "GHOST_E2E_FRAME_DELAY_MS",
+            "GHOST_LAB_REPLY_DELAY_MS",
+            "GHOST_LAB_FRAME_DELAY_MS",
+            "LIBGL_ALWAYS_SOFTWARE",
+            "GALLIUM_DRIVER",
             "TYPESAFE_API_KEY",
         ] {
             keep.extend(["--keep-env".to_owned(), name.to_owned()]);
@@ -141,6 +152,76 @@ impl Feedback for Spoken {
 /// for this fixture content, after a typical warm delay.
 struct FixtureJev;
 
+fn fixture_separator(s: &str) -> bool {
+    s.split(|c: char| c.is_whitespace() || ".,;?!".contains(c))
+        .all(|p| p.is_empty() || p.eq_ignore_ascii_case("and") || p.eq_ignore_ascii_case("then"))
+}
+
+fn fixture_partition_faithful(words: &str, parts: &[&str]) -> bool {
+    if parts.is_empty() {
+        return false;
+    }
+    let mut rest = words;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            return false;
+        }
+        let Some((gap, tail)) = rest.split_once(part) else {
+            return false;
+        };
+        if !fixture_separator(gap) || (i == 0 && !gap.trim().is_empty()) {
+            return false;
+        }
+        rest = tail;
+    }
+    rest.trim_matches([' ', '.', ',', ';', '?', '!']).is_empty()
+}
+
+fn fixture_procedure_choice(state: &Value) -> Option<(usize, &str)> {
+    let words = state["words"].as_str().unwrap_or_default();
+    let options = state["options"].as_array()?;
+    for (i, opt) in options.iter().enumerate() {
+        let skill = opt["skill"].as_str().unwrap_or_default();
+        let operation = opt["operation"].as_str().unwrap_or_default();
+        if skill.is_empty() || operation.is_empty() || operation == "none" {
+            continue;
+        }
+        let slots_ok = opt["slots"].as_object().is_none_or(|slots| {
+            slots.values().all(|v| {
+                v.as_str()
+                    .is_some_and(|s| !s.is_empty() && words.contains(s))
+            })
+        });
+        if slots_ok {
+            return Some((i + 1, operation));
+        }
+    }
+    None
+}
+
+fn fixture_target_number(state: &Value) -> Option<u64> {
+    let reference = state["reference"].as_str().unwrap_or_default().trim();
+    let pointed = state["pointed"].as_u64();
+    let highlighted = state["highlighted"].as_u64();
+    let mut matches = state["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let num = c["number"].as_u64()?;
+            let label = c["label"].as_str().unwrap_or_default().trim();
+            let hit = match reference {
+                "this" => pointed == Some(num),
+                "that" => highlighted == Some(num),
+                "the other one" => highlighted.is_some() && highlighted != Some(num),
+                name => !name.is_empty() && label.eq_ignore_ascii_case(name),
+            };
+            hit.then_some(num)
+        });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 #[async_trait]
 impl Jev for FixtureJev {
     async fn ask(&self, state: Value, questions: Map<String, Value>) -> Result<Value, JevError> {
@@ -149,6 +230,7 @@ impl Jev for FixtureJev {
         let state: Value = serde_json::from_str(text).unwrap_or_default();
         let choice = |name: &str| json!({"type":"choice","choice":name,"confidence":0.99,"probabilities":{name:0.99}});
         let noul = |p: f64| json!({"type":"noul","noul":p});
+        let words = state["words"].as_str().unwrap_or_default();
         let mut answers = Map::new();
         for key in questions.keys() {
             let row = match key.as_str() {
@@ -156,31 +238,91 @@ impl Jev for FixtureJev {
                 "complete" => choice("finished"),
                 "cut" => noul(0.05),
                 "mode" => {
-                    let words = state["words"].as_str().unwrap_or_default().to_lowercase();
-                    choice(if words.starts_with("write this") {
-                        "literal"
+                    let literal = state["mode"].as_str() == Some("literal")
+                        || words.to_lowercase().starts_with("write this");
+                    choice(if literal { "literal" } else { "command" })
+                }
+                "supported" => noul(if fixture_target_number(&state).is_some() {
+                    0.95
+                } else {
+                    0.05
+                }),
+                "target" => match fixture_target_number(&state) {
+                    Some(n) => choice(&n.to_string()),
+                    None => choice("none"),
+                },
+                "present" => noul(
+                    if state["reference"]
+                        .as_str()
+                        .is_some_and(|r| !r.trim().is_empty())
+                    {
+                        0.95
                     } else {
-                        "command"
-                    })
-                }
-                "supported" => noul(0.95),
-                "target" => {
-                    let reference = state["reference"].as_str().unwrap_or_default();
-                    let n = state["candidates"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|c| {
-                            c["label"]
-                                .as_str()
-                                .is_some_and(|l| l.eq_ignore_ascii_case(reference.trim()))
-                        })
-                        .and_then(|c| c["number"].as_u64())
-                        .unwrap_or(0);
-                    choice(&n.to_string())
-                }
+                        0.05
+                    },
+                ),
+                "location" => json!({
+                    "type": "box",
+                    "confidence": 0.99,
+                    "box": {"left": 0.1, "top": 0.1, "right": 0.5, "bottom": 0.5}
+                }),
                 "risk" => choice("ordinary"),
+                "change" => choice("stable"),
                 "effect" => choice("observed"),
+                "icon" => choice("search"),
+                "family" => {
+                    if let Some((_, op)) = fixture_procedure_choice(&state) {
+                        choice(op)
+                    } else if let Some(op) = state["operation"].as_str().filter(|s| !s.is_empty()) {
+                        choice(op)
+                    } else {
+                        // A bare family question has no proposed binding offline.
+                        choice("none")
+                    }
+                }
+                "skill" => {
+                    if state["options"].is_array() {
+                        match fixture_procedure_choice(&state) {
+                            Some((idx, _)) => choice(&idx.to_string()),
+                            None => choice("none"),
+                        }
+                    } else if state["skill"].as_str().is_some_and(|s| !s.is_empty()) {
+                        choice("match")
+                    } else {
+                        choice("none")
+                    }
+                }
+                "partition" => {
+                    if let Some(options) = state["options"].as_array() {
+                        let picked = options.iter().enumerate().find_map(|(i, opt)| {
+                            let parts: Vec<&str> =
+                                opt.as_array()?.iter().filter_map(Value::as_str).collect();
+                            fixture_partition_faithful(words, &parts).then_some(i + 1)
+                        });
+                        match picked {
+                            Some(idx) => choice(&idx.to_string()),
+                            None => choice("none"),
+                        }
+                    } else if let Some(parts) = state["parts"].as_array() {
+                        let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+                        choice(if fixture_partition_faithful(words, &parts) {
+                            "match"
+                        } else {
+                            "none"
+                        })
+                    } else {
+                        choice("none")
+                    }
+                }
+                "slots" => {
+                    let ok = state["slots"].as_object().is_some_and(|slots| {
+                        slots.values().all(|v| {
+                            v.as_str()
+                                .is_some_and(|s| !s.is_empty() && words.contains(s))
+                        })
+                    });
+                    choice(if ok { "match" } else { "none" })
+                }
                 _ => return Err(JevError::Status(400)),
             };
             answers.insert(key.clone(), row);
@@ -282,6 +424,8 @@ struct Request {
     app: Option<&'static str>,
     /// A known failure, reported with its reason instead of failing the run.
     known: Option<&'static str>,
+    /// Whether this endpoint expects a seat trace (false while dictation is still open).
+    expect_trace: bool,
     /// What is said.
     said: &'static str,
     /// Checked in the fixture's own log after the request.
@@ -430,6 +574,13 @@ async fn inside() {
     assert!(ghostd.exists(), "build ghostd first: {}", ghostd.display());
     let seat = compositor::adopted().unwrap();
     let [_, _, stop, _] = seat.0;
+    match facts::seat_renewal_fd() {
+        Some(fd) => eprintln!("e2e: seat ABI 2 renewal fd {fd} present"),
+        None => eprintln!("e2e: seat ABI 1 (no GHOST_SEAT_RENEWAL)"),
+    }
+    let store = ghost_core::store::Store::in_memory().unwrap();
+    store.migrate_desktop_memory().unwrap();
+    let store = Arc::new(store);
     let mut controls = Local {
         seat_stop: Some(compositor::Stop::from_fd(stop)),
         seat_command: Some(Arc::new(move || {
@@ -437,9 +588,7 @@ async fn inside() {
             c.args(["--desktop-worker", "--seat"]);
             c
         })),
-        memory: Some(crate::desktop::memory::Memory::new(
-            d.late.store.get().cloned(),
-        )),
+        memory: Some(crate::desktop::memory::Memory::new(Some(store.clone()))),
         ..Default::default()
     };
     let mut spoken = Spoken::default();
@@ -454,7 +603,7 @@ async fn inside() {
         let heard_by = spoken.clone();
         // The driver starts its first response deadline at playback.
         // Do not charge the initial connection and OCR warmup to it.
-        let probe = facts::Probe::install();
+        let probe = facts::Probe::install(store.clone());
         desk.warm(&mut controls).await;
         let driver = scenarios(
             &plan,
@@ -475,6 +624,24 @@ async fn inside() {
         return;
     }
 
+    let relay_delay = facts::RelayDelay::from_env();
+    if relay_delay.active() {
+        eprintln!(
+            "e2e: slow-mode rig relay active (reply={}ms, frame={}ms, LIBGL_ALWAYS_SOFTWARE={})",
+            relay_delay.reply.as_millis(),
+            relay_delay.frame.as_millis(),
+            std::env::var("LIBGL_ALWAYS_SOFTWARE").unwrap_or_default(),
+        );
+        facts::install_slow_relay(relay_delay);
+    } else if std::env::var("GHOST_E2E_SLOW").as_deref() == Ok("1") {
+        eprintln!(
+            "e2e: slow-mode compositor latency active (reply={}ms, frame={}ms, LIBGL_ALWAYS_SOFTWARE={})",
+            std::env::var("GHOST_LAB_REPLY_DELAY_MS").unwrap_or_default(),
+            std::env::var("GHOST_LAB_FRAME_DELAY_MS").unwrap_or_default(),
+            std::env::var("LIBGL_ALWAYS_SOFTWARE").unwrap_or_default(),
+        );
+    }
+
     // The apps, accessibility off (the launcher sets GTK_A11Y=none).
     let mut apps = vec![launch("drafts")];
     until("the drafts fixture", Duration::from_secs(10), || {
@@ -492,6 +659,7 @@ async fn inside() {
         plan.push(Request {
             app: None,
             known: None,
+            expect_trace: true,
             said: "Click Save draft.",
             check: |_| Ok(()),
         });
@@ -499,7 +667,25 @@ async fn inside() {
     plan.push(Request {
         app: None,
         known: None,
+        expect_trace: false,
         said: "Write this. I'm trying this by voice, smiley face.",
+        check: |_| {
+            let texts: Vec<_> = events("drafts")
+                .into_iter()
+                .filter(|e| e[0] == "text")
+                .collect();
+            if texts.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("early insert before stop dictating: {texts:?}"))
+            }
+        },
+    });
+    plan.push(Request {
+        app: None,
+        known: None,
+        expect_trace: true,
+        said: "Ghost, stop dictating.",
         check: |_| {
             let last = events("drafts").into_iter().rev().find(|e| e[0] == "text");
             match last.as_ref().and_then(|e| e[1].as_str()) {
@@ -511,6 +697,7 @@ async fn inside() {
     plan.push(Request {
         app: None,
         known: None,
+        expect_trace: true,
         said: "Tile this to the left half of the screen.",
         check: |_| {
             let last = events("drafts").into_iter().rev().find(|e| e[0] == "paint");
@@ -525,6 +712,7 @@ async fn inside() {
     plan.push(Request {
         app: None,
         known: None,
+        expect_trace: true,
         said: "Move this to the other monitor.",
         // The compositor's scene: the window's output changed (the worker
         // read it on a fresh export). GTK keeps reporting scale 1 here.
@@ -536,6 +724,7 @@ async fn inside() {
     plan.push(Request {
         app: Some("chat"),
         known: None,
+        expect_trace: true,
         said: "Find all the comments that mention ghost.",
         check: |t| {
             if t.count == 2 {
@@ -548,6 +737,7 @@ async fn inside() {
     plan.push(Request {
         app: None,
         known: None,
+        expect_trace: true,
         said: "Open the calculator.",
         check: |_| {
             let log = events("calculator");
@@ -566,28 +756,62 @@ async fn inside() {
         },
     });
 
-    // Seventh: T3's stand-in (issue 258). Dictation into the visible message
-    // box with a live bubble, one explicit send, the sidebar, a thread by name.
+    // Seventh: T3's stand-in (issue 258). Dictation buffered across endpoints
+    // until "Ghost, stop dictating.", one explicit send, the sidebar, a thread by name.
     if std::env::var_os("GHOST_E2E_ELECTRON").is_some() {
         plan.push(Request {
             app: Some("threads"),
             known: None,
-            said: "Write this down for me. Ghost types every word I say. Then I send it.",
-            check: |t| {
-                let text = lab()
+            expect_trace: false,
+            said: "Write this down for me. Ghost types every word I say.",
+            check: |_| {
+                let bad: Vec<_> = lab()
                     .into_iter()
-                    .rev()
-                    .find(|e| e["kind"] == "text")
-                    .and_then(|e| e["text"].as_str().map(str::to_lowercase))
-                    .unwrap_or_default();
-                if !text.contains("types every word i say") || !text.contains("then i send it") {
+                    .filter(|e| matches!(e["kind"].as_str(), Some("text" | "send")))
+                    .collect();
+                if bad.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!("early input while dictating: {bad:?}"))
+                }
+            },
+        });
+        plan.push(Request {
+            app: None,
+            known: None,
+            expect_trace: false,
+            said: "Then I send it.",
+            check: |_| {
+                let bad: Vec<_> = lab()
+                    .into_iter()
+                    .filter(|e| matches!(e["kind"].as_str(), Some("text" | "send" | "sidebar")))
+                    .collect();
+                if bad.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!("dictated sentence acted on early: {bad:?}"))
+                }
+            },
+        });
+        plan.push(Request {
+            app: None,
+            known: None,
+            expect_trace: true,
+            said: "Ghost, stop dictating.",
+            check: |_| {
+                let texts: Vec<_> = lab().into_iter().filter(|e| e["kind"] == "text").collect();
+                if texts.len() != 1 {
+                    return Err(format!("expected 1 insert, saw {}", texts.len()));
+                }
+                let text = texts[0]["text"].as_str().unwrap_or_default();
+                if text != DICTATION_EXPECTED_TEXT {
                     return Err(format!("message box holds {text:?}"));
                 }
                 if text.contains('\n') {
                     return Err("a line break reached the message box".into());
                 }
-                if t.bubbles == 0 {
-                    return Err("no live bubble was drawn".into());
+                if lab().iter().any(|e| e["kind"] == "send") {
+                    return Err("sent before explicit Send it".into());
                 }
                 Ok(())
             },
@@ -595,6 +819,7 @@ async fn inside() {
         plan.push(Request {
             app: None,
             known: None,
+            expect_trace: true,
             said: "Send it.",
             check: |_| match receipts() {
                 1 => Ok(()),
@@ -607,6 +832,7 @@ async fn inside() {
             // the map's shape finder sees it as a filled control, and a text
             // line alone is not yet a click target with its own ticket.
             known: Some("needs text lines as revalidated click targets"),
+            expect_trace: true,
             said: "Open the sidebar.",
             check: |_| {
                 let open = lab()
@@ -626,6 +852,7 @@ async fn inside() {
             // Known failure: depends on the sidebar opening, and the thread's
             // name is a list item rather than a filled control.
             known: Some("needs the sidebar and list items as click targets"),
+            expect_trace: true,
             said: "Switch to the thread about release notes.",
             check: |_| {
                 let name = lab().into_iter().rev().find(|e| e["kind"] == "switch");
@@ -670,8 +897,14 @@ async fn inside() {
             let played = mouth.say(&audio);
             played.await.ok();
             let last_syllable = now_ns();
-            let mut trace = match timeout(Duration::from_secs(15), traced.recv()).await {
+            let wait = if request.expect_trace {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_millis(2500)
+            };
+            let mut trace = match timeout(wait, traced.recv()).await {
                 Ok(Some(t)) => t,
+                _ if !request.expect_trace => Trace::default(),
                 _ => {
                     results.push((
                         request.said.into(),
@@ -786,11 +1019,62 @@ async fn inside() {
     assert!(failed.is_empty(), "failed requests:\n{}", failed.join("\n"));
 }
 
+/// Wait for one utterance's traces and/or spoken reply after playback.
+///
+/// A visible, successful action is silent (FLOW puts the line in `Trace.said`
+/// and speaks nothing) and buffered dictation emits a wordless dictation trace.
+/// Any trace therefore completes the step promptly after a short settle window
+/// rather than waiting the full 30 s heard-only ceiling.
+async fn wait_for_utterance<F: Fn() -> usize>(
+    traced: &mut mpsc::UnboundedReceiver<Trace>,
+    spoken: &Spoken,
+    lines_before: usize,
+    heard_count: F,
+) -> (Vec<Trace>, Vec<String>) {
+    const TRACE_SETTLE: Duration = Duration::from_millis(350);
+    const SPOKEN_SETTLE: Duration = Duration::from_millis(2000);
+    const QUIET_TIMEOUT: Duration = Duration::from_secs(8);
+    const MAX_WAIT: Duration = Duration::from_secs(30);
+
+    let mut traces = Vec::new();
+    let quiet = |n: usize| spoken.0.lock().unwrap().len() == n;
+    let start = Instant::now();
+    let mut seen = lines_before + heard_count();
+    let mut since = Instant::now();
+    loop {
+        if let Ok(t) = traced.try_recv() {
+            traces.push(t);
+            since = Instant::now();
+            continue;
+        }
+        // Ghost speaking, or the recognizer closing another segment of the
+        // same request (a pause splits it), keeps the step open.
+        let now = spoken.0.lock().unwrap().len() + heard_count();
+        if now != seen {
+            seen = now;
+            since = Instant::now();
+        }
+        let has_trace = !traces.is_empty();
+        let has_speech = !quiet(lines_before);
+        if (has_trace && since.elapsed() >= TRACE_SETTLE)
+            || (!has_trace && has_speech && since.elapsed() >= SPOKEN_SETTLE)
+            || (!has_trace && !has_speech && now == lines_before && start.elapsed() > QUIET_TIMEOUT)
+            || start.elapsed() > MAX_WAIT
+        {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    let lines: Vec<String> = spoken.0.lock().unwrap()[lines_before..]
+        .iter()
+        .map(|(_, l)| l.clone())
+        .collect();
+    (traces, lines)
+}
+
 /// One utterance, played as the proof plays requests, and what followed it:
-/// the traces of seat work and every line Ghost said, until Ghost has been
-/// quiet for two seconds. Allow an open utterance to finish before
-/// advancing the fixture. The operator's words are the
-/// fixture speech the plan names.
+/// the traces of seat work and every line Ghost said (and whether it was
+/// actually spoken aloud).
 async fn utter(
     said: &str,
     speaker: &ghost_voice::perf::audio::Voice,
@@ -805,42 +1089,23 @@ async fn utter(
     super::desk::HEARD.lock().unwrap().clear();
     mouth.say(&audio).await.ok();
     let last = now_ns();
-    let mut traces = Vec::new();
-    let quiet = |n: usize| spoken.0.lock().unwrap().len() == n;
-    let start = Instant::now();
-    let mut seen = lines_before + super::desk::HEARD.lock().unwrap().len();
-    let mut since = Instant::now();
-    loop {
-        if let Ok(t) = traced.try_recv() {
-            traces.push(t);
-            since = Instant::now();
-            continue;
-        }
-        // Ghost speaking, or the recognizer closing another segment of the
-        // same request (a pause splits it), keeps the step open.
-        let now = spoken.0.lock().unwrap().len() + super::desk::HEARD.lock().unwrap().len();
-        if now != seen {
-            seen = now;
-            since = Instant::now();
-        }
-        let anything = !traces.is_empty() || !quiet(lines_before);
-        if (anything && since.elapsed() > Duration::from_millis(2000))
-            || (!anything && now == lines_before && start.elapsed() > Duration::from_secs(8))
-            || start.elapsed() > Duration::from_secs(30)
-        {
-            break;
-        }
-        sleep(Duration::from_millis(20)).await;
-    }
-    let lines: Vec<String> = spoken.0.lock().unwrap()[lines_before..]
+    let (traces, lines) = wait_for_utterance(traced, spoken, lines_before, || {
+        super::desk::HEARD.lock().unwrap().len()
+    })
+    .await;
+    let trace_said: Vec<String> = traces
         .iter()
-        .map(|(_, l)| l.clone())
+        .filter(|t| !t.said.is_empty())
+        .map(|t| t.said.clone())
         .collect();
+    let actually_spoken = !lines.is_empty();
     json!({
         "said": said,
         "heard": super::desk::HEARD.lock().unwrap().clone(),
         "last_syllable_ns": last,
         "spoken": lines,
+        "actually_spoken": actually_spoken,
+        "trace_said": trace_said,
         "traces": traces.iter().map(|t| json!({
             "kind": t.kind,
             "outcome": t.outcome.map(|o| format!("{o:?}")),
@@ -925,6 +1190,7 @@ async fn scenarios(
         let baseline = here.join(format!("{name}.before.json"));
         let mut ping = 0;
         let mut app = None;
+        let launch_on_demand = scenario["launch_on_demand"].as_bool().unwrap_or(false);
         if let Some(fixture) = scenario["fixture_app"].as_str() {
             let args: Vec<String> = scenario["fixture_args"]
                 .as_array()
@@ -932,26 +1198,57 @@ async fn scenarios(
                 .flatten()
                 .filter_map(|a| a.as_str().map(str::to_owned))
                 .collect();
-            app = Std::new("/usr/bin/python3")
-                .arg("-IB")
-                .arg(repo().join(fixture))
-                .args(&args)
-                .arg("--log")
-                .arg(&log)
-                .arg("--state-out")
-                .arg(&state_file)
-                .arg("--control")
-                .arg(&ctrl)
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .ok();
-            let end = Instant::now() + Duration::from_secs(15);
-            while Instant::now() < end
-                && !std::fs::read_to_string(&log).is_ok_and(|l| l.contains("\"ready\""))
-            {
-                sleep(Duration::from_millis(50)).await;
+            if launch_on_demand {
+                if let Some(desktop_name) = scenario["desktop_name"].as_str()
+                    && let Ok(data) = std::env::var("XDG_DATA_HOME")
+                {
+                    let apps = PathBuf::from(data).join("applications");
+                    let _ = std::fs::create_dir_all(&apps);
+                    let mut cmd = vec![
+                        "/usr/bin/python3".to_owned(),
+                        "-IB".to_owned(),
+                        repo().join(fixture).display().to_string(),
+                    ];
+                    cmd.extend(args);
+                    cmd.extend([
+                        "--log".to_owned(),
+                        log.display().to_string(),
+                        "--state-out".to_owned(),
+                        state_file.display().to_string(),
+                        "--control".to_owned(),
+                        ctrl.display().to_string(),
+                    ]);
+                    let slug = desktop_name.to_lowercase().replace(' ', "-");
+                    let _ = std::fs::write(
+                        apps.join(format!("{slug}.desktop")),
+                        format!(
+                            "[Desktop Entry]\nName={desktop_name}\nType=Application\nStartupWMClass={slug}\nExec={}\n",
+                            cmd.join(" ")
+                        ),
+                    );
+                }
+            } else {
+                app = Std::new("/usr/bin/python3")
+                    .arg("-IB")
+                    .arg(repo().join(fixture))
+                    .args(&args)
+                    .arg("--log")
+                    .arg(&log)
+                    .arg("--state-out")
+                    .arg(&state_file)
+                    .arg("--control")
+                    .arg(&ctrl)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .ok();
+                let end = Instant::now() + Duration::from_secs(15);
+                while Instant::now() < end
+                    && !std::fs::read_to_string(&log).is_ok_and(|l| l.contains("\"ready\""))
+                {
+                    sleep(Duration::from_millis(50)).await;
+                }
+                sleep(Duration::from_millis(800)).await;
             }
-            sleep(Duration::from_millis(800)).await;
         }
         eprintln!("e2e scenario {name}");
         for step in scenario["steps"].as_array().into_iter().flatten() {
@@ -959,13 +1256,6 @@ async fn scenarios(
             if let Some(event) = step["event"].as_str() {
                 ping += 1;
                 applied = facts::event(&ctrl, &log, ping, event, &step["event_args"]).await;
-                if event == "lagging-frame" {
-                    let wait = state(&state_file)["lag_ms"].as_u64().unwrap_or(120);
-                    let end = Instant::now() + Duration::from_millis(wait);
-                    while Instant::now() < end && state(&state_file)["frame_lag"] != "fresh" {
-                        sleep(Duration::from_millis(20)).await;
-                    }
-                }
                 sleep(Duration::from_millis(150)).await;
             }
             let starting = state(&state_file);
@@ -995,12 +1285,26 @@ async fn scenarios(
                     // Only when the first attempt's outcome did not hold.
                     let spoken_so_far = attempts
                         .last()
-                        .and_then(|a: &Value| a["spoken"].as_array().cloned())
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect::<Vec<_>>()
-                        .join(" ");
+                        .map(|a: &Value| {
+                            let mut parts: Vec<String> = a["spoken"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect();
+                            for t in a["trace_said"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| v.as_str())
+                            {
+                                if !t.is_empty() && !parts.iter().any(|p| p == t) {
+                                    parts.push(t.to_owned());
+                                }
+                            }
+                            parts.join(" ")
+                        })
+                        .unwrap_or_default();
                     let held = Std::new("/usr/bin/python3")
                         .arg("-IB")
                         .arg(&score)
@@ -1021,20 +1325,26 @@ async fn scenarios(
                 let mut said = Vec::new();
                 let mut heard = Vec::new();
                 let mut lines = Vec::new();
+                let mut trace_said = Vec::new();
                 let mut traces = Vec::new();
                 let mut last = 0;
+                probe.begin_step();
                 for words in &list {
                     let u = utter(words, speaker, mouth, traced, spoken).await;
                     said.push(words.to_string());
                     heard.extend(u["heard"].as_array().cloned().unwrap_or_default());
                     lines.extend(u["spoken"].as_array().cloned().unwrap_or_default());
+                    trace_said.extend(u["trace_said"].as_array().cloned().unwrap_or_default());
                     traces.extend(u["traces"].as_array().cloned().unwrap_or_default());
                     last = u["last_syllable_ns"].as_u64().unwrap_or(0);
                 }
                 sleep(Duration::from_millis(500)).await;
+                let journal = probe.finish_step();
                 let lost = lines
                     .iter()
+                    .chain(trace_said.iter())
                     .any(|l| l.as_str() == Some("The desktop session isn't available."));
+                let actually_spoken = !lines.is_empty();
                 let mut observed = probe.snapshot(&state(&state_file));
                 let stopped = heard
                     .iter()
@@ -1052,6 +1362,8 @@ async fn scenarios(
                     "say": said,
                     "heard": heard,
                     "spoken": lines,
+                    "actually_spoken": actually_spoken,
+                    "trace_said": trace_said,
                     "traces": traces,
                     "last_syllable_ns": last,
                     "state": state(&state_file),
@@ -1061,6 +1373,7 @@ async fn scenarios(
                     "scene":observed["scene"],
                     "marks":observed["marks"],
                     "stop_released":observed["stop_released"],
+                    "journal": journal,
                     "screenshots": newest_frames(),
                 }));
             }
@@ -1086,6 +1399,14 @@ async fn scenarios(
                 .open(record)
                 .unwrap();
             writeln!(f, "{line}").unwrap();
+        }
+        if launch_on_demand
+            && let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&ctrl)
+        {
+            let _ = writeln!(f, r#"{{"op":"quit"}}"#);
         }
         if let Some(mut app) = app {
             let _ = app.kill();

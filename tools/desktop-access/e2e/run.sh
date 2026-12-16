@@ -3,15 +3,16 @@
 # headless Ghost session, the seat worker attached to it, fixture apps with
 # accessibility off, recorded speech through the real recognition stage.
 #
-#   tools/desktop-access/e2e/run.sh PREFIX [--live] [--release] [--clicks N]
-#   tools/desktop-access/e2e/run.sh PREFIX --release [--live] --scenarios [NAME ...]
+#   tools/desktop-access/e2e/run.sh PREFIX [--live] [--release] [--slow] [--clicks N]
+#   tools/desktop-access/e2e/run.sh PREFIX --release [--live] [--slow] --scenarios [NAME ...]
 #   tools/desktop-access/e2e/run.sh PREFIX --release --render FILE
 #
 # --scenarios speaks the scenario files under tools/desktop-access/day/
 # scenarios/ (all of them, or the NAMEs given) in place of the fixed
 # requests, with each scenario's real fixture app, and then scores the run
-# (score.py): the day-format scorecard of the real loop and an append to
-# the failure ledger under docs/benchmarks/ledger/ (issue #259).
+# (score.py): the day-format scorecard of the real loop. Only a full run
+# with no scenario names defaults to appending to docs/benchmarks/ledger/;
+# named scenario runs default to a scratch ledger inside $GHOST_E2E_OUT.
 # --render only renders FILE's lines with Kokoro into the utterance cache.
 #
 # PREFIX is a compositor build (compositor/build PREFIX --lab). --live asks
@@ -23,16 +24,20 @@ here=$(cd "$(dirname "$0")/../../.." && pwd)
 prefix=$(realpath "${1:?compositor build prefix}")
 shift
 live=0
+slow=${GHOST_E2E_SLOW:-0}
 profile=()
 clicks=20
 scenarios=()
 mode=plan
+print_config=0
 while (($#)); do
     case $1 in
     --live) live=1 ;;
+    --slow) slow=1 ;;
     --release) profile=(--release) ;;
     --clicks) clicks=$2; shift ;;
     --render) mode=render; render=$(realpath "$2"); shift ;;
+    --print-config) print_config=1 ;;
     --scenarios)
         mode=scenarios
         while (($# > 1)) && [[ $2 != --* ]]; do scenarios+=(--scenario "$2"); shift; done
@@ -48,7 +53,57 @@ export ORT_DYLIB_PATH=${ORT_DYLIB_PATH:-$cache/onnxruntime/1.24.4/lib/libonnxrun
 export GHOST_E2E_PREFIX=$prefix GHOST_E2E_CLICKS=$clicks
 # The seat worker's diagnostics: kinds and numbers only.
 export GHOST_SEAT_DEBUG=1
+delay_source=none
+if ((slow)); then
+    export GHOST_E2E_SLOW=1
+    export GHOST_LAB_REPLY_DELAY_MS=${GHOST_LAB_REPLY_DELAY_MS:-350}
+    frame_delay_ms=${GHOST_E2E_FRAME_DELAY_MS:-${GHOST_LAB_FRAME_DELAY_MS:-1100}}
+    export GHOST_E2E_FRAME_DELAY_MS=$frame_delay_ms
+    export LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-1}
+    export GALLIUM_DRIVER=${GALLIUM_DRIVER:-llvmpipe}
+    # Always keep the rig relay for frame delay (non-serializing, per SESSION's
+    # request; the compositor's own frame knob is harsher). Use compositor reply
+    # delay when the --lab compositor supports GHOST_LAB_REPLY_DELAY_MS, else
+    # inject reply delay in the rig relay too.
+    export GHOST_E2E_RELAY_DELAY=${GHOST_E2E_RELAY_DELAY:-1}
+    if [[ -z ${GHOST_E2E_RELAY_REPLY_DELAY+x} ]]; then
+        if grep -aFq GHOST_LAB_REPLY_DELAY_MS "$prefix/bin/sway" 2>/dev/null; then
+            export GHOST_E2E_RELAY_REPLY_DELAY=0
+            export GHOST_LAB_FRAME_DELAY_MS=0
+            delay_source=compositor-reply+rig-frame
+        else
+            export GHOST_E2E_RELAY_REPLY_DELAY=1
+            export GHOST_LAB_FRAME_DELAY_MS=$frame_delay_ms
+            delay_source=rig-relay
+        fi
+    elif [[ $GHOST_E2E_RELAY_REPLY_DELAY == 1 ]]; then
+        export GHOST_LAB_FRAME_DELAY_MS=$frame_delay_ms
+        delay_source=rig-relay
+    else
+        export GHOST_LAB_FRAME_DELAY_MS=0
+        delay_source=compositor-reply+rig-frame
+    fi
+fi
 export GHOST_E2E_OUT=${GHOST_E2E_OUT:-/tmp/ghost-e2e}
+run=$(date -u +%Y%m%dT%H%M%SZ)
+if [[ $mode == scenarios ]]; then
+    scenario_out=$GHOST_E2E_OUT/$run
+    if (("${#scenarios[@]}" == 0)); then
+        ledger=${GHOST_E2E_LEDGER:-docs/benchmarks/ledger}
+    else
+        ledger=${GHOST_E2E_LEDGER:-$scenario_out/ledger}
+    fi
+else
+    scenario_out=$GHOST_E2E_OUT
+    ledger=${GHOST_E2E_LEDGER:-}
+fi
+if ((print_config)); then
+    printf 'mode=%s\nout=%s\nledger=%s\nslow=%s\nreply_delay_ms=%s\nframe_delay_ms=%s\ndelay_source=%s\nlibgl_software=%s\ngallium_driver=%s\n' \
+        "$mode" "$scenario_out" "$ledger" "$slow" \
+        "${GHOST_LAB_REPLY_DELAY_MS:-0}" "${GHOST_E2E_FRAME_DELAY_MS:-${GHOST_LAB_FRAME_DELAY_MS:-0}}" \
+        "$delay_source" "${LIBGL_ALWAYS_SOFTWARE:-0}" "${GALLIUM_DRIVER:-}"
+    exit 0
+fi
 # On SwayFX the demo session wears Dracula; its GTK theme comes from this
 # pinned archive (checked by SHA-256 in compositor/themes/dracula/prepare).
 dracula=$cache/desktop/dracula-gtk.tar.gz
@@ -95,8 +150,7 @@ if [[ $mode == plan ]]; then
     exec "$test" "$name" --exact --ignored --nocapture --test-threads=1
 fi
 # The scenario feed: a fresh run directory, the plan, the run, the score.
-run=$(date -u +%Y%m%dT%H%M%SZ)
-export GHOST_E2E_OUT=$GHOST_E2E_OUT/$run
+export GHOST_E2E_OUT=$scenario_out
 export GHOST_SEAT_DEBUG_FRAMES=$GHOST_E2E_OUT/frames
 mkdir -p "$GHOST_SEAT_DEBUG_FRAMES"
 python3 -B tools/desktop-access/e2e/score.py plan "$GHOST_E2E_OUT/plan.json" "${scenarios[@]}"
@@ -107,9 +161,9 @@ python3 -c 'import json,sys; json.dump(dict(date=sys.argv[1], commit=sys.argv[2]
     "$(date -u +%F)" "$commit" "$([[ $live == 1 ]] && echo "live (TypeSafe direct)" || echo fixture)" "$GHOST_E2E_OUT/run.json"
 "$test" "$name" --exact --ignored --nocapture --test-threads=1 || echo "the run ended with status $?" >&2
 python3 -B tools/desktop-access/e2e/score.py build "$GHOST_E2E_OUT" --commit "$commit" \
-    --ledger "${GHOST_E2E_LEDGER:-docs/benchmarks/ledger}" --card "$GHOST_E2E_OUT/scorecard.md"
+    --ledger "$ledger" --card "$GHOST_E2E_OUT/scorecard.md"
 if (("${#scenarios[@]}" == 0)); then
     python3 -B tools/desktop-access/e2e/rough_edges.py \
         --scorecard "$GHOST_E2E_OUT/scorecard.md" \
-        --ledger "${GHOST_E2E_LEDGER:-docs/benchmarks/ledger}/skydive-real.jsonl"
+        --ledger "$ledger/skydive-real.jsonl"
 fi

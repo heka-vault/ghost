@@ -7,8 +7,9 @@ use seat::{
 };
 
 pub(super) struct CachedActionView {
-    key: Viewport,
-    frame: Arc<Frame>,
+    pub(super) key: Viewport,
+    pub(super) frame: Arc<Frame>,
+    pub(super) surface_origin: [i32; 2],
     labels: Vec<ActionLabel>,
 }
 
@@ -63,9 +64,11 @@ impl Desk {
             rect,
         };
         let labels = action_labels(scene.frame.clone(), rect).await?;
+        let note_space = crate::desktop::vision::annotation::space(&scene.frame, viewport, &labels);
         self.action_view = Some(CachedActionView {
             key: viewport,
             frame: scene.frame,
+            surface_origin,
             labels: labels.clone(),
         });
         Some(ActionView {
@@ -73,6 +76,7 @@ impl Desk {
             surface_origin,
             scale_milli: scene.stamp.scale_milli,
             labels,
+            note_space,
         })
     }
 
@@ -185,7 +189,7 @@ impl Desk {
         // Wait through smooth wheel animation. Two stable, sufficiently
         // separated clean frames settle whether the viewport moved.
         let rect = action.region.map(u32::from);
-        let end = Instant::now() + Duration::from_millis(850);
+        let end = Instant::now() + self.patient(Duration::from_millis(850));
         let mut after = times.input_ns;
         let mut previous: Option<Arc<Frame>> = None;
         while Instant::now() < end {

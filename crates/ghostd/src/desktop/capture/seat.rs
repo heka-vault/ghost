@@ -186,11 +186,19 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
     };
     let gap = previous.is_some_and(|p| p.skipped != export.skipped) || state.gaps.remove(&node);
     let protected = protected(&stamp, &export.fields);
+    // The same frame again only when everything a caller may compare is
+    // the same: the evidence pixels, and with a pair the displayed pixels
+    // (Ghost's own marks are only there) and the windows' geometry.
+    let same_shown = match (&old_shown(&state, node), &shown) {
+        (Some(a), Some(b)) => a.pixels == b.pixels && a.windows == b.windows,
+        (None, None) => true,
+        _ => false,
+    };
     let frame = match state.latest.get(&node) {
         Some(old)
             if old.image == image
                 && old.pixels == pixels
-                && old.plain() == shown.is_some()
+                && same_shown
                 && old.protected == protected
                 && old.stamp().is_some_and(|s| same_mapping(&s, &stamp)) =>
         {
@@ -233,6 +241,11 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
     cursor(&mut state, node, &stamp, export.hotspot, received);
     state.changed();
     Some(())
+}
+
+/// What the held frame of `node` showed beside its evidence, if paired.
+fn old_shown(state: &State, node: u32) -> Option<Arc<Shown>> {
+    state.latest.get(&node)?.shown.clone()
 }
 
 /// The pointer as the compositor reported it with this export.
@@ -503,6 +516,44 @@ mod tests {
         assert!(!Arc::ptr_eq(&s.latest[&node], &first));
         assert!(s.arrivals[&node].generation > arrival.generation);
         assert_eq!(s.arrivals[&node].sequence, 1);
+    }
+
+    /// Item 6 of cycle 3: a static clean view with Ghost's mark drawn over
+    /// it, or a window moved without changing the clean pixels, is a new
+    /// pair. Reusing the old frame hid the mark from verification.
+    #[test]
+    fn a_pair_whose_display_or_geometry_changed_is_a_new_frame() {
+        let window = |x| crate::desktop::compositor::Geometry {
+            id: 9,
+            content: [x, 40, 300, 200],
+            radius: 8,
+            shadow: [0; 4],
+        };
+        for (case, shown, windows, reused) in [
+            ("nothing changed", 10u8, vec![window(10)], true),
+            (
+                "a mark drawn over the same clean pixels",
+                11,
+                vec![window(10)],
+                false,
+            ),
+            ("geometry moved", 10, vec![window(12)], false),
+            ("a window gone", 10, vec![], false),
+        ] {
+            let state = Shared::default();
+            let mut first = paired(1, 1, 10, 50);
+            first.windows = vec![window(10)];
+            accept(&state, &first).unwrap();
+            let held = state.lock().unwrap().latest[&7].clone();
+            let mut next = paired(1, 2, shown, 50);
+            next.windows = windows.clone();
+            accept(&state, &next).unwrap();
+            let s = state.lock().unwrap();
+            let now = &s.latest[&7];
+            assert_eq!(Arc::ptr_eq(now, &held), reused, "{case}");
+            assert!(now.displayed().iter().all(|p| *p == shown), "{case}");
+            assert_eq!(now.windows(), windows.as_slice(), "{case}");
+        }
     }
 
     #[test]

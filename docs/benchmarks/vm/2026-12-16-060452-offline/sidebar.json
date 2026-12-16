@@ -1,0 +1,46 @@
+{
+  "name": "sidebar",
+  "text": "Open the sidebar",
+  "expected": "Sidebar becomes visible",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Open the sidebar.",
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "send",
+      "send",
+      "moved",
+      "unverified",
+      2131
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 3 labels on 1 outputs",
+    "seat: look: output 3 text Partial, 16 shapes, 3 named",
+    "seat: look took 1337 ms",
+    "seat: click: renewing the target: Refresh(Context)",
+    "seat: refused on a busy export; arming again",
+    "seat: click took 673 ms",
+    "2026-12-16T11:10:11.675577Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:10:11.705332Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 10.5,
+      "text": "The screen changed before I could act."
+    },
+    {
+      "at": 12.72,
+      "text": "Say it again."
+    }
+  ]
+}

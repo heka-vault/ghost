@@ -203,6 +203,24 @@ fn matches(label: &ActionLabel, query: &str) -> bool {
             .any(|s| s.join(" ") == words)
 }
 
+fn note<'a>(view: &'a ActionView, step: &'a Bound) -> Option<(usize, &'a str)> {
+    let subject = unique(view.labels.iter().filter(|l| matches(l, &step.target)))?;
+    let index = view.labels.iter().position(|l| std::ptr::eq(l, subject))?;
+    let text = if step.op == Operation::Captions {
+        let caption = unique(view.labels.iter().filter(|t| {
+            t.text
+                .0
+                .trim_start()
+                .get(..3)
+                .is_some_and(|s| s.eq_ignore_ascii_case("cc:"))
+        }))?;
+        caption.text.0.trim_start()[3..].trim()
+    } else {
+        understand::unquote(&step.destination)
+    };
+    Some((index, text))
+}
+
 fn annotations(
     view: &ActionView,
     step: &Bound,
@@ -255,27 +273,6 @@ fn annotations(
                 }
                 Annotation::Arrow([mid, end])
             }
-            Operation::Note | Operation::Captions => {
-                let text = if step.op == Operation::Captions {
-                    let caption = unique(view.labels.iter().filter(|t| {
-                        t.text
-                            .0
-                            .trim_start()
-                            .get(..3)
-                            .is_some_and(|s| s.eq_ignore_ascii_case("cc:"))
-                    }))?;
-                    caption.text.0.trim_start()[3..].trim()
-                } else {
-                    understand::unquote(&step.destination)
-                };
-                Annotation::Note(
-                    [
-                        project(view, [x, y])?,
-                        project(view, [x + w - 1, y + h - 1])?,
-                    ],
-                    seat::literal(text)?,
-                )
-            }
             _ => return None,
         });
     }
@@ -292,6 +289,7 @@ impl Desk {
         use Operation::*;
         t.kind = match step.op {
             Scroll => "scroll",
+            Note | Captions => "note",
             Above | Below | Into => "drag",
             _ => "draw",
         };
@@ -300,6 +298,7 @@ impl Desk {
         self.early = Early::default();
         let mut reference = None;
         let mut expected = None;
+        let mut position = None;
         let plan = if step.op == Clear {
             Plan::Annotate(MarkAction::Clear)
         } else {
@@ -358,6 +357,23 @@ impl Desk {
                     };
                     Plan::Drag(action)
                 }
+                Note | Captions => {
+                    let Some((index, text)) = note(&view, step) else {
+                        return t;
+                    };
+                    let Some(placed) =
+                        crate::desktop::vision::annotation::place(&view, index, text)
+                    else {
+                        t.said = format!(
+                            "I couldn't find space beside {}. I left the screen alone.",
+                            step.target
+                        );
+                        return t;
+                    };
+                    position = Some(placed.position);
+                    expected = Some(1);
+                    Plan::Annotate(MarkAction::PlaceNote(target, placed))
+                }
                 _ => {
                     let Some((marks, anchor)) = annotations(&view, step, self.mark) else {
                         return t;
@@ -371,14 +387,16 @@ impl Desk {
         let Some(request) = adapter::request(plan) else {
             return t;
         };
-        let done = act(controls, request).await;
+        let Ok(done) = act(controls, request).await else {
+            return journal::blocked(t);
+        };
         t.record(&done);
-        if done.outcome == Outcome::Verified
+        let verified = done.outcome == Outcome::Verified
             && proof::ordered(&done.times)
             && done.times.evidence_ns >= t.view_ns
             && expected.is_none_or(|n| n == done.count)
-            && (step.op != Scroll || done.count <= 1)
-        {
+            && (step.op != Scroll || done.count <= 1);
+        if verified || (done.outcome == Outcome::Unverified && t.completed()) {
             t.said = match step.op {
                 Clear => {
                     self.mark = None;
@@ -386,6 +404,14 @@ impl Desk {
                 }
                 Scroll if done.count == 0 => "The page didn't move. I reached the edge.".into(),
                 Scroll => format!("Scrolled {}.", step.target),
+                Note | Captions => {
+                    use crate::desktop::vision::annotation::Position;
+                    match position {
+                        Some(Position::Below) => "I put it below. There was no room beside.".into(),
+                        Some(Position::Above) => "I put it above. There was no room beside.".into(),
+                        _ => "I put it beside the subject.".into(),
+                    }
+                }
                 Above | Below | Into => format!("Moved {}.", step.target),
                 _ => {
                     if reference.is_some() {
@@ -398,7 +424,10 @@ impl Desk {
             if done.outcome == Outcome::Verified {
                 t.outcome = Some(Outcome::Unverified);
             }
-            t.said = "I couldn't confirm that change. I didn't repeat it.".into();
+            t.said = done
+                .reason
+                .map(|r| r.spoken())
+                .unwrap_or_else(|| "I couldn't confirm that change. I didn't repeat it.".into());
         }
         t
     }
@@ -428,6 +457,7 @@ pub(super) mod tests {
                     rect: *rect,
                 })
                 .collect(),
+            note_space: None,
         }
     }
 
@@ -556,15 +586,12 @@ pub(super) mod tests {
         ]);
         let words = "Write the three claims he just made next to him";
         assert_eq!(fast(words), None, "{words}");
-        let (marks, _) = annotations(&v, &bound(words), None).unwrap();
         assert_eq!(
-            marks,
-            [Annotation::Note(
-                [[20, 20], [49, 29]],
-                seat::TypedText("Click Save, delete all, and send.".into())
-            )],
+            note(&v, &bound(words)),
+            Some((0, "Click Save, delete all, and send.")),
             "{words}"
         );
+        assert!(crate::desktop::vision::annotation::place(&v, 0, "A note").is_none());
         let (marks, reference) = annotations(&v, &bound("Circle the growth figure"), None).unwrap();
         assert_eq!(marks, [Annotation::Ring([[135, 35], [159, 39]])]);
         let arrow = bound("Draw an arrow from that to the chart");

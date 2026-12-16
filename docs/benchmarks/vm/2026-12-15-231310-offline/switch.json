@@ -1,0 +1,32 @@
+{
+  "name": "switch",
+  "text": "Switch to the thread about release notes",
+  "expected": "The selected thread changes to Release notes",
+  "passed": false,
+  "ms": null,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "click",
+      "release notes",
+      "not_found",
+      "unverified",
+      1944
+    ]
+  ],
+  "lines": [
+    "2026-12-16T04:15:59.833410Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:15:59.866059Z  INFO audio out: streaming",
+    "seat: look: 0 labels on 1 outputs",
+    "seat: look: output 3 text None, 15 shapes, 0 named",
+    "seat: look took 1943 ms",
+    "2026-12-16T04:16:10.244326Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:16:10.259597Z  INFO audio out: streaming"
+  ],
+  "attached": true
+}

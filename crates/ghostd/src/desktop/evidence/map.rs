@@ -245,6 +245,9 @@ pub struct Snapshot {
     pub usable: Result<(), Why>,
     pub coverage: Coverage,
     pub candidates: Vec<Candidate>,
+    /// OCR lines independent of component geometry. They have no ticket.
+    pub readings: Vec<(Rect, Words)>,
+    pub readings_truncated: bool,
 }
 
 /// The kind of change a later action should cause.
@@ -759,6 +762,21 @@ impl<P: Pixels> Map<P> {
         } else {
             Vec::new()
         };
+        let mut readings = Vec::new();
+        let mut readings_truncated = false;
+        if usable.is_ok() {
+            let mut lines = m.text.iter().collect::<Vec<_>>();
+            lines.sort_by_key(|l| (l.rect[1] / 8, l.rect[0]));
+            let mut bytes = 0;
+            for line in lines {
+                bytes += line.words.0.len();
+                if readings.len() == 128 || bytes > 8192 {
+                    readings_truncated = true;
+                    break;
+                }
+                readings.push((line.rect, line.words.clone()));
+            }
+        }
         Some(Snapshot {
             node,
             mark: m.mark,
@@ -766,6 +784,8 @@ impl<P: Pixels> Map<P> {
             usable,
             coverage,
             candidates,
+            readings,
+            readings_truncated,
         })
     }
 

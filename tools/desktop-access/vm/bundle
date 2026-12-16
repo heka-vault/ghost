@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends ca-certificates curl build-essential pkg-config \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+    libxdo-dev libssl-dev clang libclang-dev lld patchelf libpipewire-0.3-dev \
+    libspa-0.2-dev libpulse-dev libasound2-dev libespeak-ng-dev libopus-dev \
+    cmake unzip xz-utils git file python3
+export PATH=/work/.cargo/bin:/work/node/bin:$PATH CARGO_TARGET_DIR=/work/target
+if ! command -v rustup; then
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+fi
+rustc --version
+if ! command -v pnpm; then
+    mkdir -p /work/node
+    curl -fsSL https://nodejs.org/dist/v22.22.0/node-v22.22.0-linux-x64.tar.xz |
+        tar -xJ --strip-components=1 -C /work/node
+    npm install -g "$(node -p 'require("./package.json").packageManager')"
+fi
+pnpm install --frozen-lockfile
+pnpm tauri build --ci --bundles deb
+cp /work/target/release/bundle/deb/*.deb /out/

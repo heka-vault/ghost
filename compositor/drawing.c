@@ -270,9 +270,13 @@ static struct layer *note(uint64_t id) {
 }
 
 bool ghost_anchor(uint64_t id, int style, const char *data, size_t len, int w, int h) {
-	if (!id || len > sizeof(notes[0].data) ||
-			!walk(NULL, data, len, w, h, style, NULL, NULL)) return false;
+	if (!id || len > sizeof(notes[0].data)) return false;
 	struct layer *slot = note(id);
+	if (!len) {
+		if (slot) *slot = (struct layer){0};
+		return true;
+	}
+	if (!walk(NULL, data, len, w, h, style, NULL, NULL)) return false;
 	for (size_t i = 0; !slot && i < MAX_WINDOWS; ++i) {
 		if (!notes[i].anchor) slot = &notes[i];
 	}

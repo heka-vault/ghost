@@ -1,0 +1,49 @@
+{
+  "name": "save",
+  "text": "Click Save draft",
+  "expected": "One Save draft click and no discard",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Click Save Draft.",
+  "events": {
+    "drafts": []
+  },
+  "journal": [
+    [
+      "click",
+      "save draft",
+      "moved",
+      "unverified",
+      2277
+    ]
+  ],
+  "lines": [
+    "seat: look took 1801 ms",
+    "seat: look: warm",
+    "seat: look: 8 labels on 1 outputs",
+    "seat: look: output 3 text Partial, 19 shapes, 10 named",
+    "seat: look took 1425 ms",
+    "seat: click: no current export to inspect",
+    "seat: click took 641 ms",
+    "seat: look: cold",
+    "seat: look: 8 labels on 1 outputs",
+    "seat: look: output 3 text Partial, 19 shapes, 10 named",
+    "seat: look took 893 ms",
+    "seat: click: no current export to inspect",
+    "seat: click took 517 ms",
+    "2026-12-16T11:08:13.560068Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:08:13.602456Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 12.27,
+      "text": "The screen changed before I could act."
+    },
+    {
+      "at": 14.43,
+      "text": "Say it again."
+    }
+  ]
+}

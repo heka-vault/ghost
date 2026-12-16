@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+vm=tools/desktop-access/vm/vm
+root=$HOME/vm/ghost
+out=${1:?absolute output directory}
+mkdir -p "$out"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+files=("ghost-desktop_${version}_amd64.deb" "heka-ghost-desktop_${version}_amd64.deb")
+for _ in {1..30}; do
+    if "$vm" ssh 'pgrep -x gnome-shell >/dev/null'; then break; fi
+    sleep 1
+done
+sleep 3
+"$vm" shot "$out/clean.png"
+(cd "$root/packages" && sha256sum "${files[@]}")
+tar -C "$root/packages" -cf - "${files[@]}" |
+    "$vm" ssh 'mkdir packages && tar -C packages -xf - &&
+        sudo apt-get -o DPkg::Lock::Timeout=600 update -qq &&
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y ./packages/*.deb &&
+        dpkg-query -W ghost-desktop heka-ghost-desktop'
+"$vm" shot "$out/install.png"
+export GHOST_CACHE_DIR=$root/models
+scripts/models.sh parakeet
+scripts/models.sh kokoro
+tar -C "$GHOST_CACHE_DIR" -cf - models/parakeet-tdt-0.6b-v3 kokoro |
+    "$vm" ssh 'mkdir -p ~/.cache/ghost && tar -C ~/.cache/ghost -xf -'
+"$vm" shot "$out/models.png"

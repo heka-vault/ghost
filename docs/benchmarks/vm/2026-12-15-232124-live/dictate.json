@@ -1,0 +1,44 @@
+{
+  "name": "dictate",
+  "text": "Write this down for me. Ghost types every word I say. Then I send it.",
+  "expected": "The login thread holds the dictated sentences without sending",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": 2481,
+  "events": {
+    "threads": [
+      {
+        "kind": "input",
+        "thread": "login",
+        "type": "insertText",
+        "composing": false
+      },
+      {
+        "kind": "text",
+        "thread": "login",
+        "text": "Ghost types every word I say.",
+        "revision": 2
+      }
+    ],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "type",
+      "",
+      "done",
+      "effect",
+      1015
+    ]
+  ],
+  "lines": [
+    "seat: refused on a busy export; arming again",
+    "seat: text submitted, serial 2",
+    "seat: type took 867 ms",
+    "2026-12-16T04:25:46.120959Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:25:46.137067Z  INFO audio out: streaming"
+  ],
+  "attached": true
+}

@@ -18,7 +18,13 @@ id = "sheet"
 app = "org.ghost.fixture.SpreadsheetGrid"
 title = "Timesheet 2026-W50 (Fixture)"
 accessible = false
-screen_text = ["Template: fortnight-2026-W48.csv", "Formula: =SUM(B2:B11)", "Total hours: 0", "Export files: 0"]
+screen_text = [
+  "Template: fortnight-2026-W48.csv",
+  "New hours (W50): Week 1: Mon 7.5, Tue 7.5, Wed 7.5, Thu 7.5, Fri 7.5; Week 2: Mon 7.5, Tue 7.5, Wed 7.5, Thu 7.5, Fri 9",
+  "Formula: =SUM(B2:B11)",
+  "Total hours: 0",
+  "Export files: 0",
+]
 
 [[fixture.window.label]]
 name = "FormulaIntact"

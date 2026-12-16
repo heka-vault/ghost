@@ -4,9 +4,9 @@ fonts-font-awesome
 fonts-ubuntu
 foot
 fuzzel
-gir1.2-gtk-4.0
 gnome-keyring
 gnome-text-editor
+grim
 gsettings-desktop-schemas
 gvfs
 gvfs-backends
@@ -21,7 +21,6 @@ pavucontrol
 pipewire-bin
 policykit-1-gnome
 polkitd
-python3-gi
 qt-style-kvantum
 qt6-wayland
 qtwayland5

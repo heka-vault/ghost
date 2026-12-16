@@ -21,6 +21,7 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -166,14 +167,58 @@ def restore_ghost(restore):
             say(f"Could not restore {kind}: {error}")
 
 
-def endpoints():
+def endpoints(stop=None):
     control, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
     frames, stream = socket.socketpair(type=socket.SOCK_SEQPACKET)
-    stop = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
+    if stop is None:
+        stop = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
     pixels = os.memfd_create("ghost-clean")
     os.ftruncate(pixels, 8 * 36 * 1024 * 1024)
     reader = os.open(f"/proc/self/fd/{pixels}", os.O_RDONLY)
     return control, frames, stop, reader, peer, stream, pixels
+
+
+def serve_renewals(line, supervisor):
+    """Ghost's renewal line (fd 84, session ABI 2): new endpoints for its
+    next worker, sharing the Stop eventfd Ghost sends with "N"."""
+    while True:
+        try:
+            message, fds, _flags, _address = socket.recv_fds(line, 1, 1)
+        except OSError:
+            return
+        if not message:
+            return
+        new = None
+        try:
+            if message != b"N" or len(fds) != 1:
+                raise RuntimeError("malformed renewal request")
+            supervisor.settimeout(3)
+            if supervisor.recv(1) != b"D":
+                raise RuntimeError("Sway did not revoke the connection")
+            new = endpoints(fds[0])
+            control, frames, stop, reader, peer, stream, pixels = new
+            socket.send_fds(supervisor, [b"R"], [peer.fileno(), stream.fileno(), stop, pixels])
+            peer.close()
+            stream.close()
+            os.close(pixels)
+            if supervisor.recv(1) != b"R":
+                raise RuntimeError("renewed endpoints refused")
+            socket.send_fds(line, [b"R"], [control.fileno(), frames.fileno(), stop, reader])
+        except (OSError, RuntimeError) as error:
+            say(f"Could not renew Ghost's seat: {error}")
+            try:
+                line.send(b"F")
+            except OSError:
+                pass
+        finally:
+            if new is None:
+                for fd in fds:
+                    os.close(fd)
+            else:
+                new[0].close()
+                new[1].close()
+                os.close(new[2])
+                os.close(new[3])
 
 
 def start(argv, fds=(), env=None, cwd=None, out=None):
@@ -298,6 +343,7 @@ def session(prefix, ghostd, root, parent, log, fixtures=True):
     # Ghost in the person's own environment, as make dev runs it, on the seat.
     mine = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
     settings = Path(os.environ.get("ENV_FILE", Path.home() / ".config/ghost/settings.env"))
+    line, owner_line = socket.socketpair(type=socket.SOCK_SEQPACKET)
     owner = start(
         [
             "/bin/bash",
@@ -307,18 +353,21 @@ def session(prefix, ghostd, root, parent, log, fixtures=True):
             str(settings),
             str(ghostd),
         ],
-        (control.fileno(), frames.fileno(), stop_fd, reader),
+        (control.fileno(), frames.fileno(), stop_fd, reader, owner_line.fileno()),
         env=dict(
             mine,
             WAYLAND_DISPLAY=str(Path(root, wayland)),
             DISPLAY=display,
             GHOST_SEAT="1",
+            GHOST_SEAT_RENEWAL="84",
             GHOST_LAUNCHER="desktop-try",
             GHOST_SETTINGS_LOADED="1",
             GHOST_SEAT_DEBUG="1",
         ),
         out=log,
     )
+    owner_line.close()
+    threading.Thread(target=serve_renewals, args=(line, supervisor), daemon=True).start()
     control.close()
     frames.close()
     os.close(reader)

@@ -1,0 +1,88 @@
+{
+  "name": "calculator",
+  "text": "Open the calculator",
+  "expected": "The Calculator fixture opens and paints",
+  "passed": true,
+  "ms": 3570,
+  "events": {
+    "drafts": [],
+    "calculator": [
+      [
+        "open",
+        "calculator"
+      ],
+      [
+        "paint",
+        620,
+        420,
+        0,
+        1
+      ],
+      [
+        "focus",
+        true
+      ]
+    ],
+    "chat": [
+      [
+        "focus",
+        false
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "open",
+      "calculator",
+      "done",
+      "effect",
+      1698
+    ]
+  ],
+  "lines": [
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 1 new of [(0, 3, false), (4, 3, false), (5, 3, false), (6, 3, false)]",
+    "seat: launch took 1597 ms"
+  ],
+  "attached": true
+}

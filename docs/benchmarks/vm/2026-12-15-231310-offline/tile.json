@@ -1,0 +1,34 @@
+{
+  "name": "tile",
+  "text": "Tile this to the left half of the screen",
+  "expected": "Drafts repaints in the left half",
+  "passed": false,
+  "ms": null,
+  "events": {
+    "drafts": [
+      [
+        "paint",
+        640,
+        758,
+        0,
+        1
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "place",
+      "",
+      "unchanged",
+      "unverified",
+      970
+    ]
+  ],
+  "lines": [
+    "seat: refused on a busy export; arming again",
+    "seat: window took 864 ms",
+    "2026-12-16T04:14:31.172090Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:14:31.196158Z  INFO audio out: streaming"
+  ],
+  "attached": true
+}

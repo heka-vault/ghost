@@ -1,0 +1,33 @@
+{
+  "name": "tile",
+  "text": "Tile this to the left half of the screen",
+  "expected": "Drafts repaints in the left half",
+  "passed": true,
+  "ms": 3428,
+  "first_event_ms": 2340,
+  "events": {
+    "drafts": [
+      [
+        "paint",
+        640,
+        758,
+        0,
+        1
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "place",
+      "",
+      "done",
+      "effect",
+      815
+    ]
+  ],
+  "lines": [
+    "seat: refused on a busy export; arming again",
+    "seat: window took 667 ms"
+  ],
+  "attached": true
+}

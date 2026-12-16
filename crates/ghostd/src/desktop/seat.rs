@@ -122,6 +122,38 @@ pub enum Request {
     Scroll(ScrollPage),
     /// Draw in the compositor's overlay or clear the annotations.
     Annotate(MarkAction),
+    /// `Click`, pressed only while `typed` still holds: the field that took
+    /// the text is still the keyboard destination in the same compositor
+    /// generation, it is not protected, and the text was not empty. The
+    /// serial is not compared: an app may commit on a cursor move. Otherwise nothing is pressed
+    /// (`Reason::DraftChanged`). For a send after dictation.
+    ClickIf {
+        view: u64,
+        number: u64,
+        typed: Typed,
+    },
+}
+
+/// A text field by the compositor's opaque identity: its surface, and
+/// whether it is protected (a password or PIN, or a password manager).
+/// Never its contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldRef {
+    pub surface: u64,
+    pub protected: bool,
+}
+
+/// A verified Type's receipt: which field took the text and its state
+/// once the text was in. Identities only, never the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Typed {
+    pub field: FieldRef,
+    /// The field's text-input commit serial after the text was committed.
+    pub serial: u64,
+    /// The committed text was not empty.
+    pub nonempty: bool,
+    /// The compositor generation the identities belong to.
+    pub generation: u64,
 }
 
 /// A numbered visible label, in reading order. Screen text: data only.
@@ -138,17 +170,77 @@ pub struct WindowInfo {
     pub focused: bool,
     pub bounds: [i32; 4],
     pub app_id: String,
+    #[serde(default)]
+    pub title: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Pixel evidence for a numbered label. The number still refers to a checked
+/// ticket held by the worker. Geometry here is only for ranking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlEvidence {
+    pub number: u64,
+    pub output: u32,
+    pub rect: [u32; 4],
+    /// Owner, when the pixels were attributed to a visible window.
+    pub window: Option<u64>,
+    pub area: [u32; 4],
+    pub boxed: bool,
+    pub colour: Option<ControlColour>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlColour {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+    Pink,
+    White,
+    Grey,
+    Black,
+}
+
+/// A label previously seen on a surface now entirely covered by another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoveredLabel {
+    pub words: String,
+    pub window: u64,
+    pub covering: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub view: u64,
     pub labels: Vec<Label>,
+    /// Read-only OCR lines, including text without a numbered component.
+    #[serde(default)]
+    pub readings: Vec<String>,
     pub windows: Vec<WindowInfo>,
+    #[serde(default)]
+    pub controls: Vec<ControlEvidence>,
+    #[serde(default)]
+    pub covered: Vec<CoveredLabel>,
+    /// The returned list can omit current labels; absence is unknown.
+    #[serde(default = "unknown_coverage")]
+    pub partial: bool,
+    /// Monotonic deadline for collecting evidence for this Look.
+    #[serde(default)]
+    pub deadline_ns: u64,
     /// Producer time of the export the labels were read from (monotonic ns).
     pub frame_ns: u64,
     /// When the map had current text for it (monotonic ns).
     pub ready_ns: u64,
+    /// The text field with keyboard focus when the view was taken, if any:
+    /// the same identity a `Typed` receipt names.
+    #[serde(default)]
+    pub focused_field: Option<FieldRef>,
+}
+
+const fn unknown_coverage() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +289,9 @@ pub struct Done {
     /// outcome. Built from the person's words and fixed sentences only.
     #[serde(default)]
     pub reason: Option<Reason>,
+    /// A verified Type's receipt, for a `ClickIf` that sends it.
+    #[serde(default)]
+    pub typed: Option<Typed>,
 }
 
 impl Done {
@@ -207,6 +302,7 @@ impl Done {
             crops: None,
             count: 0,
             reason: None,
+            typed: None,
         }
     }
 
@@ -241,6 +337,9 @@ pub enum Reason {
     NoReferencedWindow,
     /// The window's minimum width, in logical pixels, is wider than half the screen.
     TooWide(u32),
+    /// A send's precondition failed: the field that took the text lost
+    /// focus, changed since, or took nothing. Nothing was pressed.
+    DraftChanged,
 }
 
 impl Reason {
@@ -263,6 +362,9 @@ impl Reason {
             Self::FocusMoved => "The focus moved before I could type, so I didn't.".into(),
             Self::ChangedElsewhere => {
                 "I typed it, but another window changed too. Check where it went.".into()
+            }
+            Self::DraftChanged => {
+                "The message isn't the one I typed anymore, so I didn't send it.".into()
             }
         }
     }

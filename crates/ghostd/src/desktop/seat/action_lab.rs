@@ -10,10 +10,29 @@ use std::process::Command;
 use tokio::process::{Child, Command as App};
 
 const TEST: &str = "desktop::worker::desk::action_lab::checked_actions_in_compositor_stack";
+const NOTE_TEST: &str = "desktop::worker::desk::action_lab::checked_note_beside_debate";
+const LOOK_TEST: &str =
+    "desktop::worker::desk::action_lab::look_reacquires_resized_and_covered_controls";
 
 #[test]
 #[ignore = "requires a lab build: GHOST_ACTIONS_PREFIX=PREFIX cargo test -p ghostd --lib checked_actions_in_compositor_stack -- --ignored --nocapture"]
 fn checked_actions_in_compositor_stack() {
+    run_lab(TEST);
+}
+
+#[test]
+#[ignore = "native: set GHOST_ACTIONS_PREFIX to a lab build and use --ignored"]
+fn checked_note_beside_debate() {
+    run_lab(NOTE_TEST);
+}
+
+#[test]
+#[ignore = "native: set GHOST_ACTIONS_PREFIX to a lab build and use --ignored"]
+fn look_reacquires_resized_and_covered_controls() {
+    run_lab(LOOK_TEST);
+}
+
+fn run_lab(test: &str) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     if std::env::var_os(compositor::ENV).is_none() {
         let prefix = std::env::var_os("GHOST_ACTIONS_PREFIX").expect("lab compositor prefix");
@@ -22,7 +41,7 @@ fn checked_actions_in_compositor_stack() {
             .args(["--keep-env", "GHOST_SEAT_DEBUG"])
             .arg(prefix)
             .arg(std::env::current_exe().unwrap())
-            .args([TEST, "--exact", "--ignored", "--nocapture"])
+            .args([test, "--exact", "--ignored", "--nocapture"])
             .status()
             .unwrap();
         assert!(status.success(), "{status}");
@@ -35,8 +54,283 @@ fn checked_actions_in_compositor_stack() {
         .unwrap()
         .block_on(async {
             let mut desk = Desk::start(fds).unwrap();
-            lab(&mut desk, repo).await;
+            match test {
+                NOTE_TEST => debate_note(&mut desk, &repo).await,
+                LOOK_TEST => look_lab(&mut desk, &repo).await,
+                _ => lab(&mut desk, repo).await,
+            }
         });
+}
+
+async fn look_lab(desk: &mut Desk, repo: &Path) {
+    use crate::desktop::vision::describe;
+    use WindowAction as Op;
+    use WindowTarget::{Focused, Named};
+
+    let fixture = repo.join("tools/desktop-access/day/fixtures/desktop.py");
+    let board = open(&fixture, "board").await;
+    let view = wait_for_look(desk, |view| {
+        view.labels.iter().any(|l| l.words == "Review card")
+    })
+    .await;
+    let card = describe::candidates(&view, "Open Review card");
+    assert_eq!(card.first().map(|c| c.label.as_str()), Some("Review card"));
+    let chat = open(&fixture, "chat").await;
+    let view = wait_for_look(desk, |view| {
+        describe::covered(view, "Review card").is_some()
+    })
+    .await;
+    let behind = describe::covered(&view, "Review card").unwrap();
+    assert!(
+        behind.contains("behind") && behind.contains("Chat"),
+        "{behind}"
+    );
+    assert!(describe::candidates(&view, "Review card").is_empty());
+    drop((board, chat));
+
+    let _calendar = App::new("/usr/bin/python3")
+        .args(["-IBu"])
+        .arg(repo.join("tools/desktop-access/day/fixtures/calendar_app.py"))
+        .args(["--log", "calendar.jsonl", "--lag-ms", "300"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let heading = |view: &View| view.readings.iter().any(|l| l == "December 2026");
+    let view = wait_for_look(desk, heading).await;
+    let next_month = |view: &View| {
+        view.labels
+            .iter()
+            .find_map(|l| (l.words == "Next month").then_some(l.number))
+    };
+    let before = view
+        .controls
+        .iter()
+        .find(|c| Some(c.number) == next_month(&view))
+        .unwrap();
+    verified(
+        "calendar to 2×",
+        desk.window_action(
+            Op::Place(Named("Calendar".into()), seat::Placement::OtherMonitor),
+            false,
+        )
+        .await,
+    );
+    verified(
+        "calendar resized",
+        desk.window_action(Op::Fullscreen(Focused, true), false)
+            .await,
+    );
+    let view = wait_for_look(desk, |view| heading(view) && next_month(view).is_some()).await;
+    let number = next_month(&view).unwrap();
+    let after = view.controls.iter().find(|c| c.number == number).unwrap();
+    assert_ne!(before.output, after.output);
+    assert_ne!(before.rect, after.rect);
+    assert!(view.deadline_ns >= view.frame_ns || view.partial);
+
+    let seat::Reply::Done(done) = desk
+        .dispatch(Request::Click {
+            view: view.view,
+            number,
+        })
+        .await
+    else {
+        panic!("calendar click reply")
+    };
+    assert!(done.times.input_ns > 0, "one calendar action: {done:?}");
+    let view = wait_for_look(desk, |view| {
+        view.readings.iter().any(|l| l == "February 2026")
+    })
+    .await;
+    assert!(
+        !heading(&view),
+        "old heading remained after the delayed redraw"
+    );
+    println!(
+        "calendar look read the heading at 1×, after a resize at 2×, and after the delayed redraw"
+    );
+}
+
+async fn wait_for_look(desk: &mut Desk, ready: impl Fn(&View) -> bool) -> View {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let seat::Reply::Look(Some(view)) = desk.dispatch(Request::Look).await
+            && ready(&view)
+        {
+            return view;
+        }
+        assert!(Instant::now() < end, "expected evidence did not arrive");
+    }
+}
+
+async fn debate_note(desk: &mut Desk, repo: &Path) {
+    use crate::desktop::vision::annotation;
+    use WindowTarget::Named;
+    let _board = open(
+        &repo.join("tools/desktop-access/day/fixtures/desktop.py"),
+        "board",
+    )
+    .await;
+    let board_target = Named("board".into());
+    verified(
+        "prior board mark",
+        desk.mark_action(MarkAction::Add(
+            board_target.clone(),
+            vec![Annotation::Number([50, 80], 1)],
+        ))
+        .await,
+    );
+    let found = desk.find("Review card").await;
+    assert!(found.count > 0, "prior Find marks: {found:?}");
+    let board = desk
+        .action_view(board_target)
+        .await
+        .unwrap()
+        .viewport
+        .surface;
+    let debate = App::new("/usr/bin/python3")
+        .args(["-IBu"])
+        .arg(repo.join("tools/desktop-access/day/fixtures/demo_debate_video.py"))
+        .args(["--log", "debate.jsonl"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_until(|| std::fs::metadata("debate.jsonl").is_ok_and(|m| m.len() > 0)).await;
+    let target = Named("Debate Live".into());
+    // The fixture opens its log before the compositor has mapped the window.
+    speaker_view(desk, &target).await;
+    verified(
+        "debate to 2×",
+        desk.window_action(
+            WindowAction::Place(target.clone(), seat::Placement::OtherMonitor),
+            false,
+        )
+        .await,
+    );
+    let text = "Inflation fell to 2.4%, jobs grew 210k, energy costs dropped 9%.";
+    let (view, speaker) = speaker_view(desk, &target).await;
+    let place = |view: &ActionView, speaker| {
+        annotation::place(view, speaker, text).unwrap_or_else(|| {
+            panic!(
+                "free patch beside the speaker at {:?} in {:?}",
+                view.labels[speaker].rect, view.note_space
+            )
+        })
+    };
+    let mut stale = place(&view, speaker);
+    stale.view.generation -= 1;
+    desk.action_view.as_mut().unwrap().key.generation = stale.view.generation;
+    let refused = request_note(desk, target.clone(), stale).await;
+    assert_eq!(refused.outcome, Outcome::Changed, "old generation cache");
+    assert_eq!(refused.times.input_ns, 0);
+
+    let (view, speaker) = speaker_view(desk, &target).await;
+    let note = place(&view, speaker);
+    let Annotation::PlacedNote([x, y], _) = &note.note else {
+        panic!("expected an exact note")
+    };
+    // Independent bounds from demo_debate_video.py plus its GTK margin.
+    assert!(
+        *x >= 600 && *y >= 30 && *y < 278,
+        "claims in side panel at {x}, {y}"
+    );
+    let node = view.viewport.output;
+    let id = view.viewport.surface;
+    let before_ink = screenshot("HEADLESS-2");
+    let done = request_note(desk, target.clone(), note).await;
+    assert_eq!(done.count, 1, "the caption rendered exactly once: {done:?}");
+    verified("claims beside the speaker", done);
+    verify_side_panel_pixels(&view, &before_ink, &screenshot("HEADLESS-2"));
+
+    // Pause only the fixture child while checking individual layer receipts.
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    let pid = Pid::from_raw(debate.id().unwrap() as i32);
+    kill(pid, Signal::SIGSTOP).unwrap();
+
+    let marks = |stamp, id| lock(&desk.client).marks_at(stamp, id).unwrap().items.len();
+    let (stamp, _) = desk.action_frame(node, 0, EFFECT).await.unwrap();
+    let [layers, painted] = lock(&desk.client).rendered_marks(stamp, id).unwrap();
+    assert_eq!(painted, 1);
+    assert!(layers >= 3, "board annotation, Find and the debate note");
+    assert_eq!(marks(stamp, board), 1);
+    let (_, submitted) = desk
+        .submit(
+            node,
+            stamp.sample_ns,
+            |s| s.generation == stamp.generation && s.epoch == stamp.epoch,
+            |client| client.anchor(id, compositor::Style::Coral, &[]),
+        )
+        .await
+        .unwrap();
+    let (fresh, _) = desk
+        .action_frame(node, submitted.sample_ns, EFFECT)
+        .await
+        .unwrap();
+    assert_eq!(marks(fresh, id), 0);
+    assert_eq!(marks(fresh, board), 1);
+    assert_eq!(
+        lock(&desk.client).rendered_marks(fresh, id).unwrap(),
+        [layers - 1, 0]
+    );
+
+    // This caption needs more vertical space than the observed side panel.
+    // There is no safe drawable rectangle and no operation is submitted.
+    let oversized = "Inflation jobs costs ".repeat(11);
+    assert!(
+        annotation::place(&view, speaker, &oversized).is_none(),
+        "no free space for full note"
+    );
+    assert_eq!(marks(fresh, id), 0);
+
+    // The clean export stays identical when a new caption is added to
+    // the presented output of the paused fixture.
+    let (view, speaker) = speaker_view(desk, &target).await;
+    let before = desk.action_view.as_ref().unwrap().frame.clone();
+    let before_ink = screenshot("HEADLESS-2");
+    let done = request_note(desk, target, place(&view, speaker)).await;
+    verified("note on a static surface", done);
+    let (_, after) = desk
+        .action_frame(node, view.viewport.frame_ns, EFFECT)
+        .await
+        .unwrap();
+    assert!(
+        before.pixels() == after.pixels(),
+        "the paused fixture kept its clean pixels"
+    );
+    verify_side_panel_pixels(&view, &before_ink, &screenshot("HEADLESS-2"));
+    kill(pid, Signal::SIGCONT).unwrap();
+}
+
+async fn speaker_view(desk: &mut Desk, target: &WindowTarget) -> (ActionView, usize) {
+    let end = Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Some(view) = desk.action_view(target.clone()).await
+            && let Some(i) = view
+                .labels
+                .iter()
+                .position(|l| l.text.0.contains("Speaker A"))
+        {
+            return (view, i);
+        }
+        assert!(Instant::now() < end, "the speaker was not read");
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn request_note(
+    desk: &mut Desk,
+    target: WindowTarget,
+    placement: crate::desktop::vision::annotation::Placement,
+) -> Done {
+    match desk
+        .dispatch(Request::Annotate(MarkAction::PlaceNote(target, placement)))
+        .await
+    {
+        seat::Reply::Done(done) => done,
+        reply => panic!("unexpected note reply: {reply:?}"),
+    }
 }
 
 async fn lab(desk: &mut Desk, repo: PathBuf) {
@@ -345,7 +639,7 @@ fn event(kind: &str, name: &str) -> String {
         .to_owned()
 }
 
-fn screenshot_pixel(output: &str, x: usize, y: usize) -> [u8; 3] {
+fn screenshot(output: &str) -> (png::OutputInfo, Vec<u8>) {
     let shot = Command::new("grim")
         .args(["-o", output, "-"])
         .output()
@@ -359,6 +653,45 @@ fn screenshot_pixel(output: &str, x: usize, y: usize) -> [u8; 3] {
         info.color_type,
         png::ColorType::Rgb | png::ColorType::Rgba
     ));
+    (info, pixels)
+}
+
+fn screenshot_pixel(output: &str, x: usize, y: usize) -> [u8; 3] {
+    let (info, pixels) = screenshot(output);
     let offset = (y * info.width as usize + x) * info.color_type.samples();
     pixels[offset..offset + 3].try_into().unwrap()
+}
+
+fn verify_side_panel_pixels(
+    view: &ActionView,
+    before: &(png::OutputInfo, Vec<u8>),
+    after: &(png::OutputInfo, Vec<u8>),
+) {
+    assert_eq!(before.0.width, after.0.width);
+    assert_eq!(before.0.height, after.0.height);
+    assert_eq!(before.0.color_type, after.0.color_type);
+    let width = after.0.width as usize;
+    let channels = after.0.color_type.samples();
+    let [ox, oy] = view.surface_origin;
+    // The fixture's side panel starts beyond all four content rectangles.
+    let side = ox + 2 * 593..ox + 2 * 810;
+    let height = oy + 2 * 25..oy + 2 * 278;
+    let mut added = 0;
+    let mut outside = 0;
+    for (i, (old, new)) in before.1[..before.0.buffer_size()]
+        .chunks_exact(channels)
+        .zip(after.1[..after.0.buffer_size()].chunks_exact(channels))
+        .enumerate()
+    {
+        let cyan = [139, 233, 253];
+        if new[..3] == cyan && old[..3] != cyan {
+            added += 1;
+            let x = (i % width) as i32;
+            let y = (i / width) as i32;
+            outside += usize::from(!side.contains(&x) || !height.contains(&y));
+        }
+    }
+    assert!(added >= 16, "grim did not see the caption border");
+    assert_eq!(outside, 0, "caption border outside the side panel");
+    println!("grim: {added} new caption border pixels, all inside the side panel");
 }

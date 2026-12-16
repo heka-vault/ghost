@@ -1,0 +1,37 @@
+OpenGL ES profile renderer: virgl (Mesa Intel(R) Graphics (ADL-N))
+5b74d1f508b55c14c9837de1624d66ed85fae1ddbd01f4cfd19d9ee3815c9f12  ghost-desktop_2026.12.5_amd64.deb
+b7a673599d6d86431203bc1e7ca07e0d977294087ad7a1a3025bde9d9df3e0ff  heka-ghost-desktop_2026.12.5_amd64.deb
+ghost-desktop	2026.12.5
+heka-ghost-desktop	2026.12.5
+Name=tester
+Service=gdm-autologin
+Type=wayland
+State=active
+swayfx
+XDG_SESSION_DESKTOP=ghost
+GHOST_THEME=dracula
+WLR_RENDERER=gles2
+7418 waybar -c /usr/share/ghost-desktop/desktop/waybar/config.jsonc -s /usr/share/ghost-desktop/desktop/waybar/style.css
+ghostd: attached to Ghost's desktop session
+u_seq ESTAB 0      0                                                          * 40023            * 40024 users:(("ghostd",pid=7428,fd=80))
+u_seq ESTAB 6400   0                                                          * 40025            * 40026 users:(("ghostd",pid=7428,fd=81))
+55	alsa_output.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	SUSPENDED
+56	alsa_input.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	RUNNING
+eng
+8263 fuzzel
+2026-12-16T04:13:02.815837Z ERROR llm: ANTHROPIC_API_KEY is not set
+2026-12-16T04:13:02.815860Z  INFO confirmation classifier: jev via typesafe, regex fallback
+(nm-applet:7413): libayatana-appindicator-WARNING **: 04:13:03.075: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.
+blueman-applet 04.13.03 WARNING  PluginManager:93 load_plugin: Failed to start plugin GameControllerWakelock: Only X11 platform is supported
+(nm-applet:7413): Gtk-CRITICAL **: 04:13:03.381: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed
+blueman-applet 04.13.03 WARNING  PluginManager:153 __load_plugin: Not loading PPPSupport because its conflict has higher priority
+blueman-applet 04.13.03 WARNING  TransferService:212 _make_share_path: Failed to get Download dir from XDG
+blueman-applet 04.13.03 WARNING  PluginManager:153 __load_plugin: Not loading DhcpClient because its conflict has higher priority
+2026-12-16T04:13:15.045253Z  INFO models ready
+2026-12-16T04:13:15.238680Z  INFO audio in: streaming
+blueman-applet 04.13.28 WARNING  DiscvManager:122 update_menuitems: warning: Adapter is None
+2026-12-16T04:13:32.660209Z  INFO audio in: streaming
+fixture Jev addressed complete cut mode
+fixture Jev effect
+fixture Jev risk
+fixture Jev supported target

@@ -29,8 +29,8 @@ if [[ ${1:-} == --ghost-desktop-deb ]]; then
   runuser -u ghost-check -- make -C "$checkout" ghost-session-check GHOST_SESSION_ARGS=--deb
   # Check the exact interface the production launcher probes before handing over its FDs.
   if [[ ${4:-} != --headless-only ]]; then
-    if ! abi=$(runuser -u ghost-check -- /usr/bin/ghostd desktop-session-abi) || [[ $abi != 1 ]]; then
-      echo 'The packaged Ghost daemon must advertise session descriptor ABI 1.' >&2
+    if ! abi=$(runuser -u ghost-check -- /usr/bin/ghostd desktop-session-abi) || [[ $abi != 2 ]]; then
+      echo 'The packaged Ghost daemon must advertise session descriptor ABI 2.' >&2
       exit 1
     fi
   fi

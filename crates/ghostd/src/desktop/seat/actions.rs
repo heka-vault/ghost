@@ -46,6 +46,8 @@ pub struct ActionView {
     pub surface_origin: [i32; 2],
     pub scale_milli: u32,
     pub labels: Vec<ActionLabel>,
+    #[serde(default)]
+    pub note_space: Option<crate::desktop::vision::annotation::Space>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,6 +100,8 @@ pub struct ScrollPage {
 pub enum MarkAction {
     /// Add marks to the chosen window, in surface-local logical pixels.
     Add(WindowTarget, Vec<Annotation>),
+    /// A note with a clean-frame placement and an after-render proof.
+    PlaceNote(WindowTarget, crate::desktop::vision::annotation::Placement),
     /// Remove all Ghost annotations. This sends no input to any window.
     Clear,
 }
@@ -106,6 +110,8 @@ pub enum MarkAction {
 pub enum Annotation {
     /// A note placed beside the rectangle if there is room.
     Note([[u16; 2]; 2], TypedText),
+    /// A caption at a verified free origin, in surface-local coordinates.
+    PlacedNote([u16; 2], TypedText),
     /// Centre and a point on the ring.
     Ring([[u16; 2]; 2]),
     /// Tail and tip.

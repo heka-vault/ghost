@@ -1,0 +1,19 @@
+{
+  "name": "send",
+  "text": "Send it",
+  "expected": "Exactly one send and matching receipt in the login thread",
+  "passed": false,
+  "ms": null,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-16T04:15:32.936634Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:15:32.983303Z  INFO audio out: streaming"
+  ],
+  "attached": true
+}

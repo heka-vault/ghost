@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 prefix=/usr/lib/ghost-desktop
+# The seat worker starts this exact binary to read visible labels.
+/usr/bin/tesseract --list-langs | grep -Fx eng
 test -x "$prefix/bin/ghost-session"
 grep -Fx 'Name=Ghost Desktop' /usr/share/wayland-sessions/ghost-desktop.desktop
 grep -Fx "Exec=$prefix/bin/ghost-session" /usr/share/wayland-sessions/ghost-desktop.desktop

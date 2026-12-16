@@ -1,0 +1,7 @@
+OpenGL ES profile renderer: virgl (Mesa Intel(R) Graphics (ADL-N))
+5b74d1f508b55c14c9837de1624d66ed85fae1ddbd01f4cfd19d9ee3815c9f12  ghost-desktop_2026.12.5_amd64.deb
+b7a673599d6d86431203bc1e7ca07e0d977294087ad7a1a3025bde9d9df3e0ff  heka-ghost-desktop_2026.12.5_amd64.deb
+ghost-desktop	2026.12.5
+heka-ghost-desktop	2026.12.5
+Gdm: GdmDisplay: Session never registered, failing
+Live credential setup failed. See private configure.log.

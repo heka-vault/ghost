@@ -25,7 +25,6 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(DAY))
 sys.path.insert(0, str(HERE))
 
-import fixture_state as adapters  # noqa: E402
 import score  # noqa: E402
 
 # Plain-language titles and "what should happen" sentences for every capability gap.
@@ -262,28 +261,92 @@ def parse_headline_score(scorecard_path):
 
 
 def _entry_misfires(entry):
-    """Return concrete unrequested-change descriptions for `entry`, ignoring bookkeeping/Stop."""
+    """Return concrete unrequested-change descriptions for steps scored wrong."""
+    if entry.get("outcome") != "wrong":
+        return []
     if entry.get("wrong_changes"):
         return [score._format_misfire(m) for m in entry["wrong_changes"]]
-    if entry.get("outcome") == "wrong":
-        return list(entry.get("evidence") or [])
-    # Cycle 1+ ledger entries record `wrong_changes` explicitly; empty means no misfire.
-    if "wrong_changes" in entry:
+    return list(entry.get("evidence") or [])
+
+
+def _real_install_section(vm_dir, base_dir):
+    """Build a short 'Real install' section from the latest docs/benchmarks/vm/*-round.md."""
+    if not vm_dir or not vm_dir.exists():
         return []
-    # Legacy pre-Cycle-1 entries lacked `wrong_changes`; filter fixture_changed honestly.
-    said_lower = [s.strip().lower() for s in (entry.get("said") or [])]
-    is_stop = said_lower == ["stop"]
-    out = []
-    for item in entry.get("fixture_changed") or []:
-        key = item.split(":", 1)[0].strip()
-        if adapters.is_bookkeeping(key):
+    rounds = sorted(vm_dir.glob("*-round.md"))
+    if not rounds:
+        return []
+    latest = rounds[-1]
+    text = latest.read_text(encoding="utf-8")
+    title = latest.stem
+    for line in text.splitlines():
+        if line.startswith("# "):
+            title = line[2:].strip()
+            break
+    try:
+        href = latest.resolve().relative_to(base_dir).as_posix()
+    except ValueError:
+        href = f"vm/{latest.name}"
+
+    runs_by_jev = {}
+    in_runs = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            in_runs = stripped == "## Runs"
             continue
-        if is_stop and (
-            (key == "input_state" and '-> "released"' in item)
-            or key in ("stop_releases", "keys_held", "buttons_held")
-        ):
+        if not in_runs or not stripped.startswith("|"):
             continue
-        out.append(item)
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) < 4 or cells[0] == "Run" or set(cells[0]) <= {"-", ":"}:
+            continue
+        m_run = re.match(r"\[([^\]]+)\]\(([^)]+)\)", cells[0])
+        run_name = m_run.group(1) if m_run else cells[0]
+        jev_kind = cells[1].lower()
+        passed = cells[2].replace("*", "").strip()
+        note = cells[3]
+        if "rig:" in note.lower():
+            continue
+        bucket = "live" if "typesafe" in jev_kind or "live" in run_name else "offline"
+        runs_by_jev[bucket] = (run_name, passed, note)
+
+    bugs = []
+    bug_lines = []
+    in_bugs = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            in_bugs = stripped.startswith("## Product bugs")
+            continue
+        if in_bugs:
+            bug_lines.append(line)
+    # Join wrapped lines inside each numbered item before extracting its bold title.
+    bug_items = []
+    for line in bug_lines:
+        if re.match(r"^\d+\.\s+", line):
+            bug_items.append(line.strip())
+        elif bug_items and line.strip():
+            bug_items[-1] += " " + line.strip()
+    for item in bug_items:
+        m_bug = re.match(r"^\d+\.\s+\*\*([^*]+)\*\*", item)
+        if m_bug:
+            bugs.append(m_bug.group(1).strip())
+
+    out = [
+        "",
+        "## Real install",
+        "",
+        f"Latest clean-install VM round: [{title}]({href}).",
+        "",
+    ]
+    for label, key in (("Latest offline run", "offline"), ("Latest live run", "live")):
+        if key in runs_by_jev:
+            run_name, passed, note = runs_by_jev[key]
+            out.append(f"- **{label}:** `{run_name}` — **{passed}** ({note})")
+    if bugs:
+        out.append("- **Product bugs observed on clean install:**")
+        for bug in bugs:
+            out.append(f"  - {bug}")
     return out
 
 
@@ -392,9 +455,12 @@ def summarize_now(entries):
     return f"Across {n} steps ({stage_breakdown}), Ghost ran {actions}, replying e.g. {quote_text}."
 
 
-def generate(ledger_path, scorecard_path=None, out_path=None):
+def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None):
     prof = score.profile()
-    by_name = {score.load(f)["name"]: score.load(f) for f in score.scenario_files()}
+    by_name = {}
+    for f in score.scenario_files():
+        loaded = score.load(f)
+        by_name[loaded["name"]] = loaded
     total_steps = sum(len(s["step"]) for s in by_name.values())
     total_scenarios = len(by_name)
 
@@ -451,15 +517,21 @@ def generate(ledger_path, scorecard_path=None, out_path=None):
         or "see latest scorecard"
     )
     stages = Counter(e.get("stage", "Jev") for e in entries)
+    blocked_entries = [e for e in entries if e.get("outcome") == "blocked"]
+    blocked_kinds = Counter()
+    for e in blocked_entries:
+        scen = by_name.get(e["scenario"])
+        st = scen["step"][e["step"] - 1] if scen and 1 <= e["step"] <= len(scen["step"]) else None
+        blocked_kinds[score.classify_blocked_entry(e, st)] += 1
     misfire_entries = [(e, _entry_misfires(e)) for e in entries]
     misfire_entries = [(e, mf) for e, mf in misfire_entries if mf]
     commit_short = str(sample_entry.get("commit", ""))[:8]
+    base_dir = (
+        Path(out_path).resolve().parent
+        if out_path is not None
+        else (REPO / "docs/benchmarks").resolve()
+    )
     if published_card is not None:
-        base_dir = (
-            Path(out_path).resolve().parent
-            if out_path is not None
-            else (REPO / "docs/benchmarks").resolve()
-        )
         try:
             card_href = published_card.resolve().relative_to(base_dir).as_posix()
         except ValueError:
@@ -496,6 +568,19 @@ def generate(ledger_path, scorecard_path=None, out_path=None):
     for st_name, cnt in stages.most_common():
         lines.append(f"| {st_name} | {cnt} | {cnt * 100.0 / len(entries):.1f}% |")
 
+    if blocked_entries:
+        lines += [
+            "",
+            "## Why steps were blocked",
+            "",
+            "| Reason | Steps | Share of blocked |",
+            "|---|---:|---:|",
+        ]
+        for kind in score.BLOCKED_KINDS:
+            cnt = blocked_kinds.get(kind, 0)
+            label = score.BLOCKED_LABELS[kind]
+            lines.append(f"| {label} | {cnt} | {cnt * 100.0 / len(blocked_entries):.1f}% |")
+
     if misfire_entries:
         lines += [
             "",
@@ -509,6 +594,11 @@ def generate(ledger_path, scorecard_path=None, out_path=None):
                 f"- **{m['scenario']} step {m['step']}** (requested: *{req}*): "
                 f"Ghost changed an unrequested field (`{changes}`)."
             )
+
+    lines += _real_install_section(
+        REPO / "docs/benchmarks/vm" if vm_dir is None else Path(vm_dir),
+        base_dir,
+    )
 
     lines += [
         "",

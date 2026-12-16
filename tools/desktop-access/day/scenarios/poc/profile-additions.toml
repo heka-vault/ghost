@@ -1,0 +1,12 @@
+# Issue #258 proof-of-concept activity and capabilities for the T3 stand-in.
+
+[[activity]]
+key = "poc-t3-dictation"
+name = "PoC #258: Open T3, dictate into a new Ghost thread, send once, switch threads"
+share = 5
+scenarios = ["poc/poc-258-t3-dictation"]
+
+[capability.dictation-end-marker]
+issue = 258
+exists = false
+what = "Buffer multi-sentence dictation across speech endpoints without acting on dictated words, and insert once on 'Ghost, stop dictating.'"

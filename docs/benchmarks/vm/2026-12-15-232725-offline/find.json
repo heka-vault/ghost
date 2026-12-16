@@ -1,0 +1,47 @@
+{
+  "name": "find",
+  "text": "Find all the comments that mention ghost",
+  "expected": "Two visible matching lines marked in Chat",
+  "passed": true,
+  "ms": 6791,
+  "first_event_ms": null,
+  "events": {
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "find",
+      "",
+      "done",
+      "receipt",
+      3713
+    ]
+  ],
+  "lines": [
+    "seat: find: 28 lines, 0 hits on output 3",
+    "seat: find: 28 lines, 2 hits on output 3",
+    "seat: refused on a busy export; arming again",
+    "seat: find took 3710 ms",
+    "2026-12-16T04:34:57.849563Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:34:57.874086Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "chat_at_start": [
+    [
+      "open",
+      "chat"
+    ],
+    [
+      "paint",
+      620,
+      420,
+      0,
+      1
+    ],
+    [
+      "focus",
+      true
+    ]
+  ]
+}
