@@ -172,8 +172,10 @@ not measurements; each scorecard says which numbers are simulated.
   models; passive audio and transcripts without the wake phrase are discarded, not stored.
 - **Speech is recognised locally** (Parakeet through ONNX Runtime). Audio is not sent anywhere.
 - **Jev sees only what a decision needs:** after the wake, the request's words and small PNG
-  crops of the screen, one typed question at a time. A crop not classified clear of protected
-  content is not sent. Jev never gets a tool that acts.
+  crops of the screen, one typed question at a time. The code refuses a crop not classified
+  clear of protected content, but nothing classifies crops from pixels yet, so every crop is
+  currently treated as clear: assume what is visible near a request may be sent. Jev never
+  gets a tool that acts.
 - **Words for a coding agent** go to the linked T3 Code thread (ADR 0081), and from there to
   the model that thread uses.
 - **Memory stays on the machine:** what Ghost did, what worked, aliases and skills, never
