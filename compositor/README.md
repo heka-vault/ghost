@@ -47,6 +47,15 @@ compositor/session "$p" /usr/bin/python3 -IBu "$PWD/tools/desktop-access/stack/r
 /usr/bin/python3 -IB tools/desktop-access/day/native/run.py "$p"
 ```
 
+On Ubuntu 24.04 install the same development packages system-wide, then
+run `compositor/build-deps PREFIX` before `compositor/build PREFIX --lab`.
+It builds the newer wayland, wayland-protocols, libdrm, xkbcommon, pixman
+and libinput that wlroots 0.20.2 and SwayFX 0.6.1 need into the prefix.
+The account needs the `render` group for the render node, and `video` too
+for `--slow`. 24.04's Mesa 25.2 crashes SwayFX under
+`LIBGL_ALWAYS_SOFTWARE=1`, so run `--slow` there with
+`LIBGL_ALWAYS_SOFTWARE=0`.
+
 Only the **lab build** exposes screencopy and xdg-output for the independent
 grim oracle. It also enables four fixed output mutations for recovery.py.
 Skip recovery.py and omit both `--lab` arguments for normal isolation. The launcher

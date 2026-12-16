@@ -60,6 +60,11 @@ patch --batch --fuzz=0 -d "$wlr" -p1 <"$here/$scene_patch"
 patch --batch --fuzz=0 -d "$sway" -p1 <"$here/02-$base.patch"
 cp "$here"/{ghost.c,ghost.h,protocol.h,drawing.c,windows.inc} "$sway/sway/"
 common=(--prefix="$prefix" --libdir=lib --wrap-mode=nofallback -Dwerror=false --buildtype=debugoptimized)
+# Libraries compositor/build-deps put in the prefix (an older distribution)
+# come before the system's; on a current one these folders do not exist.
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/share/pkgconfig:${PKG_CONFIG_PATH:-}"
+export LD_LIBRARY_PATH="$prefix/lib:${LD_LIBRARY_PATH:-}"
+export PATH="$prefix/bin:$PATH"
 backend=(-Dbackends=[] -Drenderers=[] -Dallocators=[])
 if [[ $base == swayfx ]]; then
     backend=(-Dbackends=[] -Drenderers=gles2 -Dallocators=gbm)
@@ -72,8 +77,6 @@ fi
 meson setup w "$wlr" "${common[@]}" "${backend[@]}" \
     -Dsession="$session" -Dcolor-management=disabled -Dxwayland=enabled -Dexamples=false
 ninja -C w -j"${JOBS:-3}" install
-export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-export LD_LIBRARY_PATH="$prefix/lib:${LD_LIBRARY_PATH:-}"
 if [[ $base == swayfx ]]; then
     meson setup f scenefx-0.5 "${common[@]}" -Dexamples=false -Dcolor-management=disabled
     ninja -C f -j"${JOBS:-3}" install

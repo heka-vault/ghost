@@ -1,0 +1,51 @@
+#!/bin/bash
+# The libraries wlroots 0.20.2 (and 0.19.2) need that an older distribution
+# has too old, built into the same disposable PREFIX as the compositor, for
+# the lab only. Ubuntu 24.04 ships wayland 1.22, wayland-protocols 1.45,
+# libdrm 2.4.125, xkbcommon 1.6 and pixman 0.42; wlroots 0.20.2 wants
+# 1.24, 1.47, 2.4.129, 1.8 and 0.46. SwayFX 0.6.1's input commands also
+# use libinput 1.26's clickfinger map even with no libinput backend
+# (24.04 has 1.25). Ubuntu 26.04 has them all, and there
+# this script builds nothing. Run it before compositor/build:
+#
+#   compositor/build-deps PREFIX && compositor/build PREFIX --lab
+#
+# compositor/build reads PREFIX's pkg-config folders first, and
+# compositor/session puts PREFIX/lib on the library path, so Sway and the
+# apps it starts load these copies. Never install them into /usr. Pinned
+# source archives, checked by SHA-256 before unpacking.
+set -euo pipefail
+prefix=$(realpath -m "${1:?supply the disposable absolute prefix compositor/build will use}")
+[[ $prefix != / && $prefix != /usr && $prefix != /usr/local ]]
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/share/pkgconfig:${PKG_CONFIG_PATH:-}"
+export LD_LIBRARY_PATH="$prefix/lib:${LD_LIBRARY_PATH:-}"
+export PATH="$prefix/bin:$PATH"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+common=(--prefix="$prefix" --libdir=lib --wrap-mode=nofallback --buildtype=release)
+# name | pkg-config module | minimum | URL | SHA-256 | meson options
+rows=(
+    "wayland|wayland-server|1.24.0|https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.24.0/downloads/wayland-1.24.0.tar.xz|82892487a01ad67b334eca83b54317a7c86a03a89cfadacfef5211f11a5d0536|-Ddocumentation=false -Ddtd_validation=false -Dtests=false"
+    "wayland-protocols|wayland-protocols|1.47|https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.47/downloads/wayland-protocols-1.47.tar.xz|5fd4349bcbc9bab9a46f8cf77d1f434296a7a052c87440a094f63fcf62a58e20|-Dtests=false"
+    "libdrm|libdrm|2.4.129|https://dri.freedesktop.org/libdrm/libdrm-2.4.129.tar.xz|5978183f978d697e26a50ba066174964efb0ab97caa1ecaa1b861fbe5ddf77dc|-Dtests=false -Dman-pages=disabled -Dvalgrind=disabled -Dcairo-tests=disabled"
+    "libxkbcommon|xkbcommon|1.8.0|https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.8.1.tar.gz|c65c668810db305c4454ba26a10b6d84a96b5469719fe3c729e1c6542b8d0d87|-Denable-docs=false -Denable-tools=false -Denable-wayland=false -Denable-xkbregistry=false -Denable-x11=false -Dxkb-config-root=/usr/share/X11/xkb -Dx-locale-root=/usr/share/X11/locale"
+    "pixman|pixman-1|0.46.0|https://cairographics.org/releases/pixman-0.46.4.tar.gz|d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c|-Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled"
+    "libinput|libinput|1.26.0|https://gitlab.freedesktop.org/libinput/libinput/-/archive/1.26.2/libinput-1.26.2.tar.gz|5c1c4150f217fea1db2d1fd88e2607b2f1928cfde65c34da65a9f24dcfd69464|-Dlibwacom=false -Ddebug-gui=false -Dtests=false -Ddocumentation=false -Dudev-dir=$prefix/lib/udev"
+)
+for row in "${rows[@]}"; do
+    IFS='|' read -r name module minimum url sha options <<<"$row"
+    if pkg-config --atleast-version="$minimum" "$module" 2>/dev/null; then
+        echo "build-deps: $module $(pkg-config --modversion "$module") is new enough"
+        continue
+    fi
+    archive=${url##*/}
+    curl --retry 2 -fsSLo "$archive" "$url"
+    echo "$sha  $archive" | sha256sum -c --quiet
+    mkdir "$name"
+    tar xf "$archive" -C "$name" --strip-components=1
+    # shellcheck disable=SC2086
+    meson setup "build-$name" "$name" "${common[@]}" $options
+    ninja -C "build-$name" -j"${JOBS:-3}" install
+    rm -rf "$name" "build-$name" "$archive"
+done

@@ -902,10 +902,32 @@ async fn inside() {
             } else {
                 Duration::from_millis(2500)
             };
-            let mut trace = match timeout(wait, traced.recv()).await {
-                Ok(Some(t)) => t,
-                _ if !request.expect_trace => Trace::default(),
-                _ => {
+            // A wordless dictation piece (no outcome, nothing said) can arrive after the
+            // previous request's short window on a slow machine; it is not
+            // this request's answer. Fold it in and keep waiting, within the
+            // same deadline, for a trace with an outcome.
+            let deadline = Instant::now() + wait;
+            let mut pieces = 0;
+            let mut answer = None;
+            while let Ok(Some(t)) = timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                traced.recv(),
+            )
+            .await
+            {
+                pieces += t.bubbles;
+                if t.outcome.is_some() || !t.said.is_empty() || !request.expect_trace {
+                    answer = Some(Trace {
+                        bubbles: pieces,
+                        ..t
+                    });
+                    break;
+                }
+            }
+            let mut trace = match answer {
+                Some(t) => t,
+                None if !request.expect_trace => Trace::default(),
+                None => {
                     results.push((
                         request.said.into(),
                         Trace::default(),
