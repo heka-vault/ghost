@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+here=$(dirname "$(realpath "$0")")
 umask 077
 root=$HOME/vm/ghost
 mkdir -p "$root"
@@ -25,8 +26,7 @@ s.connect("monitor")
 f = s.makefile()
 assert "QMP" in json.loads(f.readline())
 for command in ["qmp_capabilities", sys.argv[1]]:
-    args = {"filename":sys.argv[2],"format":"png"} if command=="screendump" else {}
-    s.sendall(json.dumps(dict(execute=command, arguments=args)).encode()+b"\n")
+    s.sendall(json.dumps(dict(execute=command)).encode()+b"\n")
     while True:
         reply=json.loads(f.readline())
         if "event" not in reply:
@@ -52,7 +52,7 @@ boot() {
     fi
     echo "${gpu[*]}" > graphics
     qemu-system-x86_64 -daemonize -pidfile qemu.pid -machine q35,accel=kvm -cpu host -m 12G -smp 3 \
-        -vga none "${gpu[@]}" -device qemu-xhci -device usb-tablet \
+        -vga none -vnc unix:vnc "${gpu[@]}" -device qemu-xhci -device usb-tablet \
         -drive file="$1",if=virtio,format=qcow2 -cdrom seed.iso \
         -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:"$port"-:22 \
         -audiodev pa,id=sound,server="$PULSE_SERVER",in.name=mic.monitor,out.name=speaker \
@@ -111,7 +111,7 @@ destroy)
     stop
     rm -f clean.qcow2 run.qcow2 base.qcow2 "$image" seed.iso user-data meta-data known key key.pub ;;
 ssh) shift; remote "$@" ;;
-shot) monitor screendump "${2:?absolute png path}" ;;
+shot) python3 "$here/screenshot.py" "${2:?absolute png path}" ;;
 play) paplay -d mic "$2" ;;
 record) exec parec -d speaker.monitor --file-format=wav "$2" ;;
 *) echo 'vm create|reset|stop|destroy|ssh|shot|play|record' >&2; exit 2 ;;

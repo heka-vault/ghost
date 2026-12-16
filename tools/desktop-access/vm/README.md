@@ -2,7 +2,7 @@
 
 Run from the checkout root on Ubuntu 26.04 amd64 with KVM, QEMU system
 x86 and its GL and PulseAudio modules, qemu-img, OpenSSH, curl, xorriso,
-Python 3 and apt. No host service is required for sound. The script extracts
+Python 3 with Pillow and apt. No host service is required for sound. The script extracts
 pulseaudio and pulseaudio-utils locally, using the host's shared libraries.
 Use one rig per account. Keep the default SSH port free or export
 `GHOST_VM_PORT` before creation and use it throughout.
@@ -39,4 +39,4 @@ on that host, since software GLES alone may lack a suitable allocator.
 `vm play /absolute/input.wav` feeds only the emulated HDA capture input.
 `vm record /absolute/output.wav` records only the guest speaker until
 terminated. Both run on a private PulseAudio socket with two null sinks.
-QMP takes the screenshots independently of the guest.
+QEMU’s Unix-only VNC server supplies the screenshots independently of the guest.
