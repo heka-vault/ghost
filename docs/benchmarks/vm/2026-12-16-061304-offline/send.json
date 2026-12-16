@@ -34,8 +34,12 @@
   "attached": true,
   "said": [
     {
-      "at": 11.61,
+      "at": 10.44,
       "text": "Did you mean to compare a call length with its time range, or find matching to"
+    },
+    {
+      "at": 19.2,
+      "text": "S."
     }
   ]
 }

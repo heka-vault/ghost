@@ -36,8 +36,12 @@
   "attached": true,
   "said": [
     {
-      "at": 13.95,
-      "text": "The screen changed before I could act. Say it again."
+      "at": 11.52,
+      "text": "The screen changed before I could ask."
+    },
+    {
+      "at": 13.74,
+      "text": "Say it again."
     }
   ]
 }

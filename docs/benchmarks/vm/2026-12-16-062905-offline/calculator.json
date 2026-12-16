@@ -1,0 +1,82 @@
+{
+  "name": "calculator",
+  "text": "Open the calculator",
+  "expected": "The Calculator fixture opens and paints",
+  "passed": true,
+  "ms": 3952,
+  "first_event_ms": 3952,
+  "played": "Open the calculator.",
+  "quiet_wait_ms": 3,
+  "events": {
+    "drafts": [],
+    "calculator": [
+      [
+        "open",
+        "calculator"
+      ],
+      [
+        "paint",
+        620,
+        420,
+        0,
+        1
+      ],
+      [
+        "focus",
+        true
+      ]
+    ],
+    "chat": [
+      [
+        "focus",
+        false
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "open",
+      "calculator",
+      "done",
+      "effect",
+      4397
+    ]
+  ],
+  "lines": [
+    "seat: look: cold",
+    "seat: look: 27 labels on 1 outputs",
+    "seat: look: output 3 text Current, 103 shapes, 28 named",
+    "seat: look took 205 ms",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: new surface 6",
+    "seat: launch took 4300 ms"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 10.2,
+      "text": "Opened calculator."
+    }
+  ]
+}

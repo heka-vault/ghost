@@ -100,7 +100,11 @@ class VoiceChecks(unittest.TestCase):
         from listen import QUIET_GAP, RATE, spans, windows
 
         rows = [dict(name="a", played=1.0), dict(name="b"), dict(name="c", played=4.5)]
-        self.assertEqual(windows(rows, 6 * RATE), {"a": (RATE, 72000), "c": (72000, 6 * RATE)})
+        lengths = {"a": 0.5, "c": 1.0}
+        self.assertEqual(
+            windows(rows, 8 * RATE, lengths),
+            {"a": (int(1.5 * RATE), int(5.5 * RATE)), "c": (int(5.5 * RATE), 8 * RATE)},
+        )
         speech, gap, click = [True] * 10, [False] * (QUIET_GAP - 1), [True] * 3
         self.assertEqual(spans(speech + gap + speech), [(0, 10 + QUIET_GAP - 1 + 10)])
         self.assertEqual(spans(speech + [False] * QUIET_GAP + click), [(0, 10)])

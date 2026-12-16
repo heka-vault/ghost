@@ -109,8 +109,26 @@ scene verification. Chat cannot log compositor overlays, so Find checks
 the worker's hit count and successful mark submission on the painted chat.
 The QEMU screenshot supplies independent visual evidence.
 
+After each request the driver waits until the guest's speaker has been
+quiet for 2 s (up to 40 s), so the next request is never played over
+Ghost's reply. After the VM stops, `listen.py` transcribes the speaker
+recording with Parakeet v3 from the pinned `tools/oracle` environment
+(`~/vm/ghost/oracle-env`). A release build logs neither what Ghost heard
+nor what it said, so this transcript is the report's *Ghost said*. Each
+request's window runs from the end of its playback to the end of the
+next one's. Failures are staged as hearing, understanding, seeing, acting
+or verifying from Ghost's words and the desktop journal. A harness error
+is `rig`. After wake and after Find, six QEMU frames half a second apart
+record what changed on screen with no request in flight (*Stillness*),
+since seat protocol v2 refuses input when its target changed.
+
 The default fixture uses the closed answers and 90 ms delay from
-`coordinator/e2e.rs` behind a guest-local TLS endpoint. A disposable
+`coordinator/e2e.rs` behind a guest-local TLS endpoint. For #263's
+closed questions (`family`, `skill`, `slots`, `partition`), which the
+in-tree fixture refuses, it accepts a proposal that passes the same
+deterministic checks and answers `none` to a bare family question. An
+offline run therefore measures Ghost's own proposal, and a live run
+measures Jev's judgement of it. A disposable
 certificate and hosts entry exist only in this overlay. Offline means
 no Jev API access. Apt and the first model and Electron downloads use
 the network. Live mode always starts on a new overlay and rejects these

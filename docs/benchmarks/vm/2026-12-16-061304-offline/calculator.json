@@ -29,15 +29,11 @@
   "said": [
     {
       "at": 0.0,
-      "text": "If you're not sure that went through, check before trying again."
+      "text": ""
     },
     {
-      "at": 14.97,
-      "text": "The screen changed before I could act."
-    },
-    {
-      "at": 17.19,
-      "text": "Say it again."
+      "at": 13.02,
+      "text": "The screen changed before I could act. Say it again."
     }
   ]
 }

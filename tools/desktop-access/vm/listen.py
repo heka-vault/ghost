@@ -2,8 +2,8 @@
 
 The guest's speaker is recorded from outside the VM (`vm record`), and a
 release build never logs what Ghost heard or said, so this is the rig's
-only view of Ghost's words. Each request's window runs from its playback
-to the next request's. Parakeet v3, the model Ghost itself uses, reads
+only view of Ghost's words. Each request's window runs from the end of its
+playback to the end of the next request's. Parakeet v3, the model Ghost itself uses, reads
 each stretch of speech in the window. It also reads the rig's own request
 files, so a synthesis fault is not mistaken for a hearing failure.
 
@@ -60,13 +60,23 @@ def spans(loud):
     return out
 
 
-def windows(rows, total):
-    """Each request's window in samples: its playback to the next request's."""
-    starts = [(r["name"], r.get("played")) for r in rows if r.get("played") is not None]
+def windows(rows, total, lengths):
+    """Each request's window in samples.
+
+    Ghost cannot answer a request before it has heard all of it, so a
+    window runs from the end of this request's playback to the end of the
+    next one's. A reply that starts while the next request plays still
+    belongs to this one.
+    """
+    starts = [(r["name"], r["played"]) for r in rows if r.get("played") is not None]
     out = {}
     for i, (name, at) in enumerate(starts):
-        end = starts[i + 1][1] if i + 1 < len(starts) else total / RATE
-        out[name] = (int(at * RATE), int(end * RATE))
+        if i + 1 < len(starts):
+            following, then = starts[i + 1]
+            end = then + lengths.get(following, 0)
+        else:
+            end = total / RATE
+        out[name] = (int((at + lengths.get(name, 0)) * RATE), int(end * RATE))
     return out
 
 
@@ -80,13 +90,15 @@ def main(run, speech, model_dir):
     read = lambda a: (model.recognize(a, sample_rate=RATE) or "").strip()  # noqa: E731
     rows = [json.loads(s) for s in (run / "results.jsonl").read_text().splitlines()]
     speaker = pcm(run / "speaker.wav")
+    requests = {r["name"]: pcm(speech / f"{r['name']}.wav") for r in rows}
+    lengths = {name: len(audio) / RATE for name, audio in requests.items()}
     said = {}
-    for name, (a, b) in windows(rows, len(speaker)).items():
+    for name, (a, b) in windows(rows, len(speaker), lengths).items():
         part = speaker[a:b]
         said[name] = [
             dict(at=round(s / RATE, 2), text=read(part[s:e])) for s, e in utterances(part)
         ]
-    played = {r["name"]: read(pcm(speech / f"{r['name']}.wav")) for r in rows}
+    played = {name: read(audio) for name, audio in requests.items()}
     (run / "said.json").write_text(json.dumps(dict(said=said, played=played), indent=1))
 
 

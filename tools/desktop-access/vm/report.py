@@ -197,8 +197,9 @@ def publish(raw, mode, reports=None):
         "polling and SSH. A dash means no measured success. Audio buffering and late events can "
         "shift a result into a later request. Journal durations measure the action only. "
         "The first fixture event can be a partial edit or a focus change. "
-        "*Ghost said* is the host's Parakeet transcript of the guest's speaker between this "
-        "request and the next; a release build logs neither what Ghost heard nor what it said. "
+        "*Ghost said* is the host's Parakeet transcript of the guest's speaker from the end of "
+        "this request to the end of the next; a release build logs neither what Ghost heard nor "
+        "what it said. "
         + (f"*Last* is [{before}](../{before}/README.md)." if before else "No earlier report."),
         "",
         "| Request | Result | Last | ms | Ghost said | QEMU | Evidence |",

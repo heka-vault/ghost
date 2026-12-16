@@ -1,0 +1,40 @@
+{
+  "name": "tile",
+  "text": "Tile this to the left half of the screen",
+  "expected": "Drafts repaints in the left half",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Tile this to the left half of the screen.",
+  "quiet_wait_ms": 1021,
+  "events": {
+    "drafts": []
+  },
+  "journal": [
+    [
+      "place",
+      "",
+      "moved",
+      "unverified",
+      681
+    ]
+  ],
+  "lines": [
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: window took 674 ms",
+    "2026-12-16T11:35:25.759117Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:35:25.781403Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 10.5,
+      "text": "The screen changed before I could act. Say it again."
+    }
+  ]
+}

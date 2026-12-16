@@ -35,15 +35,11 @@
   "attached": true,
   "said": [
     {
-      "at": 0.12,
-      "text": "Or find matching text."
-    },
-    {
-      "at": 12.21,
+      "at": 10.5,
       "text": "The screen changed before I could act."
     },
     {
-      "at": 14.43,
+      "at": 12.72,
       "text": "Say it again."
     }
   ]

@@ -23,7 +23,7 @@ Ubuntu 26.04 on KVM, 3 vCPUs, 12 GiB. Full Tauri and Ghost Desktop Debian packag
 
 ## Requests
 
-Times are milliseconds from playback return to the first passing observation, including polling and SSH. A dash means no measured success. Audio buffering and late events can shift a result into a later request. Journal durations measure the action only. The first fixture event can be a partial edit or a focus change. *Ghost said* is the host's Parakeet transcript of the guest's speaker between this request and the next; a release build logs neither what Ghost heard nor what it said. *Last* is [2026-12-15-232124-live](../2026-12-15-232124-live/README.md).
+Times are milliseconds from playback return to the first passing observation, including polling and SSH. A dash means no measured success. Audio buffering and late events can shift a result into a later request. Journal durations measure the action only. The first fixture event can be a partial edit or a focus change. *Ghost said* is the host's Parakeet transcript of the guest's speaker from the end of this request to the end of the next; a release build logs neither what Ghost heard nor what it said. *Last* is [2026-12-15-232124-live](../2026-12-15-232124-live/README.md).
 
 | Request | Result | Last | ms | Ghost said | QEMU | Evidence |
 |---|---|---|---:|---|---|---|
