@@ -33,3 +33,8 @@ not measured for setup failures. See [diagnostic excerpts](diagnostics.txt).
 
 Automatic login logged that no keyring password was available. The operator's
 reported supervisor disconnect did not reproduce during this login.
+
+A second clean overlay passed the automatic login and OCR checks with
+the rebuilt session. Apt installed tesseract-ocr and tesseract-ocr-eng
+and `tesseract --list-langs` returned `eng`. GDM reported an active Wayland
+seat, both socket pairs were established, and Fuzzel opened on Super+Space.

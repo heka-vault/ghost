@@ -52,3 +52,14 @@ uses normal sidecars, resources and production frontend. It omits release
 signing, updater artifacts and error reporting. The archive has no Git
 metadata, so the embedded build record only identifies the version.
 Docker writes its reusable Rust and Node caches in `~/vm/ghost/build`.
+
+## Inspect one login
+
+After reset, run `tools/desktop-access/vm/install "$HOME/vm/ghost/test"`
+then `tools/desktop-access/vm/session "$HOME/vm/ghost/test"`. Only the
+guest scripts use sudo. AccountsService selects Ghost Desktop and GDM
+performs automatic login. This exercises PAM without a password unlock.
+The verifier checks the login seat, common supervisor, live SwayFX libraries
+and theme, both socket peers, panel, audio and English OCR. QEMU sends
+Super+Space to open Fuzzel. The daemon holds the four descriptors until
+the first desktop command starts the separate worker.
