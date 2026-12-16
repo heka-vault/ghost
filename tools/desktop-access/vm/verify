@@ -30,6 +30,7 @@ done
 if [ "$abi" -ge 2 ]; then
     # ABI 2 wires the seat renewal socket at fd 84 between supervisor and daemon.
     test -e /proc/"$daemon"/fd/84
+    echo "fd84=open $(sudo readlink /proc/"$daemon"/fd/84 | cut -d: -f1)"
 fi
 pactl list short sinks | grep alsa_output
 pactl list short sources | grep alsa_input

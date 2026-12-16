@@ -96,6 +96,41 @@ def previous(reports, current, mode):
     return None, {}
 
 
+def checks(raw, results):
+    """The seat and refusal facts this round asks about, from the raw evidence."""
+    session = read(raw / "session.log")
+    abi = re.findall(r"^ghostd desktop-session-abi=(\d+)", read(raw / "login.log"), re.M)
+    fd84 = "fd 84 open" if "fd84=open" in read(raw / "login.log") else "fd 84 not seen"
+    changed = [n for n, r in results.items() if "screen changed" in spoken(r).lower()]
+    gone = [n for n, r in results.items() if "isn't available" in spoken(r).lower()]
+    return [
+        f"- `ghostd desktop-session-abi`: {abi[-1] if abi else 'not recorded'}; {fd84} in ghostd",
+        f"- session.log `seat: channel retired`: {session.count('seat: channel retired')}",
+        f"- Ghost said the desktop session isn't available: {len(gone)} steps "
+        f"{', '.join(gone)}".rstrip(),
+        f"- Refused with “The screen changed”: {len(changed)} of {len(results)} steps "
+        f"{', '.join(changed)}".rstrip(),
+    ]
+
+
+def request_of(step):
+    """A request's later steps, such as `write_done`, belong to the request `write`."""
+    return step.split("_")[0]
+
+
+def requests_passed(passed):
+    """(requests whose recorded steps all passed, requests in the plan).
+
+    An earlier report may predate a request's later steps; only what it recorded counts.
+    """
+    names = dict.fromkeys(request_of(n) for n in PLAN)
+    done = 0
+    for name in names:
+        seen = [passed[n] for n in PLAN if request_of(n) == name and n in passed]
+        done += bool(seen) and all(seen)
+    return done, len(names)
+
+
 def publish(raw, mode, reports=None):
     if reports is None:
         reports = Path(__file__).resolve().parents[3] / "docs/benchmarks/vm"
@@ -131,7 +166,8 @@ def publish(raw, mode, reports=None):
                     r"\d+ (?:waybar|fuzzel)|eng$|swayfx$|u_seq ESTAB|\d+\s+alsa_|"
                     r"(?:heka-)?ghost-desktop\s+\d)|models ready|audio in: streaming|"
                     r"confirmation classifier:|\bERROR\b|CRITICAL|\bWARNING\b"
-                    r"|Session never registered|gkr-pam:|^seat: channel retired",
+                    r"|Session never registered|gkr-pam:|^seat: channel retired"
+                    r"|^ghostd desktop-session-abi=",
                     line,
                 )
             )
@@ -158,6 +194,8 @@ def publish(raw, mode, reports=None):
     for picture in raw.glob("*.png"):
         shutil.copyfile(picture, target / picture.name)
     score = sum(r["passed"] for r in results.values())
+    done, total = requests_passed({n: results.get(n, {}).get("passed", False) for n in PLAN})
+    last_done = requests_passed(last)[0] if last else None
     provider = "Offline fixture Jev" if mode == "offline" else "Live TypeSafe Jev requested"
     if mode == "live" and any(
         entry[3] == "effect" for r in results.values() for entry in r.get("journal", [])
@@ -166,8 +204,8 @@ def publish(raw, mode, reports=None):
     lines = [
         f"# Ghost Desktop VM · {raw.name}",
         "",
-        f"{provider}. **{score}/{len(PLAN)}** requests passed"
-        + (f" (last time {sum(last.values())}/{len(PLAN)}). " if last else ". ")
+        f"{provider}. **{done}/{total}** requests passed, {score}/{len(PLAN)} steps"
+        + (f" (last time {last_done}/{total} requests). " if last else ". ")
         + f"Checkout `{read(raw / 'revision').strip()}`.",
         "",
         "Ubuntu 26.04 on KVM, 3 vCPUs, 12 GiB. Full Tauri and Ghost Desktop Debian packages. "
@@ -248,6 +286,7 @@ def publish(raw, mode, reports=None):
         was = {True: "pass", False: "fail"}.get(last.get(name), "—")
         said = spoken(row).replace("|", "/") or "—"
         lines.append(f"| {words} | {status} | {was} | {duration} | {said} | {shot} | {evidence} |")
+    lines += ["", "## Checks", "", *checks(raw, results)]
     still = [json.loads(s) for s in read(raw / "stillness.jsonl").splitlines()]
     if still:
         lines += ["", "## Stillness", ""]

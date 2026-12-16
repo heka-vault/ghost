@@ -338,3 +338,13 @@ class VoiceChecks(unittest.TestCase):
         self.assertIn("ghostd desktop-session-abi", src)
         self.assertIn('if [ "$abi" -ge 2 ]', src)
         self.assertIn('/proc/"$daemon"/fd/84', src)
+
+    def test_a_request_passes_only_when_every_step_passes(self):
+        from report import request_of, requests_passed
+
+        self.assertEqual(request_of("dictate_more"), "dictate")
+        everything = dict.fromkeys(PLAN, True)
+        self.assertEqual(requests_passed(everything), (10, 10))
+        self.assertEqual(requests_passed({**everything, "write_done": False}), (9, 10))
+        # An earlier round recorded `write` alone; it is judged on that.
+        self.assertEqual(requests_passed({"write": True, "save": False}), (1, 10))
