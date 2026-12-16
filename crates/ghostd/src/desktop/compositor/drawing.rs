@@ -71,6 +71,7 @@ pub struct Marks {
     pub items: Vec<Mark>,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Mark {
     pub brush: u8,
     pub points: Vec<[u16; 2]>,
@@ -140,7 +141,11 @@ impl Marks {
 
 impl Client {
     pub fn marks(&mut self, image: &Image, id: u64) -> Result<Marks, Failure> {
-        let reply = self.call(21, Some(image.stamp), [id as i64, 0], "")?;
+        self.marks_at(image.stamp, id)
+    }
+
+    pub fn marks_at(&mut self, stamp: super::Stamp, id: u64) -> Result<Marks, Failure> {
+        let reply = self.call(21, Some(stamp), [id as i64, 0], "")?;
         Marks::decode(&reply.payload, reply.editors).ok_or(Failure::Unavailable)
     }
 
@@ -154,6 +159,29 @@ impl Client {
             &bytes,
         )
         .map(drop)
+    }
+
+    /// Hide speech feedback while keeping the operator's annotations visible.
+    pub fn hide_drawing(&mut self) -> Result<(), Failure> {
+        self.call(28, None, [0, 0], "").map(drop)
+    }
+
+    pub fn clear_annotations(&mut self) -> Result<(), Failure> {
+        let stamp = self.take()?;
+        self.call(29, Some(stamp), [0, 0], "").map(drop)
+    }
+
+    /// Annotation layer count and strokes actually painted for this anchor.
+    pub fn rendered_marks(&mut self, stamp: super::Stamp, id: u64) -> Result<[u64; 2], Failure> {
+        let reply = self.call(30, Some(stamp), [id as i64, 0], "")?;
+        let (chunks, extra) = reply.payload.as_chunks::<8>();
+        let [layers, painted] = chunks else {
+            return Err(Failure::Unavailable);
+        };
+        if !extra.is_empty() {
+            return Err(Failure::Unavailable);
+        }
+        Ok([u64::from_le_bytes(*layers), u64::from_le_bytes(*painted)])
     }
 
     /// Atomically replace the overlay on one output. No input permit is issued.

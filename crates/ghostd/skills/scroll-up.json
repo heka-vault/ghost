@@ -1,0 +1,17 @@
+{
+  "name": "scroll up",
+  "examples": [
+    "Scroll up"
+  ],
+  "family": "scroll",
+  "pattern": "(?:scroll|page) up",
+  "slots": [],
+  "steps": [
+    {
+      "op": "scroll",
+      "target": "up",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

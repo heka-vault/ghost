@@ -62,6 +62,10 @@ static bool by_id(struct sway_container *c, void *data) {
 		identity(c->view->surface) == *(uint64_t *)data;
 }
 
+static bool window_exists(uint64_t id) {
+	return root_find_container(by_id, &id) != NULL;
+}
+
 static struct sway_container *lookup(uint64_t id) {
 	for (size_t i = 0; id && i < window_count; i++) {
 		if (windows[i].id == id) return root_find_container(by_id, &id);
@@ -80,7 +84,7 @@ static void place(struct sway_container *c, struct wlr_box b) {
 	arrange_container(c);
 }
 
-static struct wlr_box tile(struct sway_output *o, int mode) {
+static struct wlr_box work_area(struct sway_output *o) {
 	struct wlr_box b = {o->lx, o->ly + PANEL, o->width, o->height - PANEL};
 	// Only the synthetic lab panel lacks an exclusive layer.
 	if (!getenv("GHOST_PANEL")) {
@@ -88,21 +92,32 @@ static struct wlr_box tile(struct sway_output *o, int mode) {
 		b.x += o->lx;
 		b.y += o->ly;
 	}
+	return b;
+}
+
+static struct wlr_box tile(struct sway_output *o, int mode) {
+	struct wlr_box b = work_area(o);
 	if (mode == FILL) return b;
-	int dx = mode % 2 ? 0 : b.width / 2;
+	bool right = mode % 2 == 0;
+	int dx = right ? b.width / 2 : 0;
 	b.x += dx;
-	b.width = dx ? b.width - dx : b.width / 2;
+	b.width = right ? b.width - dx : b.width / 2;
 	if (mode >= TOP_LEFT) {
-		int dy = mode >= BOTTOM_LEFT ? b.height / 2 : 0;
+		bool bottom = mode >= BOTTOM_LEFT;
+		int dy = bottom ? b.height / 2 : 0;
 		b.y += dy;
-		b.height = dy ? b.height - dy : b.height / 2;
+		b.height = bottom ? b.height - dy : b.height / 2;
 	}
 	return b;
 }
 
 static bool ready(struct sway_container *c) {
 	return c && c->pending.workspace && c->current.workspace == c->pending.workspace &&
-		!c->pending.fullscreen_mode && container_is_floating(c);
+		c->current.fullscreen_mode == c->pending.fullscreen_mode && container_is_floating(c);
+}
+
+static void leave_fullscreen(struct sway_container *c) {
+	if (c && c->pending.fullscreen_mode) container_fullscreen_disable(c);
 }
 
 static int manage(struct request *r, uint64_t other) {
@@ -114,9 +129,15 @@ static int manage(struct request *r, uint64_t other) {
 		root_scratchpad_remove_container(c);
 	} else {
 		if (!ready(c)) return CHANGED;
-		struct sway_output *o = c->pending.workspace->output;
+		struct sway_workspace *ws = c->pending.workspace;
+		struct sway_output *o = ws->output;
+		// Global fullscreen covers other outputs as well. Only an operation
+		// addressed to that window may leave it.
+		if (!o || (root->fullscreen_global && root->fullscreen_global != c)) return CHANGED;
 		switch (r->a) {
 		case LEFT_HALF ... FILL:
+			if (ws->fullscreen && ws->fullscreen != c) return CHANGED;
+			leave_fullscreen(c);
 			place(c, tile(o, r->a));
 			break;
 		case SEND_TO: {
@@ -127,8 +148,12 @@ static int manage(struct request *r, uint64_t other) {
 				if (dest) return CHANGED;
 				dest = d;
 			}
-			if (!dest) return CHANGED;
-			struct wlr_box b = bounds(c), area = tile(dest, FILL);
+			struct sway_workspace *dest_ws = dest ? output_get_active_workspace(dest) : NULL;
+			if (!dest_ws || dest_ws->fullscreen) return CHANGED;
+			struct wlr_box area = work_area(dest);
+			if (area.width <= 0 || area.height <= 0) return CHANGED;
+			leave_fullscreen(c);
+			struct wlr_box b = {c->pending.x, c->pending.y, c->pending.width, c->pending.height};
 			b.width = MIN(b.width, area.width);
 			b.height = MIN(b.height, area.height);
 			b.x = CLAMP(b.x - o->lx + dest->lx, area.x, area.x + area.width - b.width);
@@ -139,14 +164,29 @@ static int manage(struct request *r, uint64_t other) {
 		case PAIR:
 		case SWAP: {
 			struct sway_container *d = lookup(other);
-			if (c == d || !ready(d)) return CHANGED;
+			if (c == d || !ready(d) || d->pending.fullscreen_mode ||
+					c->pending.fullscreen_mode || ws->fullscreen ||
+					d->pending.workspace->fullscreen) return CHANGED;
 			struct wlr_box a = bounds(c), b = bounds(d);
 			place(c, r->a == PAIR ? tile(o, LEFT_HALF) : b);
 			place(d, r->a == PAIR ? tile(o, RIGHT_HALF) : a);
 			container_raise_floating(d);
 			break;
 		}
-		case FRONT: break;
+		case FRONT:
+			if (ws->fullscreen && ws->fullscreen != c) {
+				leave_fullscreen(ws->fullscreen);
+				arrange_workspace(ws);
+			}
+			break;
+		case FULLSCREEN_ON:
+			container_set_fullscreen(c, FULLSCREEN_WORKSPACE);
+			arrange_workspace(ws);
+			break;
+		case FULLSCREEN_OFF:
+			leave_fullscreen(c);
+			arrange_workspace(ws);
+			break;
 		case MINIMIZE:
 			if (c->scratchpad) return CHANGED;
 			root_scratchpad_add_container(c, NULL);

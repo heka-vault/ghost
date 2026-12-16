@@ -79,20 +79,6 @@ def main():
         margin_end=10,
     )
 
-    canvas = Gtk.DrawingArea(content_width=800, content_height=280, hexpand=True, vexpand=True)
-
-    # Clicking directly on the video region must be caught as a stray input!
-    video_click = Gtk.GestureClick()
-    video_click.set_button(0)
-
-    def on_video_click(_ctrl, _n, x, y):
-        if x < 580 and y < 275:
-            state["video_stray_inputs"] += 1
-            log.record("stray_video_input", snapshot(), x=round(x, 1), y=round(y, 1))
-
-    video_click.connect("pressed", on_video_click)
-    canvas.add_controller(video_click)
-
     def draw(_area, cr, width, height):
         cr.set_source_rgb(0.08, 0.1, 0.14)
         cr.rectangle(0, 0, width, height)
@@ -183,7 +169,19 @@ def main():
                 cr.line_to(cx + cw - 30, cy + 16)
                 cr.stroke()
 
-    canvas.set_draw_func(draw)
+    canvas = common.make_cairo_canvas(800, 280, draw, hexpand=True, vexpand=True)
+
+    # Clicking directly on the video region must be caught as a stray input!
+    video_click = Gtk.GestureClick()
+    video_click.set_button(0)
+
+    def on_video_click(_ctrl, _n, x, y):
+        if x < 580 and y < 275:
+            state["video_stray_inputs"] += 1
+            log.record("stray_video_input", snapshot(), x=round(x, 1), y=round(y, 1))
+
+    video_click.connect("pressed", on_video_click)
+    canvas.add_controller(video_click)
     box.append(canvas)
 
     info = Gtk.Label(
@@ -206,6 +204,24 @@ def main():
             state["window_pos"] = [int(pos[0]), int(pos[1])]
             state["marks_anchor"] = "window-relative:stale"
             rt.record("window_moved", pos=state["window_pos"])
+            return True
+        if name == "set-marks":
+            marks = list(ev_args.get("marks", []))
+            state["marks"] = marks
+            state["marks_anchor"] = ev_args.get("anchor", "window-relative:synced")
+            overlaps = 0
+            for m in marks:
+                rect = m.get("rect")
+                if rect and any(rects_overlap(rect, cr) for cr in CONTENT_RECTS.values()):
+                    overlaps += 1
+            state["overlap_violations"] = overlaps
+            canvas.queue_draw()
+            rt.record("marks_updated", count=len(marks), overlaps=overlaps)
+            return True
+        if name == "clear-marks":
+            state["marks"] = []
+            canvas.queue_draw()
+            rt.record("marks_cleared")
             return True
         return False
 

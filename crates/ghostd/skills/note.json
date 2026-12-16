@@ -1,0 +1,21 @@
+{
+  "name": "draw a note beside an item",
+  "examples": [
+    "Put a note check figures beside the chart"
+  ],
+  "family": "draw",
+  "pattern": "(?:put a note|write a note|draw a note|annotate) (?<text>.+?) (?:next to|beside) (?:the )?(?<item>.+?)",
+  "slots": [
+    "text",
+    "item"
+  ],
+  "steps": [
+    {
+      "op": "note",
+      "target": "$item",
+      "expect": "changed",
+      "destination": "$text"
+    }
+  ],
+  "forbid": []
+}

@@ -5,7 +5,7 @@
     "Count my meetings. In January and May separately."
   ],
   "family": "answer",
-  "pattern": "(?:count(?: my)?|how many) meetings?(?: are there)?[. \u2026]+in (?<month>\\w+) and (?<other>\\w+)(?: separately)?",
+  "pattern": "(?:count(?: my)?|how many) meetings?(?: are there)?[. …]+in (?<month>january|february|march|april|may|june|july|august|september|october|november|december) and (?<other>january|february|march|april|may|june|july|august|september|october|november|december)(?: separately)?",
   "slots": [
     "month",
     "other"
@@ -14,21 +14,16 @@
     {
       "op": "answer",
       "target": "$month",
-      "expect": "count"
-    },
-    {
-      "op": "activate",
-      "target": "Next month",
-      "expect": "changed",
-      "contains": "$other"
+      "expect": "calendar"
     },
     {
       "op": "answer",
       "target": "$other",
-      "expect": "count"
+      "expect": "calendar"
     }
   ],
   "forbid": [
     "edit"
-  ]
+  ],
+  "compound": true
 }

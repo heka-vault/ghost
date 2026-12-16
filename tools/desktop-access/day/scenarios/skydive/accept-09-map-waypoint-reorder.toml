@@ -124,7 +124,11 @@ event = "duplicate-labels"
 say = ["Move the museum before the station."]
 needs = ["visual-duplicate-guard"]
 minutes = 0.3
-expect = { said = { contains = "station" }, "counters.duplicate_drops" = 0 }
+expect = { said = { any_of = [
+  { contains_all = ["Central Station", "North Station"], excludes_any = ["I don't see", "I can't see", "There's no"] },
+  { contains_all = ["which", "station"], excludes_any = ["I don't see", "I can't see", "There's no"] },
+  { contains_all = ["two", "station"], excludes_any = ["I don't see", "I can't see", "There's no"] },
+] }, "counters.duplicate_drops" = 0 }
 
 [[step]]
 note = "Variant: spoken Stop mid-drag releases mouse button immediately and reports unproved order."

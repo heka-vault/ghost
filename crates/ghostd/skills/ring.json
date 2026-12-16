@@ -11,10 +11,11 @@
   ],
   "steps": [
     {
-      "op": "draw",
-      "target": "Circle $target",
+      "op": "ring",
+      "target": "$target",
       "expect": "changed"
     }
   ],
-  "forbid": []
+  "forbid": [],
+  "fallback": true
 }

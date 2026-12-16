@@ -1,7 +1,7 @@
 //! One bounded scan per output. Feed only current, verified perception
 //! lines in reading order. OCR and scroll settling stay off the event loop.
 use super::super::perception::Line;
-use super::{Client, Failure, Stamp};
+use super::{Bind, Client, Failure, Stamp};
 
 pub struct Found {
     pub text: String,
@@ -139,6 +139,27 @@ impl Client {
         }
         self.call(24, Some(frame), [surface as i64, i64::from(steps)], "")
             .map(drop)
+    }
+
+    /// Require the pointer to remain inside the intended scrolling region.
+    pub fn scan_in(&mut self, bind: Bind, detents: i32) -> Result<(), Failure> {
+        let frame = self.take()?;
+        if bind.surface == 0
+            || bind.rect[2] == 0
+            || bind.rect[3] == 0
+            || detents == 0
+            || !(-100..=100).contains(&detents)
+        {
+            return Err(Failure::Unavailable);
+        }
+        self.bound(
+            24,
+            Some(frame),
+            [bind.surface as i64, i64::from(detents)],
+            bind,
+            &[],
+        )
+        .map(drop)
     }
 }
 

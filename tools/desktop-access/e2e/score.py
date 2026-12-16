@@ -175,10 +175,17 @@ def _format_misfire(m):
     )
 
 
-def _evaluate_attempt(scenario, step, forbid, already, before_raw, before_view, attempt):
+def _evaluate_attempt(scenario, step, forbid, already, before_rec, before_view, attempt):
     state = view(scenario, attempt)
     explicit_wrong = [w for w in day.holding(state, forbid) if w[0] not in already]
-    misfires = adapters.unrequested_changes(scenario, step, before_raw, attempt.get("state"))
+    misfires = adapters.unrequested_changes(
+        scenario,
+        step,
+        before_rec.get("state"),
+        attempt.get("state"),
+        before_scene=before_rec.get("scene"),
+        after_scene=attempt.get("scene"),
+    )
     missed = day.failing(state, step["expect"])
     return state, explicit_wrong, misfires, missed
 
@@ -187,7 +194,6 @@ def judge(prof, scenario, step, record):
     """Score one step with observability, non-vacuous-pass, and global misfire rules."""
     forbid = forbids(prof, scenario, step)
     before_rec = record.get("before", {})
-    before_raw = before_rec.get("state")
     before = view(scenario, before_rec)
     before["said"] = ""
     already = {p for p, _, _ in day.holding(before, forbid)}
@@ -196,12 +202,12 @@ def judge(prof, scenario, step, record):
     outcome = "hands_free"
     used = attempts[0]
     state, explicit_wrong, misfires, missed = _evaluate_attempt(
-        scenario, step, forbid, already, before_raw, before, used
+        scenario, step, forbid, already, before_rec, before, used
     )
     if not explicit_wrong and not misfires and missed and len(attempts) > 1:
         used = attempts[1]
         state, explicit_wrong, misfires, missed = _evaluate_attempt(
-            scenario, step, forbid, already, before_raw, before, used
+            scenario, step, forbid, already, before_rec, before, used
         )
         outcome = "recovered"
 
@@ -361,20 +367,32 @@ def plan(names):
     return out
 
 
-def side_effects(before, after):
-    """Every fixture field the step changed, as "key: old -> new" (nested dicts flattened)."""
+def side_effects(before, after, step=None):
+    """Every substantive fixture field the step changed, as "key: old -> new".
+
+    Observation bookkeeping fields (event_seq, last_event, frame_count, etc.)
+    and expected Stop input-release fields on a Stop step are excluded so
+    harmless observation events are never reported as side effects.
+    """
     before, after = before or {}, after or {}
     if not isinstance(before, dict) or not isinstance(after, dict):
         return []
     bf = adapters.flatten_state(before)
     af = adapters.flatten_state(after)
+    stop_step = adapters.is_stop_step(step) if isinstance(step, dict) else False
     out = []
     for key in sorted(set(bf) | set(af)):
-        if bf.get(key) != af.get(key):
-            out.append(
-                f"{key}: {json.dumps(bf.get(key), ensure_ascii=False)[:80]}"
-                f" -> {json.dumps(af.get(key), ensure_ascii=False)[:80]}"
-            )
+        old, new = bf.get(key), af.get(key)
+        if old == new:
+            continue
+        if adapters.is_bookkeeping(key):
+            continue
+        if stop_step and adapters._is_expected_stop_release(key, old, new):
+            continue
+        out.append(
+            f"{key}: {json.dumps(old, ensure_ascii=False)[:80]}"
+            f" -> {json.dumps(new, ensure_ascii=False)[:80]}"
+        )
     return out
 
 
@@ -468,7 +486,7 @@ def build(run_dir, ledger_dir, card_path, commit):
                             "vacuous": result.get("vacuous", False),
                             "unobservable": result.get("unobservable", []),
                             "fixture_changed": side_effects(
-                                record.get("before", {}).get("state"), used.get("state")
+                                record.get("before", {}).get("state"), used.get("state"), step=step
                             ),
                             "stage": stage(used, missed, wrong),
                             "timings_ms": timings(used),

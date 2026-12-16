@@ -12,10 +12,9 @@
   ],
   "steps": [
     {
-      "op": "move",
+      "op": "above",
       "target": "$item",
       "expect": "changed",
-      "contains": "$item",
       "destination": "$destination"
     }
   ],

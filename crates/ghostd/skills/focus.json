@@ -1,0 +1,21 @@
+{
+  "name": "bring a window forward",
+  "examples": [
+    "Pull up the browser",
+    "Focus the terminal window"
+  ],
+  "family": "window",
+  "pattern": "(?:pull up|focus|switch to|raise) (?:the )?(?<target>this|this window|it|that one|that window|that|[\\w-]+)(?: window)?",
+  "slots": [
+    "target"
+  ],
+  "steps": [
+    {
+      "op": "window",
+      "target": "$target",
+      "destination": "front",
+      "expect": "focused"
+    }
+  ],
+  "forbid": []
+}

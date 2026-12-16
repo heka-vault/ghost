@@ -1,0 +1,21 @@
+{
+  "name": "place named windows side by side",
+  "examples": [
+    "Put the browser and the terminal side by side"
+  ],
+  "family": "window",
+  "pattern": "(?:put|place|tile|arrange) (?:the )?(?<first>[\\w-]+)(?: window)? and (?:the )?(?<second>[\\w-]+)(?: window)? side by side",
+  "slots": [
+    "first",
+    "second"
+  ],
+  "steps": [
+    {
+      "op": "pair",
+      "target": "$first",
+      "destination": "$second",
+      "expect": "focused"
+    }
+  ],
+  "forbid": []
+}

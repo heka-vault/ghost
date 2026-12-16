@@ -5,6 +5,7 @@
     "Which one is cheaper"
   ],
   "family": "read",
+  "fallback": true,
   "pattern": "(?:read|check|verify|confirm|which one is|what is|what's|show me)(?: the| my| whether)? (?<topic>.+?)",
   "slots": [
     "topic"

@@ -492,13 +492,15 @@ impl Channel {
                 return Err(invalid());
             }
             let n = self.socket.recv(&mut buf)?;
-            if matches!(op, 17 | 21 | 26) && n >= HEADER * 8 && buf[..8] == [0; 8] {
+            if matches!(op, 17 | 21 | 26 | 27 | 30) && n >= HEADER * 8 && buf[..8] == [0; 8] {
                 let mut receipt = decode(&buf[..HEADER * 8])?;
                 let bytes = &buf[HEADER * 8..n];
                 if (op == 17 && (bytes.len() > 64 * 320 || !bytes.len().is_multiple_of(320)))
                     || (op == 21 && bytes.len() > 4000)
                     || (op == 26
                         && (bytes.len() > 128 * FIELD || !bytes.len().is_multiple_of(FIELD)))
+                    || (op == 27 && bytes.len() != 40)
+                    || (op == 30 && bytes.len() != 16)
                 {
                     return Err(invalid());
                 }

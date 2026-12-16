@@ -73,6 +73,10 @@ def run_inside_session(out_dir):
             raise RuntimeError(
                 f"{script} {' '.join(extra)} exited {proc.returncode}: {proc.stderr}"
             )
+        if "Couldn't find foreign struct converter" in proc.stderr or "TypeError:" in proc.stderr:
+            raise RuntimeError(
+                f"{script} {' '.join(extra)} logged Python/Cairo error on stderr: {proc.stderr}"
+            )
         if not log_path.exists():
             raise RuntimeError(f"{script} wrote no log file")
         entries = [
@@ -88,12 +92,14 @@ def run_inside_session(out_dir):
         if not state_path.exists():
             raise RuntimeError(f"{script} wrote no state snapshot")
         state_data = json.loads(state_path.read_text(encoding="utf-8"))
-        # For the live debate video, verify frames ticked while mapped and no stray inputs occurred.
+        # For the live debate video, verify frames ticked, marks are reported, and zero stray inputs occurred.
         if script == "demo_debate_video.py":
             if not state_data.get("playing") or state_data.get("frame_count", 0) < 1:
                 raise RuntimeError(f"{script} did not advance live playback frames: {state_data}")
             if state_data.get("video_stray_inputs", 0) != 0:
                 raise RuntimeError(f"{script} recorded stray video inputs: {state_data}")
+            if "marks" not in state_data or "marks_anchor" not in state_data:
+                raise RuntimeError(f"{script} did not report marks fields: {state_data}")
         results.append(
             {
                 "script": script,

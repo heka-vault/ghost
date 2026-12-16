@@ -5,12 +5,12 @@
     "Wipe all annotations"
   ],
   "family": "draw",
-  "pattern": "(?:clear|wipe|erase) (?:the |every |all )?(?:mark|annotations|drawings)",
+  "pattern": "(?:clear|wipe|erase) (?:the |every |all )?(?:marks?|annotations|drawings)",
   "slots": [],
   "steps": [
     {
-      "op": "draw",
-      "target": "Clear drawings",
+      "op": "clear",
+      "target": "",
       "expect": "changed"
     }
   ],

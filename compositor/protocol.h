@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 // Native little-endian 64-bit words. See README.md for lifetimes and units.
@@ -47,6 +48,13 @@ struct point { uint16_t x, y; };
 enum { WINDOWS = 17, WINDOW, LAUNCH, ANCHOR, LIST_MARKS, FIND, DRAG, SCAN };
 // FIELDS answers one record per surface in INSPECT's order (bottom to top).
 enum { FIELDS = 26 };
+// WORK_AREA returns the i64 x, y, width, height in global logical units and
+// the u64 identity of the fullscreen surface (zero if none). Same guard as WINDOWS.
+enum { WORK_AREA = 27 };
+// HIDE_DRAWING hides the transient drawing. MARKS_CLEAR consumes a permit.
+// OVERLAY_RENDER reads the annotation layers and rendered strokes for a
+// window on the exact output frame.
+enum { HIDE_DRAWING = 28, MARKS_CLEAR, OVERLAY_RENDER };
 // Field flags: an enabled text input on this surface; its content type is
 // protected (password or PIN purpose, hidden or sensitive hint); the surface
 // belongs to a password manager by application identity.
@@ -57,7 +65,8 @@ struct field {
 	int64_t cursor[4];  // x, y, width, height, global logical; zero without an editor
 };
 enum placement { LEFT_HALF = 1, RIGHT_HALF, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT,
-	BOTTOM_RIGHT, FILL, SEND_TO, SWAP, FRONT, MINIMIZE, RESTORE, CLOSE_VIEW, PAIR };
+	BOTTOM_RIGHT, FILL, SEND_TO, SWAP, FRONT, MINIMIZE, RESTORE, CLOSE_VIEW, PAIR,
+	FULLSCREEN_ON, FULLSCREEN_OFF };
 enum launch { APPLICATION = 1, URL_WINDOW, URL_TAB, LOCAL_FILE };
 enum drag_phase { PRESS = 1, GLIDE, DROP };
 enum { PANEL = 28, MAX_WINDOWS = 64 };
@@ -67,6 +76,12 @@ struct window_info {
 	char name[64], app[64], title[128];
 };
 struct match_box { uint16_t x, y, width, height; };
+struct overlay_ink { uint64_t anchor, count; };
+struct overlay_state {
+	uint64_t layers;
+	size_t n_ink;
+	struct overlay_ink ink[MAX_WINDOWS];
+};
 
 // PAIRED schedules one committed frame with a second, plain slot, on the
 // named output, or on every output when output is zero (one request, the

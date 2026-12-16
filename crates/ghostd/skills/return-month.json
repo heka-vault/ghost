@@ -1,0 +1,23 @@
+{
+  "name": "return to a month and confirm the meeting count",
+  "examples": [
+    "Go back to May and confirm the count",
+    "Return to March. And verify the count."
+  ],
+  "family": "answer",
+  "compound": true,
+  "pattern": "(?:go back|return) to (?<month>january|february|march|april|may|june|july|august|september|october|november|december)[., ]+(?:and )?(?:confirm|verify|check) the (?:meeting )?count",
+  "slots": [
+    "month"
+  ],
+  "steps": [
+    {
+      "op": "answer",
+      "target": "$month",
+      "expect": "calendar"
+    }
+  ],
+  "forbid": [
+    "edit"
+  ]
+}

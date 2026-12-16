@@ -874,6 +874,11 @@ fn newest_frames() -> Vec<String> {
         let Some(output) = name.strip_suffix(".png").and_then(|n| n.rsplit('-').next()) else {
             continue;
         };
+        // Whole-output frames end in the output's number; crops and other
+        // debug pictures end in a timestamp and are not a view of the screen.
+        if output.len() > 3 || !output.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
         let Ok(at) = entry.metadata().and_then(|m| m.modified()) else {
             continue;
         };

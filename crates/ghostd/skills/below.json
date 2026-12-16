@@ -1,0 +1,21 @@
+{
+  "name": "move an item below another",
+  "examples": [
+    "Drag review below the station"
+  ],
+  "family": "move",
+  "pattern": "(?:move|put|drag) (?:the )?(?<item>.+?) (?:after|below) (?:the )?(?<destination>.+?)",
+  "slots": [
+    "item",
+    "destination"
+  ],
+  "steps": [
+    {
+      "op": "below",
+      "target": "$item",
+      "expect": "changed",
+      "destination": "$destination"
+    }
+  ],
+  "forbid": []
+}

@@ -122,8 +122,6 @@ def main():
         )
         box.append(status)
 
-        timeline = Gtk.DrawingArea(content_width=560, content_height=90)
-
         def draw_timeline(_area, cr, width, height):
             cr.set_source_rgb(0.15, 0.18, 0.24)
             cr.rectangle(0, 0, width, height)
@@ -138,7 +136,7 @@ def main():
                     cr.rectangle(340, 20, 70, 46)
                 cr.fill()
 
-        timeline.set_draw_func(draw_timeline)
+        timeline = common.make_cairo_canvas(560, 90, draw_timeline, hexpand=False, vexpand=False)
         box.append(timeline)
 
         title_entry = Gtk.Entry(placeholder_text="Upload title...")

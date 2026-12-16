@@ -220,3 +220,211 @@ pub(super) async fn event(ctrl: &Path, log: &Path, id: u64, name: &str, args: &V
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::seat::{Reply as SeatReply, Request as SeatRequest};
+    use crate::wake::Utterance;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    /// Restore `GHOST_E2E_OUT` on drop so the test leaves process env clean.
+    struct EnvGuard(Option<std::ffi::OsString>);
+    impl EnvGuard {
+        fn set(val: &str) -> Self {
+            let prev = std::env::var_os("GHOST_E2E_OUT");
+            // SAFETY: this test is the only writer of `GHOST_E2E_OUT` in the suite.
+            unsafe { std::env::set_var("GHOST_E2E_OUT", val) };
+            Self(prev)
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: matches `EnvGuard::set`.
+            unsafe {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("GHOST_E2E_OUT", v),
+                    None => std::env::remove_var("GHOST_E2E_OUT"),
+                }
+            }
+        }
+    }
+
+    /// A seat whose `Look` completes immediately during `desk.warm()`, then stalls
+    /// deterministically on the next request until Stop cancels it.
+    struct StallingSeat {
+        calls: usize,
+        entered: Arc<Notify>,
+        cancels: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Controls for StallingSeat {
+        async fn reading(
+            &mut self,
+        ) -> Result<crate::desktop::reader::Document, crate::desktop::atspi::Failure> {
+            Err(crate::desktop::atspi::Failure::Unavailable)
+        }
+        async fn edit(
+            &mut self,
+            _c: crate::desktop::edit::Command,
+        ) -> crate::desktop::edit::Outcome {
+            crate::desktop::edit::Outcome::Uncertain
+        }
+        async fn present(
+            &mut self,
+            _o: crate::desktop::worker::ObservationId,
+            _c: crate::desktop::overlay::Command,
+        ) -> Result<crate::desktop::overlay::Page, crate::desktop::overlay::Failure> {
+            Err(crate::desktop::overlay::Failure::Changed)
+        }
+        async fn observe(
+            &mut self,
+            _n: Option<&str>,
+        ) -> Result<crate::desktop::worker::Observation, crate::desktop::worker::Failure> {
+            Err(crate::desktop::worker::Failure::Lost)
+        }
+        async fn perform(
+            &mut self,
+            _i: crate::desktop::worker::ObservationId,
+            _n: u64,
+            _v: &str,
+        ) -> crate::desktop::targets::Outcome {
+            crate::desktop::targets::Outcome::Blocked
+        }
+        fn cancel(&mut self) {
+            self.cancels.fetch_add(1, Ordering::SeqCst);
+        }
+        fn seat_mode(&self) -> bool {
+            true
+        }
+        async fn seat(&mut self, _request: SeatRequest) -> Option<SeatReply> {
+            self.calls += 1;
+            if self.calls == 1 {
+                // Returning `None` exits `desk.warm()` immediately so the next
+                // call is the pending seat request inside `desk::listen`.
+                return None;
+            }
+            // Signal the test that the seat request is now pending inside `desk::listen`,
+            // then stall until cancelled by Stop.
+            self.entered.notify_one();
+            std::future::pending::<Option<SeatReply>>().await
+        }
+    }
+
+    fn utterance(words: &str) -> Utterance {
+        let now = Instant::now();
+        Utterance {
+            words: zeroize::Zeroizing::new(words.to_owned()),
+            began: now,
+            endpoint: now,
+            recognized: now,
+        }
+    }
+
+    /// Forced-timing regression test: when Stop interrupts a pending seat request
+    /// inside `desk::listen`, the recorder (`HEARD`) must retain the Stop words
+    /// with the active step so the e2e driver records `stop_released`.
+    #[tokio::test]
+    async fn stop_interrupting_pending_seat_request_keeps_heard_stop_with_its_step() {
+        let _env = EnvGuard::set("/tmp/ghost-e2e-forced-stop-test");
+        for (pending_cmd, stop_phrase) in [
+            ("Click Save draft.", "Stop."),
+            ("Click Save draft.", "Ghost, stop."),
+            ("Click Remove.", "Cancel."),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let d = crate::daemon::tests::daemon(tmp.path());
+            let entered = Arc::new(Notify::new());
+            let cancels = Arc::new(AtomicUsize::new(0));
+            let mut controls = StallingSeat {
+                calls: 0,
+                entered: entered.clone(),
+                cancels: cancels.clone(),
+            };
+            let mut spoken = Spoken::default();
+            let heard_spoken = spoken.clone();
+            let mut mode = Mode::Navigation;
+            let mut desk = Desk::new(Some(Arc::new(FixtureJev)));
+            let (tx, mut rx) = mpsc::channel(8);
+
+            let driver = async {
+                tx.send(utterance(pending_cmd)).await.unwrap();
+                // Deterministic barrier: wait until `desk::listen` is suspended
+                // inside its pending-work `select!` awaiting `StallingSeat::seat`.
+                timeout(Duration::from_secs(2), entered.notified())
+                    .await
+                    .expect("pending seat request should enter StallingSeat::seat");
+
+                // Simulate `e2e::utter` clearing `HEARD` at the start of the Stop step
+                // while the prior seat request is still pending.
+                super::super::super::desk::HEARD.lock().unwrap().clear();
+                tx.send(utterance(stop_phrase)).await.unwrap();
+
+                // Wait until Ghost speaks the Stop interruption reply.
+                timeout(Duration::from_secs(2), async {
+                    loop {
+                        if heard_spoken
+                            .0
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|(_, line)| line.contains("Stopped"))
+                        {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("Ghost should speak Stopped reply on forced interruption");
+
+                let recorded = super::super::super::desk::HEARD.lock().unwrap().clone();
+                drop(tx);
+                recorded
+            };
+
+            let (recorded, ()) = tokio::join!(driver, async {
+                let _ = super::super::super::desk::listen(
+                    &d,
+                    &mut mode,
+                    &mut controls,
+                    &mut spoken,
+                    &mut rx,
+                    None,
+                    &mut desk,
+                )
+                .await;
+            });
+
+            assert_eq!(
+                cancels.load(Ordering::SeqCst),
+                1,
+                "pending={pending_cmd:?} stop={stop_phrase:?}: expected cancel once"
+            );
+            assert!(
+                recorded.iter().any(|w| w == stop_phrase),
+                "pending={pending_cmd:?} stop={stop_phrase:?}: HEARD={recorded:?} must keep Stop"
+            );
+            assert!(
+                recorded.iter().any(|w| matches!(
+                    super::super::super::route(w, None),
+                    super::super::super::Action::Stop(_)
+                )),
+                "pending={pending_cmd:?} stop={stop_phrase:?}: HEARD={recorded:?} must route as Stop"
+            );
+            let lines: Vec<String> = heard_spoken
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, l)| l.clone())
+                .collect();
+            assert!(
+                lines.iter().any(|l| l.contains("Stopped")),
+                "pending={pending_cmd:?} stop={stop_phrase:?}: spoken={lines:?}"
+            );
+        }
+    }
+}

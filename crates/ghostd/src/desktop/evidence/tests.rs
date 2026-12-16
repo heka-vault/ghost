@@ -135,6 +135,53 @@ fn a_box_with_a_line_inside_is_a_control_and_loose_glyphs_form_lines() {
 }
 
 #[test]
+fn controls_inside_windows_stacked_with_an_offset_are_still_shapes() {
+    // Two pale windows on a dark desk, the second offset from the first, so
+    // their outline together is no box; a bordered button on the front one.
+    let (w, h) = (400u32, 300u32);
+    fn fill(px: &mut [u8], w: u32, [x, y, fw, fh]: [u32; 4], v: u8) {
+        for row in y..y + fh {
+            for col in x..x + fw {
+                let i = ((row * w + col) * 4) as usize;
+                px[i..i + 3].fill(v);
+            }
+        }
+    }
+    let button = [100, 140, 120, 44];
+    for (name, back) in [("stacked", Some([40, 40, 250, 180])), ("alone", None)] {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        if let Some(back) = back {
+            fill(&mut px, w, back, 225);
+        }
+        fill(&mut px, w, [60, 60, 250, 180], 225);
+        fill(&mut px, w, button, 60);
+        fill(&mut px, w, [102, 142, 116, 40], 240);
+        for i in 0..5 {
+            fill(&mut px, w, [120 + i * 14, 156, 8, 12 + (i % 2)], 30);
+        }
+        let bg = shapes::background(&px, w, h);
+        let found = shapes::detect(&px, w, h, [0, 0, w, h], bg).unwrap();
+        assert!(
+            found.iter().any(|s| s.rect == button),
+            "{name}: no shape at {button:?} in {:?}",
+            found.iter().map(|s| (s.kind, s.rect)).collect::<Vec<_>>()
+        );
+        // Found once: a second copy would make the control its own twin.
+        for s in &found {
+            let same = found
+                .iter()
+                .filter(|o| o.kind == s.kind && o.rect == s.rect)
+                .count();
+            assert_eq!(
+                same, 1,
+                "{name}: {:?} {:?} found {same} times",
+                s.kind, s.rect
+            );
+        }
+    }
+}
+
+#[test]
 fn every_way_a_seen_control_stops_being_usable() {
     type Case = (&'static str, Box<dyn Fn(&mut World)>, i64, Verdict);
     let cases: Vec<Case> = vec![
@@ -318,6 +365,217 @@ fn pointer_comes_from_metadata_only() {
         pts: 90 * MS,
     });
     assert_eq!(map.read_pointer(41, 91 * MS), PointerReading::Elsewhere);
+}
+
+#[test]
+fn an_unchanged_screen_sampled_again_keeps_its_words_and_is_judged_by_arrival() {
+    // Capture hands the same pixel storage back for an unchanged sample
+    // (its stamp stays the first sample's). The map judges freshness by
+    // the arrival, never the stamp: the second sample renews the evidence,
+    // the words read from the first stay on unchanged pixels, and a newer
+    // arrival not yet consumed is a refusal, not an old answer.
+    let world = desk();
+    let s = &world.screens[0];
+    let image = Arc::new(render(&world, 0).img);
+    let at = |sequence: u64, ms: i64| Arrival {
+        node: s.node,
+        mark: Mark {
+            generation: s.generation,
+            sequence,
+            pts: ms * MS,
+        },
+        layout: layout(s),
+        image: image.clone(),
+        damage: None,
+        gap: false,
+    };
+    let r = render(&world, 0);
+    let mut map: Map<Img> = Map::default();
+    map.consume(at(1, 0), &|| false).unwrap();
+    let first = map.consumed(41).unwrap();
+    // Each button's own label line, where the shape finder put it.
+    let shown = map.snapshot(41, Some(first), 0).unwrap();
+    let label_px: Vec<[u32; 4]> = r
+        .buttons
+        .iter()
+        .map(|b| {
+            shown
+                .candidates
+                .iter()
+                .find(|c| c.rect == b.px)
+                .and_then(|c| c.label)
+                .unwrap_or_else(|| panic!("{} has a label line", b.label))
+        })
+        .collect();
+    let lines = || {
+        r.buttons
+            .iter()
+            .zip(&label_px)
+            .map(|(b, px)| TextIn {
+                rect: *px,
+                words: Words(b.label.clone()),
+                confidence: 95.0,
+            })
+            .collect::<Vec<_>>()
+    };
+    let whole = map.bounds(41).unwrap();
+    map.attach_text(41, first, whole, lines());
+    // 150 ms later, past the 100 ms a frame is actionable for.
+    let late = 150;
+    let stale = map.snapshot(41, Some(first), late * MS).unwrap();
+    assert_eq!(stale.usable, Err(Why::Quiet), "no renewal yet");
+    map.consume(at(2, late), &|| false).unwrap();
+    let second = map.consumed(41).unwrap();
+    let snap = map.snapshot(41, Some(second), late * MS).unwrap();
+    assert_eq!(snap.usable, Ok(()), "renewed by the unchanged sample");
+    // Nothing changed, so the words read from the first sample are current
+    // for the second without another read.
+    assert_eq!(snap.coverage.text, TextCoverage::Current);
+    let named = |s: &super::map::Snapshot| {
+        s.candidates
+            .iter()
+            .filter_map(|c| c.words.as_ref().map(|w| w.0.clone()))
+            .collect::<Vec<_>>()
+    };
+    for b in &r.buttons {
+        assert!(named(&snap).contains(&b.label), "{} kept", b.label);
+    }
+    // Every control holds a read line, so none is read again on its own.
+    let (read, unread) = (
+        map.unread(41, second, &label_px),
+        map.unread(41, second, &[]),
+    );
+    for b in &r.buttons {
+        let [x, y, w, h] = b.px;
+        let inside = [x + 3, y + 3, w - 6, h - 6];
+        assert!(!read.contains(&inside), "{} read already", b.label);
+        assert!(unread.contains(&inside), "{} unread", b.label);
+    }
+    // Loose captions no line was read for are read too, padded, never cut.
+    let loose = r
+        .texts
+        .iter()
+        .filter(|t| !r.buttons.iter().any(|b| tiles::contains(b.px, t.px)));
+    let mut captions = 0;
+    for t in loose {
+        captions += 1;
+        let [x, y, w, h] = t.px;
+        let padded = [x - 4, y - 4, w + 8, h + 8];
+        assert!(unread.contains(&padded), "{} unread at {padded:?}", t.text);
+    }
+    assert!(captions > 0, "the desk has loose captions");
+    // A newer sample capture accepted but the map has not consumed.
+    let newer = Mark {
+        sequence: 3,
+        pts: (late + 16) * MS,
+        ..second
+    };
+    let behind = map.snapshot(41, Some(newer), (late + 16) * MS).unwrap();
+    assert_eq!(behind.usable, Err(Why::Behind));
+    assert!(behind.candidates.is_empty());
+}
+
+#[test]
+fn the_page_mark_says_whether_text_drawn_since_a_request_was_read() {
+    // A Look accepts partial text only once a whole page at least as new as
+    // the screen at the request has been read: a second button drawn just
+    // before "click Next month" must be in the view, or there is no view.
+    let mut world = desk();
+    let mut map: Map<Img> = Map::default();
+    let generation = world.screens[0].generation;
+    let page = |map: &Map<Img>, sequence: u64, ms: i64| {
+        let latest = Mark {
+            generation,
+            sequence,
+            pts: ms * MS,
+        };
+        let snap = map.snapshot(41, Some(latest), ms * MS).unwrap();
+        (snap.coverage.text, snap.coverage.page.map(|p| p.sequence))
+    };
+    map.consume(arrival(&world, 0, 1, 0), &|| false).unwrap();
+    let whole = map.bounds(41).unwrap();
+    assert_eq!(
+        page(&map, 1, 0),
+        (TextCoverage::None, None),
+        "nothing read yet"
+    );
+    let first = map.consumed(41).unwrap();
+    map.attach_text(41, first, whole, vec![]);
+    assert_eq!(page(&map, 1, 0), (TextCoverage::Current, Some(1)));
+    // The screen changes (a caption is redrawn) and nothing has read it.
+    world.captions[1].text = "Draft saved later".into();
+    map.consume(arrival(&world, 0, 2, 20), &|| false).unwrap();
+    let (_, read) = page(&map, 2, 20);
+    assert_eq!(
+        read,
+        Some(1),
+        "the newest page read is still the first frame"
+    );
+    // A read made from the changed frame catches up.
+    let second = map.consumed(41).unwrap();
+    map.attach_text(41, second, whole, vec![]);
+    assert_eq!(page(&map, 2, 20).1, Some(2));
+    // An identical later sample carries the read forward.
+    map.consume(arrival(&world, 0, 3, 40), &|| false).unwrap();
+    assert_eq!(page(&map, 3, 40).1, Some(3));
+    // A read of an older frame never moves the mark back.
+    map.attach_text(41, first, whole, vec![]);
+    assert_eq!(page(&map, 3, 40).1, Some(3));
+}
+
+#[test]
+fn words_on_either_side_of_a_control_edge_never_join() {
+    use crate::desktop::perception::{Line, Word};
+    let word = |text: &str, x: u32| Word {
+        text: text.into(),
+        rect: [x, 98, 60, 17],
+        confidence: 95.0,
+    };
+    let line = |words: Vec<Word>| Line {
+        rect: [154, 98, 460, 17],
+        confidence: 95.0,
+        words,
+    };
+    let december = [316, 82, 139, 49];
+    let next = [463, 82, 154, 49];
+    for (name, words, boxes, want) in [
+        (
+            "a title beside two buttons",
+            vec![
+                word("December", 154),
+                word("2026", 220),
+                word("December", 336),
+                word("Next", 483),
+                word("month", 540),
+            ],
+            vec![december, next],
+            vec!["December 2026", "December", "Next month"],
+        ),
+        (
+            "no boxes, one line",
+            vec![word("Dec", 154), word("02", 220)],
+            vec![],
+            vec!["Dec 02"],
+        ),
+        (
+            "a box inside a box: the smallest holds the word",
+            vec![word("Next", 483), word("month", 540)],
+            vec![[440, 60, 200, 100], next],
+            vec!["Next month"],
+        ),
+    ] {
+        let got: Vec<String> = super::at_edges(&line(words), &boxes)
+            .iter()
+            .map(|l| {
+                l.words
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        assert_eq!(got, want, "{name}");
+    }
 }
 
 #[test]

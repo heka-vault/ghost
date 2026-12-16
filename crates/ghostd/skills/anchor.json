@@ -10,8 +10,8 @@
   ],
   "steps": [
     {
-      "op": "draw",
-      "target": "Attach drawings to $app",
+      "op": "anchor",
+      "target": "$app",
       "expect": "changed"
     }
   ],

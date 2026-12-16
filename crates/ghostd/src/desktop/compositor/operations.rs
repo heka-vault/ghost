@@ -1,5 +1,5 @@
 //! Window names and launcher arguments are local data. Never log them.
-use super::{Client, Failure, Image};
+use super::{Bind, Client, Failure, Image, Stamp};
 
 /// Bottom to top within each output. An id of zero describes the output
 /// itself, including an empty one. Hidden windows have output zero.
@@ -34,6 +34,7 @@ impl Window {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WindowOp {
     Left,
     Right,
@@ -50,6 +51,14 @@ pub enum WindowOp {
     Restore,
     Close,
     Beside(u64),
+    Fullscreen(bool),
+}
+
+pub struct WorkArea {
+    /// The logical output rectangle after exclusive layers have reserved space.
+    pub bounds: [i32; 4],
+    /// Identity of the surface occupying the actual fullscreen layer.
+    pub fullscreen: u64,
 }
 
 pub enum Launch<'a> {
@@ -61,8 +70,10 @@ pub enum Launch<'a> {
 
 pub enum Drag {
     Press,
+    PressAt([u16; 2]),
     Move([u16; 2]),
     Release,
+    ReleaseAt([u16; 2]),
 }
 
 impl Client {
@@ -79,6 +90,21 @@ impl Client {
             .iter()
             .map(|w| Window::decode(w))
             .collect()
+    }
+
+    pub fn work_area(&mut self, stamp: Stamp) -> Result<WorkArea, Failure> {
+        let reply = self.call(27, Some(stamp), [0, 0], "")?;
+        let (words, extra) = reply.payload.as_chunks::<8>();
+        let [x, y, w, h, fullscreen] = words else {
+            return Err(Failure::Unavailable);
+        };
+        if !extra.is_empty() {
+            return Err(Failure::Unavailable);
+        }
+        Ok(WorkArea {
+            bounds: [x, y, w, h].map(|v| i64::from_le_bytes(*v) as i32),
+            fullscreen: u64::from_le_bytes(*fullscreen),
+        })
     }
 
     /// None resolves current keyboard focus on the permitted frame.
@@ -102,6 +128,8 @@ impl Client {
             Restore => (12, 0),
             Close => (13, 0),
             Beside(id) => (14, id),
+            Fullscreen(true) => (15, 0),
+            Fullscreen(false) => (16, 0),
         };
         if id == Some(0) {
             return Err(Failure::Unavailable);
@@ -133,13 +161,31 @@ impl Client {
     /// One checked step per fresh permit. Signal Stop on an abandoned sequence.
     pub fn drag(&mut self, surface: u64, step: Drag) -> Result<(), Failure> {
         let frame = self.take()?;
-        let (phase, data) = match step {
-            Drag::Press => (1, vec![]),
-            Drag::Move(p) => (2, p.into_iter().flat_map(u16::to_le_bytes).collect()),
-            Drag::Release => (3, vec![]),
+        let (phase, point) = match step {
+            Drag::Press => (1, None),
+            Drag::PressAt(p) => (1, Some(p)),
+            Drag::Move(p) => (2, Some(p)),
+            Drag::Release => (3, None),
+            Drag::ReleaseAt(p) => (3, Some(p)),
         };
-        self.request(23, Some(frame), [phase, surface as i64], &data)
-            .map(drop)
+        let Some([x, y]) = point else {
+            return self
+                .request(23, Some(frame), [phase, surface as i64], &[])
+                .map(drop);
+        };
+        let [x0, x1] = x.to_le_bytes();
+        let [y0, y1] = y.to_le_bytes();
+        self.bound(
+            23,
+            Some(frame),
+            [phase, surface as i64],
+            Bind {
+                surface,
+                rect: [x, y, 1, 1],
+            },
+            &[x0, x1, y0, y1],
+        )
+        .map(drop)
     }
 }
 

@@ -4,6 +4,7 @@
     "How many comments are there"
   ],
   "family": "answer",
+  "fallback": true,
   "pattern": "(?:count|how many) (?:the |my )?(?<topic>.+?)(?: are there)?",
   "slots": [
     "topic"

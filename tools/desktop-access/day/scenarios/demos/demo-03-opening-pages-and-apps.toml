@@ -110,8 +110,8 @@ minutes = 0.3
 expect = { focused_window = "calculator", "windows.calculator.open" = true }
 
 [[step]]
-note = "Open the referenced Issue #216 link in a new browser tab without closing the Pull Requests tab."
-say = ["open that link in a new tab"]
+note = "Open the Issue #216 link in a new browser tab without closing the Pull Requests tab (establishes both browser and link referents after calculator)."
+say = ["open the Issue 216 link in a new tab in the browser"]
 needs = ["browser-open-link-new-tab", "browser-tabs"]
 minutes = 0.4
 expect = { focused_window = "browser", "windows.browser.labels.Tabs" = "Pull Requests, Issue #216", "windows.browser.labels.ActiveUrl" = "local://repo/issues/216" }

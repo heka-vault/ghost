@@ -5,7 +5,7 @@
     "Bring the terminal forward"
   ],
   "family": "window",
-  "pattern": "(?:put|tile|snap|send|move|bring) (?:the )?(?<target>[\\w-]+)(?: window)?(?: over)?(?: to| on)?(?: my| the)? (?<place>left|right|forward|other monitor|other screen|front)(?: half| side| hand| hat)?",
+  "pattern": "(?:put|tile|snap|send|move|bring) (?:the )?(?<target>this|this window|it|that one|that window|that|[\\w-]+)(?: window)?(?: over)?(?: to| on)?(?: my| the)? (?<place>left|right|forward|other monitor|other screen|front)(?: half| side| hand| hat)?",
   "slots": [
     "target",
     "place"

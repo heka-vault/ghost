@@ -1,0 +1,22 @@
+{
+  "name": "close a window",
+  "examples": [
+    "Close that one",
+    "Close the browser window"
+  ],
+  "family": "window",
+  "fallback": true,
+  "pattern": "close (?:the )?(?<target>this|this window|it|that one|that window|that|[\\w-]+)(?: window)?",
+  "slots": [
+    "target"
+  ],
+  "steps": [
+    {
+      "op": "window",
+      "target": "$target",
+      "destination": "close",
+      "expect": "focused"
+    }
+  ],
+  "forbid": []
+}

@@ -10,6 +10,7 @@
 #include <poll.h>
 #include <stddef.h>
 #include <glib.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 #include <wlr/render/wlr_texture.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_output_layout.h>
 #include "sway/input/cursor.h"
 #include "sway/input/input-manager.h"
@@ -43,11 +45,25 @@ _Static_assert(sizeof(struct surface) == 80, "surface ABI");
 
 static struct sway_seat *seat;
 static struct sway_output *slots[OUTPUTS];
+static struct {
+	uint64_t seq;
+	uint32_t commit;
+	struct overlay_state overlay;
+} rendered[OUTPUTS];
 static uint64_t generation = 1, epoch = 1, sequence;
 static bool connected, authorized = true;
 enum { BROKER = 85 };
 static struct request mark;
 static void observe(void);
+static bool held[768];
+static struct { uint64_t id; double x, y; uint32_t press_serial; bool starting; } drag;
+
+static bool owned_data_drag(struct wlr_seat *s) {
+	struct wlr_drag *active = s->drag;
+	return drag.id && held[272] && drag.press_serial && active &&
+		s->drag_serial == drag.press_serial && active->grab_type == WLR_DRAG_GRAB_KEYBOARD_POINTER &&
+		s->pointer_state.grab == &active->pointer_grab && s->keyboard_state.grab == &active->keyboard_grab;
+}
 #ifdef GHOST_FX
 // One pending pair per output slot, so a single request pairs every output.
 static bool pair_pending[OUTPUTS];
@@ -81,6 +97,7 @@ void ghost_remove(struct sway_output *o) {
 	for (int i = 0; i < OUTPUTS; ++i) {
 		if (slots[i] == o) {
 			slots[i] = NULL;
+			rendered[i].seq = 0;
 #ifdef GHOST_FX
 			pair_pending[i] = false;
 #endif
@@ -276,6 +293,7 @@ void ghost_dirty(struct wlr_scene_output *scene) {
 bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
 	struct wlr_output *out = o->wlr_output;
 	if (connected && !server.session_lock.lock) capture(o, state);
+	struct overlay_state overlay_state = {0};
 	struct wlr_texture *clean = wlr_texture_from_buffer(out->renderer, state->buffer);
 	if (!clean) {
 		o->ghost_seq = 0;
@@ -283,7 +301,7 @@ bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
 	}
 #ifdef GHOST_FX
 	struct wlr_texture *overlay = NULL;
-	if (connected && !server.session_lock.lock && !ghost_overlay(o, &overlay)) {
+	if (connected && !server.session_lock.lock && !ghost_overlay(o, &overlay, &overlay_state)) {
 		wlr_texture_destroy(clean);
 		o->ghost_seq = 0;
 		return false;
@@ -314,9 +332,16 @@ bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
 	if (overlay) wlr_texture_destroy(overlay);
 #else
 	bool ok = wlr_render_pass_submit(pass);
-	if (ok && connected && !server.session_lock.lock) ok = ghost_paint(o, state->buffer);
+	if (ok && connected && !server.session_lock.lock) ok = ghost_paint(o, state->buffer, &overlay_state);
 #endif
 	if (!ok) o->ghost_seq = 0;
+	for (int i = 0; ok && o->ghost_seq && i < OUTPUTS; ++i) {
+		if (slots[i] != o) continue;
+		rendered[i].seq = o->ghost_seq;
+		rendered[i].commit = out->commit_seq + 1;
+		rendered[i].overlay = overlay_state;
+		break;
+	}
 	wlr_texture_destroy(clean);
 	pixman_region32_t full;
 	pixman_region32_init_rect(&full, 0, 0, out->width, out->height);
@@ -344,7 +369,6 @@ static struct wlr_keyboard keyboard;
 static struct reply view;
 static struct wlr_text_input_v3 *editor;
 static uint64_t last_permit, serial;
-static bool held[768];
 static bool axis[2];
 
 static uint64_t identity(struct wlr_surface *surface) {
@@ -449,6 +473,7 @@ struct mapping {
 	uint64_t output, workspace;
 	int x, y, w, h, transform;
 	float scale;
+	struct wlr_box work_area;
 };
 
 static void observe(void) {
@@ -462,8 +487,9 @@ static void observe(void) {
 		.pointer = identity(s->pointer_state.focused_surface),
 		.x = c->x * 1000, .y = c->y * 1000};
 	if (server.session_lock.lock || !snapshot(fresh.keyboard) ||
-			seat->cursor->active_constraint || s->drag ||
-			wlr_seat_pointer_has_grab(s) || wlr_seat_keyboard_has_grab(s)) {
+			seat->cursor->active_constraint ||
+			(!owned_data_drag(s) && (s->drag ||
+				wlr_seat_pointer_has_grab(s) || wlr_seat_keyboard_has_grab(s)))) {
 		fresh.status = UNAVAILABLE;
 	}
 	struct sway_output *o;
@@ -477,7 +503,7 @@ static void observe(void) {
 		struct sway_workspace *ws = o->current.active_workspace;
 		struct wlr_output *out = o->wlr_output;
 		layout[n++] = (struct mapping){o->node.id, ws ? ws->node.id : 0,
-			o->lx, o->ly, out->width, out->height, out->transform, out->scale};
+			o->lx, o->ly, out->width, out->height, out->transform, out->scale, work_area(o)};
 	}
 	wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, describe, &fresh);
 	editor = NULL;
@@ -511,7 +537,6 @@ static void observe(void) {
 
 static bool in_transition, pending_loss;
 static void revoke_seat(void);
-static struct { uint64_t id; double x, y; } drag;
 
 static void transition(int code, bool down) {
 	in_transition = true;
@@ -561,16 +586,22 @@ static void revoke_seat(void) {
 	deadline = 0;
 	mark.output = 0;
 	ghost_clear();
-	// Return an in-surface drag to its origin before releasing. A client
-	// can still act on release, so retain UNCERTAIN until reconciliation.
-	if (drag.id && held[272] && !server.session_lock.lock &&
+	// Ending a data-device grab cancels the protocol drop. A gesture in
+	// the app may still act on release, so always keep the uncertain receipt.
+	if (owned_data_drag(seat->wlr_seat)) {
+		struct wlr_drag *data = seat->wlr_seat->drag;
+		// Cancel the source as well as the grab. Ending only the grab leaves
+		// the old data source active and the next drag cannot replace it.
+		if (data->source) wlr_data_source_destroy(data->source);
+		else wlr_seat_pointer_end_grab(seat->wlr_seat);
+	} else if (drag.id && held[272] && !server.session_lock.lock &&
 			identity(hit(drag.x, drag.y)) == drag.id &&
 			identity(seat->wlr_seat->pointer_state.focused_surface) == drag.id &&
 			wlr_cursor_warp(seat->cursor->cursor, NULL, drag.x, drag.y)) {
 		seatop_pointer_motion(seat, now() / 1000000);
 		wlr_seat_pointer_notify_frame(seat->wlr_seat);
 	}
-	drag.id = 0;
+	memset(&drag, 0, sizeof(drag));
 	for (int i = 0; i < 768; ++i) {
 		if (held[i]) {
 			uncertain = true;
@@ -611,6 +642,9 @@ static int expired(void *data) {
 static void focus_changed(struct wl_listener *listener, void *data) {
 	epoch++;
 	if (!connected || releasing) return;
+	// These focus and grab signals are emitted synchronously while Sway
+	// starts the data drag for our press, or finishes our drop.
+	if (drag.starting || (drag.id && in_transition && !held[272])) return;
 	if (in_transition) {
 		pending_loss = true;
 		return;
@@ -627,7 +661,7 @@ static void focus_changed(struct wl_listener *listener, void *data) {
 	}
 }
 
-static struct wl_listener listeners[7];
+static struct wl_listener listeners[9];
 static struct wl_event_source *stop_source;
 
 static void layout_changed(struct wl_listener *listener, void *data) {
@@ -637,9 +671,22 @@ static void layout_changed(struct wl_listener *listener, void *data) {
 void ghost_finish(void) {
 	if (!seat) return;
 	connected = false;
-	for (int i = 0; i < 7; ++i) wl_list_remove(&listeners[i].link);
+	for (int i = 0; i < 9; ++i) wl_list_remove(&listeners[i].link);
 	wlr_pointer_finish(&pointer);
 	wlr_keyboard_finish(&keyboard);
+}
+
+static void request_drag(struct wl_listener *listener, void *data) {
+	struct wlr_seat_request_start_drag_event *request = data;
+	struct wlr_seat *s = seat->wlr_seat;
+	drag.starting = connected && drag.id && held[272] && !s->drag &&
+		drag.press_serial && request->serial == drag.press_serial &&
+		identity(request->origin) == drag.id &&
+		wlr_seat_validate_pointer_grab_serial(s, request->origin, request->serial);
+}
+
+static void started_drag(struct wl_listener *listener, void *data) {
+	drag.starting = false;
 }
 
 static void watch_seat(void) {
@@ -655,6 +702,12 @@ static void watch_seat(void) {
 	watchdog = wl_event_loop_add_timer(server.wl_event_loop, expired, NULL);
 	listeners[6].notify = layout_changed;
 	wl_signal_add(&root->output_layout->events.change, &listeners[6]);
+	// Recognize a valid request before the existing Sway start handler emits
+	// grab signals. Sway remains responsible for accepting the request.
+	listeners[7].notify = request_drag;
+	wl_list_insert(&s->events.request_start_drag.listener_list, &listeners[7].link);
+	listeners[8].notify = started_drag;
+	wl_signal_add(&s->events.start_drag, &listeners[8]);
 	stop_source = wl_event_loop_add_fd(server.wl_event_loop, STOP, WL_EVENT_READABLE, on_stop, NULL);
 	if (!watchdog || !stop_source) abort();
 }
@@ -664,7 +717,10 @@ static bool pointer_in_box(struct request *r, struct sway_output *o) {
 	struct wlr_cursor *c = seat->cursor->cursor;
 	if (!r->box[2] || !r->box[3] || o->wlr_output->transform) return false;
 	double s = o->wlr_output->scale;
-	double x = (c->x - o->lx) * s, y = (c->y - o->ly) * s;
+	// A buffer pixel mapped to logical coordinates and back can land a
+	// fraction below its original integer at a scale such as 1.5.
+	double x = floor((c->x - o->lx) * s + 1e-7);
+	double y = floor((c->y - o->ly) * s + 1e-7);
 	return x >= r->box[0] && y >= r->box[1] &&
 		x < r->box[0] + r->box[2] && y < r->box[1] + r->box[3];
 }
@@ -819,12 +875,18 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 		return launch(r, len);
 	case ANCHOR: {
 		struct sway_container *c = lookup(r->a);
-		if (!ready(c) || r->b < 0 || r->b > 1 ||
-				!ghost_anchor(r->a, r->b, r->literal, len,
+		if (!ready(c) || r->b < 0 || r->b > 1) return CHANGED;
+		ghost_prune_anchors(window_exists);
+		if (!ghost_anchor(r->a, r->b, r->literal, len,
 				c->current.content_width, c->current.content_height)) return CHANGED;
 		repaint();
 		return SUBMITTED;
 	}
+	case MARKS_CLEAR:
+		if (len) return UNAVAILABLE;
+		ghost_clear_annotations();
+		repaint();
+		return SUBMITTED;
 	case FIND:
 		if (!ghost_find(r->output, r->literal, len, r->a,
 				o->wlr_output->width, o->wlr_output->height)) return CHANGED;
@@ -832,15 +894,30 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 		return SUBMITTED;
 	case SCAN:
 		if (len || !r->b || !r->a || view.hit != (uint64_t)r->a || view.pointer != view.hit) return CHANGED;
+		if (r->surface && (r->surface != view.hit || !pointer_in_box(r, o))) return CHANGED;
 		r->surface = view.hit;
 		r->a = 0;
 		r->op = WHEEL;
 		return dispatch(r, o);
 	case DRAG: {
-		if (!r->b || view.hit != (uint64_t)r->b || view.pointer != view.hit ||
-				view.keyboard != view.hit) return CHANGED;
+		struct wlr_seat *s = seat->wlr_seat;
+		bool data_drag = owned_data_drag(s);
 		int64_t phase = r->a;
+		if (!r->b || view.hit != (uint64_t)r->b ||
+				(!data_drag && (view.pointer != view.hit || view.keyboard != view.hit))) return CHANGED;
+		if ((phase == PRESS || phase == DROP) && len == 4) {
+			struct point p;
+			memcpy(&p, r->literal, sizeof(p));
+			r->box[0] = p.x;
+			r->box[1] = p.y;
+			r->box[2] = r->box[3] = 1;
+			if (!pointer_in_box(r, o)) return CHANGED;
+			len = 0;
+		}
 		if (phase == PRESS && !held[272] && !drag.id && !len) {
+			for (size_t i = 0; i < sizeof(held) / sizeof(*held); ++i) {
+				if (held[i]) return CHANGED;
+			}
 			drag.id = view.hit;
 			drag.x = seat->cursor->cursor->x;
 			drag.y = seat->cursor->cursor->y;
@@ -856,11 +933,19 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 			r->b = p.y;
 			return dispatch(r, o);
 		} else if (phase != DROP || len) return CHANGED;
+		if (data_drag) {
+			// The focus of the protocol drag (not normal pointer focus)
+			// must still be the original surface when the button goes up.
+			if (identity(s->drag->focus) != drag.id) return CHANGED;
+			transition(272, false);
+			memset(&drag, 0, sizeof(drag));
+			return r->generation == generation ? SUBMITTED : UNCERTAIN;
+		}
 		r->op = BUTTON;
 		r->a = 272;
 		r->b = phase == PRESS;
 		r->surface = drag.id;
-		if (phase == PRESS) {
+		if (phase == PRESS && !r->box[2]) {
 			// The press is where the pointer already rests on the dragged surface.
 			struct wlr_cursor *c = seat->cursor->cursor;
 			double s = o->wlr_output->scale;
@@ -869,7 +954,8 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 			r->box[2] = r->box[3] = 1;
 		}
 		int status = dispatch(r, o);
-		if (!held[272]) drag.id = 0;
+		if (phase == PRESS && held[272]) drag.press_serial = s->pointer_state.grab_serial;
+		if (!held[272]) memset(&drag, 0, sizeof(drag));
 		return status;
 	}
 	default: return dispatch(r, o);
@@ -920,7 +1006,8 @@ static int command(int fd, uint32_t mask, void *data) {
 		}
 		list_free(results);
 #endif
-	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS || r.op == FIELDS) {
+	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS ||
+			r.op == FIELDS || r.op == WORK_AREA || r.op == OVERLAY_RENDER) {
 		if (!o || !r.seq || o->ghost_seq != r.seq || epoch != r.epoch ||
 				o->ghost_epoch != epoch || generation != r.generation) result.status = CHANGED;
 		if (!result.status && r.op == FIELDS) {
@@ -930,9 +1017,37 @@ static int command(int fd, uint32_t mask, void *data) {
 		} else if (!result.status && r.op == WINDOWS) {
 			result.count = 0;
 			extra = (struct iovec){windows, window_count * sizeof(*windows)};
+		} else if (!result.status && r.op == WORK_AREA) {
+			static uint64_t area[5];
+			struct wlr_box box = work_area(o);
+			struct sway_workspace *ws = o->current.active_workspace;
+			struct sway_container *full = root->fullscreen_global ?: (ws ? ws->current.fullscreen : NULL);
+			area[0] = (int64_t)box.x;
+			area[1] = (int64_t)box.y;
+			area[2] = box.width;
+			area[3] = box.height;
+			area[4] = full && full->view ? identity(full->view->surface) : 0;
+			result.count = 0;
+			extra = (struct iovec){area, sizeof(area)};
 		} else if (!result.status && r.op == LIST_MARKS) {
 			result.count = 0;
 			extra.iov_base = ghost_list(r.a, &extra.iov_len, &result.enabled);
+		} else if (!result.status && r.op == OVERLAY_RENDER) {
+			static uint64_t counts[2];
+			int i = slot_for(o);
+			if (i < 0 || o->ghost_early || rendered[i].seq != r.seq ||
+					rendered[i].commit != o->wlr_output->commit_seq) {
+				result.status = CHANGED;
+			} else {
+				struct overlay_state *overlay = &rendered[i].overlay;
+				counts[0] = overlay->layers;
+				counts[1] = 0;
+				for (size_t k = 0; k < overlay->n_ink; ++k) {
+					if (overlay->ink[k].anchor == (uint64_t)r.a) counts[1] += overlay->ink[k].count;
+				}
+				result.count = 0;
+				extra = (struct iovec){counts, sizeof(counts)};
+			}
 		}
 	} else if (r.op == DRAW) {
 		if (!o || view.status || r.generation != generation || r.epoch != epoch ||
@@ -956,7 +1071,7 @@ static int command(int fd, uint32_t mask, void *data) {
 			}
 		}
 #endif
-	} else if (r.op == SAMPLE || r.op == MARK || r.op == CLEAR) {
+	} else if (r.op == SAMPLE || r.op == MARK || r.op == CLEAR || r.op == HIDE_DRAWING) {
 		if (r.op == MARK) {
 			if (o && r.generation == generation && !view.status &&
 					r.a >= 0 && r.a < o->wlr_output->width &&
@@ -968,6 +1083,7 @@ static int command(int fd, uint32_t mask, void *data) {
 			}
 		}
 		if (r.op == CLEAR) { mark.output = 0; ghost_clear(); }
+		if (r.op == HIDE_DRAWING) ghost_clear_drawing();
 		repaint();
 	} else if (r.op == HEARTBEAT) {
 		if (uncertain) {

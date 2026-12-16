@@ -14,7 +14,9 @@ use super::anticipate::{Context, Mode};
 mod direct;
 pub use direct::client;
 mod review;
+mod routing;
 pub use review::{Review, Reviewed};
+pub use routing::Procedure;
 
 #[cfg(test)]
 mod tests;
@@ -74,13 +76,11 @@ pub enum Question<'a> {
     /// Speech only. The caller offers an ordered list of exact spans.
     Partition {
         words: &'a str,
-        parts: &'a [&'a str],
+        options: &'a [Vec<&'a str>],
     },
     Procedure {
         words: &'a str,
-        operation: &'a str,
-        skill: &'a str,
-        slots: &'a std::collections::BTreeMap<String, String>,
+        options: &'a [Procedure<'a>],
     },
 
     Speech {
@@ -162,8 +162,8 @@ pub enum Icon {
 #[derive(Debug, PartialEq)]
 pub enum Answer {
     Family(String),
-    Partition,
-    Procedure,
+    Partition(usize),
+    Procedure(usize),
     Speech {
         addressed: Option<bool>,
         complete: Option<bool>,
@@ -302,7 +302,7 @@ impl Question<'_> {
         match self {
             Self::Family { .. } => &["family"],
             Self::Partition { .. } => &["partition"],
-            Self::Procedure { .. } => &["family", "skill", "slots"],
+            Self::Procedure { .. } => &["family", "skill"],
             Self::Speech { .. } => &["addressed", "complete", "cut", "mode"],
             Self::Target { .. } => &["supported", "target"],
             Self::Locate { .. } => &["present", "location"],
@@ -328,53 +328,24 @@ impl Question<'_> {
                 }
                 json!({"words":bounded(words)?})
             }
-            Self::Partition { words, parts } => {
-                if now.context.mode != Mode::Desktop || !(1..=8).contains(&parts.len()) {
+            Self::Partition { words, options } => {
+                if now.context.mode != Mode::Desktop {
                     return None;
                 }
-                let mut rest = bounded(words)?;
-                for part in *parts {
-                    rest = rest.split_once(bounded(part)?)?.1;
-                }
-                // Keep words first. Reordering the state object to put
-                // parts first lost 9/45 correct accepts on the tuning set.
-                #[derive(Serialize)]
-                struct Split<'a> {
-                    words: &'a str,
-                    parts: &'a [&'a str],
-                }
-                let state = serde_json::to_string(&Split { words, parts }).ok()?;
-                return Some((json!([state]), questions));
+                return Some((
+                    routing::partitions(words, options, &mut questions)?,
+                    questions,
+                ));
             }
-            Self::Procedure {
-                words,
-                operation,
-                skill,
-                slots,
-            } => {
-                if now.context.mode != Mode::Desktop
-                    || slots.len() > 8
-                    || slots.values().any(|v| v.is_empty() || !words.contains(v))
-                {
+            Self::Procedure { words, options } => {
+                if now.context.mode != Mode::Desktop {
                     return None;
                 }
-                #[derive(Serialize)]
-                struct Binding<'a> {
-                    words: &'a str,
-                    skill: &'a str,
-                    operation: &'a str,
-                    slots: &'a std::collections::BTreeMap<String, String>,
-                }
-                let state = serde_json::to_string(&Binding {
-                    words: bounded(words)?,
-                    skill: bounded(skill)?,
-                    operation: bounded(operation)?,
-                    slots,
-                })
-                .ok()?;
-                return Some((json!([state]), questions));
+                return Some((
+                    routing::procedures(words, options, &mut questions)?,
+                    questions,
+                ));
             }
-
             Self::Speech { words, labels } => {
                 if labels.len() > 16 || labels.iter().any(|label| label.len() > 128) {
                     return None;
@@ -516,19 +487,17 @@ impl Question<'_> {
                 (name != "none" && QUESTIONS["family"]["criteria"].get(name).is_some())
                     .then(|| Answer::Family(name.to_owned()))?
             }
-            Self::Partition { .. } => {
-                (pick("partition", 0.25)? == "match").then_some(Answer::Partition)?
+            Self::Partition { options, .. } => {
+                Answer::Partition(routing::index(pick("partition", 0.25)?, options.len())?)
             }
-            Self::Procedure { operation, .. } => {
+            Self::Procedure { options, .. } => {
+                let i = routing::index(pick("skill", 0.25)?, options.len())?;
                 let family = pick("family", 0.80)?;
-                (family == *operation
+                (family == options[i].operation
                     && family != "none"
-                    && QUESTIONS["family"]["criteria"].get(family).is_some()
-                    && pick("skill", 0.25)? == "match"
-                    && pick("slots", 0.35)? == "match")
-                    .then_some(Answer::Procedure)?
+                    && QUESTIONS["family"]["criteria"].get(family).is_some())
+                .then_some(Answer::Procedure(i))?
             }
-
             Self::Speech { .. } => {
                 let addressed = predicate(&rows["addressed"]);
                 let mode = pick("mode", 0.70);

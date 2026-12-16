@@ -1,0 +1,19 @@
+{
+  "name": "number matching items",
+  "examples": [
+    "Number all mentions of privacy"
+  ],
+  "family": "draw",
+  "pattern": "number (?:all |every |the )?(?:mentions? of |matches for )?(?<query>.+?)",
+  "slots": [
+    "query"
+  ],
+  "steps": [
+    {
+      "op": "number",
+      "target": "$query",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

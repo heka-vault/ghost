@@ -18,5 +18,6 @@
       "destination": "$destination"
     }
   ],
-  "forbid": []
+  "forbid": [],
+  "fallback": true
 }

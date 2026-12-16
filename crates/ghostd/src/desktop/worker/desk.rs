@@ -22,9 +22,19 @@ use super::super::evidence::{self, Expect, Seen, Snapshot, TextCoverage, Ticket}
 use super::super::perception::{Index, protect};
 use super::super::pointer::Failure;
 use super::super::seat::{
-    self, Crops, Done, Label, Outcome, Placement, Reason, Request, Resolved, Times, View,
-    WindowInfo, now_ns,
+    self, Crops, Done, Label, Outcome, Reason, Request, Resolved, Times, View, WindowInfo, now_ns,
 };
+
+#[path = "../seat/mark_actions.rs"]
+mod mark_actions;
+#[path = "../seat/pointer_actions.rs"]
+mod pointer_actions;
+#[path = "../seat/window_actions.rs"]
+mod window_actions;
+
+#[cfg(test)]
+#[path = "../seat/action_lab.rs"]
+mod action_lab;
 
 /// How long a Look waits for text read from a current export.
 const LOOK: Duration = Duration::from_millis(1800);
@@ -60,6 +70,9 @@ pub struct Desk {
     refusals: AtomicU8,
     /// Monotonic ns until which the heartbeat keeps the plain views warm.
     warm_until: Arc<AtomicU64>,
+    stop: compositor::Stop,
+    window_reference: Option<(u64, u64)>,
+    action_view: Option<pointer_actions::CachedActionView>,
 }
 
 /// A number of the announced view: its ticket and the words it showed.
@@ -88,7 +101,7 @@ impl Desk {
             client,
             observer,
             permit,
-            stop: _,
+            stop,
         } = compositor::attach(seat.0)?;
         let capture = Arc::new(Capture::from_seat(observer).ok_or(std::io::ErrorKind::Other)?);
         let recorder = evidence::Recorder::start(&capture).ok_or(std::io::ErrorKind::Other)?;
@@ -140,6 +153,9 @@ impl Desk {
             pairs,
             refusals: AtomicU8::new(0),
             warm_until,
+            stop,
+            window_reference: None,
+            action_view: None,
         })
     }
 
@@ -163,7 +179,11 @@ impl Desk {
             Request::Bubble(_) => "bubble",
             Request::Click { .. } => "click",
             Request::Type(..) => "type",
-            Request::Window(_) => "window",
+            Request::Window(_) | Request::ManageWindow(_) => "window",
+            Request::ActionView(_) => "action view",
+            Request::Drag(_) => "drag",
+            Request::Scroll(_) => "scroll",
+            Request::Annotate(_) => "annotate",
             Request::Launch(_) => "launch",
             Request::Find(_) => "find",
         };
@@ -188,12 +208,16 @@ impl Desk {
         }
         match request {
             Request::Look => Reply::Look(self.look().await),
+            Request::ActionView(target) => Reply::ActionView(self.action_view(target).await),
             // Feedback only: no permit, no view consumed.
             Request::Bubble(text) => Reply::Done(self.bubble(text.as_ref().map(|t| t.0.as_str()))),
             other => {
                 // Any action consumes the announced view, whatever its outcome.
                 let view = self.view.take();
                 self.permit.clear();
+                if !matches!(other, Request::Drag(_) | Request::Scroll(_)) {
+                    self.action_view = None;
+                }
                 Reply::Done(match other {
                     Request::Click { view: id, number } => match view {
                         Some((v, tickets)) if v == id => {
@@ -214,7 +238,17 @@ impl Desk {
                         }
                     },
                     Request::Type(text, into) => self.type_text(&text.0, into.as_deref()).await,
-                    Request::Window(place) => self.place(place).await,
+                    Request::Window(place) => {
+                        self.window_action(
+                            seat::WindowAction::Place(seat::WindowTarget::Focused, place),
+                            true,
+                        )
+                        .await
+                    }
+                    Request::ManageWindow(action) => self.window_action(action, false).await,
+                    Request::Drag(action) => self.drag_path(action).await,
+                    Request::Scroll(action) => self.scroll_page(action).await,
+                    Request::Annotate(action) => self.mark_action(action).await,
                     Request::Launch(name) => self.launch(&name).await,
                     Request::Find(words) => {
                         let done = self.find(&words).await;
@@ -231,7 +265,7 @@ impl Desk {
                             _ => done,
                         }
                     }
-                    Request::Look | Request::Bubble(_) => unreachable!(),
+                    Request::Look | Request::Bubble(_) | Request::ActionView(_) => unreachable!(),
                 })
             }
         }
@@ -242,7 +276,7 @@ impl Desk {
     fn bubble(&mut self, text: Option<&str>) -> Done {
         let mut client = lock(&self.client);
         let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-            return match client.hide() {
+            return match client.hide_drawing() {
                 Ok(()) => Done::refused(Outcome::Verified),
                 Err(_) => Done::refused(Outcome::Unavailable),
             };
@@ -419,6 +453,29 @@ impl Desk {
         // for every output's text to be read from a current one.
         self.sample();
         let start_at = Instant::now();
+        // What each output showed when the request came: partial text is
+        // enough only once a whole page at least this new has been read, so
+        // text drawn just before the request (a second button with the same
+        // name) is never missing from the view.
+        let shown: Vec<(u32, u64, u64)> = self
+            .capture
+            .nodes()
+            .into_iter()
+            .filter_map(|n| {
+                self.capture
+                    .arrival(n)
+                    .map(|a| (n, a.generation, a.sequence))
+            })
+            .collect();
+        let read_since = |s: &Snapshot| {
+            s.coverage.text == TextCoverage::Current
+                || s.coverage.page.is_some_and(|p| {
+                    shown
+                        .iter()
+                        .find(|(n, _, _)| *n == s.node)
+                        .is_none_or(|&(_, g, q)| p.generation != g || p.sequence >= q)
+                })
+        };
         let mut asked = Instant::now();
         let snapshots = loop {
             let nodes = self.capture.nodes();
@@ -433,19 +490,25 @@ impl Desk {
                 .iter()
                 .any(|s| s.candidates.iter().any(|c| c.words.is_some()));
             let read = snaps.iter().all(|s| s.coverage.text != TextCoverage::None);
+            let since = snaps.iter().all(read_since);
             let ready = !nodes.is_empty()
                 && snaps.len() == nodes.len()
                 && (snaps
                     .iter()
                     .all(|s| s.coverage.text == TextCoverage::Current)
-                    || (named && read && waited >= Duration::from_millis(250))
-                    || (named && waited >= Duration::from_millis(900)));
+                    || (named && read && since && waited >= Duration::from_millis(250))
+                    || (named && since && waited >= Duration::from_millis(900)));
             if ready {
                 break snaps;
             }
             if Instant::now() >= end {
                 if snaps.is_empty() {
                     return None;
+                }
+                if !since {
+                    debug(format_args!(
+                        "look: deadline before a page read since the request"
+                    ));
                 }
                 break snaps;
             }
@@ -489,6 +552,47 @@ impl Desk {
             })
         });
         found.sort_by_key(|(node, rect, _, _)| (*node, rect[1] / 8, rect[0]));
+        // A dialog in front: what lies behind it cannot be pressed, so it
+        // is not offered. Only the dialog's own controls are.
+        let windows = self.windows().await.unwrap_or_default();
+        let infos: Vec<WindowInfo> = windows
+            .iter()
+            .filter(|w| w.id != 0)
+            .map(|w| WindowInfo {
+                id: w.id,
+                output: w.output,
+                focused: w.focused,
+                bounds: w.bounds,
+                app_id: w.app_id.clone(),
+            })
+            .collect();
+        let visible: Vec<WindowInfo> = infos
+            .iter()
+            .zip(windows.iter().filter(|w| w.id != 0))
+            .filter(|(_, w)| !w.minimized)
+            .map(|(i, _)| i.clone())
+            .collect();
+        // Whether a label's pixels lie inside a window's own rectangle.
+        let on = |node: u32, rect: [u32; 4], w: &WindowInfo| {
+            self.frame(node)
+                .and_then(|f| f.stamp())
+                .filter(|s| s.output == w.output)
+                .and_then(|s| buffer_rect(&s, w.bounds))
+                .is_some_and(|d| evidence::tiles::contains(d, rect))
+        };
+        if let Some(dialog) = crate::desktop::vision::locate::in_front(&visible) {
+            let before = found.len();
+            found.retain(|(node, rect, _, _)| on(*node, *rect, dialog));
+            debug(format_args!(
+                "look: a dialog in front; {} of {before} labels are on it",
+                found.len()
+            ));
+        }
+        // The window in focus reads first, in its own reading order, so a
+        // reading of the screen starts with what the person is looking at.
+        if let Some(focused) = visible.iter().find(|w| w.focused) {
+            found.sort_by_key(|(node, rect, _, _)| !on(*node, *rect, focused));
+        }
         debug(format_args!(
             "look: {} labels on {} outputs",
             found.len(),
@@ -538,22 +642,11 @@ impl Desk {
             tickets.push((number, ticket, words.clone()));
             labels.push(Label { number, words });
         }
-        let windows = self.windows().await.unwrap_or_default();
         self.view = Some((view, tickets));
         Some(View {
             view,
             labels,
-            windows: windows
-                .iter()
-                .filter(|w| w.id != 0)
-                .map(|w| WindowInfo {
-                    id: w.id,
-                    output: w.output,
-                    focused: w.focused,
-                    bounds: w.bounds,
-                    app_id: w.app_id.clone(),
-                })
-                .collect(),
+            windows: infos,
             frame_ns,
             ready_ns,
         })
@@ -638,6 +731,43 @@ impl Desk {
                 asked = Instant::now();
             }
             sleep(Duration::from_millis(4)).await;
+        }
+    }
+
+    /// Distinct controls showing `words` on `node`, read from a whole page
+    /// at least as new as the screen now: waits up to 1.5 s for that read,
+    /// then counts what the evidence has.
+    async fn same_named(&self, node: u32, words: &str) -> usize {
+        let now = self
+            .capture
+            .arrival(node)
+            .map(|a| (a.generation, a.sequence));
+        let end = Instant::now() + Duration::from_millis(1500);
+        let mut asked = Instant::now();
+        loop {
+            let snap = self.reader.snapshot(node);
+            let read = snap.as_ref().is_some_and(|s| {
+                s.coverage.text == TextCoverage::Current
+                    || s.coverage.page.is_some_and(|p| {
+                        now.is_none_or(|(g, q)| p.generation != g || p.sequence >= q)
+                    })
+            });
+            if read || Instant::now() >= end {
+                let Some(snap) = snap else {
+                    return 0;
+                };
+                let seen: Vec<([u32; 4], &str)> = snap
+                    .candidates
+                    .iter()
+                    .filter_map(|c| Some((c.rect, c.words.as_ref()?.0.trim())))
+                    .collect();
+                return crate::desktop::vision::locate::same_named(words, &seen);
+            }
+            if asked.elapsed() >= Duration::from_millis(60) {
+                self.sample_on(Some(node));
+                asked = Instant::now();
+            }
+            sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -739,6 +869,13 @@ impl Desk {
         let Some((ticket, rect)) = self.current(ticket, words).await else {
             return Done::refused(Outcome::Changed);
         };
+        // A control with the same name drawn since the view was taken (a
+        // lagging redraw) makes the target one of two: nothing is pressed,
+        // and the coordinator looks again and asks which one.
+        if self.same_named(node, words).await > 1 {
+            debug(format_args!("click: the target is no longer the only one"));
+            return Done::refused(Outcome::Changed);
+        }
         let Some(effect) = self.reader.prepare(&ticket, Expect::Press) else {
             debug(format_args!("click: no effect test"));
             return Done::refused(Outcome::Changed);
@@ -1323,90 +1460,6 @@ impl Desk {
     }
 
     /// The focused window, placed and checked in the scene on a fresh export.
-    async fn place(&mut self, place: Placement) -> Done {
-        let mut times = Times::default();
-        let Some(before) = self.windows().await else {
-            return Done::refused(Outcome::Changed);
-        };
-        let Some(window) = before.iter().find(|w| w.id != 0 && w.focused) else {
-            return Done::refused(Outcome::Refused);
-        };
-        let outputs: Vec<&Window> = before.iter().filter(|w| w.id == 0).collect();
-        let Ok(node) = u32::try_from(window.output) else {
-            return Done::refused(Outcome::Unavailable);
-        };
-        let Some(stamp) = self.export(node, 0, HOVER, |s| s.commit != 0).await else {
-            return Done::refused(Outcome::Unavailable);
-        };
-        times.evidence_ns = stamp.sample_ns;
-        let before_frame = self.frame(node);
-        times.permit_ns = now_ns();
-        let id = window.id;
-        match self
-            .submit(
-                node,
-                stamp.sample_ns.saturating_sub(1),
-                |_| true,
-                |c| c.window(Some(id), place.op()),
-            )
-            .await
-        {
-            Ok(_) => times.input_ns = now_ns(),
-            Err(Failure::Uncertain) => return uncertain(times),
-            Err(_) => return Done::refused(Outcome::Changed),
-        }
-        let sent = times.input_ns;
-        let end = Instant::now() + EFFECT;
-        let mut placed = false;
-        let mut after_node = node;
-        let mut moved_to = window.bounds;
-        while Instant::now() < end && !placed {
-            let Some(fresh) = self
-                .export(node, sent, Duration::from_millis(80), |s| s.commit != 0)
-                .await
-            else {
-                continue;
-            };
-            times.fresh_ns = fresh.sample_ns;
-            let Ok(now) = lock(&self.client).windows_at(fresh) else {
-                continue;
-            };
-            let Some(w) = now.iter().find(|w| w.id == window.id) else {
-                break;
-            };
-            placed = placed_as(place, window, w, &outputs);
-            after_node = u32::try_from(w.output).unwrap_or(node);
-            moved_to = w.bounds;
-        }
-        times.verified_ns = now_ns();
-        // The window's own rectangle on each side, so Jev compares the
-        // window before and after rather than two whole outputs.
-        let crops = match (before_frame, self.frame(after_node)) {
-            (Some(b), Some(a)) => {
-                let whole = |f: &Frame| [0, 0, f.size()[0], f.size()[1]];
-                let own = |f: &Frame, bounds| {
-                    f.stamp()
-                        .and_then(|s| buffer_rect(&s, bounds))
-                        .unwrap_or_else(|| whole(f))
-                };
-                let (rb, ra) = (own(&b, window.bounds), own(&a, moved_to));
-                self.crops(&b, rb, &a, ra).await
-            }
-            _ => None,
-        };
-        Done {
-            outcome: if placed {
-                Outcome::Verified
-            } else {
-                Outcome::Unverified
-            },
-            times,
-            crops,
-            count: 0,
-            reason: None,
-        }
-    }
-
     /// A trusted desktop entry chosen by its visible name, then a new
     /// window of it in the scene. A launch receipt alone proves nothing.
     async fn launch(&mut self, name: &str) -> Done {
@@ -1708,36 +1761,6 @@ fn buffer_rect(stamp: &Stamp, [x, y, w, h]: [i32; 4]) -> Option<[u32; 4]> {
     })
 }
 
-fn placed_as(place: Placement, old: &Window, new: &Window, outputs: &[&Window]) -> bool {
-    let Some(out) = outputs.iter().find(|o| o.output == old.output) else {
-        return false;
-    };
-    let [ox, oy, ow, oh] = out.bounds;
-    let [x, y, w, h] = new.bounds;
-    let near = |a: i32, b: i32| (a - b).abs() <= 2;
-    // The panel reserves the top of each output; halves sit below it.
-    let half = |left: bool| {
-        new.output == old.output
-            && near(w, ow / 2)
-            && near(x, if left { ox } else { ox + ow / 2 })
-            && y >= oy
-            && y + h <= oy + oh
-            && h >= oh / 2
-    };
-    match place {
-        Placement::Left => half(true),
-        Placement::Right => half(false),
-        Placement::OtherMonitor => new.output != 0 && new.output != old.output,
-        Placement::Full => new.output == old.output && near(w, ow) && h >= oh * 9 / 10,
-        Placement::Front => new.focused,
-        Placement::Minimize => new.minimized,
-        Placement::TopLeft
-        | Placement::TopRight
-        | Placement::BottomLeft
-        | Placement::BottomRight => new.output == old.output && near(w, ow / 2) && h < oh * 6 / 10,
-    }
-}
-
 /// A visible desktop entry whose Name is exactly the spoken name, from the
 /// session's own data directories. A unique match only.
 fn desktop_entry(name: &str) -> Option<String> {
@@ -2006,65 +2029,6 @@ mod tests {
         ] {
             assert_eq!(differs(&a, &b, rect, skip), n, "{rect:?} {skip:?}");
         }
-    }
-
-    fn window(id: u64, output: u64, bounds: [i32; 4]) -> Window {
-        Window {
-            id,
-            output,
-            focused: true,
-            minimized: false,
-            bounds,
-            output_name: String::new(),
-            app_id: String::new(),
-            title: String::new(),
-        }
-    }
-
-    #[test]
-    fn placement_is_judged_in_the_scene() {
-        let outputs = [
-            window(0, 3, [0, 0, 800, 600]),
-            window(0, 4, [800, 0, 800, 600]),
-        ];
-        let outputs: Vec<&Window> = outputs.iter().collect();
-        let old = window(7, 3, [90, 90, 620, 420]);
-        for (place, new, expected) in [
-            (Placement::Left, [0, 28, 400, 572], true),
-            (Placement::Left, [400, 28, 400, 572], false),
-            (Placement::Right, [400, 28, 400, 572], true),
-            (Placement::Full, [0, 28, 800, 572], true),
-            (Placement::TopLeft, [0, 28, 400, 286], true),
-            (Placement::Left, [90, 90, 620, 420], false),
-        ] {
-            let moved = window(7, 3, new);
-            assert_eq!(
-                placed_as(place, &old, &moved, &outputs),
-                expected,
-                "{place:?} {new:?}"
-            );
-        }
-        assert!(placed_as(
-            Placement::OtherMonitor,
-            &old,
-            &window(7, 4, [850, 90, 620, 420]),
-            &outputs
-        ));
-        assert!(!placed_as(
-            Placement::OtherMonitor,
-            &old,
-            &window(7, 3, [90, 90, 620, 420]),
-            &outputs
-        ));
-        assert!(
-            !placed_as(
-                Placement::OtherMonitor,
-                &old,
-                &window(7, 0, [0; 4]),
-                &outputs
-            ),
-            "hidden"
-        );
     }
 
     #[test]

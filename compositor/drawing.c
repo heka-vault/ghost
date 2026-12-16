@@ -17,12 +17,26 @@ struct layer {
 	size_t len;
 	char data[4000];
 	uint64_t anchor, style;
-} drawing, notes, found[OUTPUTS];
+} drawing, notes[MAX_WINDOWS], found[OUTPUTS];
 
-void ghost_clear(void) {
+void ghost_clear_drawing(void) {
 	memset(&drawing, 0, sizeof(drawing));
+}
+
+void ghost_clear_annotations(void) {
 	memset(&notes, 0, sizeof(notes));
 	memset(found, 0, sizeof(found));
+}
+
+void ghost_clear(void) {
+	ghost_clear_drawing();
+	ghost_clear_annotations();
+}
+
+void ghost_prune_anchors(bool (*exists)(uint64_t)) {
+	for (size_t i = 0; i < MAX_WINDOWS; i++) {
+		if (notes[i].anchor && !exists(notes[i].anchor)) notes[i] = (struct layer){0};
+	}
 }
 
 static bool dracula(void) {
@@ -72,6 +86,18 @@ static void contrast_stroke(cairo_t *cr) {
 	cairo_stroke(cr);
 }
 
+static bool caption_fits(cairo_t *cr, double x, double y, int w, int h) {
+	cairo_rectangle_list_t *clip = cairo_copy_clip_rectangle_list(cr);
+	bool fits = false;
+	for (int i = 0; i < clip->num_rectangles; ++i) {
+		cairo_rectangle_t b = clip->rectangles[i];
+		fits |= x - 7 >= b.x && y - 5 >= b.y &&
+			x + w + 7 <= b.x + b.width && y + h + 5 <= b.y + b.height;
+	}
+	cairo_rectangle_list_destroy(clip);
+	return fits;
+}
+
 static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *text, bool cool) {
 	cairo_new_path(cr);
 	double x = p[0].x, y = p[0].y;
@@ -105,12 +131,11 @@ static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *tex
 		int w, h;
 		pango_layout_get_pixel_size(layout, &w, &h);
 		g_object_unref(layout);
-		double x1, y1, x2, y2;
-		cairo_clip_extents(cr, &x1, &y1, &x2, &y2);
 		double left = p[1].x + 16;
-		if (left + w + 8 > x2) left = x - w - 16;
-		if (left >= x1 + 8 && y + h + 10 <= y2)
+		if (!caption_fits(cr, left, y + 5, w, h)) left = x - w - 16;
+		if (left >= 0 && caption_fits(cr, left, y + 5, w, h)) {
 			caption(cr, (struct point){left, y + 5}, text, s.bytes, false);
+		}
 		break;
 	}
 	case LABEL:
@@ -161,7 +186,42 @@ static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *tex
 }
 
 // Validate the whole list before replacing the old one. Never parse markup.
-static bool walk(cairo_t *cr, const char *data, size_t len, int width, int height, bool cool) {
+// Record each clipped mark before compositing it so the output can attest
+// to visible strokes without including the overlay in Ghost's plain view.
+static void clip_to(cairo_t *cr, pixman_region32_t *region) {
+	int count;
+	pixman_box32_t *boxes = pixman_region32_rectangles(region, &count);
+	for (int i = 0; i < count; i++) {
+		pixman_box32_t b = boxes[i];
+		cairo_rectangle(cr, b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+	}
+	cairo_clip(cr);
+}
+
+static bool paint_visible(cairo_t *cr, struct stroke stroke, struct point *p,
+		const char *text, bool cool, pixman_region32_t *clip) {
+	cairo_surface_t *ink = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+	cairo_t *mark = cairo_create(ink);
+	clip_to(mark, clip);
+	cairo_set_line_cap(mark, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(mark, CAIRO_LINE_JOIN_ROUND);
+	paint(mark, stroke, p, text, cool);
+	cairo_destroy(mark);
+	double x, y, width, height;
+	cairo_recording_surface_ink_extents(ink, &x, &y, &width, &height);
+	bool drew = width > 0 && height > 0 && cairo_surface_status(ink) == CAIRO_STATUS_SUCCESS;
+	if (drew) {
+		cairo_save(cr);
+		cairo_set_source_surface(cr, ink, 0, 0);
+		cairo_paint(cr);
+		cairo_restore(cr);
+	}
+	cairo_surface_destroy(ink);
+	return drew;
+}
+
+static bool walk(cairo_t *cr, const char *data, size_t len, int width, int height, bool cool,
+		pixman_region32_t *clip, uint64_t *painted) {
 	int count = 0;
 	while (len) {
 		struct stroke s;
@@ -182,7 +242,11 @@ static bool walk(cairo_t *cr, const char *data, size_t len, int width, int heigh
 		const char *text = data + sizeof(s) + points;
 		if (s.bytes && !g_utf8_validate(text, s.bytes, NULL)) return false;
 		if (s.brush == FACTS && (p[1].x <= p[0].x || p[1].y <= p[0].y)) return false;
-		if (cr) paint(cr, s, p, text, cool);
+		if (clip) {
+			*painted += paint_visible(cr, s, p, text, cool, clip);
+		} else if (cr) {
+			paint(cr, s, p, text, cool);
+		}
 		data += size;
 		len -= size;
 	}
@@ -190,26 +254,41 @@ static bool walk(cairo_t *cr, const char *data, size_t len, int width, int heigh
 }
 
 bool ghost_draw(uint64_t output, const char *data, size_t len, int width, int height) {
-	if (len > sizeof(drawing.data) || !walk(NULL, data, len, width, height, false)) return false;
+	if (len > sizeof(drawing.data) ||
+			!walk(NULL, data, len, width, height, false, NULL, NULL)) return false;
 	drawing.output = output;
 	drawing.len = len;
 	memcpy(drawing.data, data, len);
 	return true;
 }
 
+static struct layer *note(uint64_t id) {
+	for (size_t i = 0; id && i < MAX_WINDOWS; ++i) {
+		if (notes[i].anchor == id) return &notes[i];
+	}
+	return NULL;
+}
+
 bool ghost_anchor(uint64_t id, int style, const char *data, size_t len, int w, int h) {
-	if (len > sizeof(notes.data) || !walk(NULL, data, len, w, h, style)) return false;
-	notes = (struct layer){.anchor=id, .style=style, .len=len};
-	memcpy(notes.data, data, len);
+	if (!id || len > sizeof(notes[0].data) ||
+			!walk(NULL, data, len, w, h, style, NULL, NULL)) return false;
+	struct layer *slot = note(id);
+	for (size_t i = 0; !slot && i < MAX_WINDOWS; ++i) {
+		if (!notes[i].anchor) slot = &notes[i];
+	}
+	if (!slot) return false;
+	*slot = (struct layer){.anchor=id, .style=style, .len=len};
+	memcpy(slot->data, data, len);
 	return true;
 }
 
 void *ghost_list(uint64_t id, size_t *len, uint64_t *style) {
 	*style = 0;
-	if (!id || notes.anchor != id) return NULL;
-	*len = notes.len;
-	*style = notes.style;
-	return notes.data;
+	struct layer *slot = note(id);
+	if (!slot) return NULL;
+	*len = slot->len;
+	*style = slot->style;
+	return slot->data;
 }
 
 bool ghost_find(uint64_t output, const char *data, size_t len, int64_t first, int w, int h) {
@@ -237,26 +316,32 @@ bool ghost_find(uint64_t output, const char *data, size_t len, int64_t first, in
 	return false;
 }
 
-struct context { cairo_t *cr; struct sway_output *o; };
+struct context { cairo_t *cr; struct sway_output *o; struct overlay_state *state; };
 
 static void anchored(struct wlr_scene_buffer *buf, int x, int y, void *data) {
 	struct wlr_scene_surface *s = wlr_scene_surface_try_from_buffer(buf);
-	if (!s || s->surface->ghost_id != notes.anchor) return;
+	struct layer *slot = s ? note(s->surface->ghost_id) : NULL;
+	if (!slot) return;
 	struct context *ctx = data;
+	if (ctx->state->n_ink == MAX_WINDOWS) return;
+	pixman_region32_t clip;
+	pixman_region32_init_rect(&clip, ctx->o->lx, ctx->o->ly, ctx->o->width, ctx->o->height);
+	pixman_region32_intersect(&clip, &clip, &buf->node.WLR_PRIVATE.visible);
+	if (!pixman_region32_not_empty(&clip)) {
+		pixman_region32_fini(&clip);
+		return;
+	}
+	pixman_region32_translate(&clip, -x, -y);
 	cairo_t *cr = ctx->cr;
 	cairo_save(cr);
 	cairo_scale(cr, ctx->o->wlr_output->scale, ctx->o->wlr_output->scale);
-	cairo_translate(cr, -ctx->o->lx, -ctx->o->ly);
-	int count;
-	pixman_box32_t *boxes = pixman_region32_rectangles(&buf->node.WLR_PRIVATE.visible, &count);
-	for (int i = 0; i < count; i++) {
-		pixman_box32_t b = boxes[i];
-		cairo_rectangle(cr, b.x1, b.y1, b.x2-b.x1, b.y2-b.y1);
-	}
-	cairo_clip(cr);
-	cairo_translate(cr, x, y);
-	walk(cr, notes.data, notes.len, 65536, 65536, notes.style);
+	cairo_translate(cr, x - ctx->o->lx, y - ctx->o->ly);
+	clip_to(cr, &clip);
+	uint64_t painted = 0;
+	walk(cr, slot->data, slot->len, 65536, 65536, slot->style, &clip, &painted);
+	pixman_region32_fini(&clip);
 	cairo_restore(cr);
+	if (painted) ctx->state->ink[ctx->state->n_ink++] = (struct overlay_ink){slot->anchor, painted};
 }
 
 static void panel(cairo_t *cr, struct sway_output *o) {
@@ -284,19 +369,28 @@ static void panel(cairo_t *cr, struct sway_output *o) {
 	cairo_restore(cr);
 }
 
-static bool paint_layers(struct sway_output *o, cairo_surface_t *surface, int width, int height) {
+static uint64_t layers(void) {
+	uint64_t count = 0;
+	for (size_t i = 0; i < MAX_WINDOWS; i++) count += notes[i].anchor != 0;
+	for (size_t i = 0; i < OUTPUTS; i++) count += found[i].len != 0;
+	return count;
+}
+
+static bool paint_layers(struct sway_output *o, cairo_surface_t *surface, int width, int height,
+		struct overlay_state *state) {
 	uint64_t output = o->node.id;
 	cairo_t *cr = cairo_create(surface);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 	if (!o->wlr_output->transform) panel(cr, o);
-	if (drawing.output == output) walk(cr, drawing.data, drawing.len, width, height, false);
+	if (drawing.output == output) walk(cr, drawing.data, drawing.len, width, height, false, NULL, NULL);
 	for (int i = 0; i < OUTPUTS; i++) {
 		if (found[i].output == output && found[i].len)
-			walk(cr, found[i].data, found[i].len, width, height, false);
+			walk(cr, found[i].data, found[i].len, width, height, false, NULL, NULL);
 	}
-	if (notes.anchor && !o->wlr_output->transform)
-		wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, anchored, &(struct context){cr, o});
+	if (state->layers && !o->wlr_output->transform)
+		wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, anchored,
+			&(struct context){cr, o, state});
 	bool ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
 	cairo_destroy(cr);
 	return ok;
@@ -305,17 +399,16 @@ static bool paint_layers(struct sway_output *o, cairo_surface_t *surface, int wi
 #ifdef GHOST_FX
 #include <wlr/render/wlr_texture.h>
 
-bool ghost_overlay(struct sway_output *o, struct wlr_texture **texture) {
+bool ghost_overlay(struct sway_output *o, struct wlr_texture **texture, struct overlay_state *state) {
 	struct wlr_output *out = o->wlr_output;
 	struct sway_workspace *ws = o->current.active_workspace;
 	// Don't allocate and upload a full transparent texture for a hidden panel.
 	bool panel_visible = getenv("GHOST_PANEL") && ws && !ws->current.fullscreen && !out->transform;
-	bool needed = panel_visible || drawing.output == o->node.id || notes.anchor;
-	for (int i = 0; i < OUTPUTS; ++i)
-		needed |= found[i].output == o->node.id && found[i].len;
+	state->layers = layers();
+	bool needed = panel_visible || drawing.output == o->node.id || state->layers;
 	if (!needed) return true;
 	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, out->width, out->height);
-	if (paint_layers(o, surface, out->width, out->height)) {
+	if (paint_layers(o, surface, out->width, out->height, state)) {
 		cairo_surface_flush(surface);
 		*texture = wlr_texture_from_pixels(out->renderer, DRM_FORMAT_ARGB8888,
 			cairo_image_surface_get_stride(surface), out->width, out->height,
@@ -325,7 +418,7 @@ bool ghost_overlay(struct sway_output *o, struct wlr_texture **texture) {
 	return *texture != NULL;
 }
 #else
-bool ghost_paint(struct sway_output *o, struct wlr_buffer *buf) {
+bool ghost_paint(struct sway_output *o, struct wlr_buffer *buf, struct overlay_state *state) {
 	void *pixels;
 	uint32_t fmt;
 	size_t stride;
@@ -336,7 +429,8 @@ bool ghost_paint(struct sway_output *o, struct wlr_buffer *buf) {
 		cairo_surface_t *surface = cairo_image_surface_create_for_data(pixels,
 			fmt == DRM_FORMAT_XRGB8888 ? CAIRO_FORMAT_RGB24 : CAIRO_FORMAT_ARGB32,
 			buf->width, buf->height, stride);
-		ok = paint_layers(o, surface, buf->width, buf->height);
+		state->layers = layers();
+		ok = paint_layers(o, surface, buf->width, buf->height, state);
 		cairo_surface_destroy(surface);
 	}
 	wlr_buffer_end_data_ptr_access(buf);

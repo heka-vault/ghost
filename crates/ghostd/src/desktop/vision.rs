@@ -15,6 +15,7 @@ use super::targets::{Choice, View};
 use super::windows::Navigator;
 
 mod icon;
+pub mod locate;
 #[cfg(test)]
 mod tests;
 

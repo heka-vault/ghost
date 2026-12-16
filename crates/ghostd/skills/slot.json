@@ -4,16 +4,17 @@
     "Select Harbor 04 at the new scale"
   ],
   "family": "activate",
-  "pattern": "(?:show|select)(?: me)? (?:the )?(?<slot>[\\w-]+) \\d+(?: at the new scale)?",
+  "pattern": "(?:show|select)(?: me)? (?:the )?(?<slot>[\\w]+)[. -]+(?<number>\\d+)(?: at the new scale)?",
   "slots": [
-    "slot"
+    "slot",
+    "number"
   ],
   "steps": [
     {
       "op": "activate",
-      "target": "Show $slot",
+      "target": "Show $slot-$number",
       "expect": "changed",
-      "contains": "selected slot"
+      "contains": "selected slot $slot-$number"
     }
   ],
   "forbid": [

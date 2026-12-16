@@ -1,23 +1,45 @@
-//! Bounded proposals from the operator's own words. Jev can accept a
-//! partition and a binding or decline. It cannot supply a byte of text.
+//! Bounded proposals from the operator's own words. Jev chooses a complete
+//! partition and a reviewed binding for each span or declines. It cannot supply a byte of text.
 use super::skills::{self, Candidate};
-use crate::desktop::decide::Question;
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// Each unique span is judged once, even when several partitions use it.
 pub(super) struct Proposal<'a> {
     pub words: &'a str,
-    pub parts: Vec<&'a str>,
-    pub choices: Vec<(&'a str, Candidate)>,
+    pub partitions: Vec<Vec<&'a str>>,
+    pub choices: Vec<(&'a str, Vec<Candidate>)>,
     pub limits: Vec<&'static str>,
 }
 
-pub(super) fn question<'a>(words: &'a str, c: &'a Candidate) -> Question<'a> {
-    Question::Procedure {
-        words,
-        operation: &c.skill.family,
-        skill: &c.skill.name,
-        slots: &c.slots,
+impl<'a> Proposal<'a> {
+    pub fn needs_partition(&self) -> bool {
+        self.partitions.len() > 1 || self.choices.len() > 1
+    }
+
+    /// The action selector needs only the affirmative words. The split
+    /// selector must see each restriction attached to its request, never
+    /// as an independent command. Limits apply across the entire queue.
+    pub fn menu(&self) -> Vec<Vec<&'a str>> {
+        let offset = |s: &str| s.as_ptr().addr() - self.words.as_ptr().addr();
+        self.partitions
+            .iter()
+            .map(|path| {
+                let mut requests: Vec<&str> = Vec::new();
+                for &span in path {
+                    if limit(span).is_some() {
+                        if let Some(last) = requests.last_mut() {
+                            *last = &self.words[offset(last)..offset(span) + span.len()];
+                        }
+                    } else if requests.is_empty() {
+                        requests.push(self.words[..offset(span) + span.len()].trim_start());
+                    } else {
+                        requests.push(span);
+                    }
+                }
+                requests
+            })
+            .collect()
     }
 }
 
@@ -25,7 +47,7 @@ pub(super) fn question<'a>(words: &'a str, c: &'a Candidate) -> Question<'a> {
 // a command boundary. All unmatched text stays with its original clause.
 static BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)(?:[.?!;]+\s+|,\s*|\s+and\s+|\s+then\s+)(?:and\s+)?(?:then\s+)?(read|show|click|press|choose|type|write|reply|respond|post|publish|send|find|open|launch|start|change|remove|move|put|drag|draw|circle|stop|leave|quit|save|check|confirm|verify|count|make|trim|repeat|render|pause|clear|scroll|take|record|go|keep|select|highlight|dismiss|close|without|do not|don't)\b"
+    r"(?i)(?:[.?!;]+\s+|,\s*|\s+and\s+|\s+then\s+)(?:and\s+)?(?:then\s+)?(read|show|click|press|choose|type|write|reply|respond|post|publish|send|find|open|launch|start|while that runs|prepare|draft|change|remove|move|put|drag|draw|circle|stop|leave|quit|save|check|confirm|verify|count|make|trim|repeat|render|pause|clear|scroll|take|record|go|keep|select|highlight|dismiss|close|follow|focus|tile|snap|bring|pull up|without|do not|don't)\b|\s+(without|do not|don't)\b"
 ).unwrap()
 });
 
@@ -93,7 +115,10 @@ fn split(mut words: &str) -> Vec<&str> {
             let Some(m) = BREAK.captures(words) else {
                 break;
             };
-            (m.get(1).unwrap().start(), m.get(0).unwrap().start())
+            (
+                m.get(1).or_else(|| m.get(2)).unwrap().start(),
+                m.get(0).unwrap().start(),
+            )
         };
         out.push(words[..end].trim());
         words = &words[start..];
@@ -120,6 +145,7 @@ fn limit(words: &str) -> Option<&'static str> {
         }
         "leave the declaration for me" | "leave the declaration alone" => Some("declaration"),
         "without loading it" => Some("load"),
+        "without saving again" => Some("save"),
         "without archiving" => Some("archive"),
         "without pausing the debate" => Some("pause"),
         "do not send" | "don't send" | "without sending" => Some("send"),
@@ -131,43 +157,92 @@ fn limit(words: &str) -> Option<&'static str> {
 /// must never fall through to a named button on the current window.
 pub(super) fn needs_destination(words: &str) -> bool {
     static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:(?:please|could you|can you) )?(?:open|start|create|make) (?:a |another |the )?(?:new |clean |fresh )?draft(?: in)?[. …!?]*$").unwrap()
+        Regex::new(r"(?i)^(?:(?:please|could you|can you) )?(?:open|start|create|make) (?:a |another |the )?(?:new |clean |fresh )?draft(?:[., …!?]+in)?[., …!?]*$").unwrap()
     });
     PREFIX.is_match(words.trim())
+}
+
+/// A scheduling request can span several speech endpoints. Keep the
+/// spoken duration as data until both times are available. A timeout
+/// can only request clarification, never create an event.
+pub(super) fn pending_duration(words: &str) -> Option<&str> {
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?i)^(?:(?:please|could you|can you) )?(?:set up|schedule) (?:a )?([0-9]{1,3})[- ]minute (?:call|meeting)(?:[., ]+put the same link in the reply and invite)?[., …!?]*$"
+    ).unwrap()
+    });
+    Some(PREFIX.captures(words.trim())?.get(1)?.as_str())
+}
+
+/// Only an explicit preposition can finish the earlier request. A new
+/// command, Stop, or another incomplete answer never inherits its verb.
+pub(super) fn complete_draft(words: &str) -> Option<String> {
+    static DESTINATION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^in [\w-]+[.!?]*$").unwrap());
+    let words = words.trim();
+    DESTINATION
+        .is_match(words)
+        .then(|| format!("Open a draft {words}"))
 }
 
 pub(super) fn propose(words: &str) -> Option<Proposal<'_>> {
     if words.len() > 512 {
         return None;
     }
-    // Two time specifications are one comparison. Do not enqueue an
-    // invite or a send while a duration still needs clarification.
-    let parts = if skills::offer(words).is_some_and(|c| {
-        c.skill.steps[0].expect == skills::Evidence::Choice && c.skill.family == "answer"
-    }) {
-        vec![words]
-    } else {
-        split(words)
-    };
-    if parts.len() > 8 {
+    let parts = split(words);
+    if parts.len() > 8 || parts.iter().any(|p| p.is_empty() || needs_destination(p)) {
         return None;
     }
+    // Enumerate paths over command boundaries. Only a reviewed compound
+    // pattern can absorb a boundary. Limits and literal spans stand alone.
+    let mut paths = vec![Vec::<Vec<&str>>::new(); parts.len() + 1];
+    paths[0].push(Vec::new());
     let mut choices = Vec::new();
-    let mut limits = Vec::new();
-    for &part in &parts {
-        if let Some(l) = limit(part) {
-            limits.push(l);
-        } else {
-            if needs_destination(part) {
-                return None;
-            }
-            let c = skills::offer(part)?;
-            choices.push((part, c));
+    let limits = parts.iter().filter_map(|p| limit(p)).collect();
+    for (i, first) in parts.iter().enumerate() {
+        if paths[i].is_empty() {
+            continue;
         }
+        for (j, last) in parts.iter().enumerate().skip(i) {
+            if i != j
+                && (literal(first)
+                    || literal(last)
+                    || limit(first).is_some()
+                    || limit(last).is_some())
+            {
+                break;
+            }
+            // split returns subslices of words. Keep even the exact
+            // intervening punctuation in a joined span.
+            let offset = |s: &str| s.as_ptr().addr() - words.as_ptr().addr();
+            let part = &words[offset(first)..offset(last) + last.len()];
+            if limit(part).is_none() {
+                let mut candidates = skills::offers(part);
+                if i != j {
+                    candidates.retain(|c| c.skill.compound);
+                }
+                if candidates.is_empty() {
+                    continue;
+                }
+                choices.push((part, candidates));
+            }
+            for mut path in paths[i].clone() {
+                path.push(part);
+                paths[j + 1].push(path);
+                if paths[j + 1].len() > 8 {
+                    return None;
+                }
+            }
+        }
+    }
+    let partitions = paths.pop()?;
+    choices.retain(|(span, _)| partitions.iter().flatten().any(|p| std::ptr::eq(*p, *span)));
+    if partitions.is_empty() || choices.len() > 12 {
+        return None;
     }
     Some(Proposal {
         words,
-        parts,
+        partitions,
         choices,
         limits,
     })
@@ -232,7 +307,15 @@ mod tests {
             ),
             ("Reply, click Delete. Then send it.", 1, 0),
             ("Click Review then click Save.", 2, 0),
+            ("Read the screen. Then click Review.", 2, 0),
+            (
+                "Take both attachments to the review window. While that runs, prepare a reply to Eve.",
+                2,
+                0,
+            ),
             ("Stop before ordering.", 0, 1),
+            ("Close the archive prompt without archiving.", 1, 1),
+            ("Dismiss the audio notice without pausing the debate.", 1, 1),
         ] {
             let p = propose(words).unwrap_or_else(|| panic!("{words:?}"));
             assert_eq!((p.choices.len(), p.limits.len()), (n, limits), "{words:?}");
@@ -257,9 +340,98 @@ mod tests {
             "Count my meetings in July and August.",
         ] {
             let p = propose(words).unwrap();
-            assert_eq!(p.choices[0].1.skill.steps.len(), 3, "{words:?}");
+            assert_eq!(p.choices[0].1[0].skill.steps.len(), 2, "{words:?}");
         }
     }
+    #[test]
+    fn only_bound_readings_are_offered() {
+        for (words, partitions, skills) in [
+            ("Open a draft. In Typefully.", 1, vec!["open a new draft"]),
+            ("Close the reminder.", 1, vec!["dismiss a notice"]),
+            (
+                "Move the budget card to the archive folder.",
+                1,
+                vec!["move a card", "move a file to a folder"],
+            ),
+            (
+                "Open the reply box on this thread.",
+                1,
+                vec!["open the reply box"],
+            ),
+            ("Read the next comment.", 1, vec!["read the next comment"]),
+            ("Move the login bug card into Done.", 1, vec!["move a card"]),
+            (
+                "Go back to May and confirm the count.",
+                1,
+                vec!["return to a month and confirm the meeting count"],
+            ),
+            (
+                "Count my meetings in May and confirm the count.",
+                2,
+                vec!["count meetings in a month"],
+            ),
+            (
+                "Find tomorrow's appointment and show me parking nearby.",
+                2,
+                vec!["find an appointment and nearby parking"],
+            ),
+        ] {
+            let p = propose(words).unwrap_or_else(|| panic!("{words}"));
+            assert_eq!(p.partitions.len(), partitions, "{words}");
+            let candidates = &p.choices.iter().find(|(part, _)| *part == words).unwrap().1;
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|c| c.skill.name.as_str())
+                    .collect::<Vec<_>>(),
+                skills,
+                "{words}"
+            );
+            let line = skills::clarify(candidates, None);
+            assert!(!line.contains("call length"), "{words}: {line}");
+            assert_eq!(line.contains(" or "), skills.len() == 2, "{words}: {line}");
+        }
+        for words in [
+            "A quiet morning",
+            "Open a draft...",
+            "Start a new draft in",
+            "Please create another clean draft!",
+        ] {
+            assert!(propose(words).is_none(), "{words}");
+        }
+    }
+    #[test]
+    fn partition_options_keep_restrictions_with_requests() {
+        for (words, parts) in [
+            (
+                "Close the archive prompt without archiving.",
+                vec!["Close the archive prompt without archiving."],
+            ),
+            (
+                "Read the screen. Dismiss the audio notice without pausing the debate.",
+                vec![
+                    "Read the screen",
+                    "Dismiss the audio notice without pausing the debate.",
+                ],
+            ),
+            (
+                "Do not send. Read the screen. Click Review.",
+                vec!["Do not send. Read the screen", "Click Review."],
+            ),
+            (
+                "Select Bay 03 without loading it.",
+                vec!["Select Bay 03 without loading it."],
+            ),
+        ] {
+            let p = propose(words).unwrap_or_else(|| panic!("{words}"));
+            assert_eq!(p.needs_partition(), parts.len() > 1, "{words}");
+            assert_eq!(p.choices.len(), parts.len(), "{words}");
+            assert_eq!(p.menu(), [parts], "{words}");
+            assert_eq!(p.limits.len(), 1, "{words}");
+        }
+        assert!(propose("Go back to May.").is_none());
+    }
+
     #[test]
     fn constraints_are_preflighted() {
         for (label, rule, blocked) in [

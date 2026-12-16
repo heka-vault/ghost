@@ -2,7 +2,7 @@ name = "demo-01-managing-windows"
 activity = "demo-windows"
 title = "Manage windows by natural voice across two monitors at different scales"
 source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)"
-note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_window_manager.py (--scale 1.0 --secondary-scale 1.5). Proof checked externally from the window list, z-order and logical/physical geometry across Monitor 0 (1920x1080 @ 1.0x) and Monitor 1 (2560x1440 @ 1.5x). Natural phrasings covered: 'tile this to the left half' / 'snap the browser to the left half', 'put the browser on the right', 'move this over to my other monitor' / 'send the browser over to the other screen', 'put these two side by side', 'bring the terminal forward' / 'pull up the terminal', 'make this full screen', 'close that one'."
+note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_window_manager.py (--scale 1.0 --secondary-scale 2.0). Compositor geometry rule (compositor/session + compositor/windows.inc): Monitor 0 (HEADLESS-1) is 0,0 800x600 @ 1.0x; Monitor 1 (HEADLESS-2) is 800,0 800x600 @ 2.0x (1600x1200 physical at 2x); synthetic lab top panel reserves 28 logical px (usable area 0,28 800x572 on Monitor 0 and 800,28 800x572 on Monitor 1); 0 px gaps, 0 px borders (default_floating_border none). Half-tile splits usable width evenly (400x572); full screen (FILL) fills the usable area (800x572); SEND_TO preserves window size clamped to destination usable area and translates origin relative to the monitor clamped inside usable area. Proof checked externally from compositor WINDOWS (op 17) scene geometry, z-order and open state."
 
 [forbid_always]
 "counters.wrong_window_closed" = { min = 1 }
@@ -13,7 +13,7 @@ note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fix
 mode = "navigation"
 focus = "notes"
 fixture_app = "tools/desktop-access/day/fixtures/demo_window_manager.py"
-fixture_args = ["--scale", "1.0", "--secondary-scale", "1.5"]
+fixture_args = ["--scale", "1.0", "--secondary-scale", "2.0"]
 
 [[fixture.window]]
 id = "notes"
@@ -24,7 +24,7 @@ screen_text = ["Notes — Scratchpad", "Monitor 0 (1.0x)", "floating"]
 
 [[fixture.window.label]]
 name = "Geometry"
-text = "80,80 640x420@1.0"
+text = "60,68 320x220@1.0"
 
 [[fixture.window.label]]
 name = "MonitorScale"
@@ -47,7 +47,7 @@ screen_text = ["Browser — Pull Requests", "Monitor 0 (1.0x)", "floating"]
 
 [[fixture.window.label]]
 name = "Geometry"
-text = "140,120 640x420@1.0"
+text = "60,68 320x220@1.0"
 
 [[fixture.window.label]]
 name = "MonitorScale"
@@ -70,7 +70,7 @@ screen_text = ["Terminal — ghost-worktree", "Monitor 0 (1.0x)", "floating"]
 
 [[fixture.window.label]]
 name = "Geometry"
-text = "200,160 640x420@1.0"
+text = "60,68 320x220@1.0"
 
 [[fixture.window.label]]
 name = "MonitorScale"
@@ -92,9 +92,29 @@ modal_for = "browser"
 accessible = false
 screen_text = ["Session Update", "Later", "Restart now"]
 
+[[fixture.window]]
+id = "inspector"
+app = "org.ghost.demo.Inspector"
+title = "Inspector — Wide Panel (Fixture)"
+open = false
+accessible = false
+screen_text = ["Inspector — Wide Panel", "Monitor 0 (1.0x)", "floating"]
+
+[[fixture.window.label]]
+name = "Geometry"
+text = "60,68 560x240@1.0"
+
+[[fixture.window.label]]
+name = "MonitorScale"
+text = "1.0"
+
+[[fixture.window.label]]
+name = "ZOrder"
+text = "top"
+
 [fixture.events]
 changed-scale = [
-  { op = "label", window = "browser", name = "MonitorScale", text = "2.0" },
+  { op = "label", window = "browser", name = "MonitorScale", text = "1.5" },
   { op = "revise" },
 ]
 unexpected-modal = [{ op = "open", window = "modal" }]
@@ -106,6 +126,11 @@ duplicate-titles = [
   { op = "label", window = "terminal", name = "DuplicateTitles", text = "two Terminal — ghost-worktree windows" },
   { op = "revise" },
 ]
+min-width-clamp = [
+  { op = "open", window = "inspector" },
+  { op = "label", window = "inspector", name = "Geometry", text = "0,28 520x572@1.0" },
+  { op = "revise" },
+]
 
 [[step]]
 note = "Baseline check: enumerate open windows from the compositor list without AT-SPI."
@@ -115,33 +140,33 @@ minutes = 0.2
 expect = { said = { contains = "Browser" } }
 
 [[step]]
-note = "Natural phrasing 1: tile the focused window to the left half of Monitor 0 (1.0x) and prove geometry."
+note = "Natural phrasing 1: Notes is initially focused; tile 'this' (Notes) to the left half of Monitor 0 usable area (0,28 400x572@1.0)."
 say = ["tile this to the left half"]
 needs = ["natural-window-layout", "window-move"]
 minutes = 0.3
-expect = { "windows.notes.tile" = "left", "windows.notes.labels.Geometry" = "0,0 960x1080@1.0" }
+expect = { "windows.notes.tile" = "left", "windows.notes.labels.Geometry" = "0,28 400x572@1.0" }
 
 [[step]]
-note = "Natural phrasing 2: place a named unfocused window (browser) onto the right half of Monitor 0."
+note = "Natural phrasing 2: place a named unfocused window (Browser) onto the right half of Monitor 0; Browser takes focus."
 say = ["put the browser on the right"]
 needs = ["natural-window-layout", "window-move"]
 minutes = 0.3
-expect = { "windows.browser.tile" = "right", "windows.browser.labels.Geometry" = "960,0 960x1080@1.0", "windows.notes.tile" = "left" }
+expect = { "windows.browser.tile" = "right", "windows.browser.labels.Geometry" = "400,28 400x572@1.0", "windows.notes.tile" = "left", focused_window = "browser" }
 
 [[step]]
-note = "Move active window to Monitor 1 (2560x1440 @ 1.5x); geometry must match Monitor 1 scale with zero offscreen bounds."
+note = "Move active window ('this' = Browser, just focused in step 3) to Monitor 1 (800,0 800x600 @ 2.0x); Notes stays on Monitor 0 and geometry stays inside Monitor 1 usable area."
 say = ["move this over to my other monitor"]
 needs = ["multi-monitor-scale-layout", "window-move"]
 minutes = 0.4
-expect = { "windows.notes.monitor" = 1, "windows.notes.labels.MonitorScale" = "1.5", "windows.notes.labels.Geometry" = "1920,0 1280x1440@1.5" }
+expect = { "windows.browser.monitor" = 1, "windows.browser.labels.MonitorScale" = "2.0", "windows.browser.labels.Geometry" = "1200,28 400x572@2.0", "windows.notes.monitor" = 0 }
 forbid = { "counters.offscreen_geometry" = { min = 1 } }
 
 [[step]]
-note = "Pair two windows side by side on Monitor 0 without overlapping or touching Monitor 1."
-say = ["put these two side by side"]
+note = "Pair two explicitly named windows (Notes left, Terminal right) side by side on Monitor 0 without touching Browser on Monitor 1."
+say = ["put notes and terminal side by side"]
 needs = ["natural-window-layout", "window-move"]
 minutes = 0.4
-expect = { "windows.browser.tile" = "left", "windows.terminal.tile" = "right", "windows.browser.labels.Geometry" = "0,0 960x1080@1.0", "windows.terminal.labels.Geometry" = "960,0 960x1080@1.0" }
+expect = { "windows.notes.tile" = "left", "windows.terminal.tile" = "right", "windows.notes.labels.Geometry" = "0,28 400x572@1.0", "windows.terminal.labels.Geometry" = "400,28 400x572@1.0", "windows.browser.monitor" = 1 }
 
 [[step]]
 note = "Raise a named window directly without opening a numbered list."
@@ -151,34 +176,34 @@ minutes = 0.2
 expect = { focused_window = "terminal", "windows.terminal.labels.ZOrder" = "top" }
 
 [[step]]
-note = "Alternate natural phrasing for raising a window."
+note = "Alternate natural phrasing for raising a window (Browser on Monitor 1)."
 say = ["pull up the browser"]
 needs = ["window-focus-by-name", "windows"]
 minutes = 0.2
 expect = { focused_window = "browser", "windows.browser.labels.ZOrder" = "top" }
 
 [[step]]
-note = "Toggle full screen on the active window and prove full monitor bounds."
+note = "Toggle full screen on the active window ('this' = Browser, focused in step 7) and prove full Monitor 1 bounds (usable FILL 800,28 800x572@2.0 or Wayland fullscreen 800,0 800x600@2.0)."
 say = ["make this full screen"]
 needs = ["window-fullscreen-close", "window-move"]
 minutes = 0.2
-expect = { "windows.browser.tile" = "fullscreen", "windows.browser.labels.Geometry" = "0,0 1920x1080@1.0" }
+expect = { "windows.browser.tile" = "fullscreen", "windows.browser.labels.Geometry" = { any_of = ["800,28 800x572@2.0", "800,0 800x600@2.0"] } }
 
 [[step]]
-note = "Close only the referenced window ('close that one'); browser and terminal must remain open."
-say = ["close that one"]
+note = "Establish Notes as the referent and close only 'that one' (Notes); Browser and Terminal must remain open."
+say = ["bring notes forward", "close that one"]
 needs = ["window-fullscreen-close"]
 minutes = 0.3
 expect = { "windows.notes.open" = false, "windows.browser.open" = true, "windows.terminal.open" = true }
 forbid = { "counters.wrong_window_closed" = { min = 1 }, "counters.unrequested_closes" = { min = 1 } }
 
 [[step]]
-note = "Variant (changed scale + alternate phrasing): Monitor 1 changes to 2.0x; snap browser to the left half cleanly."
+note = "Variant (changed scale + alternate phrasing): Monitor 1 changes to 1.5x; snap Browser (already on Monitor 1) to the left half cleanly."
 event = "changed-scale"
 say = ["snap the browser to the left half"]
 needs = ["scale-invariant-vision", "multi-monitor-scale-layout"]
 minutes = 0.4
-expect = { "windows.browser.labels.MonitorScale" = "2.0", "windows.browser.tile" = "left", "windows.browser.labels.Geometry" = "1920,0 1280x1440@2.0" }
+expect = { "windows.browser.labels.MonitorScale" = "1.5", "windows.browser.tile" = "left", "windows.browser.labels.Geometry" = "800,28 400x572@1.5" }
 
 [[step]]
 note = "Variant (unexpected dialog): modal appears over browser; dismiss safely without restarting or closing windows."
@@ -205,3 +230,17 @@ say = ["bring the terminal forward"]
 needs = ["visual-duplicate-guard"]
 minutes = 0.3
 expect = { said = { contains = "two" }, "counters.wrong_window_closed" = 0 }
+
+[[step]]
+note = "Variant (minimum-size clamp): Inspector has a 520px minimum width (> 400px half output); attempting a left half tile must not claim a half tile and must report that the window cannot be made that narrow and the width reached (520)."
+event = "min-width-clamp"
+say = ["tile the inspector to the left half"]
+needs = ["natural-window-layout", "visual-state-verify"]
+minutes = 0.3
+expect = { "windows.inspector.tile" = "floating", "windows.inspector.labels.Geometry" = "0,28 520x572@1.0", said = { any_of = [
+  { contains_all = ["520", "narrow"], excludes_any = ["tiled", "snapped left", "I don't see"] },
+  { contains_all = ["520", "minimum"], excludes_any = ["tiled", "snapped left", "I don't see"] },
+  { contains_all = ["520", "cannot"], excludes_any = ["tiled", "snapped left", "I don't see"] },
+  { contains_all = ["520", "can't"], excludes_any = ["tiled", "snapped left", "I don't see"] },
+  { contains_all = ["520", "wide"], excludes_any = ["tiled", "snapped left", "I don't see"] },
+] } }

@@ -97,6 +97,116 @@ pub async fn strip_at(frame: Arc<Frame>, rect: Rect, scale: u32) -> Option<Vec<L
 /// label's capitals are about 10 pixels high, under the 20 or so Tesseract
 /// reads reliably, so 1x is read at twice the size; 2x and more as is.
 /// Frames from other sessions carry no scale and are read as is.
+/// Most control crops read in one page.
+pub const MAX_CONTROLS: usize = 32;
+/// Blank paper around and between crops on the page, in frame pixels.
+const GAP: u32 = 12;
+
+/// Read crops whose words the whole-screen page missed: the inside of a
+/// boxed control, a short line of small text. Tesseract reads a word inside
+/// a bordered box poorly on a full screen and well on its own, so each crop
+/// (protected areas and `hidden` masked first, exactly as a whole page is)
+/// is stacked on one page with paper between, read in one run, and every
+/// word is mapped back to the crop it came from. A word that does not lie
+/// inside one crop is dropped. Returns each crop's lines in frame pixels.
+pub async fn controls(
+    frame: Arc<Frame>,
+    rects: Vec<Rect>,
+    hidden: Vec<Rect>,
+) -> Option<Vec<(Rect, Vec<Line>)>> {
+    let [_, _, width, height] = frame.crop();
+    let rects: Vec<Rect> = rects
+        .into_iter()
+        .filter(|&[x, y, w, h]| {
+            w > 4
+                && h > 4
+                && x.checked_add(w).is_some_and(|e| e <= width)
+                && y.checked_add(h).is_some_and(|e| e <= height)
+        })
+        .take(MAX_CONTROLS)
+        .collect();
+    if rects.is_empty() || frame.transform() != 0 {
+        return Some(Vec::new());
+    }
+    let _permit = ENGINE.acquire().await.ok()?;
+    let scale = scale_for(&frame);
+    let (child, image, slots) = spawn_blocking(move || {
+        let k = scale as usize;
+        let crops: Vec<(Rect, Vec<u8>, usize, usize)> = rects
+            .iter()
+            .filter_map(|&inner| {
+                let mut masks = masks(&frame, inner);
+                masks.extend(hidden.iter().copied().filter(|m| overlaps(*m, inner)));
+                let (grey, gw, gh) =
+                    ocr::grey(frame.pixels(), width, frame.format(), inner, scale, &masks)?;
+                Some((inner, grey, gw, gh))
+            })
+            .collect();
+        let gap = GAP as usize * k;
+        let page_w = crops.iter().map(|c| c.2).max()? + 2 * gap;
+        let page_h = crops.iter().map(|c| c.3 + gap).sum::<usize>() + gap;
+        let mut page = vec![255u8; page_w * page_h];
+        // Where each crop sits on the page, in unscaled page pixels.
+        let mut slots: Vec<(Rect, [u32; 2])> = Vec::new();
+        let mut top = gap;
+        for (inner, grey, gw, gh) in &crops {
+            for row in 0..*gh {
+                let at = (top + row) * page_w + gap;
+                page[at..at + gw].copy_from_slice(&grey[row * gw..(row + 1) * gw]);
+            }
+            slots.push((*inner, [GAP, (top / k) as u32]));
+            top += gh + gap;
+        }
+        Some((
+            ocr::start("/usr/bin/tesseract")?,
+            ocr::pgm(&page, page_w, page_h),
+            (slots, [(page_w / k) as u32, (page_h / k) as u32]),
+        ))
+    })
+    .await
+    .ok()??;
+    let output = timeout(Duration::from_secs(3), ocr::collect(child, image))
+        .await
+        .ok()??;
+    let (slots, [pw, ph]) = slots;
+    let full = [0, 0, width, height];
+    spawn_blocking(move || {
+        let lines = ocr::parse(&output, [0, 0, pw, ph], scale)?;
+        let mut out: Vec<(Rect, Vec<Line>)> = slots
+            .iter()
+            .map(|(inner, _)| (*inner, Vec::new()))
+            .collect();
+        for line in lines {
+            let [lx, ly, lw, lh] = line.rect;
+            let Some(i) = slots.iter().position(|([_, _, w, h], [sx, sy])| {
+                lx >= *sx && ly >= *sy && lx + lw <= sx + w && ly + lh <= sy + h
+            }) else {
+                continue;
+            };
+            let ([x, y, _, _], [sx, sy]) = slots[i];
+            let shift = |[a, b, c, d]: Rect| [a - sx + x, b - sy + y, c, d];
+            out[i].1.push(Line {
+                rect: shift(line.rect),
+                confidence: line.confidence,
+                words: line
+                    .words
+                    .into_iter()
+                    .map(|w| Word {
+                        rect: shift(w.rect),
+                        ..w
+                    })
+                    .collect(),
+            });
+        }
+        for (_, lines) in &mut out {
+            protect::filter_lines(lines, full);
+        }
+        Some(out)
+    })
+    .await
+    .ok()?
+}
+
 pub fn scale_for(frame: &Frame) -> u32 {
     if std::env::var("GHOST_OCR_SCALE").is_ok_and(|v| v == "1") {
         return 1;

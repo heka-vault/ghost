@@ -8,15 +8,27 @@ use std::{collections::BTreeMap, sync::LazyLock};
 #[serde(rename_all = "snake_case")]
 pub(super) enum Operation {
     Activate,
+    ShowSave,
     Type,
     Edit,
     Read,
     Find,
     Window,
+    Pair,
     Launch,
     Move,
     Scroll,
-    Draw,
+    Above,
+    Below,
+    Into,
+    Ring,
+    Rings,
+    Number,
+    Note,
+    Captions,
+    Arrow,
+    Clear,
+    Anchor,
     Answer,
     Send,
     Stop,
@@ -26,6 +38,11 @@ pub(super) enum Operation {
 #[serde(rename_all = "snake_case")]
 pub(super) enum Evidence {
     Visible,
+    Saved,
+    Attachments,
+    Calendar,
+    Messages,
+    Order,
     Changed,
     Count,
     Focused,
@@ -54,6 +71,12 @@ pub(super) struct Skill {
     pub examples: Vec<String>,
     pub family: String,
     pattern: String,
+    /// A broad label or topic, eligible only without a more specific binding.
+    #[serde(default)]
+    fallback: bool,
+    /// Explicitly describes several clauses as one procedure.
+    #[serde(default)]
+    pub compound: bool,
     pub slots: Vec<String>,
     pub steps: Vec<Step>,
     pub forbid: Vec<String>,
@@ -92,8 +115,12 @@ static BOOK: LazyLock<Vec<(Skill, Regex)>> = LazyLock::new(|| {
         include_str!("../../skills/payment.json"),
         include_str!("../../skills/remove-pair.json"),
         include_str!("../../skills/receipt.json"),
+        include_str!("../../skills/messages.json"),
+        include_str!("../../skills/list-order.json"),
+        include_str!("../../skills/column-order.json"),
         include_str!("../../skills/months.json"),
         include_str!("../../skills/month.json"),
+        include_str!("../../skills/return-month.json"),
         include_str!("../../skills/window.json"),
         include_str!("../../skills/windows.json"),
         include_str!("../../skills/card.json"),
@@ -102,6 +129,9 @@ static BOOK: LazyLock<Vec<(Skill, Regex)>> = LazyLock::new(|| {
         include_str!("../../skills/save.json"),
         include_str!("../../skills/quit.json"),
         include_str!("../../skills/slot.json"),
+        include_str!("../../skills/show-save.json"),
+        include_str!("../../skills/confirm-files.json"),
+        include_str!("../../skills/confirm-save.json"),
         include_str!("../../skills/choice.json"),
         include_str!("../../skills/trim.json"),
         include_str!("../../skills/record.json"),
@@ -137,8 +167,19 @@ static BOOK: LazyLock<Vec<(Skill, Regex)>> = LazyLock::new(|| {
         include_str!("../../skills/group.json"),
         include_str!("../../skills/block.json"),
         include_str!("../../skills/pair.json"),
+        include_str!("../../skills/pair-named.json"),
+        include_str!("../../skills/focus.json"),
+        include_str!("../../skills/fullscreen.json"),
+        include_str!("../../skills/exit-fullscreen.json"),
+        include_str!("../../skills/close-window.json"),
         include_str!("../../skills/ring.json"),
+        include_str!("../../skills/below.json"),
         include_str!("../../skills/arrow.json"),
+        include_str!("../../skills/scroll-up.json"),
+        include_str!("../../skills/captions.json"),
+        include_str!("../../skills/note.json"),
+        include_str!("../../skills/number.json"),
+        include_str!("../../skills/rings.json"),
         include_str!("../../skills/marks.json"),
         include_str!("../../skills/anchor.json"),
         include_str!("../../skills/tab.json"),
@@ -171,41 +212,49 @@ static BOOK: LazyLock<Vec<(Skill, Regex)>> = LazyLock::new(|| {
         .collect()
 });
 
-pub(super) fn offer(words: &str) -> Option<Candidate> {
-    BOOK.iter().find_map(|(skill, re)| {
-        let caps = re.captures(words.trim())?;
-        let slots = skill
-            .slots
-            .iter()
-            .map(|key| Some((key.clone(), caps.name(key)?.as_str().to_owned())))
-            .collect::<Option<_>>()?;
-        Some(Candidate { skill, slots })
-    })
+pub(super) fn offers(words: &str) -> Vec<Candidate> {
+    let mut offers: Vec<_> = BOOK
+        .iter()
+        .filter_map(|(skill, re)| {
+            let caps = re.captures(words.trim())?;
+            let slots = skill
+                .slots
+                .iter()
+                .map(|key| Some((key.clone(), caps.name(key)?.as_str().to_owned())))
+                .collect::<Option<_>>()?;
+            Some(Candidate { skill, slots })
+        })
+        .collect();
+    if offers.iter().any(|c| !c.skill.fallback) {
+        offers.retain(|c| !c.skill.fallback);
+    }
+    offers
 }
 
-pub(super) fn clarify(words: &str, family: Option<&str>) -> String {
-    let words = words.to_lowercase();
-    let mut ranked = BOOK
-        .iter()
-        .map(|(skill, _)| {
-            let overlap = skill
-                .examples
-                .iter()
-                .map(|e| {
-                    e.split_whitespace()
-                        .filter(|w| w.len() > 2 && words.contains(&w.to_lowercase()))
-                        .count()
-                })
-                .max()
-                .unwrap_or_default();
-            (
-                overlap + usize::from(family == Some(&skill.family)),
-                skill.name.as_str(),
-            )
-        })
-        .collect::<Vec<_>>();
-    ranked.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-    format!("Did you mean to {} or {}?", ranked[0].1, ranked[1].1)
+/// An abstention is not evidence for a second interpretation.
+pub(super) fn clarify(options: &[Candidate], family: Option<&str>) -> String {
+    match options {
+        [a, b] => format!(
+            "I didn't act. Did you mean to {} or {}?",
+            a.skill.name, b.skill.name
+        ),
+        [one] => format!(
+            "I didn't act. Could you rephrase the request to {}?",
+            one.skill.name
+        ),
+        _ => match family {
+            Some("activate") => "I didn't click anything. Which control should I use?".into(),
+            Some("send") => "I didn't send anything. What should I send, and where?".into(),
+            Some("draw") => "I didn't draw anything. What should I mark?".into(),
+            Some("window") => "I didn't move anything. Which window and where?".into(),
+            Some("move") => "I didn't move anything. Which item and where?".into(),
+            Some("read" | "find" | "answer") => {
+                "I couldn't tell what to look for. What should I check?".into()
+            }
+            Some("type") => "I didn't type anything. Which field should I use?".into(),
+            _ => "I didn't act. Please say one request at a time.".into(),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -215,7 +264,10 @@ mod tests {
     fn every_example_binds_and_all_step_arguments_expand() {
         for (skill, _) in BOOK.iter() {
             for example in &skill.examples {
-                let c = offer(example).unwrap_or_else(|| panic!("no candidate for {example:?}"));
+                let c = offers(example)
+                    .into_iter()
+                    .find(|c| c.skill.name == skill.name)
+                    .unwrap_or_else(|| panic!("no candidate for {example:?}"));
                 assert_eq!(c.skill.name, skill.name, "{example:?}");
                 for step in &skill.steps {
                     for arg in [&step.target, &step.destination, &step.contains] {

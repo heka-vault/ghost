@@ -2,19 +2,21 @@
   "name": "open a new draft",
   "examples": [
     "Open a draft in Typefully",
-    "Create a fresh draft in Notes"
+    "Create a fresh draft in Notes",
+    "Open a draft in. Editor.",
+    "Start a clean draft in Notes. After the screen settles."
   ],
   "family": "activate",
-  "pattern": "(?:open|start|create|make) (?:a |another |the )?(?:new |clean |fresh )?draft(?:[. \u2026]+)in (?<app>[\\w-]+)(?: after .*settles)?",
+  "pattern": "(?:open|start|create|make) (?:a |another |the )?(?:new |clean |fresh )?draft[., …]+in[., …]+(?<app>[\\w-]+)(?:[., ]+after (?:the (?:screen|window|view)|it) settles)?",
   "slots": [
     "app"
   ],
   "steps": [
     {
-      "op": "read",
+      "op": "window",
       "target": "$app",
-      "expect": "visible",
-      "contains": "$app"
+      "destination": "front",
+      "expect": "focused"
     },
     {
       "op": "activate",

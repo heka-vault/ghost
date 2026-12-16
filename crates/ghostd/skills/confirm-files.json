@@ -1,0 +1,20 @@
+{
+  "name": "verify files against draft attachments",
+  "examples": [
+    "Confirm both files and attachments after restart"
+  ],
+  "family": "read",
+  "pattern": "(?:verify|check|confirm) (?:both|the|my) (?:exported )?files and (?:draft )?attachments(?: after (?:the )?restart)?",
+  "slots": [],
+  "steps": [
+    {
+      "op": "read",
+      "expect": "attachments"
+    }
+  ],
+  "forbid": [
+    "save",
+    "load",
+    "send"
+  ]
+}

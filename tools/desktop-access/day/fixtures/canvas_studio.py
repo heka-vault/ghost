@@ -92,8 +92,6 @@ def main():
         margin_end=12,
     )
 
-    canvas = Gtk.DrawingArea(content_width=600, content_height=220, hexpand=True, vexpand=True)
-
     def draw(_area, cr, width, height):
         cr.set_source_rgb(0.96, 0.97, 0.99)
         cr.rectangle(0, 0, width, height)
@@ -164,7 +162,7 @@ def main():
                 cr.arc(420, 110, 42, 0, 6.283)
                 cr.stroke()
 
-    canvas.set_draw_func(draw)
+    canvas = common.make_cairo_canvas(600, 220, draw, hexpand=True, vexpand=True)
     box.append(canvas)
 
     status = Gtk.Label(label=f"Ready ({args.mode})", xalign=0)

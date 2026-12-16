@@ -1,0 +1,192 @@
+use super::window_actions::{resolve_window, window};
+use super::*;
+use compositor::{Drawing, Mark};
+use seat::{Annotation, MarkAction};
+
+impl Desk {
+    pub(super) async fn mark_action(&mut self, action: MarkAction) -> Done {
+        match action {
+            MarkAction::Add(target, new) => self.add_marks(&target, &new).await,
+            MarkAction::Clear => self.clear_marks().await,
+        }
+    }
+
+    async fn add_marks(&self, target: &seat::WindowTarget, new: &[Annotation]) -> Done {
+        if new.is_empty() || new.len() > 64 {
+            return Done::refused(Outcome::Refused);
+        }
+        let Some(output) = self.capture.nodes().first().copied() else {
+            return Done::refused(Outcome::Unavailable);
+        };
+        let Some(mut scene) = self.window_scene(output, 0).await else {
+            return Done::refused(Outcome::Changed);
+        };
+        let reference = self
+            .window_reference
+            .filter(|(generation, _)| *generation == scene.stamp.generation)
+            .map(|(_, id)| id);
+        let id = match resolve_window(target, &scene.list, reference) {
+            Ok(id) => id,
+            Err(reason) => return Done::because(Outcome::Refused, reason),
+        };
+        let Some(node) = window(&scene.list, id).and_then(|w| u32::try_from(w.output).ok()) else {
+            return Done::refused(Outcome::Changed);
+        };
+        if node != output {
+            let Some(current) = self.window_scene(node, 0).await else {
+                return Done::refused(Outcome::Changed);
+            };
+            if scene.stamp.generation != current.stamp.generation
+                || scene.stamp.epoch != current.stamp.epoch
+            {
+                return Done::refused(Outcome::Changed);
+            }
+            scene = current;
+        }
+        if !scene.visible.contains(&id) || scene.stamp.transform != 0 {
+            return Done::refused(Outcome::Changed);
+        }
+        let marks = lock(&self.client).marks_at(scene.stamp, id);
+        let Ok(mut marks) = marks else {
+            return Done::refused(Outcome::Changed);
+        };
+        let first = marks.items.len();
+        marks.items.extend(new.iter().map(annotation));
+        let Some(list) = marks
+            .items
+            .iter()
+            .map(|mark| mark.drawing())
+            .collect::<Option<Vec<Drawing<'_>>>>()
+        else {
+            return Done::refused(Outcome::Refused);
+        };
+        let expected = marks.items.len() as u64;
+        let mut times = Times {
+            evidence_ns: scene.stamp.sample_ns,
+            permit_ns: now_ns(),
+            ..Times::default()
+        };
+        match self
+            .submit(
+                node,
+                scene.stamp.sample_ns.saturating_sub(1),
+                |stamp| {
+                    stamp.generation == scene.stamp.generation && stamp.epoch == scene.stamp.epoch
+                },
+                |client| client.anchor(id, marks.style, &list),
+            )
+            .await
+        {
+            Ok(_) => times.input_ns = now_ns(),
+            Err(Failure::Uncertain) => return uncertain(times),
+            Err(_) => return Done::refused(Outcome::Changed),
+        }
+        let effect = self
+            .confirm_marks(node, scene.stamp.generation, &mut times, |client, stamp| {
+                let saved = client.marks_at(stamp, id)?;
+                let [_, painted] = client.rendered_marks(stamp, id)?;
+                Ok(saved.items == marks.items && saved.style == marks.style && painted == expected)
+            })
+            .await;
+        Done {
+            times,
+            count: if effect == Outcome::Verified {
+                (marks.items.len() - first) as u32
+            } else {
+                0
+            },
+            ..Done::refused(effect)
+        }
+    }
+
+    async fn clear_marks(&self) -> Done {
+        let outputs = self.capture.nodes();
+        let Some(&node) = outputs.first() else {
+            return Done::refused(Outcome::Unavailable);
+        };
+        let Some(stamp) = self.export(node, 0, HOVER, |s| s.commit != 0).await else {
+            return Done::refused(Outcome::Changed);
+        };
+        let mut times = Times {
+            evidence_ns: stamp.sample_ns,
+            permit_ns: now_ns(),
+            ..Times::default()
+        };
+        match self
+            .submit(
+                node,
+                stamp.sample_ns.saturating_sub(1),
+                |s| s.generation == stamp.generation,
+                Client::clear_annotations,
+            )
+            .await
+        {
+            Ok(_) => times.input_ns = now_ns(),
+            Err(Failure::Uncertain) => return uncertain(times),
+            Err(_) => return Done::refused(Outcome::Changed),
+        }
+        for output in outputs {
+            let effect = self
+                .confirm_marks(output, stamp.generation, &mut times, |client, frame| {
+                    client
+                        .rendered_marks(frame, 0)
+                        .map(|[layers, _]| layers == 0)
+                })
+                .await;
+            if effect != Outcome::Verified {
+                return Done {
+                    times,
+                    ..Done::refused(effect)
+                };
+            }
+        }
+        Done {
+            times,
+            ..Done::refused(Outcome::Verified)
+        }
+    }
+
+    async fn confirm_marks(
+        &self,
+        node: u32,
+        generation: u64,
+        times: &mut Times,
+        check: impl Fn(&mut Client, Stamp) -> Result<bool, Failure>,
+    ) -> Outcome {
+        let mut after = times.input_ns;
+        let until = Instant::now() + EFFECT;
+        while Instant::now() < until {
+            let Some(stamp) = self
+                .export(node, after, Duration::from_millis(125), |s| s.commit != 0)
+                .await
+            else {
+                continue;
+            };
+            after = stamp.sample_ns;
+            times.fresh_ns = times.fresh_ns.max(after);
+            if stamp.generation != generation {
+                return Outcome::Uncertain;
+            }
+            if check(&mut lock(&self.client), stamp).is_ok_and(|painted| painted) {
+                times.verified_ns = now_ns();
+                return Outcome::Verified;
+            }
+        }
+        Outcome::Unverified
+    }
+}
+
+fn annotation(note: &Annotation) -> Mark {
+    let (brush, points, number, text) = match note {
+        Annotation::Note(pts, text) => (10, pts.to_vec(), 0, text.0.clone()),
+        Annotation::Ring(pts) => (3, pts.to_vec(), 0, String::new()),
+        Annotation::Arrow(pts) => (4, pts.to_vec(), 0, String::new()),
+        Annotation::Number(point, n) => (1, vec![*point], *n, String::new()),
+    };
+    Mark {
+        brush,
+        points,
+        number,
+        text,
+    }
+}

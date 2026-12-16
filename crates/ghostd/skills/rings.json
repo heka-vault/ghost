@@ -1,0 +1,19 @@
+{
+  "name": "circle matching lines",
+  "examples": [
+    "Circle all messages mentioning updates"
+  ],
+  "family": "draw",
+  "pattern": "circle (?:all|every) (?:.+? (?:mentioning|containing|about|that say|that mention) )?(?<query>.+?)(?: in general)?",
+  "slots": [
+    "query"
+  ],
+  "steps": [
+    {
+      "op": "rings",
+      "target": "$query",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}
