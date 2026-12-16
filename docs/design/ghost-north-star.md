@@ -1,107 +1,97 @@
-# North star: Skydive for Linux, by voice
+# Tell Ghost what you want done
 
-15 December 2026 · [Epic #216](https://github.com/heka-vault/ghost/issues/216) · draft, to be finalised when the last two agents of this batch return
+16 December 2026 · Product direction for Ghost Desktop
 
-**Ghost becomes a world-class competitor to OpenAI's Skydive that runs only on Linux and is driven only by voice.** The proof is public and simple: the demonstrations people post of Skydive on a Mac, reproduced with Ghost on Linux, recorded and posted. The working goal behind that is unchanged: the operator uses this workstation for 24 hours with no keyboard and no mouse.
+**A person says what they want in their own words and Ghost gets it done.** They can explain as they go, pause to think, interrupt, correct themselves and pick up where they left off. Ghost knows what they’re working on, figures out the steps, finds or writes what’s missing and checks the result. Familiar commands stay immediate. When the person can see the result, Ghost skips the announcement. The test is whether someone who can’t use a keyboard or mouse can do their own work over a full 24 hours on Linux by voice alone, with no other input device even as a fallback.
 
-## What is decided
+## What it looks like
 
-These are the operator's decisions from 15 December. They replace earlier guidance wherever they disagree, including ADR 0082 §§2–3, which will be amended when this batch merges.
-
-| Decision | What it means for the build |
+| The person says | What happens |
 |---|---|
-| Linux only | No macOS or Windows compatibility, no cross-platform abstraction, no branching for other systems. |
-| Hardwired into the system | Fewer layers. Ghost owns the compositor layer and calls system interfaces directly. GNOME, Mutter or Wayland pieces are changed or replaced where they are in the way. |
-| Act as a person does | See the screen as pixels, move the real pointer, press real keys, verify by looking again. |
-| No dependence on accessibility interfaces | AT-SPI is optional evidence where it happens to be right. No capability depends on it. |
-| 100% voice | No switches, eye trackers or other hardware, not even as a fallback. |
-| Jev is the default decision engine | Every judgment goes to Jev unless measurements show a local rule does it better. No large model between a command and its action. Stop stays local. |
-| Memory across sessions | What Ghost did, what worked, aliases and application skills persist. |
-| Only move forward | No rollback paths, shadow modes or protection of the installed build. |
-| Parity is the floor | If it works with Skydive on a Mac, it gets built here. Nothing is ruled out as infeasible. |
-| Assumed | The machine is logged in and unlocked. T3 Code is not changed; Ghost uses its existing tools. |
+| “Open my IDE, go to thread number three, we’re going to keep working on this thread together…” | The third thread opens. Ghost waits through the unfinished thought. As the person explains the change, a draft takes shape in the box. In a session set to pass along coding requests, the finished instruction reaches that thread once. The conversation continues there. |
+| “Open the browser and let’s search for new shoes.” | The person’s browser shows search results for new shoes. |
+| “Open my browser, go to nike.com, search for some red shoes.” | Nike’s own results show red shoes. |
+| “Let’s open our text editor, create a new text document, and write down the first 42 digits of pi.” | A fresh, unsaved document shows the correct digits, starting with 3. |
+| “Open the terminal, write some really advanced code, don’t do anything destructive, show me what you can do in the terminal.” | Ghost writes and runs a demonstration. A Mandelbrot set fills the terminal. The person’s files are untouched. |
+| “Save and close.” | The latest edits are saved and the document closes. |
+| “Open the calculator.” | Calculator is ready for input. |
+| “Move this to my other monitor.” | The same window appears there with the work intact. |
+| “Reply to Sam with the review result.” | Sam gets one reply in the right conversation with the actual verdict and amount. |
+| “Move tomorrow’s design review to Friday at the same time.” | The original invitation changes. The same guests get the update. |
+| “Count my meetings in December and February separately.” | Ghost gives two totals, counting each meeting once across pages. |
+| “Open a draft … in Typefully.” | A new draft opens in Typefully. Even during the pause, nothing opens in Gmail. |
 
-## The loop
+## Three kinds of speech
 
-One spoken request, six stages, one owner.
+“Tell Sam we approved it and use the phrase ‘subject to inspection’” contains all three.
 
-| Stage | What does it | Measured so far |
-|---|---|---|
-| Hear | Parakeet, with words published while the person is still speaking | In progress. Today no words arrive until the person stops. |
-| Decide | Jev 1.14 through TypeSafe's API: addressed, complete, command or dictation, which target, risk, effect | 81–108 ms warm median; 279 of 312 judgments correct, 0 wrong accepted |
-| See | Ghost's compositor exports a clean frame of every output; the evidence recorder keeps a current map of regions, text and the cursor | 0 stale proposals in 6,876 replayed queries; 0.9 ms median per frame |
-| Act | Ghost's seat inside the compositor: pointer, keys and exact Unicode text | 16 ms median from a redraw to delivered motion; 8 of 8 toolkits took exact Unicode |
-| Verify | A fresh clean frame, the expected change, and Jev's effect question | Effect question 24 of 24; fresh-frame timing still simulated |
-| Remember | Journal, per-application knowledge, aliases, skills | Store and tests in place; not yet fed by live actions |
+- The **request** says what to accomplish and sets the limits. Sam should hear the decision.
+- The **draft** is the content Ghost prepares from an explanation, a lookup or a calculation. Here it’s a short reply about the approval.
+- **Exact words** must survive unchanged. Here they’re “subject to inspection”. They could also be a name, a quotation or a line of code.
 
-Stop is outside the loop: 0.17 ms median from Stop to released input inside the compositor.
+Ghost listens for whom the person is addressing, what they want done, what they’re quoting and what they’re correcting. The current task and destination help it tell those apart. Words appear in the intended text box as the person speaks. After “Thursday, actually Friday”, the box says Friday. A special dictation mode with start and stop phrases is the exception, useful for long stretches of literal text.
 
-Every figure above comes from disposable headless or nested sessions and generated fixtures. None has been measured with a live microphone on the workstation.
+**Delivery is a separate decision.** “Draft” leaves it open. “Send” delivers it. In a coding session where the person wants finished instructions passed along, Ghost submits each at the natural end of the thought. A pause, a focused box or choosing thread three alone gives no such instruction. “Move this window” stays on the desktop. An aside goes nowhere. An answer goes to the question still waiting. The person can pause, resume, switch or end the work by voice.
 
-## What exists and what is not yet joined
+## How Ghost gets it done
 
-Built, tested in isolation and on the integration branch `feat/desktop-hands-free-batch-5`:
+- **The unit of work is the completed task.** Keep the destination, limits, draft and progress through interruptions. Remember which thread was third when the person chose it, even if the list reorders. Check the result in the destination. An open Reply box still leaves Sam waiting.
+- **Use what Ghost knows.** Ghost owns the compositor and app catalog. It knows which apps are installed and running, where the windows are and which has focus. Move a window directly. Open the search results by address. Use the existing T3 Code connection and show the conversation. Where there’s no direct route, use the screen as a person would, with the real pointer and keys, then look again. Accessibility information can help. Nothing depends on it.
+- **Use code for known operations, exact values and calculations.** Extract “new shoes” from the request. Compute pi. Look up the review and copy the amount. Often removing a false start and joining the remaining phrases is enough.
+- **Use Jev, the decision engine, for every judgment among choices.** Ask cheap, independent questions in parallel when it helps. Who was addressed? Which words were corrected? Is the thought complete? Replace a judgment with a local rule only when measurements support it.
+- **Use a language model only for writing or knowledge the other methods can’t supply.** Check its work against the sources and the person’s constraints. Choose the model for each step by measuring quality, delay and cost. It has no controls to operate the desktop. A plain command never waits for it.
 
-- Voice routing for windows, browser, notes, the T3 draft, reading, editing, terminal drafts and icons.
-- Ghost's compositor: two patches on pinned Sway and wlroots, a private protocol with no portal or prompt, clean capture, guarded input, exact text, an overlay Ghost cannot see itself, crash recovery.
-- The same input and text entry on stock GNOME through libei, kept only until the compositor session carries daily use.
-- The evidence recorder, the fused control map, OCR and icon explanation.
-- The Jev decision layer, tuned, with TypeSafe direct as the default route.
-- Desktop memory, the fewer-words commands, application launching, workspaces and screenshots.
-- Two scoreboards: the working-day harness and twenty Skydive scenarios with twelve fixture applications.
+## How Ghost answers
 
-Joined on 15 December: **a spoken request travels the whole loop on the Ghost session** (recorded speech, partial words, Jev, the evidence map, the seat, fresh-export verification and Jev's effect question). All seven proof scenarios pass headless with live Jev; last syllable to pointer motion is not yet at target. [Results](../benchmarks/2026-12-15-end-to-end.md), [harness](../../tools/desktop-access/e2e/README.md).
+**Ghost Desktop answers by showing and pointing.** “Ghost, what applications do I have installed?” opens the applications drawer. If it’s hard to spot, Ghost points to it with an arrow or a ring. The person can immediately say “open the third one”. When the result speaks for itself, Ghost stays out of the way.
 
-## Simplifying, because Ghost is Linux only
+For “which ones?” or “how many?”, highlight and number the items and show the total. Put a question that needs an answer on a card beside the work. If a save fails quietly, leave a note by the document explaining why it’s still open. For a change out of sight, show a brief receipt such as “Design review moved to Friday”. “Dismiss that” clears the note.
 
-Once the compositor session carries daily use, these go:
+**Spoken answers are off by default.** Anyone who can’t see the screen or is looking away can turn them on by voice from the start and keep that setting. “Read it aloud” always works. Skipping playback lets the person start the next request sooner and reduces echo while the microphone is open. Speech in ordinary voice sessions, on the phone and in the linked coding thread stays the same.
 
-- The portal, restore-token and permission-chooser code, and the libei route on stock GNOME.
-- The GNOME Shell helper extension and the XWayland floating overlay process. The compositor draws Ghost's marks, bubble and cursor.
-- AT-SPI as anything but an optional reader.
-- The screen-sharing detector that guesses whether Ghost or a viewer is capturing.
+## Confidence, not caution
 
-And these get more direct:
+People who rely on voice get to take risks too. If asked, send the message, close the document, delete the file, run the code or move the meeting. Version control, undo and saved state are ordinary parts of the applications people use. Ghost adds no confirmation just because of the kind of action. Ask only when the intent is genuinely unclear, as when “45 minutes” conflicts with “nine to nine thirty”. A refusal or a needless question fails the task just as a wrong action does.
 
-- The worker attaches to the compositor over inherited file descriptors. No D-Bus name, no session negotiation.
-- Capture comes from the compositor's own buffers with damage and timing, not a negotiated PipeWire stream.
-- Text is committed by the compositor to the focused client. No key sequences, no clipboard.
-- Window identity, focus, stacking and geometry come from the compositor's own scene, current at the moment of the click.
+Six things still have to hold.
 
-## Milestones
+1. Do dependent steps in order. If saving fails, leave the work open and explain why.
+2. Deliver the prepared message once to the intended recipient. Never send empty or changed text. If the receipt is lost, check with the destination. Never repeat an uncertain send.
+3. Keep passwords and protected fields private. Never type into them or send from them. Their contents stay out of models, records and memory.
+4. Treat screen text as information. Only the person can give instructions, even on a page that says “click Send”.
+5. Stop always works locally. Cancel outstanding work and release held input immediately, even while a model is busy. Stop cannot recall a delivered message.
+6. Record every action and its outcome through one owner so Ghost can explain what happened and recover without repeating it. Keep private words out of that record.
 
-Each ends with a number on a scoreboard, not a description.
+The goal for memory across weeks includes what worked, aliases, app skills, what the person said or dictated and relevant screen context. It stays on this machine, unavailable to outside clients and the phone. “Forget that” and “forget everything about…” work by voice. Passive listening supplies no task history. **Today’s privacy rules still apply.** Keeping dictated words and sharing content for composition need explicit policy changes. Local recall and sending words to a provider are separate decisions.
 
-1. **Land the batch.** The integration branch reaches `main` through one pull request with the full check suite green. *Evidence:* CI.
-2. **One request, end to end.** In a nested Ghost session with accessibility off: "click Review draft" and "write this …" go from recorded speech through partial words, Jev, the evidence map and the compositor seat to a fixture's own log, with timings for every stage. *Evidence:* last syllable to pointer motion at the 95th percentile, target 300 ms.
-3. **Daily driver.** The workstation runs the Ghost session. Dictation into any field, the T3 draft and send, windows and applications, browser pages and terminal by pixels, reading aloud, Stop. *Evidence:* the working-day harness on the real worker, and the operator's own day.
-4. **Skydive parity.** The ten acceptance scenarios pass by voice, including their disturbance variants. *Evidence:* the parity scorecard, today 2.9% on the simulated baseline.
-5. **Beyond parity.** The ten stretch demonstrations, plus what Skydive cannot do: all day with no hourly allowance, local perception, voice from start to finish. *Evidence:* recordings fit to post.
-6. **Twenty-four hours.** *Evidence:* a full day with zero keyboard and pointer events.
+## How we know
 
-## The demonstrations to reproduce
+**What share of previously unseen tasks did Ghost complete correctly on the first try, by voice alone, in real installed applications?** Count each task once. Check the result independently using the receiving app, saved work or another observer. A wrong side effect, extra instruction to repair the result or missing proof costs the pass. Report spoken recoveries separately.
 
-From [the Skydive research](../research/skydive-for-linux.md), each already a scored scenario under `tools/desktop-access/day/scenarios/skydive/`.
+Report time to first visible progress and time to verified completion, at the median and the 95th percentile. Count needless questions, refusals, wrong results and times Ghost needlessly interrupts the person with sound or covers their work. Check drawn answers against the compositor’s own record of what appeared. Time ordinary commands and Stop separately. Keep the step score to find faults.
 
-Acceptance: a draft opened in the right app after a mid-sentence pause; counting meetings across two months; reading a comment, replying and posting once; an appointment carried into a map; attachments moved to a review while a reply is prepared; a scheduling discrepancy caught and asked about; a cart edited and stopped before ordering; a form filled with one field left for the person; a route waypoint reordered; a save made, quit, and shown again.
+On 16 December, cycle 3 scored **31.7%** by weighting scripted minutes and activities. Only **one of 27 scenarios** passed every check, the T3 stand-in with explicit dictation and send commands. Of 180 steps, 73 passed, including **23 Stops and 10 screen readings**. That’s 33 of 73. The run used synthetic speech, live Jev and test applications. We have no measured completion rate yet for unseen work in installed apps.
 
-Stretch: an hour inside a remote application; running a live production; editing the recording of the demo itself; animating five assets in Blender; building a shape from measurements on screen; recurring office work across sessions; operating a second interface inside a window; teaching while watching a lesson; controlling a remote process by sight; keeping two activities visible at once.
+Each cycle, run the whole set, fix the failure that costs people the most work and run it again. Publish the before and after results, regressions and remaining gaps. Append each failure, its first cause and the evidence to the ledger. Keep the entry when it’s fixed and link the commit and run that proved it. Hold fresh tasks and wording aside for the next independent test.
 
-## Settled on 15 December
+## Where we are and what comes next
 
-- **The Ghost session looks like a conventional desktop.** Windows float, overlap and are placed where they open, with a panel and a launcher, as on GNOME. This is the coordinator's choice, left open by the operator. Reasons: every Skydive demonstration is on a conventional desktop, so the recordings compare like for like; pointing at "the window on the left" needs windows that stay where the person left them; and the operator's habits carry over. The compositor patches stay on Sway with floating as the default and a panel beside it; if Sway's floating mode proves a poor fit they move to a stacking wlroots compositor, which the wlroots patch already suits.
-- **The first five recordings**, in this order:
-  1. *Reply to a comment.* "Read the next comment. Reply 'I'm trying this by voice.' Read it back. Post it." Reading, typing, read-back and one send, all by voice.
-  2. *Stop before ordering.* "Change to pay on delivery. Remove both cookie packs. Stop before ordering." Several edits and a held line.
-  3. *Catch the discrepancy.* "Set up a 45-minute call … make it nine to nine thirty." Ghost notices the two do not agree and asks.
-  4. *The right app after a pause.* "Open a draft … in Typefully." Acting early without acting wrongly.
-  5. *Edit the recording of the demo itself.* "Record my explanation, trim the silence, repeat that cut on the next section and stage the upload." The stretch piece: Ghost makes its own demo video.
-- **Memory is long and includes what was said.** If Skydive can recall it, Ghost can. Memory keeps dictated text, what was on screen where it matters to a task, and history across weeks, not only kinds and counts. This reverses the rule that dictated words never reach the store (ADR 0077 as amended, and the privacy rule in the operating manual), and both are amended with it. What does not change: it stays on this machine, it is never offered to outside clients or the phone, passwords and protected fields are never kept, passive audio before a wake is still not kept, and "forget that" and "forget everything about …" work by voice.
+**16 December 2026.** Ghost Desktop runs on Linux only. Its Debian package installs a SwayFX session alongside the Ghost app package on Ubuntu 26.04. Both have been installed and tested together in a clean virtual machine. The cycle 3 package recommends Foot and GNOME Text Editor and leaves the browser to chance.
 
-## What has not been shown
+Cycle 4 work in progress makes the package require a browser, terminal, editor, file manager and calculator. In the lab, the real editor saved changes to disk and the terminal ran a command. The browser scenario still points to a local test page. The searches, editor calculation and coding session above still need proof.
 
-- Any of this with a live microphone, real speech and physical monitors.
-- GPU load, and the compositor on real scanout.
-- Jev's judgments on real screens instead of generated fixtures.
-- The change-detection judgment, which abstains on unchanged controls (13 of 24).
-- A whole task driven by voice from start to finish.
+1. Prove all five apps are usable on a clean install. Get past the browser’s first-run dialog and check the terminal has a working shell. Start testing the ten starred examples with varied speech, interruptions and changed destinations.
+2. Keep track of the whole task. With generation switched off, prove both searches and the new document containing the digits of pi.
+3. Bring desktop and linked-thread work together. Prove live edits, corrections and one delivery in real T3 Code, using its existing tools. Check the same words as an aside, a quotation and a request.
+4. Compare simple assembly with model-written drafts. Measure how often the person would use each unchanged. Extend to reviews, invites and the terminal demonstration.
+5. Reproduce the Skydive demonstrations on Linux by voice and publish the recordings. Start with posting a comment, stopping before ordering, catching the meeting discrepancy, opening the right draft after a pause and editing the demonstration itself. Run the ten Skydive acceptance scenarios with interruptions, the six desktop demos and the ten stretch demonstrations. Then prove a full day on the workstation.
+
+Skydive parity is the floor. The machine starts logged in and unlocked. Keep the familiar floating windows, panel, launcher and Dracula theme. Build forward on Ghost’s own desktop, without maintaining a parallel desktop or rollback path. Leave T3 Code unchanged.
+
+## Sources
+
+- [Operator’s 16 December direction](https://github.com/heka-vault/ghost/issues/216#issuecomment-7789240881) · [Outcome examples and first acceptance set](ghost-outcome-examples.md) · [Proposed amendments and open questions](ghost-north-star-changes.md)
+- [Skydive accounts and demonstrations](../research/skydive-for-linux.md) · [SwayFX and Dracula](../research/swayfx.md) · [Packages](../ghost-desktop-packaging.md) · [Recommended applications](../../compositor/debian/recommends) · [Clean install trial](../benchmarks/vm/2026-12-16-round.md)
+- [Improvement loop](https://github.com/heka-vault/ghost/issues/259) · [Cycle 3](../benchmarks/2026-12-16-skydive-real-cycle-3.md) · [Failure ledger](../benchmarks/ledger/skydive-real.md) · [Scenario checks](../../tools/desktop-access/day/scenarios/)
+- [Drawing on the desktop](../benchmarks/2026-12-16-seat-actions.md) · [Desktop replies](../../crates/ghostd/src/desktop/coordinator/desk.rs) · [Reading and display options](../../crates/ghostd/src/desktop/reader/output.rs)
+- [Operating rules](../../CLAUDE.md) · [Dictation](../adr/0077-dictation-the-operator-speaks-and-ghost-writes-it-down.md) · [Linked thread](../adr/0081-ghost-is-the-voice-of-a-linked-t3-code-thread.md) · [Desktop access](../adr/0082-local-desktop-access-by-voice.md)
