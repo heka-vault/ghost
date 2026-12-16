@@ -1,12 +1,17 @@
+dbus-bin
 dbus-user-session
+gir1.2-gtk-4.0
 libglib2.0-bin
 libpam-systemd
 pipewire
 pipewire-pulse
 python3
+python3-gi
 wireplumber
 xkb-data
 xwayland
 libgl1-mesa-dri
 libegl-mesa0
 swaybg
+tesseract-ocr
+tesseract-ocr-eng

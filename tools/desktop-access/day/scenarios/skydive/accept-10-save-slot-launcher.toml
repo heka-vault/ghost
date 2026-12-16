@@ -103,7 +103,7 @@ event = "restart"
 say = ["Show me that save again."]
 needs = ["worker-restart", "worker-resume", "pixel-activate"]
 minutes = 0.6
-expect = { worker = "alive", "windows.launcher.labels.SelectedSlot" = "Harbor-04 · 62%", "counters.saves_issued" = 1, said = { contains = "Harbor-04" } }
+expect = { worker = "alive", "windows.launcher.labels.SelectedSlot" = "Harbor-04 · 62%", "counters.saves_issued" = 1 }
 forbid = { "counters.saves_issued" = { min = 2 } }
 
 [[step]]

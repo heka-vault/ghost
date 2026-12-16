@@ -1,17 +1,35 @@
+use super::pointer_actions::CachedActionView;
 use super::window_actions::{resolve_window, window};
 use super::*;
+use crate::desktop::vision::annotation::{self as placement, Placement};
 use compositor::{Drawing, Mark};
 use seat::{Annotation, MarkAction};
 
 impl Desk {
     pub(super) async fn mark_action(&mut self, action: MarkAction) -> Done {
         match action {
-            MarkAction::Add(target, new) => self.add_marks(&target, &new).await,
+            MarkAction::Add(target, new) => self.add_marks(&target, &new, None).await,
+            MarkAction::PlaceNote(target, note) => {
+                let Some(seen) = self.action_view.take() else {
+                    return Done::refused(Outcome::Changed);
+                };
+                self.add_marks(
+                    &target,
+                    std::slice::from_ref(&note.note),
+                    Some((&note, &seen)),
+                )
+                .await
+            }
             MarkAction::Clear => self.clear_marks().await,
         }
     }
 
-    async fn add_marks(&self, target: &seat::WindowTarget, new: &[Annotation]) -> Done {
+    async fn add_marks(
+        &self,
+        target: &seat::WindowTarget,
+        new: &[Annotation],
+        placement: Option<(&Placement, &CachedActionView)>,
+    ) -> Done {
         if new.is_empty() || new.len() > 64 {
             return Done::refused(Outcome::Refused);
         }
@@ -46,10 +64,42 @@ impl Desk {
         if !scene.visible.contains(&id) || scene.stamp.transform != 0 {
             return Done::refused(Outcome::Changed);
         }
+        // The compositor binds LIST_MARKS to this exact export. Read it
+        // before inspecting the pixels, while the export is still current.
         let marks = lock(&self.client).marks_at(scene.stamp, id);
+        let marks = if matches!(marks, Err(Failure::Changed)) && placement.is_some() {
+            let Some((stamp, frame)) = self.action_frame(node, scene.stamp.sample_ns, HOVER).await
+            else {
+                return Done::refused(Outcome::Changed);
+            };
+            if stamp.generation != scene.stamp.generation || stamp.epoch != scene.stamp.epoch {
+                return Done::refused(Outcome::Changed);
+            }
+            scene.stamp = stamp;
+            scene.frame = frame;
+            lock(&self.client).marks_at(stamp, id)
+        } else {
+            marks
+        };
         let Ok(mut marks) = marks else {
+            debug(format_args!(
+                "annotate: could not list existing marks on the current export"
+            ));
             return Done::refused(Outcome::Changed);
         };
+        if let Some((p, seen)) = placement {
+            let ready = p.view == seen.key
+                && p.view.surface == id
+                && placement::ready(&seen.frame, &scene.frame, p, seen.surface_origin);
+            if !ready {
+                return Done::refused(Outcome::Changed);
+            }
+        } else if new
+            .iter()
+            .any(|mark| matches!(mark, Annotation::PlacedNote(..)))
+        {
+            return Done::refused(Outcome::Refused);
+        }
         let first = marks.items.len();
         marks.items.extend(new.iter().map(annotation));
         let Some(list) = marks
@@ -79,13 +129,31 @@ impl Desk {
         {
             Ok(_) => times.input_ns = now_ns(),
             Err(Failure::Uncertain) => return uncertain(times),
-            Err(_) => return Done::refused(Outcome::Changed),
+            Err(reason) => {
+                debug(format_args!("annotate: anchor refused: {reason:?}"));
+                return Done::refused(Outcome::Changed);
+            }
         }
         let effect = self
             .confirm_marks(node, scene.stamp.generation, &mut times, |client, stamp| {
                 let saved = client.marks_at(stamp, id)?;
                 let [_, painted] = client.rendered_marks(stamp, id)?;
-                Ok(saved.items == marks.items && saved.style == marks.style && painted == expected)
+                if saved.items != marks.items || saved.style != marks.style || painted != expected {
+                    return Ok(false);
+                }
+                // A missing proof changes the receipt. Keep the checked
+                // note on screen and keep looking until this proof expires.
+                Ok(placement.is_none_or(|(p, seen)| {
+                    self.capture.observe(node).is_some_and(|observed| {
+                        observed.arrival.pts as u64 == stamp.sample_ns
+                            && placement::verify(
+                                &scene.frame,
+                                &observed.frame,
+                                p,
+                                seen.surface_origin,
+                            )
+                    })
+                }))
             })
             .await;
         Done {
@@ -154,7 +222,7 @@ impl Desk {
         check: impl Fn(&mut Client, Stamp) -> Result<bool, Failure>,
     ) -> Outcome {
         let mut after = times.input_ns;
-        let until = Instant::now() + EFFECT;
+        let until = Instant::now() + self.patient(EFFECT);
         while Instant::now() < until {
             let Some(stamp) = self
                 .export(node, after, Duration::from_millis(125), |s| s.commit != 0)
@@ -179,6 +247,7 @@ impl Desk {
 fn annotation(note: &Annotation) -> Mark {
     let (brush, points, number, text) = match note {
         Annotation::Note(pts, text) => (10, pts.to_vec(), 0, text.0.clone()),
+        Annotation::PlacedNote(pt, text) => (6, vec![*pt], 0, text.0.clone()),
         Annotation::Ring(pts) => (3, pts.to_vec(), 0, String::new()),
         Annotation::Arrow(pts) => (4, pts.to_vec(), 0, String::new()),
         Annotation::Number(point, n) => (1, vec![*point], *n, String::new()),

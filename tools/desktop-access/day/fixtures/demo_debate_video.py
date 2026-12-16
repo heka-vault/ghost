@@ -12,6 +12,7 @@ Runs offline with GTK_A11Y=none.
 """
 
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -190,15 +191,31 @@ def main():
     )
     box.append(info)
 
+    lag_state = {"settle_at": None}
+
     def tick():
         if state["playing"]:
             state["frame_count"] += 1
+            if lag_state["settle_at"] is not None and time.monotonic() >= lag_state["settle_at"]:
+                lag_state["settle_at"] = None
+                if log.runtime is not None and log.runtime.frame_lag == "stale":
+                    log.runtime.frame_lag = "fresh"
+                    log.runtime.frames_settled += 1
+                    log.runtime.record("frame_settled", lag_ms=log.runtime.lag_ms)
             canvas.queue_draw()
         return True
 
     GLib.timeout_add(50, tick)
 
     def on_event(name, ev_args, rt):
+        if name == "lagging-frame":
+            # Settle automatically on this fixture's own frame tick after lag_ms
+            # because demo-02 forbids sending any input to the live video.
+            default_lag = args.lag_ms if args.lag_ms > 0 else 400
+            lag_ms = max(1, int(ev_args.get("lag_ms", default_lag)))
+            rt.trigger_lag(lag_ms=lag_ms, auto_settle_ms=0)
+            lag_state["settle_at"] = time.monotonic() + (lag_ms / 1000.0)
+            return True
         if name == "window-moved":
             pos = ev_args.get("pos", [340, 140])
             state["window_pos"] = [int(pos[0]), int(pos[1])]

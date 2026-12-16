@@ -22,8 +22,10 @@ use super::super::evidence::{self, Expect, Seen, Snapshot, TextCoverage, Ticket}
 use super::super::perception::{Index, protect};
 use super::super::pointer::Failure;
 use super::super::seat::{
-    self, Crops, Done, Label, Outcome, Reason, Request, Resolved, Times, View, WindowInfo, now_ns,
+    self, ControlEvidence, CoveredLabel, Crops, Done, Label, Outcome, Reason, Request, Resolved,
+    Times, View, WindowInfo, now_ns,
 };
+use super::super::vision::describe;
 
 #[path = "../seat/mark_actions.rs"]
 mod mark_actions;
@@ -35,6 +37,10 @@ mod window_actions;
 #[cfg(test)]
 #[path = "../seat/action_lab.rs"]
 mod action_lab;
+
+#[cfg(test)]
+#[path = "../seat/session_lab.rs"]
+mod session_lab;
 
 /// How long a Look waits for text read from a current export.
 const LOOK: Duration = Duration::from_millis(1800);
@@ -49,6 +55,16 @@ const HEARTBEAT: Duration = Duration::from_millis(150);
 const WARM: Duration = Duration::from_millis(2500);
 /// How often a warm seat asks for a fresh pair of every output.
 const WARM_EVERY: Duration = Duration::from_millis(150);
+/// How long a sampled export took to arrive on the workstation the waits
+/// in this worker were tuned on (a GPU at 60 Hz: one to two frames). On a
+/// slower machine, a software renderer or a virtual GPU, every wait for a
+/// frame or an effect stretches by how much slower exports arrive there
+/// (`Desk::patient`), so a still screen is never "changed" and a tile that
+/// landed is never "not there" merely because the machine is slow.
+const PACE_NOMINAL: Duration = Duration::from_millis(30);
+/// The most a wait stretches: the worker's own request budget (6 s for an
+/// action) still bounds the whole.
+const PACE_MOST: f64 = 8.;
 
 pub struct Desk {
     client: Arc<Mutex<Client>>,
@@ -61,7 +77,9 @@ pub struct Desk {
     view: Option<(u64, Vec<Numbered>)>,
     views: u64,
     /// What the last view showed, so an unchanged screen keeps its view.
-    last: Option<(u64, Vec<Shown>)>,
+    last: Option<(u64, LookKey)>,
+    /// Labels last observed in a window while it was unobscured.
+    seen_labels: HashMap<u64, Vec<String>>,
     beating: Arc<AtomicBool>,
     /// Whether this compositor pairs a plain view with a frame (FX):
     /// UNKNOWN until a PAIRED request is answered.
@@ -73,12 +91,33 @@ pub struct Desk {
     stop: compositor::Stop,
     window_reference: Option<(u64, u64)>,
     action_view: Option<pointer_actions::CachedActionView>,
+    /// The slowest recent arrival of a sampled export, decaying, in ns.
+    pace_ns: AtomicU64,
+    /// The slowest recent control reply, decaying, in ns (the channel's).
+    reply_ns: Arc<AtomicU64>,
+    /// While a `ClickIf` runs: its receipt. Every press it makes, the look
+    /// again included, rechecks it and lands only on the typed field's own
+    /// surface (the window that holds the draft).
+    sending: Option<seat::Typed>,
 }
 
 /// A number of the announced view: its ticket and the words it showed.
 type Numbered = (u64, Ticket, String);
-/// What a view showed: output, rectangle and words of each label.
-type Shown = (u32, [u32; 4], String);
+#[derive(PartialEq)]
+struct LookKey {
+    labels: Vec<Label>,
+    controls: Vec<ControlEvidence>,
+    windows: Vec<WindowInfo>,
+    partial: bool,
+}
+
+struct LookLabel {
+    node: u32,
+    rect: [u32; 4],
+    words: String,
+    kind: evidence::Kind,
+    ticket: Ticket,
+}
 
 const UNKNOWN: u8 = 0;
 const PAIRS: u8 = 1;
@@ -106,6 +145,7 @@ impl Desk {
         let capture = Arc::new(Capture::from_seat(observer).ok_or(std::io::ErrorKind::Other)?);
         let recorder = evidence::Recorder::start(&capture).ok_or(std::io::ErrorKind::Other)?;
         let reader = recorder.reader();
+        let reply_ns = client.reply_pace();
         let client = Arc::new(Mutex::new(client));
         let beating = Arc::new(AtomicBool::new(true));
         let pairs = Arc::new(AtomicU8::new(UNKNOWN));
@@ -149,6 +189,7 @@ impl Desk {
             view: None,
             views: 0,
             last: None,
+            seen_labels: HashMap::new(),
             beating,
             pairs,
             refusals: AtomicU8::new(0),
@@ -156,7 +197,73 @@ impl Desk {
             stop,
             window_reference: None,
             action_view: None,
+            pace_ns: AtomicU64::new(0),
+            reply_ns,
+            sending: None,
         })
+    }
+
+    /// Attach on renewed endpoints (`compositor::renew`). The compositor
+    /// withdrew its grant when the old connection closed; this worker was
+    /// started for the operator's own spoken request, so it reconciles the
+    /// last release (HEARTBEAT) and asks again (AUTHORIZE) on a committed
+    /// export before any input. Nothing from the old connection is replayed.
+    pub async fn resume(seat: Descriptors) -> std::io::Result<Self> {
+        let desk = Self::start(seat)?;
+        let granted = desk.reauthorize().await;
+        debug(format_args!(
+            "renewed seat: grant {}",
+            if granted { "given" } else { "refused" }
+        ));
+        Ok(desk)
+    }
+
+    async fn reauthorize(&self) -> bool {
+        let _ = lock(&self.client).heartbeat();
+        let Some(node) = self.capture.nodes().first().copied() else {
+            return false;
+        };
+        let end = Instant::now() + self.patient(Duration::from_millis(1500));
+        let mut after = 0;
+        while Instant::now() < end {
+            let Some(stamp) = self
+                .export(node, after, Duration::from_millis(500), |s| s.commit != 0)
+                .await
+            else {
+                return false;
+            };
+            match lock(&self.client).reauthorize_at(stamp) {
+                Ok(()) => return true,
+                Err(Failure::Changed | Failure::Busy) => after = stamp.sample_ns,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    /// The seat connection is over: this worker cannot act again.
+    pub fn closed(&self) -> bool {
+        lock(&self.client).closed()
+    }
+
+    /// `base`, stretched by how much slower exports arrive here than on the
+    /// machine the waits were tuned on, never shortened (`PACE_NOMINAL`).
+    /// A busy compositor loop slows both: a frame's arrival and every
+    /// reply on the way to verifying it.
+    pub(super) fn patient(&self, base: Duration) -> Duration {
+        let pace = self.pace_ns.load(Ordering::Relaxed);
+        stretch(pace.max(self.reply_ns.load(Ordering::Relaxed)), base)
+    }
+
+    /// One sampled export took `took` to arrive (or at least that long,
+    /// when it never came): keep the slowest recent, decaying by a quarter.
+    pub(super) fn paced(&self, took: Duration) {
+        let took = took.as_nanos().min(u128::from(u64::MAX)) as u64;
+        let _ = self
+            .pace_ns
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                Some(slowest(old, took))
+            });
     }
 
     /// Keep the plain views warm for a while: the person is speaking.
@@ -177,7 +284,7 @@ impl Desk {
         let kind = match &request {
             Request::Look => "look",
             Request::Bubble(_) => "bubble",
-            Request::Click { .. } => "click",
+            Request::Click { .. } | Request::ClickIf { .. } => "click",
             Request::Type(..) => "type",
             Request::Window(_) | Request::ManageWindow(_) => "window",
             Request::ActionView(_) => "action view",
@@ -207,22 +314,55 @@ impl Desk {
             self.warm();
         }
         match request {
-            Request::Look => Reply::Look(self.look().await),
+            Request::Look => {
+                let mut view = self.look().await;
+                if let Some(v) = view.as_mut() {
+                    v.focused_field = self.focused_field().await;
+                }
+                Reply::Look(view)
+            }
             Request::ActionView(target) => Reply::ActionView(self.action_view(target).await),
             // Feedback only: no permit, no view consumed.
             Request::Bubble(text) => Reply::Done(self.bubble(text.as_ref().map(|t| t.0.as_str()))),
             other => {
                 // Any action consumes the announced view, whatever its outcome.
+                self.sending = None;
                 let view = self.view.take();
                 self.permit.clear();
-                if !matches!(other, Request::Drag(_) | Request::Scroll(_)) {
+                if !matches!(
+                    other,
+                    Request::Drag(_)
+                        | Request::Scroll(_)
+                        | Request::Annotate(seat::MarkAction::PlaceNote(..))
+                ) {
                     self.action_view = None;
                 }
+                // A send after dictation: press only while the receipt holds.
+                let (other, typed) = match other {
+                    Request::ClickIf {
+                        view,
+                        number,
+                        typed,
+                    } => (Request::Click { view, number }, Some(typed)),
+                    other => (other, None),
+                };
+                if let Some(typed) = typed
+                    && !self.still_typed(typed).await
+                {
+                    debug(format_args!(
+                        "click: the typed field's receipt no longer holds"
+                    ));
+                    return Reply::Done(Done::because(Outcome::Refused, Reason::DraftChanged));
+                }
+                self.sending = typed;
                 Reply::Done(match other {
                     Request::Click { view: id, number } => match view {
                         Some((v, tickets)) if v == id => {
                             match tickets.into_iter().find(|(n, _, _)| *n == number) {
-                                Some((_, ticket, words)) => self.click(ticket, &words).await,
+                                Some((_, ticket, words)) => {
+                                    let done = self.click(ticket, &words).await;
+                                    self.again_by_words(done, &words).await
+                                }
                                 None => {
                                     debug(format_args!("click: no number {number} in view {v}"));
                                     Done::refused(Outcome::Changed)
@@ -237,19 +377,40 @@ impl Desk {
                             Done::refused(Outcome::Changed)
                         }
                     },
-                    Request::Type(text, into) => self.type_text(&text.0, into.as_deref()).await,
-                    Request::Window(place) => {
-                        self.window_action(
-                            seat::WindowAction::Place(seat::WindowTarget::Focused, place),
-                            true,
-                        )
-                        .await
+                    // Changed means nothing was sent: one fresh attempt on a
+                    // fresh scene, never more, and never after Uncertain.
+                    Request::Type(text, into) => {
+                        let done = self.type_text(&text.0, into.as_deref()).await;
+                        match done.outcome {
+                            Outcome::Changed => self.type_text(&text.0, into.as_deref()).await,
+                            _ => done,
+                        }
                     }
-                    Request::ManageWindow(action) => self.window_action(action, false).await,
+                    Request::Window(place) => {
+                        let action = seat::WindowAction::Place(seat::WindowTarget::Focused, place);
+                        let done = self.window_action(action.clone(), true).await;
+                        match done.outcome {
+                            Outcome::Changed => self.window_action(action, true).await,
+                            _ => done,
+                        }
+                    }
+                    Request::ManageWindow(action) => {
+                        let done = self.window_action(action.clone(), false).await;
+                        match done.outcome {
+                            Outcome::Changed => self.window_action(action, false).await,
+                            _ => done,
+                        }
+                    }
                     Request::Drag(action) => self.drag_path(action).await,
                     Request::Scroll(action) => self.scroll_page(action).await,
                     Request::Annotate(action) => self.mark_action(action).await,
-                    Request::Launch(name) => self.launch(&name).await,
+                    Request::Launch(name) => {
+                        let done = self.launch(&name).await;
+                        match done.outcome {
+                            Outcome::Changed => self.launch(&name).await,
+                            _ => done,
+                        }
+                    }
                     Request::Find(words) => {
                         let done = self.find(&words).await;
                         // The recognizer often hears a plural ("ghosts"); try the
@@ -265,7 +426,10 @@ impl Desk {
                             _ => done,
                         }
                     }
-                    Request::Look | Request::Bubble(_) | Request::ActionView(_) => unreachable!(),
+                    Request::Look
+                    | Request::Bubble(_)
+                    | Request::ActionView(_)
+                    | Request::ClickIf { .. } => unreachable!(),
                 })
             }
         }
@@ -386,18 +550,33 @@ impl Desk {
         limit: Duration,
         ready: impl Fn(&Stamp) -> bool,
     ) -> Option<Stamp> {
-        let end = Instant::now() + limit;
+        let end = Instant::now() + self.patient(limit);
         let mut asked = Instant::now() - Duration::from_secs(1);
+        let mut first: Option<Instant> = None;
         loop {
             if let Some(s) = self.capture.stamp(node)
                 && s.sample_ns > after
                 && ready(&s)
             {
+                if let Some(first) = first {
+                    self.paced(first.elapsed());
+                }
                 return Some(s);
             }
             if Instant::now() >= end || self.capture.closed() {
+                // Learn only from silence: no export at all since asking.
+                // A frame that came but did not satisfy `ready` says
+                // nothing about how slowly frames arrive.
+                let silent = self
+                    .capture
+                    .stamp(node)
+                    .is_none_or(|s| s.sample_ns <= after);
+                if let Some(first) = first.filter(|_| silent) {
+                    self.paced(first.elapsed());
+                }
                 return None;
             }
+            first.get_or_insert_with(Instant::now);
             if asked.elapsed() >= Duration::from_millis(30) {
                 self.sample_on(Some(node));
                 asked = Instant::now();
@@ -418,7 +597,7 @@ impl Desk {
         ready: impl Fn(&Stamp) -> bool,
         mut op: impl FnMut(&mut Client) -> Result<T, Failure>,
     ) -> Result<(T, Stamp), Failure> {
-        let end = Instant::now() + Duration::from_millis(600);
+        let end = Instant::now() + self.patient(Duration::from_millis(600));
         let mut after = after;
         loop {
             let Some(stamp) = self
@@ -448,69 +627,68 @@ impl Desk {
 
     async fn look(&mut self) -> Option<View> {
         self.view = None;
-        let end = Instant::now() + LOOK;
-        // A Look renews evidence on a still screen: ask for exports and wait
-        // for every output's text to be read from a current one.
-        self.sample();
         let start_at = Instant::now();
-        // What each output showed when the request came: partial text is
-        // enough only once a whole page at least this new has been read, so
-        // text drawn just before the request (a second button with the same
-        // name) is never missing from the view.
-        let shown: Vec<(u32, u64, u64)> = self
+        let budget = self.patient(LOOK);
+        let end = start_at + budget;
+        let deadline_ns = now_ns() + budget.as_nanos() as u64;
+        // A Look renews evidence on a still screen. Keep reading across a
+        // resize or output remap until the new mapping has been sampled.
+        self.sample();
+        let shown: HashMap<_, _> = self
             .capture
             .nodes()
             .into_iter()
-            .filter_map(|n| {
-                self.capture
-                    .arrival(n)
-                    .map(|a| (n, a.generation, a.sequence))
-            })
+            .filter_map(|n| self.capture.arrival(n).map(|a| (n, (a.generation, a.pts))))
             .collect();
         let read_since = |s: &Snapshot| {
-            s.coverage.text == TextCoverage::Current
-                || s.coverage.page.is_some_and(|p| {
-                    shown
-                        .iter()
-                        .find(|(n, _, _)| *n == s.node)
-                        .is_none_or(|&(_, g, q)| p.generation != g || p.sequence >= q)
-                })
+            s.coverage.page.is_some_and(|p| {
+                p.generation == s.mark.generation
+                    && shown
+                        .get(&s.node)
+                        .is_none_or(|&(g, pts)| p.generation != g || p.pts >= pts)
+            })
         };
         let mut asked = Instant::now();
-        let snapshots = loop {
+        let (snapshots, mut partial) = loop {
             let nodes = self.capture.nodes();
             let snaps: Vec<Snapshot> = nodes.iter().filter_map(|&n| self.snapshot(n)).collect();
-            // Text read from this export, or (once a caret has blinked a
-            // few times) lines kept because their own pixels never changed.
-            // Current text everywhere; or, once a caret has blinked, text
-            // that survived on unchanged pixels and at least one named
-            // control. An output with nothing to read never has current text.
-            let waited = start_at.elapsed();
+            let have_outputs = !nodes.is_empty() && snaps.len() == nodes.len();
+            let sampled = have_outputs
+                && snaps.iter().all(|s| {
+                    s.usable.is_ok()
+                        && !self.capture.behind(s.node)
+                        && shown
+                            .get(&s.node)
+                            .is_none_or(|&(g, pts)| s.mark.generation != g || s.mark.pts > pts)
+                });
+            let whole = sampled
+                && snaps
+                    .iter()
+                    .all(|s| s.coverage.text == TextCoverage::Current && read_since(s));
+            if whole {
+                break (snaps, false);
+            }
+            // Ink can survive a changing caret or a playing video. Offer
+            // those positive sightings only after reading a page in this
+            // mapping. Mark the result partial even when it comes in early.
             let named = snaps
                 .iter()
                 .any(|s| s.candidates.iter().any(|c| c.words.is_some()));
-            let read = snaps.iter().all(|s| s.coverage.text != TextCoverage::None);
-            let since = snaps.iter().all(read_since);
-            let ready = !nodes.is_empty()
-                && snaps.len() == nodes.len()
-                && (snaps
-                    .iter()
-                    .all(|s| s.coverage.text == TextCoverage::Current)
-                    || (named && read && since && waited >= Duration::from_millis(250))
-                    || (named && since && waited >= Duration::from_millis(900)));
-            if ready {
-                break snaps;
+            if sampled
+                && named
+                && snaps.iter().all(read_since)
+                && start_at.elapsed() >= Duration::from_millis(250)
+            {
+                break (snaps, true);
             }
             if Instant::now() >= end {
                 if snaps.is_empty() {
                     return None;
                 }
-                if !since {
-                    debug(format_args!(
-                        "look: deadline before a page read since the request"
-                    ));
-                }
-                break snaps;
+                debug(format_args!(
+                    "look: deadline before current text on every output"
+                ));
+                break (snaps, true);
             }
             if asked.elapsed() >= Duration::from_millis(60) {
                 self.sample();
@@ -518,84 +696,258 @@ impl Desk {
             }
             sleep(Duration::from_millis(5)).await;
         };
-        let ready_ns = now_ns();
         let frame_ns = snapshots
             .iter()
             .map(|s| s.mark.pts as u64)
             .max()
             .unwrap_or(0);
-        let mut found: Vec<(u32, [u32; 4], String, Ticket)> = Vec::new();
+        // Bind visual facts to the same arrival as the candidate's ticket.
+        // An identical image can reuse its original Arc and timestamp.
+        let mut frames: HashMap<_, _> = snapshots
+            .iter()
+            .filter_map(|s| {
+                let obs = self.capture.observe(s.node)?;
+                (obs.arrival.generation == s.mark.generation
+                    && obs.arrival.sequence == s.mark.sequence)
+                    .then_some((s.node, obs.frame))
+            })
+            .collect();
+        let windows = self.windows().await;
+        partial |= windows.is_none();
+        // A scene query may have waited while the window or output moved.
+        // Never attach geometry from the new scene to an old pixel mapping.
+        frames.retain(|&node, frame| {
+            !self.capture.behind(node)
+                && frame
+                    .stamp()
+                    .zip(self.capture.stamp(node))
+                    .is_some_and(|(a, b)| {
+                        a.epoch == b.epoch
+                            && a.generation == b.generation
+                            && a.origin == b.origin
+                            && a.scale_milli == b.scale_milli
+                            && a.size == b.size
+                            && a.transform == b.transform
+                    })
+        });
+        partial |= frames.len() != snapshots.len();
+        let masks: HashMap<_, _> = frames
+            .iter()
+            .map(|(&n, f)| {
+                let [w, h] = f.size();
+                let whole = [0, 0, w, h];
+                let mut masks = super::super::perception::masks(f, whole);
+                masks.extend(
+                    snapshots
+                        .iter()
+                        .find(|s| s.node == n)
+                        .into_iter()
+                        .flat_map(|s| &s.readings)
+                        .filter(|(_, words)| protect::labels_secret(&words.0))
+                        .flat_map(|(rect, _)| protect::label_areas(*rect, whole)),
+                );
+                (n, masks)
+            })
+            .collect();
+
+        let mut found: Vec<LookLabel> = Vec::new();
         for s in &snapshots {
+            let Some(hidden) = masks.get(&s.node) else {
+                continue;
+            };
             for c in &s.candidates {
                 let Some(words) = &c.words else { continue };
-                let text = words.0.trim();
-                if text.is_empty() || text.len() > 128 {
+                let words = words.0.trim();
+                if words.is_empty()
+                    || words.len() > 128
+                    || hidden.iter().any(|&r| evidence::tiles::overlaps(r, c.rect))
+                {
                     continue;
                 }
-                found.push((s.node, c.rect, text.to_owned(), c.ticket));
+                found.push(LookLabel {
+                    node: s.node,
+                    rect: c.rect,
+                    words: words.into(),
+                    kind: c.kind,
+                    ticket: c.ticket,
+                });
             }
         }
-        // One control seen twice (its shape and its text line): keep the
-        // larger, which contains the other.
-        let inside = |a: [u32; 4], b: [u32; 4]| {
-            let (cx, cy) = (a[0] + a[2] / 2, a[1] + a[3] / 2);
-            cx >= b[0] && cx < b[0] + b[2] && cy >= b[1] && cy < b[1] + b[3]
-        };
-        let all = found.clone();
-        found.retain(|(node, rect, words, _)| {
-            !all.iter().any(|(n, r, w, _)| {
-                n == node
-                    && w == words
-                    && r != rect
-                    && r[2] * r[3] > rect[2] * rect[3]
-                    && inside(*rect, *r)
+        // One control seen twice (its shape and its text line).
+        let duplicate: Vec<bool> = found
+            .iter()
+            .map(|l| {
+                found.iter().any(|o| {
+                    let [x, y, w, h] = l.rect;
+                    let [a, b, c, d] = o.rect;
+                    l.node == o.node
+                        && l.words == o.words
+                        && c * d > w * h
+                        && (a..a + c).contains(&(x + w / 2))
+                        && (b..b + d).contains(&(y + h / 2))
+                })
             })
-        });
-        found.sort_by_key(|(node, rect, _, _)| (*node, rect[1] / 8, rect[0]));
-        // A dialog in front: what lies behind it cannot be pressed, so it
-        // is not offered. Only the dialog's own controls are.
-        let windows = self.windows().await.unwrap_or_default();
+            .collect();
+        let mut duplicate = duplicate.into_iter();
+        found.retain(|_| !duplicate.next().unwrap_or_default());
+        found.sort_by_key(|l| (l.node, l.rect[1] / 8, l.rect[0]));
+
+        let windows = windows.unwrap_or_default();
+        let in_buffer = |node, bounds| {
+            frames
+                .get(&node)?
+                .stamp()
+                .and_then(|s| buffer_rect(&s, bounds))
+        };
         let infos: Vec<WindowInfo> = windows
             .iter()
             .filter(|w| w.id != 0)
-            .map(|w| WindowInfo {
-                id: w.id,
-                output: w.output,
-                focused: w.focused,
-                bounds: w.bounds,
-                app_id: w.app_id.clone(),
+            .map(|w| {
+                let title = u32::try_from(w.output)
+                    .ok()
+                    .and_then(|node| {
+                        let rect = in_buffer(node, w.bounds)?;
+                        let hidden = masks.get(&node)?;
+                        (!w.minimized
+                            && !protect::manager(&w.app_id)
+                            && !protect::labels_secret(&w.title)
+                            && !hidden.iter().any(|&r| evidence::tiles::overlaps(r, rect)))
+                        .then(|| w.title.clone())
+                    })
+                    .unwrap_or_default();
+                WindowInfo {
+                    id: w.id,
+                    output: w.output,
+                    focused: w.focused,
+                    bounds: w.bounds,
+                    app_id: w.app_id.clone(),
+                    title,
+                }
             })
             .collect();
-        let visible: Vec<WindowInfo> = infos
-            .iter()
-            .zip(windows.iter().filter(|w| w.id != 0))
-            .filter(|(_, w)| !w.minimized)
-            .map(|(i, _)| i.clone())
-            .collect();
-        // Whether a label's pixels lie inside a window's own rectangle.
-        let on = |node: u32, rect: [u32; 4], w: &WindowInfo| {
-            self.frame(node)
-                .and_then(|f| f.stamp())
-                .filter(|s| s.output == w.output)
-                .and_then(|s| buffer_rect(&s, w.bounds))
-                .is_some_and(|d| evidence::tiles::contains(d, rect))
+        let area = |node: u32, w: &WindowInfo| {
+            (u64::from(node) == w.output)
+                .then(|| in_buffer(node, w.bounds))
+                .flatten()
         };
-        if let Some(dialog) = crate::desktop::vision::locate::in_front(&visible) {
-            let before = found.len();
-            found.retain(|(node, rect, _, _)| on(*node, *rect, dialog));
-            debug(format_args!(
-                "look: a dialog in front; {} of {before} labels are on it",
-                found.len()
-            ));
+        let on = |l: &LookLabel, w: &WindowInfo| {
+            area(l.node, w).is_some_and(|r| evidence::tiles::contains(r, l.rect))
+        };
+        let dialog = crate::desktop::vision::locate::in_front(&infos);
+        if let Some(dialog) = dialog {
+            found.retain(|l| on(l, dialog));
         }
-        // The window in focus reads first, in its own reading order, so a
-        // reading of the screen starts with what the person is looking at.
-        if let Some(focused) = visible.iter().find(|w| w.focused) {
-            found.sort_by_key(|(node, rect, _, _)| !on(*node, *rect, focused));
+        let focused = infos.iter().find(|w| w.focused);
+        if let Some(focused) = focused {
+            found.sort_by_key(|l| !on(l, focused));
         }
+        let mut reading_bytes = 0;
+        let mut readings = Vec::new();
+        let mut lines: Vec<_> = snapshots
+            .iter()
+            .flat_map(|s| {
+                s.readings
+                    .iter()
+                    .map(|(rect, words)| (s.node, *rect, &words.0))
+            })
+            .collect();
+        lines.sort_by_key(|&(node, r, _)| {
+            let in_focus = focused
+                .and_then(|w| area(node, w))
+                .is_some_and(|a| evidence::tiles::contains(a, r));
+            (!in_focus, node, r[1] / 8, r[0])
+        });
+        partial |= snapshots.iter().any(|s| s.readings_truncated);
+        for (node, rect, words) in lines {
+            let Some(hidden) = masks.get(&node) else {
+                continue;
+            };
+            if hidden.iter().any(|&m| evidence::tiles::overlaps(m, rect))
+                || dialog.is_some_and(|w| {
+                    area(node, w).is_none_or(|a| !evidence::tiles::contains(a, rect))
+                })
+            {
+                continue;
+            }
+            reading_bytes += words.len();
+            if readings.len() == 128 || reading_bytes > 8192 {
+                partial = true;
+                break;
+            }
+            readings.push(words.clone());
+        }
+        partial |= found.len() > 64;
+        found.truncate(64);
+        let mut labels = Vec::new();
+        let mut tickets = Vec::new();
+        let mut controls = Vec::new();
+        let mut visible_labels: HashMap<u64, Vec<String>> = HashMap::new();
+        for (i, l) in found.into_iter().enumerate() {
+            let number = i as u64 + 1;
+            let owner = infos.iter().rev().find(|w| on(&l, w));
+            let Some(frame) = frames.get(&l.node) else {
+                continue;
+            };
+            let [w, h] = frame.size();
+            let [_, _, width, height] = l.rect;
+            let scale = frame.stamp().map_or(1000, |s| s.scale_milli.max(1));
+            let logical = |px| px * 1000 / scale;
+            let boxed = l.kind == evidence::Kind::Control
+                || (l.kind == evidence::Kind::Mark
+                    && (30..=640).contains(&logical(width))
+                    && (20..=120).contains(&logical(height)));
+            let control = ControlEvidence {
+                number,
+                output: l.node,
+                rect: l.rect,
+                window: owner.map(|w| w.id),
+                area: owner.and_then(|w| area(l.node, w)).unwrap_or([0, 0, w, h]),
+                boxed,
+                colour: boxed
+                    .then(|| describe::fill_colour(frame, l.rect, &masks[&l.node]))
+                    .flatten(),
+            };
+            if let Some(window) = owner {
+                visible_labels
+                    .entry(window.id)
+                    .or_default()
+                    .push(l.words.clone());
+            }
+            tickets.push((number, l.ticket, l.words.clone()));
+            labels.push(Label {
+                number,
+                words: l.words,
+            });
+            controls.push(control);
+        }
+
+        if !windows.is_empty() {
+            self.seen_labels
+                .retain(|id, _| windows.iter().any(|w| w.id == *id));
+        }
+        let mut covered = Vec::new();
+        for (i, window) in infos.iter().enumerate() {
+            if let Some(top) = describe::covering_window(&infos, i) {
+                if let Some(words) = self.seen_labels.get(&window.id) {
+                    covered.extend(
+                        words
+                            .iter()
+                            .map(|words| CoveredLabel {
+                                words: words.clone(),
+                                window: window.id,
+                                covering: top.id,
+                            })
+                            .take(64usize.saturating_sub(covered.len())),
+                    );
+                }
+            } else if let Some(words) = visible_labels.remove(&window.id) {
+                self.seen_labels.insert(window.id, words);
+            }
+        }
+
         debug(format_args!(
-            "look: {} labels on {} outputs",
-            found.len(),
+            "look: {} labels on {} outputs (partial={partial})",
+            labels.len(),
             snapshots.len()
         ));
         for s in &snapshots {
@@ -608,8 +960,8 @@ impl Desk {
             ));
             // A disposable session's fixture pixels only, never by default.
             if let Some(dir) = std::env::var_os("GHOST_SEAT_DEBUG_FRAMES")
-                && let Some(f) = self.frame(s.node)
-                && let Some(png) = plain_png(&f, &self.label_areas(s.node))
+                && let Some(f) = frames.get(&s.node)
+                && let Some(png) = plain_png(f, &masks[&s.node])
             {
                 let path = std::path::Path::new(&dir).join(format!(
                     "look-{}-{}-{}.png",
@@ -620,35 +972,38 @@ impl Desk {
                 let _ = std::fs::write(path, png);
             }
         }
-        found.truncate(64);
-        // The same labels in the same places as the last view: keep its
-        // number, so a view the coordinator holds stays the worker's view.
-        let shown: Vec<Shown> = found
-            .iter()
-            .map(|(n, r, w, _)| (*n, *r, w.clone()))
-            .collect();
+        let key = LookKey {
+            labels,
+            controls,
+            windows: infos,
+            partial,
+        };
         let view = match &self.last {
-            Some((id, before)) if *before == shown => *id,
+            Some((id, before)) if *before == key => *id,
             _ => {
                 self.views += 1;
                 self.views
             }
         };
-        self.last = Some((view, shown));
-        let mut labels = Vec::new();
-        let mut tickets = Vec::new();
-        for (i, (_, _, words, ticket)) in found.into_iter().enumerate() {
-            let number = i as u64 + 1;
-            tickets.push((number, ticket, words.clone()));
-            labels.push(Label { number, words });
-        }
+        let (labels, controls, windows) = (
+            key.labels.clone(),
+            key.controls.clone(),
+            key.windows.clone(),
+        );
+        self.last = Some((view, key));
         self.view = Some((view, tickets));
         Some(View {
             view,
             labels,
-            windows: infos,
+            readings,
+            windows,
+            controls,
+            covered,
+            partial,
+            deadline_ns,
             frame_ns,
-            ready_ns,
+            ready_ns: now_ns(),
+            focused_field: None,
         })
     }
 
@@ -656,7 +1011,7 @@ impl Desk {
     /// (pending damage) is refused; ask again on a newer one.
     async fn windows(&self) -> Option<Vec<Window>> {
         let node = *self.capture.nodes().first()?;
-        let end = Instant::now() + Duration::from_millis(800);
+        let end = Instant::now() + self.patient(Duration::from_millis(800));
         let mut after = 0;
         while Instant::now() < end {
             let stamp = self
@@ -704,7 +1059,7 @@ impl Desk {
         let node = ticket.node;
         let mut ticket = ticket;
         let mut renewed = false;
-        let mut until = Instant::now() + Duration::from_millis(400);
+        let mut until = Instant::now() + self.patient(Duration::from_millis(400));
         let mut asked = Instant::now() - Duration::from_secs(1);
         loop {
             let verdict = self.reader.still(&ticket);
@@ -721,7 +1076,7 @@ impl Desk {
                 debug(format_args!("click: renewing the target: {verdict:?}"));
                 renewed = true;
                 ticket = self.renew(node, words).await?;
-                until = Instant::now() + Duration::from_millis(400);
+                until = Instant::now() + self.patient(Duration::from_millis(400));
                 continue;
             }
             // Evidence renews only from a plain view: ask for one, since a
@@ -742,7 +1097,7 @@ impl Desk {
             .capture
             .arrival(node)
             .map(|a| (a.generation, a.sequence));
-        let end = Instant::now() + Duration::from_millis(1500);
+        let end = Instant::now() + self.patient(Duration::from_millis(1500));
         let mut asked = Instant::now();
         loop {
             let snap = self.reader.snapshot(node);
@@ -774,7 +1129,7 @@ impl Desk {
     /// The plain frame of `node` made from an export sampled after `after`,
     /// asking for pairs while waiting; None when none came within `limit`.
     async fn plain_after(&self, node: u32, after: u64, limit: Duration) -> Option<Arc<Frame>> {
-        let end = Instant::now() + limit;
+        let end = Instant::now() + self.patient(limit);
         let mut asked = Instant::now();
         loop {
             if let Some(f) = self.frame(node)
@@ -816,7 +1171,7 @@ impl Desk {
     /// has read its text, or nothing (absent, or more than one). Partial
     /// text is enough: the map drops every line whose pixels changed.
     async fn renew(&self, node: u32, words: &str) -> Option<Ticket> {
-        let end = Instant::now() + Duration::from_millis(700);
+        let end = Instant::now() + self.patient(Duration::from_millis(700));
         let mut asked = Instant::now() - Duration::from_secs(1);
         loop {
             if let Some(snap) = self.snapshot(node)
@@ -876,10 +1231,17 @@ impl Desk {
             debug(format_args!("click: the target is no longer the only one"));
             return Done::refused(Outcome::Changed);
         }
-        let Some(effect) = self.reader.prepare(&ticket, Expect::Press) else {
-            debug(format_args!("click: no effect test"));
-            return Done::refused(Outcome::Changed);
-        };
+        // A current ticket whose effect cannot be tested (a partial view,
+        // as when a protected editor beside it is masked) is still pressed
+        // once; the outcome then rests on the window's own pixels and is at
+        // most Unverified without them (the operator, 16 December: act,
+        // don't refuse). Only a stale ticket or a gone target refuses.
+        let effect = self.reader.prepare(&ticket, Expect::Press);
+        if effect.is_none() {
+            debug(format_args!(
+                "click: no effect test; pressing, judged by pixels"
+            ));
+        }
         let Some(before) = self.frame(node) else {
             return Done::refused(Outcome::Unavailable);
         };
@@ -906,6 +1268,17 @@ impl Desk {
             debug(format_args!("click: no surface under the target"));
             return Done::refused(Outcome::Changed);
         };
+        // A send presses only in the window that holds the typed draft,
+        // with its receipt still holding at this moment (a look again may
+        // have found the same words in another window's composer).
+        if let Some(typed) = self.sending
+            && (!send_target(typed, expected) || !self.still_typed(typed).await)
+        {
+            debug(format_args!(
+                "click: a send outside the typed field's window"
+            ));
+            return Done::because(Outcome::Refused, Reason::DraftChanged);
+        }
         let bind = Bind::at(expected, interior);
         let window = buffer_rect(&stamp, bounds).unwrap_or(rect);
         times.permit_ns = now_ns();
@@ -971,7 +1344,7 @@ impl Desk {
             }
         }
         let pressed = times.input_ns;
-        let end = Instant::now() + EFFECT;
+        let end = Instant::now() + self.patient(EFFECT);
         let mut seen = Seen::Unchanged;
         let mut changed = false;
         while Instant::now() < end {
@@ -981,7 +1354,9 @@ impl Desk {
             {
                 times.fresh_ns = f.sample_ns;
             }
-            seen = self.reader.effect(&effect);
+            if let Some(effect) = &effect {
+                seen = self.reader.effect(effect);
+            }
             // The pressed window's own pixels, on an export after the press.
             if let (Some(base), Some(now)) = (&hover_frame, self.frame(node))
                 && now.stamp().is_some_and(|s| s.sample_ns > pressed)
@@ -1000,22 +1375,19 @@ impl Desk {
             None => None,
         };
         Done {
-            outcome: if seen == Seen::Expected || changed {
-                Outcome::Verified
-            } else {
-                Outcome::Unverified
-            },
+            outcome: pressed_outcome(seen, changed),
             times,
             crops,
             count: 0,
             reason: None,
+            typed: None,
         }
     }
 
     /// The frame the capture holds once an export sampled at or after
     /// `sample_ns` has been copied (or the newest within a short wait).
     async fn settled(&self, node: u32, sample_ns: u64) -> Option<Arc<Frame>> {
-        let end = Instant::now() + Duration::from_millis(100);
+        let end = Instant::now() + self.patient(Duration::from_millis(100));
         loop {
             let frame = self.frame(node);
             let current = self
@@ -1178,7 +1550,7 @@ impl Desk {
                 Err(_) => return Done::because(Outcome::Changed, Reason::FocusMoved),
             }
             let focused_at = now_ns();
-            let end = Instant::now() + Duration::from_millis(600);
+            let end = Instant::now() + self.patient(Duration::from_millis(600));
             let mut focused = false;
             while Instant::now() < end && !focused {
                 let Some(fresh) = self
@@ -1279,7 +1651,7 @@ impl Desk {
             "text submitted, serial {}",
             receipt.text_serial
         ));
-        let end = Instant::now() + EFFECT;
+        let end = Instant::now() + self.patient(EFFECT);
         let mut committed = false;
         while Instant::now() < end {
             let Some(fresh) = self
@@ -1343,8 +1715,24 @@ impl Desk {
             (Some(b), Some(a), Some(r)) => self.crops(b, r, &a, r).await,
             _ => None,
         };
+        let verified = committed && inside && !elsewhere;
+        // The receipt names the field as it is now, after the text went in.
+        let typed = match verified {
+            true => self.inspect(node).await.and_then(|(stamp, r)| {
+                (r.keyboard == surface).then_some(seat::Typed {
+                    field: seat::FieldRef {
+                        surface,
+                        protected: false,
+                    },
+                    serial: r.text_serial,
+                    nonempty: !text.trim().is_empty(),
+                    generation: stamp.generation,
+                })
+            }),
+            false => None,
+        };
         Done {
-            outcome: if committed && inside && !elsewhere {
+            outcome: if verified {
                 Outcome::Verified
             } else {
                 Outcome::Unverified
@@ -1353,7 +1741,63 @@ impl Desk {
             crops,
             count: 0,
             reason: (committed && elsewhere).then_some(Reason::ChangedElsewhere),
+            typed,
         }
+    }
+
+    /// A click refused as Changed sent nothing: look once more and press
+    /// the same words if they are still one label (the operator, 16
+    /// December: look again and act rather than "say it again").
+    async fn again_by_words(&mut self, done: Done, words: &str) -> Done {
+        if done.outcome != Outcome::Changed {
+            return done;
+        }
+        let Some(view) = self.look().await else {
+            return done;
+        };
+        let mut same = view.labels.iter().filter(|l| l.words == words);
+        let (Some(label), None) = (same.next(), same.next()) else {
+            return done;
+        };
+        let number = label.number;
+        let ticket = self
+            .view
+            .take()
+            .and_then(|(_, t)| t.into_iter().find(|(n, _, _)| *n == number));
+        match ticket {
+            Some((_, ticket, words)) => {
+                debug(format_args!("click: looked again and found the same words"));
+                self.click(ticket, &words).await
+            }
+            None => done,
+        }
+    }
+
+    /// The field with keyboard focus on a current export, if it edits text.
+    async fn focused_field(&self) -> Option<seat::FieldRef> {
+        let node = self.capture.nodes().first().copied()?;
+        let (stamp, receipt) = self.inspect(node).await?;
+        if receipt.keyboard == 0 || receipt.editors == 0 {
+            return None;
+        }
+        let fields = lock(&self.client).fields_at(stamp).ok()?;
+        let field = fields
+            .iter()
+            .find(|f| f.surface == receipt.keyboard && f.editing())?;
+        Some(seat::FieldRef {
+            surface: field.surface,
+            protected: field.protected_input() || field.protected_app(),
+        })
+    }
+
+    /// Whether a Type's receipt still holds on a current export.
+    async fn still_typed(&self, typed: seat::Typed) -> bool {
+        let Some(node) = self.capture.nodes().first().copied() else {
+            return false;
+        };
+        self.inspect(node)
+            .await
+            .is_some_and(|(stamp, r)| holds(typed, stamp.generation, r.keyboard, r.text_serial))
     }
 
     /// Field areas of protected labels on `node`, from current evidence.
@@ -1399,7 +1843,7 @@ impl Desk {
                 .snapshot(frame.node())
                 .is_some_and(|s| s.coverage.text != TextCoverage::None)
         };
-        let end = Instant::now() + Duration::from_millis(300);
+        let end = Instant::now() + self.patient(Duration::from_millis(300));
         while !read(self) && Instant::now() < end {
             sleep(Duration::from_millis(10)).await;
         }
@@ -1570,6 +2014,7 @@ impl Desk {
             crops,
             count: 0,
             reason: None,
+            typed: None,
         }
     }
 
@@ -1658,11 +2103,52 @@ impl Desk {
             crops: None,
             count: shown,
             reason: None,
+            typed: None,
         }
     }
 }
 
 /// A diagnostic line for a disposable session: kinds and numbers only.
+/// A send's press lands on the typed field's own surface: in Wayland a
+/// window's controls and its fields share its surface, so another window's
+/// Send is another surface.
+fn send_target(typed: seat::Typed, surface: u64) -> bool {
+    surface != 0 && surface == typed.field.surface
+}
+
+/// A press that went in: Verified when the prepared effect was seen or the
+/// pressed window's pixels changed after it, else Unverified. Never Changed:
+/// something was sent. With no effect test `seen` stays Unchanged.
+fn pressed_outcome(seen: Seen, changed: bool) -> Outcome {
+    if seen == Seen::Expected || changed {
+        Outcome::Verified
+    } else {
+        Outcome::Unverified
+    }
+}
+
+/// A Type's receipt against the scene now: the same field in focus in the
+/// same generation, text that was not empty, and a field that is not
+/// protected. The text-input serial is information only: an app that
+/// commits on a cursor move must not block a send (the operator, 16
+/// December: a refusal is a failure for someone who cannot reach a mouse).
+fn holds(typed: seat::Typed, generation: u64, keyboard: u64, _serial: u64) -> bool {
+    typed.nonempty
+        && !typed.field.protected
+        && typed.generation == generation
+        && typed.field.surface == keyboard
+}
+
+/// `base` stretched by `pace_ns` against `PACE_NOMINAL`, within 1×–8×.
+fn stretch(pace_ns: u64, base: Duration) -> Duration {
+    base.mul_f64((pace_ns as f64 / PACE_NOMINAL.as_nanos() as f64).clamp(1., PACE_MOST))
+}
+
+/// The decaying slowest arrival after one more sample.
+fn slowest(old: u64, took: u64) -> u64 {
+    took.max(old - old / 4)
+}
+
 fn debug(what: std::fmt::Arguments<'_>) {
     if std::env::var_os("GHOST_SEAT_DEBUG").is_some() {
         eprintln!("seat: {what}");
@@ -1676,6 +2162,7 @@ fn uncertain(times: Times) -> Done {
         crops: None,
         count: 0,
         reason: None,
+        typed: None,
     }
 }
 
@@ -1949,6 +2436,127 @@ mod tests {
         let mut buf = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut buf).unwrap();
         (info.width, info.height, buf[..info.buffer_size()].to_vec())
+    }
+
+    /// FLOW run 20261216T170914Z: "Send it" on a current ticket of a
+    /// partial view (no effect test) was refused as Changed and nothing was
+    /// pressed. A press without an effect test now goes in and is judged by
+    /// the window's pixels: Verified when they changed, else Unverified.
+    #[test]
+    fn a_press_without_an_effect_test_is_never_changed() {
+        for (case, seen, changed, want) in [
+            (
+                "no effect test, window repainted",
+                Seen::Unchanged,
+                true,
+                Outcome::Verified,
+            ),
+            (
+                "no effect test, nothing seen",
+                Seen::Unchanged,
+                false,
+                Outcome::Unverified,
+            ),
+            ("effect seen", Seen::Expected, false, Outcome::Verified),
+        ] {
+            assert_eq!(pressed_outcome(seen, changed), want, "{case}");
+        }
+    }
+
+    /// FLOW's reading of dd19aba1: a look again after Changed could find
+    /// "Send" in another window's composer. Two windows each with a Send:
+    /// only the typed field's own surface takes the press.
+    #[test]
+    fn a_send_lands_only_in_the_typed_fields_window() {
+        let typed = seat::Typed {
+            field: seat::FieldRef {
+                surface: 7,
+                protected: false,
+            },
+            serial: 1,
+            nonempty: true,
+            generation: 1,
+        };
+        for (case, surface, ok) in [
+            ("the draft's own window", 7, true),
+            ("another window's Send", 9, false),
+            ("nothing under the target", 0, false),
+        ] {
+            assert_eq!(send_target(typed, surface), ok, "{case}");
+        }
+    }
+
+    /// Item 5 of cycle 3: a send presses only while the typed field holds.
+    #[test]
+    fn a_send_needs_the_field_that_took_the_text_unchanged() {
+        let typed = seat::Typed {
+            field: seat::FieldRef {
+                surface: 7,
+                protected: false,
+            },
+            serial: 12,
+            nonempty: true,
+            generation: 3,
+        };
+        let protected = seat::Typed {
+            field: seat::FieldRef {
+                surface: 7,
+                protected: true,
+            },
+            ..typed
+        };
+        let empty = seat::Typed {
+            nonempty: false,
+            ..typed
+        };
+        for (case, receipt, generation, keyboard, serial, holds_now) in [
+            ("unchanged", typed, 3, 7, 12, true),
+            ("focus moved to another field", typed, 3, 8, 12, false),
+            (
+                "the app committed since (a cursor move)",
+                typed,
+                3,
+                7,
+                13,
+                true,
+            ),
+            ("the seat was revoked", typed, 4, 7, 12, false),
+            ("nothing was typed", empty, 3, 7, 12, false),
+            ("a protected field", protected, 3, 7, 12, false),
+        ] {
+            assert_eq!(
+                holds(receipt, generation, keyboard, serial),
+                holds_now,
+                "{case}"
+            );
+        }
+    }
+
+    /// Bug 4 of cycle 3: waits tuned on a GPU workstation stretch on a
+    /// slow machine and never shrink on a fast one.
+    #[test]
+    fn waits_stretch_with_how_slowly_exports_arrive() {
+        let ms = Duration::from_millis;
+        for (pace_ms, base, want) in [
+            (0u64, ms(150), ms(150)),  // nothing measured yet
+            (16, ms(150), ms(150)),    // a 60 Hz GPU: unchanged
+            (30, ms(700), ms(700)),    // the nominal pace
+            (120, ms(150), ms(600)),   // a software renderer: 4×
+            (300, ms(700), ms(5600)),  // a loaded VM: capped at 8×
+            (5000, ms(150), ms(1200)), // never past 8×
+        ] {
+            assert_eq!(
+                stretch(pace_ms * 1_000_000, base),
+                want,
+                "pace {pace_ms} ms, base {base:?}"
+            );
+        }
+        // One slow arrival is remembered, then decays by a quarter a sample.
+        let mut pace = 0;
+        for (took, want) in [(400, 400), (20, 300), (20, 225), (500, 500)] {
+            pace = slowest(pace, took);
+            assert_eq!(pace, want, "after an arrival of {took}");
+        }
     }
 
     #[test]

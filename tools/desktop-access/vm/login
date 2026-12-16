@@ -1,0 +1,15 @@
+#!/bin/bash
+# In the disposable guest as tester. Pick the installed session via AccountsService.
+set -euo pipefail
+test "$(id -un)" = tester
+test -f /usr/share/wayland-sessions/ghost-desktop.desktop
+printf 'tester:%s\n' "$(openssl rand -hex 32)" | sudo chpasswd
+account=(sudo busctl call org.freedesktop.Accounts "/org/freedesktop/Accounts/User$(id -u)" org.freedesktop.Accounts.User)
+for _ in {1..30}; do
+    if [[ $(busctl get-property org.freedesktop.Accounts "/org/freedesktop/Accounts/User$(id -u)" org.freedesktop.Accounts.User Locked) == "b false" ]]; then break; fi
+    sleep 1
+done
+"${account[@]}" SetSession s ghost-desktop
+"${account[@]}" SetSessionType s wayland
+"${account[@]}" SetAutomaticLogin b true
+sudo systemctl restart gdm

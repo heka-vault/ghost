@@ -21,7 +21,7 @@ impl Desk {
         after: u64,
         limit: Duration,
     ) -> Option<(Stamp, Arc<Frame>)> {
-        let end = Instant::now() + limit;
+        let end = Instant::now() + self.patient(limit);
         let mut asked = Instant::now() - Duration::from_millis(40);
         loop {
             if let (Some(observed), Some(stamp)) =
@@ -45,7 +45,7 @@ impl Desk {
     }
 
     pub(super) async fn window_scene(&self, node: u32, mut after: u64) -> Option<WindowScene> {
-        let end = Instant::now() + EFFECT;
+        let end = Instant::now() + self.patient(EFFECT);
         while Instant::now() < end {
             let (stamp, frame) = self
                 .action_frame(node, after, Duration::from_millis(150))
@@ -151,7 +151,7 @@ impl Desk {
             Err(_) => return Done::refused(Outcome::Changed),
         }
 
-        let end = Instant::now() + EFFECT;
+        let end = Instant::now() + self.patient(EFFECT);
         let mut after_ns = times.input_ns;
         let mut verified = None;
         let mut reached = None;

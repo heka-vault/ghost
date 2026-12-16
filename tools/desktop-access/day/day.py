@@ -42,6 +42,7 @@ STEP_KEYS = {
     "require_change",
     "allow_side_effects",
     "unobservable_reason",
+    "expect_no_fixture_change",
 }
 SCENARIO_KEYS = {
     "name",
@@ -402,13 +403,22 @@ def score(profile, activities, latency, hello):
             )
             entry["steps"].append(f"{s['scenario']} {s['index']}")
             entry["claimed"] |= s["claimed"]
+    totals = {o: sum(1 for s in steps if s["outcome"] == o) for o in OUTCOMES}
+    spoke_when_silent = sum(1 for s in steps if s.get("spoke_when_silent"))
+    if spoke_when_silent:
+        totals["spoke_when_silent"] = spoke_when_silent
+    blocked_breakdown = {
+        k: sum(1 for s in steps if s["outcome"] == "blocked" and s.get("blocked_kind") == k)
+        for k in ("refused_or_asked", "could_not_find_or_do", "did_but_unverified")
+    }
     return {
         "version": 1,
         "driver": {k: hello[k] for k in ("driver", "simulated", "audio")},
         "capabilities": sorted(hello["capabilities"]),
         "day_score": day,
         "activities": sorted(rows.values(), key=lambda r: -r["share"]),
-        "totals": {o: sum(1 for s in steps if s["outcome"] == o) for o in OUTCOMES},
+        "totals": totals,
+        "blocked_breakdown": blocked_breakdown,
         "assists": sum(1 for s in steps if s.get("assisted")),
         "minutes": {
             "total": sum(s["minutes"] for s in steps),
@@ -445,10 +455,24 @@ def render(card):
         counts = " | ".join(str(r[o]) for o in OUTCOMES)
         lines.append(f"| {r['name']} | {r['share']} | {r['coverage'] * 100:.0f}% | {counts} |")
     t, m = card["totals"], card["minutes"]
+    silent_note = (
+        f"; {t['spoke_when_silent']} spoke when silent" if t.get("spoke_when_silent") else ""
+    )
     lines += [
         "",
         f"Steps: {t['hands_free']} hands-free, {t['recovered']} after a spoken recovery, "
-        f"{t['wrong']} wrong actions, {t['blocked']} blocked; {card['assists']} hands-on assists.",
+        f"{t['wrong']} wrong actions, {t['blocked']} blocked; {card['assists']} hands-on assists"
+        f"{silent_note}.",
+    ]
+    bb = card.get("blocked_breakdown") or {}
+    if t["blocked"] and sum(bb.values()):
+        lines.append(
+            "Blocked breakdown: "
+            f"{bb.get('refused_or_asked', 0)} refused or asked when it could have acted, "
+            f"{bb.get('could_not_find_or_do', 0)} could not find or do it, "
+            f"{bb.get('did_but_unverified', 0)} did it but could not verify."
+        )
+    lines += [
         f"Hands-free before the first block: {m['first_stretch']:g} "
         f"of {m['total']:g} replayed minutes. "
         f"Longest hands-free stretch: {m['longest_stretch']:g} minutes.",

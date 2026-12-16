@@ -6,6 +6,7 @@ import fcntl
 import os
 import re
 import resource
+import select
 import signal
 import socket
 import subprocess
@@ -50,10 +51,11 @@ def stop(process):
         process.wait()
 
 
-def endpoints():
+def endpoints(stop_fd=None):
     control, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
     frames, stream = socket.socketpair(type=socket.SOCK_SEQPACKET)
-    stop_fd = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
+    if stop_fd is None:
+        stop_fd = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
     pixels = os.memfd_create("ghost-clean", os.MFD_CLOEXEC)
     os.ftruncate(pixels, 8 * 36 * 1024 * 1024)
     reader = os.open(f"/proc/self/fd/{pixels}", os.O_RDONLY)
@@ -74,6 +76,49 @@ def close(ends, *, keep=()):
                 os.close(item)
             else:
                 item.close()
+
+
+def renew(line, broker):
+    """Hand Ghost new seat endpoints for its next worker (ADR 0082 cycle 3).
+
+    Ghost sends "N" with its Stop eventfd after shutting its control socket.
+    Sway revokes the seat and says "D" on the broker; the new endpoints share
+    that Stop, so Ghost's existing Stop handles keep reaching Sway. A failure
+    answers "F" and Ghost asks again with its next request.
+    """
+    try:
+        message, fds, _flags, _address = socket.recv_fds(line, 1, 1)
+    except OSError:
+        return False
+    if not message:
+        return False
+    owner = None
+    try:
+        if message != b"N" or len(fds) != 1:
+            raise RuntimeError("malformed renewal request")
+        if broker.recv(1) != b"D":
+            raise RuntimeError("Sway did not revoke the worker's connection.")
+        owner, compositor = endpoints(stop_fd=fds[0])
+        try:
+            socket.send_fds(broker, [b"R"], numbers(compositor))
+        finally:
+            close(compositor, keep=(owner[2],))
+        if broker.recv(1) != b"R":
+            raise RuntimeError("Sway refused the renewed endpoints.")
+        socket.send_fds(line, [b"R"], numbers(owner))
+    except (OSError, RuntimeError) as error:
+        print(f"Could not renew Ghost's seat: {error}", file=sys.stderr)
+        try:
+            line.send(b"F")
+        except OSError:
+            pass
+    finally:
+        if owner is not None:
+            close(owner)
+        else:
+            for fd in fds:
+                os.close(fd)
+    return True
 
 
 def configure_apps(directory):
@@ -148,10 +193,26 @@ def start_ghost(owner):
         stderr=subprocess.DEVNULL,
         check=False,
     )
-    if capability.returncode or capability.stdout.strip() != b"1":
-        raise RuntimeError(f"{binary} does not advertise Ghost session descriptor ABI 1.")
+    if capability.returncode or capability.stdout.strip() != b"2":
+        raise RuntimeError(
+            f"{binary} does not take this session's descriptors (ABI 2). "
+            "Install Ghost and Ghost Desktop from the same release."
+        )
     subprocess.run([binary, "restore-volumes"], env=env, timeout=10, check=False)
-    return spawn([binary, "run"], env=env, descriptors=numbers(owner))
+    # ABI 2: the four endpoints at 80-83 and Ghost's renewal line at 84.
+    line, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    try:
+        ghost = spawn(
+            [binary, "run"],
+            env=dict(env, GHOST_SEAT_RENEWAL="84"),
+            descriptors=numbers(owner) + [peer.fileno()],
+        )
+    except BaseException:
+        line.close()
+        raise
+    finally:
+        peer.close()
+    return ghost, line
 
 
 def launch(directory):
@@ -205,7 +266,7 @@ def launch(directory):
     broker, sway_broker = socket.socketpair(type=socket.SOCK_SEQPACKET)
     ime, sway_ime = socket.socketpair(type=socket.SOCK_SEQPACKET)
     broker.settimeout(3)
-    sway = ghost = None
+    sway = ghost = line = None
     children = []
     activation = []
     activated = False
@@ -336,6 +397,9 @@ def launch(directory):
                 if request == b"stop" and ghost is not None:
                     stop(ghost)
                     ghost = None
+                if ghost is None and line is not None:
+                    line.close()
+                    line = None
                 if request == b"start" and ghost is None:
                     try:
                         if owner is None:
@@ -348,21 +412,29 @@ def launch(directory):
                                 close(compositor, keep=(owner[2],))
                             if broker.recv(1) != b"R":
                                 raise RuntimeError("Sway refused the replacement worker.")
-                        ghost = start_ghost(owner)
+                        ghost, line = start_ghost(owner)
                         close(owner)
                         owner = None
                     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                         print(f"Could not start Ghost: {error}", file=sys.stderr)
-                try:
-                    request = commands.recv(32)
-                except TimeoutError:
-                    request = b""
+                request = b""
+                ready, _, _ = select.select([commands] + ([line] if line else []), [], [], 0.5)
+                if line in ready and not renew(line, broker):
+                    line.close()
+                    line = None
+                if commands in ready:
+                    try:
+                        request = commands.recv(32)
+                    except TimeoutError:
+                        request = b""
     finally:
         COMMAND.unlink(missing_ok=True)
         for process in [ghost, *children, sway]:
             stop(process)
         if owner is not None:
             close(owner)
+        if line is not None:
+            line.close()
         if activated:
             try:
                 subprocess.run(

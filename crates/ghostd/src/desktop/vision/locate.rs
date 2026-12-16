@@ -2,19 +2,17 @@
 //! off the pixels. Fixed rules only: the spoken name and the screen text
 //! are both data, and Jev still judges the one target and its risk.
 //!
-//! Three tiers, the first that finds anything wins:
+//! Three bindings, tried in order:
 //! 1. the same words, or the same letters with the spaces moved (OCR
 //!    splits "Next month" into "Next mon th" or runs "New draft" together);
-//! 2. a close reading: one or two letters misread in a long enough name
-//!    ("pipetine" for "pipeline"), never in a short one;
-//! 3. a name of two or more words that begins a longer label: a field's
+//! 2. a name of two or more words that begins a longer label: a field's
 //!    placeholder or a control's longer text ("Write reply" for "Write
 //!    reply to Thread A…");
-//! 4. a dialog in front and a request to dismiss or close it: the
+//! 3. a dialog in front and a request to dismiss or close it: the
 //!    dialog's own dismissing control ("Close", "Not now", "Keep local"),
 //!    never one whose words say it deletes, sends or submits.
 //!
-//! More than one number in the winning tier is a duplicate to ask about.
+//! Close readings only rank candidates for Jev's description question.
 
 use crate::desktop::seat::{View, WindowInfo};
 
@@ -193,7 +191,7 @@ pub fn locate(view: &View, spoken: &str) -> Found {
     let mut best: Option<Fit> = None;
     let mut numbers = Vec::new();
     for l in &view.labels {
-        let Some(f) = fit(spoken, &l.words) else {
+        let Some(f @ (Fit::Exact | Fit::Leading)) = fit(spoken, &l.words) else {
             continue;
         };
         match best {
@@ -282,6 +280,7 @@ mod tests {
             windows,
             frame_ns: 0,
             ready_ns: 0,
+            ..View::default()
         }
     }
 
@@ -292,6 +291,7 @@ mod tests {
             focused,
             bounds,
             app_id: app.into(),
+            title: String::new(),
         }
     }
 
@@ -422,11 +422,11 @@ mod tests {
                 vec![1],
             ),
             (
-                "close when nothing exact",
+                "close requires the description question",
                 vec!["Pipetine view", "Settings"],
                 vec![],
                 "pipeline view",
-                vec![1],
+                vec![],
             ),
             (
                 "leading words when nothing reads closer",

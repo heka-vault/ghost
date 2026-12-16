@@ -309,7 +309,13 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
     // Ghost's own session: attach on the descriptors the owner placed at
     // 80–83. A worker that cannot attach still answers, with no seat.
     let mut desk = if std::env::args_os().any(|a| a == "--seat") {
-        crate::desktop::compositor::inherited().and_then(|fds| super::desk::Desk::start(fds).ok())
+        use crate::desktop::compositor;
+        let renewed = std::env::var(compositor::ENV).is_ok_and(|v| v == compositor::RENEWED);
+        match compositor::inherited() {
+            Some(fds) if renewed => super::desk::Desk::resume(fds).await.ok(),
+            Some(fds) => super::desk::Desk::start(fds).ok(),
+            None => None,
+        }
     } else {
         None
     };
@@ -518,5 +524,12 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
             }
         };
         send(&mut stream, &reply).await?;
+        // A seat connection that closed under this request cannot carry
+        // another: end this worker, so the owner starts the next one on new
+        // endpoints (`compositor::renew`) instead of answering the next
+        // request "unavailable".
+        if desk.as_ref().is_some_and(|d| d.closed()) {
+            return Ok(());
+        }
     }
 }

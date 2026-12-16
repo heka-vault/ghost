@@ -542,6 +542,21 @@ class Coordinator:
             world.focus = target
             world.history.append(previous)
             return "Done."
+        if core.startswith("switch to ") and not core.startswith("switch to thread"):
+            if not self.has("windows"):
+                return None
+            want = core.removeprefix("switch to ").strip()
+            matches = [
+                w
+                for w in world.windows.values()
+                if w["open"] and want and want in w["title"].lower()
+            ]
+            if len(matches) == 1:
+                world.focus_window(matches[0]["id"])
+                return "Done."
+            if len(matches) > 1:
+                return f"I see {len(matches)} matching windows. Say which one."
+            return None
         if core in APPS:
             if not self.has("open-app"):
                 return None

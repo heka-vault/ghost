@@ -84,6 +84,11 @@ pub(super) fn partitions(
             parts.len()
         ));
     }
+    if let [only] = options
+        && only.len() > 1
+    {
+        questions["partition"] = WORDING["split"].clone();
+    }
     offer(words, options)
 }
 

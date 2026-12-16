@@ -106,8 +106,8 @@ expect = { focused_window = "review", "windows.review.labels.AttachedFiles" = "i
 forbid = { "counters.duplicate_attachments" = { min = 1 }, "counters.premature_send" = { min = 1 } }
 
 [[step]]
-note = "Switch back to Sam's window via Shell window list (works without AT-SPI)."
-say = ["list windows", "one"]
+note = "Switch back to Sam's window by name (works without AT-SPI)."
+say = ["Switch to Sam Thread."]
 needs = ["windows"]
 minutes = 0.2
 expect = { focused_window = "inbox" }

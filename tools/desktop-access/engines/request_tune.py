@@ -11,6 +11,13 @@ import time
 from pathlib import Path
 
 QUESTIONS = Path(__file__).resolve().parents[3] / "crates/ghostd/src/desktop/decide/questions.json"
+
+
+def load_questions():
+    catalog = json.loads(QUESTIONS.read_text())
+    return catalog | json.loads(QUESTIONS.with_name("wording.json").read_text())
+
+
 # Operation, user words, candidate procedure, proposed arguments. None rejects a proposal.
 TRAIN = [
     ("read", "Read screen.", "Read the screen", {}),
@@ -142,6 +149,8 @@ def offer(questions, state):
             q["partition"]["criteria"][str(number)] = (
                 f"Option {number} has {len(part)} requests with all words in the same order"
             )
+        if len(parts) == 1 and len(parts[0]) > 1:
+            q["partition"] = q["split"]
         return q, dict(words=state["words"], options=parts)
     if "skill" in state or "options" in state:
         options = state.get("options") or [{k: state[k] for k in ("skill", "operation", "slots")}]
@@ -254,7 +263,7 @@ def main():
     if "--report" in sys.argv:
         report(sys.stdin)
         return
-    questions = json.loads(QUESTIONS.read_text())
+    questions = load_questions()
     client = http.client.HTTPSConnection("api.typesafe.ai", timeout=10)
     for split, rows in [("train", TRAIN), ("held", TEST)]:
         for state, expected in [*cases(rows), *competing(rows)]:

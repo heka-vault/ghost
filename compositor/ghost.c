@@ -53,6 +53,52 @@ static struct {
 static uint64_t generation = 1, epoch = 1, sequence;
 static bool connected, authorized = true;
 enum { BROKER = 85 };
+
+// Exports an input may name (README, "Fresh evidence"). Per output slot,
+// the last EXPORTS exports and the scene damage that reached the output
+// since each. An input on any of them is current while the epoch holds and
+// nothing changed inside its box since that export: a still screen keeps
+// its evidence however many frames Ghost's own samples, pairs or a caret
+// elsewhere repaint, and however slowly a software renderer delivers them.
+enum { EXPORTS = 16 };
+// The oldest export an input may still name. Damage, the epoch and the
+// generation decide; this only bounds how long one record is trusted. On a
+// loop as slow as one second a reply, a look and the press are four or
+// five requests apart.
+static const uint64_t EVIDENCE_NS = 10000000000;
+static struct export_record {
+	uint64_t seq, ns, epoch;
+	bool early;
+	pixman_region32_t since;
+} exports[OUTPUTS][EXPORTS];
+static int export_next[OUTPUTS];
+static bool exports_ready;
+
+static void exports_init(void) {
+	if (exports_ready) return;
+	for (int i = 0; i < OUTPUTS; ++i) {
+		for (int k = 0; k < EXPORTS; ++k) pixman_region32_init(&exports[i][k].since);
+	}
+	exports_ready = true;
+}
+
+static void exports_forget(int slot) {
+	exports_init();
+	for (int k = 0; k < EXPORTS; ++k) {
+		exports[slot][k].seq = 0;
+		pixman_region32_clear(&exports[slot][k].since);
+	}
+}
+
+#ifdef GHOST_LAB
+// Slow-machine lab only (compositor/README.md): a busy event loop before
+// each control request, and a slow export, in milliseconds.
+static unsigned lab_reply_delay_ms, lab_frame_delay_ms;
+static unsigned lab_env(const char *name) {
+	const char *v = getenv(name);
+	return v ? (unsigned)strtoul(v, NULL, 10) : 0;
+}
+#endif
 static struct request mark;
 static void observe(void);
 static bool held[768];
@@ -98,6 +144,7 @@ void ghost_remove(struct sway_output *o) {
 		if (slots[i] == o) {
 			slots[i] = NULL;
 			rendered[i].seq = 0;
+			exports_forget(i);
 #ifdef GHOST_FX
 			pair_pending[i] = false;
 #endif
@@ -186,6 +233,26 @@ static void capture(struct sway_output *o, struct wlr_output_state *state) {
 	struct wlr_output *out = o->wlr_output;
 	struct wlr_buffer *buf = state->buffer;
 	int slot = slot_for(o);
+#ifdef GHOST_LAB
+	// Once per frame cycle: the first output's displayed frame only, never
+	// a preview, so the delay is per cycle rather than per capture. It
+	// still holds Sway's loop, as a slow renderer does.
+	if (lab_frame_delay_ms && slot == 0 && !o->scene_output->ghost_preview) {
+		usleep(lab_frame_delay_ms * 1000);
+	}
+#endif
+	// Every earlier export of this output learns what this frame changed,
+	// before anything below can fail: the frame's buffer damage and any
+	// still pending in the ring. Both over-approximate; neither misses.
+	if (slot >= 0) {
+		exports_init();
+		for (int k = 0; k < EXPORTS; ++k) {
+			struct export_record *e = &exports[slot][k];
+			if (!e->seq) continue;
+			pixman_region32_union(&e->since, &e->since, &state->damage);
+			pixman_region32_union(&e->since, &e->since, &o->scene_output->damage_ring.current);
+		}
+	}
 	observe();
 	o->ghost_seq = 0;
 	if (slot < 0 || buf->width > 4096 || buf->height > 2160) {
@@ -241,6 +308,13 @@ static void capture(struct sway_output *o, struct wlr_output_state *state) {
 			o->ghost_early = o->scene_output->ghost_preview;
 			o->ghost_sample = f.ns;
 			o->ghost_epoch = f.epoch;
+			struct export_record *e = &exports[slot][export_next[slot]];
+			export_next[slot] = (export_next[slot] + 1) % EXPORTS;
+			e->seq = f.seq;
+			e->ns = f.ns;
+			e->epoch = f.epoch;
+			e->early = o->ghost_early;
+			pixman_region32_clear(&e->since);
 			// FRAME reuses the three presentation-only words for monotonic timing.
 			f.presented = ns(o->scene_output->ghost_damage);
 			f.refresh = ns(o->scene_output->ghost_compose);
@@ -292,7 +366,14 @@ void ghost_dirty(struct wlr_scene_output *scene) {
 
 bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
 	struct wlr_output *out = o->wlr_output;
-	if (connected && !server.session_lock.lock) capture(o, state);
+	if (connected && !server.session_lock.lock) {
+		capture(o, state);
+	} else {
+		// Damage this frame consumes is seen by no record: trust none.
+		for (int i = 0; i < OUTPUTS; ++i) {
+			if (slots[i] == o) exports_forget(i);
+		}
+	}
 	struct overlay_state overlay_state = {0};
 	struct wlr_texture *clean = wlr_texture_from_buffer(out->renderer, state->buffer);
 	if (!clean) {
@@ -618,10 +699,35 @@ static void revoke_seat(void) {
 	repaint();
 }
 
+// Something of Ghost's a dead owner would leave stuck.
+static bool holding(void) {
+	if (drag.id || axis[0] || axis[1]) return true;
+	for (int i = 0; i < 768; ++i) {
+		if (held[i]) return true;
+	}
+	return false;
+}
+
+// The heartbeat is a dead-man switch for held input. Its expiry revokes
+// only when something is held, and never with a request waiting in the
+// queue: that is the owner alive, however long this loop was busy (a
+// software renderer or a loaded machine can hold it past the expiry).
+// With nothing held there is nothing to release, so the generation and
+// the epoch, and with them Ghost's evidence, stay as they are.
+static bool expiry(void) {
+	if (!deadline || now() < deadline) return false;
+	struct pollfd queued = {.fd = CONTROL, .events = POLLIN};
+	if (poll(&queued, 1, 0) > 0) return false;
+	if (!holding()) {
+		deadline = 0;
+		return false;
+	}
+	return true;
+}
+
 static bool cancelled(void) {
 	uint64_t value;
-	if (read(STOP, &value, sizeof(value)) == sizeof(value) ||
-			(deadline && now() >= deadline)) {
+	if (read(STOP, &value, sizeof(value)) == sizeof(value) || expiry()) {
 		revoke_seat();
 		return true;
 	}
@@ -728,6 +834,25 @@ static bool pointer_in_box(struct request *r, struct sway_output *o) {
 // Pending damage that matters to this input. Text and keys go to the
 // keyboard destination by identity; a pointer input with a box cares only
 // for damage over its target; without a box, any damage on the output.
+static bool damage_in_box(struct request *r, pixman_region32_t *d) {
+	if (!pixman_region32_not_empty(d) || r->op == TEXT || r->op == KEY || r->op == TAP) return false;
+	if (!r->box[2] || !r->box[3]) return true;
+	pixman_box32_t b = {r->box[0], r->box[1], r->box[0] + r->box[2], r->box[1] + r->box[3]};
+	return pixman_region32_contains_rectangle(d, &b) != PIXMAN_REGION_OUT;
+}
+
+// The export the request names, if this output still remembers it.
+static struct export_record *named(struct request *r, struct sway_output *o) {
+	if (!o || !r->seq || !o->ghost_seq) return NULL;
+	for (int i = 0; i < OUTPUTS; ++i) {
+		if (slots[i] != o) continue;
+		for (int k = 0; k < EXPORTS; ++k) {
+			if (exports[i][k].seq == r->seq) return &exports[i][k];
+		}
+	}
+	return NULL;
+}
+
 static bool damaged(struct request *r, struct sway_output *o) {
 	pixman_region32_t *d = &o->scene_output->damage_ring.current;
 	if (!pixman_region32_not_empty(d) || r->op == TEXT || r->op == KEY || r->op == TAP) return false;
@@ -981,6 +1106,11 @@ static int command(int fd, uint32_t mask, void *data) {
 		repaint();
 		return 0;
 	}
+#ifdef GHOST_LAB
+	if (lab_reply_delay_ms) usleep(lab_reply_delay_ms * 1000);
+#endif
+	// This request is the owner alive: its expiry runs from now.
+	if (deadline) deadline = now() + 500000000;
 	cancelled();
 	observe();
 	struct reply result = view;
@@ -1008,8 +1138,9 @@ static int command(int fd, uint32_t mask, void *data) {
 #endif
 	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS ||
 			r.op == FIELDS || r.op == WORK_AREA || r.op == OVERLAY_RENDER) {
-		if (!o || !r.seq || o->ghost_seq != r.seq || epoch != r.epoch ||
-				o->ghost_epoch != epoch || generation != r.generation) result.status = CHANGED;
+		struct export_record *e = named(&r, o);
+		if (!e || epoch != r.epoch || e->epoch != epoch || generation != r.generation ||
+				(r.op == OVERLAY_RENDER && o->ghost_seq != r.seq)) result.status = CHANGED;
 		if (!result.status && r.op == FIELDS) {
 			static struct field all[128];
 			result.count = 0;
@@ -1095,11 +1226,12 @@ static int command(int fd, uint32_t mask, void *data) {
 		if (r.permit > last_permit) {
 			last_permit = r.permit;
 			struct pollfd owner = {.fd = fd, .events = POLLRDHUP};
-			if (poll(&owner, 1, 0) == 0 && !view.status && o && r.seq && o->ghost_seq == r.seq &&
-					r.epoch == epoch && epoch == o->ghost_epoch && r.generation == generation &&
-					(!o->ghost_early || (r.op == MOVE && !held[272] && !held[273] && !held[274])) &&
-					!damaged(&r, o) &&
-					now() - o->ghost_sample < 100000000 && !cancelled()) {
+			struct export_record *e = named(&r, o);
+			if (poll(&owner, 1, 0) == 0 && !view.status && e &&
+					r.epoch == epoch && epoch == e->epoch && r.generation == generation &&
+					(!e->early || (r.op == MOVE && !held[272] && !held[273] && !held[274])) &&
+					!damaged(&r, o) && !damage_in_box(&r, &e->since) &&
+					now() - e->ns < EVIDENCE_NS && !cancelled()) {
 				if (r.op == AUTHORIZE && !authorized && !uncertain) {
 					authorized = true;
 					epoch++;
@@ -1169,6 +1301,11 @@ void ghost_init(void) {
 	wl_signal_emit_mutable(&server.backend->events.new_input, &pointer.base);
 	wl_signal_emit_mutable(&server.backend->events.new_input, &keyboard.base);
 	connected = true;
+	exports_init();
+#ifdef GHOST_LAB
+	lab_reply_delay_ms = lab_env("GHOST_LAB_REPLY_DELAY_MS");
+	lab_frame_delay_ms = lab_env("GHOST_LAB_FRAME_DELAY_MS");
+#endif
 	watch_seat();
 	source = wl_event_loop_add_fd(server.wl_event_loop, CONTROL, WL_EVENT_READABLE, command, NULL);
 	if (!source || !wl_event_loop_add_fd(server.wl_event_loop, BROKER, WL_EVENT_READABLE, reconnect, NULL)) abort();

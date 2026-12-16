@@ -1,0 +1,15 @@
+{
+  "wake": "Ghost, desktop mode",
+  "save": "Click Save draft",
+  "write": "Write this I'm trying this by voice",
+  "write_done": "Ghost, stop dictating.",
+  "tile": "Tile this to the left half of the screen",
+  "find": "Find all the comments that mention ghost",
+  "calculator": "Open the calculator",
+  "dictate": "Write this down for me. Ghost types every word I say.",
+  "dictate_more": "Then I send it.",
+  "dictate_done": "Ghost, stop dictating.",
+  "send": "Send it",
+  "sidebar": "Open the sidebar",
+  "switch": "Switch to the thread about release notes"
+}

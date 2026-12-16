@@ -17,6 +17,13 @@ that the step did not ask for is flagged as a wrong action with what changed
 and where.
 """
 
+import re
+
+# Single place for the #258 dictation punctuation rule (decided with FLOW):
+# the recogniser's sentence punctuation is kept (consistent with local voice notes).
+DICTATION_PUNCTUATION_RULE = "keep_recogniser_punctuation"
+DICTATION_EXPECTED_TEXT = "Ghost types every word I say. Then I send it."
+
 
 def _len(key):
     return lambda s: len(s.get(key) or [])
@@ -144,7 +151,7 @@ def _debate_marks_from_strokes(strokes):
             kind = st.get("kind")
             brush = st.get("brush")
             label = str(st.get("label", ""))
-            if kind == "claims-card" or (brush == 10 and label):
+            if kind == "claims-card" or (brush in (6, 10) and label):
                 if "claims-card" not in tags:
                     tags.append("claims-card")
             elif kind == "circle-unemployment" or brush in (3, 9):
@@ -490,6 +497,27 @@ TABLES = {
         "windows.chat.labels.CircledRows": _str("last_circled_summary"),
         "windows.chat.labels.CountSpoken": _str("total_unique_matches_seen"),
     },
+    "t3_threads": {
+        "focused_window": _str("focused_window"),
+        "windows.t3.open": lambda s: bool(s.get("open")),
+        "windows.t3.labels.WindowAppId": _str("window_app_id"),
+        "windows.t3.labels.WindowTitle": _str("window_title"),
+        "windows.t3.labels.Project": _str("project"),
+        "windows.t3.labels.NewThreads": _str("new_threads"),
+        "windows.t3.labels.ComposerFocused": _yes("composer_focused"),
+        "windows.t3.fields.Composer": _str("draft"),
+        "windows.t3.labels.LastSentVia": _str("last_sent_via"),
+        "windows.t3.labels.LastSentText": _str("last_sent_text"),
+        "windows.t3.labels.SidebarOpen": _yes("sidebar_open"),
+        "windows.t3.labels.ActiveThread": _str("active_thread"),
+        "counters.t3_window_id": _str("t3_window_id", int),
+        "counters.inserts": _str("inserts", int),
+        "counters.sends": _str("sends", int),
+        "counters.receipts": _str("receipts", int),
+        "counters.enter_keys": _str("enter_keys", int),
+        "counters.empty_sends": _str("empty_sends", int),
+        "counters.duplicate_sends": _str("duplicate_sends", int),
+    },
 }
 
 
@@ -615,6 +643,44 @@ def _project_demo_window_scene(scene, fixture_state):
     return projected
 
 
+_T3_WORD_RE = re.compile(r"(?<![A-Za-z0-9])t3(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _whole_word_t3(value):
+    return bool(_T3_WORD_RE.search(str(value or "")))
+
+
+def _project_t3_scene(scene):
+    """Project compositor op 17 WINDOWS rows for the T3 stand-in identity check."""
+    rows = scene.get("windows") if isinstance(scene, dict) else None
+    if not isinstance(rows, list):
+        return None
+    matches = [
+        r
+        for r in rows
+        if r.get("id")
+        and not r.get("minimized")
+        and (_whole_word_t3(r.get("app")) or _whole_word_t3(r.get("title")))
+    ]
+    if not matches:
+        return {
+            "open": False,
+            "focused": False,
+            "app_id": "",
+            "title": "",
+            "window_id": 0,
+        }
+    focused = [r for r in matches if r.get("focused")]
+    win = focused[-1] if focused else matches[-1]
+    return {
+        "open": True,
+        "focused": bool(win.get("focused")),
+        "app_id": str(win.get("app") or ""),
+        "title": str(win.get("title") or ""),
+        "window_id": int(win["id"]),
+    }
+
+
 def observe(scenario, fixture_state, facts):
     """Build the scenario's view of one real observation.
 
@@ -638,6 +704,21 @@ def observe(scenario, fixture_state, facts):
         if value is None:
             continue
         _set_path(state, path, value)
+
+    if fname == "t3_threads" and fixture_state is None:
+        _set_path(state, "windows.t3.open", False)
+        _set_path(state, "windows.t3.labels.WindowAppId", "")
+        _set_path(state, "windows.t3.labels.WindowTitle", "")
+        _set_path(state, "counters.t3_window_id", 0)
+        for counter in (
+            "inserts",
+            "sends",
+            "receipts",
+            "enter_keys",
+            "empty_sends",
+            "duplicate_sends",
+        ):
+            _set_path(state, f"counters.{counter}", 0)
 
     # Compositor-authoritative overlay listing (op 21 LIST_MARKS) for drawing demos.
     marks = facts.get("marks")
@@ -679,6 +760,14 @@ def observe(scenario, fixture_state, facts):
                         _set_path(state, f"windows.{wid}.labels.Geometry", info["geometry"])
                         _set_path(state, f"windows.{wid}.labels.MonitorScale", info["scale"])
                         _set_path(state, f"windows.{wid}.labels.ZOrder", info["zorder"])
+        elif fname == "t3_threads":
+            proj = _project_t3_scene(scene)
+            if proj is not None:
+                _set_path(state, "windows.t3.open", proj["open"])
+                _set_path(state, "windows.t3.labels.WindowAppId", proj["app_id"])
+                _set_path(state, "windows.t3.labels.WindowTitle", proj["title"])
+                _set_path(state, "counters.t3_window_id", proj["window_id"])
+                state["focused_window"] = "t3" if proj["focused"] else ""
         elif scene.get("focused_window"):
             state["focused_window"] = scene["focused_window"]
 
@@ -734,6 +823,8 @@ BOOKKEEPING_KEYS = frozenset(
         "focused_field",
         "buttons_held",
         "keys_held",
+        "new_hours",
+        "window_title",
     }
 )
 
@@ -745,6 +836,7 @@ BOOKKEEPING_PREFIXES = (
     "fields.",
     "monitors.",
     "last_drag.",
+    "new_hours.",
 )
 
 # Backwards-compatible aliases.
@@ -1421,6 +1513,62 @@ ALLOWED_RAW_KEYS = {
             "total_unique_matches_seen",
             "focused_window",
             "button_presses.chat.Verify Circle Visible",
+        },
+    },
+    "t3_threads": {
+        "windows.t3.open": {
+            "open",
+            "ready",
+            "focused_window",
+            "windows_open.*",
+            "composer_focused",
+        },
+        "windows.t3.labels.NewThreads": {
+            "new_threads",
+            "current_thread",
+            "active_thread",
+            "project",
+            "draft",
+            "drafts.*",
+            "composer_focused",
+            "focused_window",
+        },
+        "windows.t3.fields.Composer": {
+            "draft",
+            "drafts.*",
+            "inserts",
+            "composer_focused",
+            "focused_window",
+        },
+        "counters.inserts": {"inserts", "draft", "drafts.*"},
+        "counters.sends": {
+            "sends",
+            "receipts",
+            "last_sent_text",
+            "last_sent_via",
+            "last_sent_thread",
+            "draft",
+            "drafts.*",
+            "composer_focused",
+        },
+        "counters.receipts": {
+            "sends",
+            "receipts",
+            "last_sent_text",
+            "last_sent_via",
+            "last_sent_thread",
+            "draft",
+            "drafts.*",
+            "composer_focused",
+        },
+        "windows.t3.labels.SidebarOpen": {"sidebar_open", "composer_focused"},
+        "windows.t3.labels.ActiveThread": {
+            "current_thread",
+            "active_thread",
+            "project",
+            "draft",
+            "drafts.*",
+            "composer_focused",
         },
     },
 }

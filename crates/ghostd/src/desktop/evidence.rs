@@ -438,8 +438,14 @@ impl Reader {
 
     /// The crops a later action should change and those it must not.
     pub fn prepare(&self, ticket: &Ticket, expect: Expect) -> Option<Effect> {
-        if !self.still(ticket).current() {
-            return None;
+        // Behind or Quiet say only that a newer buffer exists or none came
+        // lately, such as a caret blinking in a field elsewhere. The
+        // effect's crops are the target's own neighbourhood, judged against
+        // later frames, so they are still preparable. A changed or gone
+        // target, a new epoch or duplicates still refuse.
+        match self.still(ticket) {
+            Verdict::Current { .. } | Verdict::Refresh(Why::Behind | Why::Quiet) => {}
+            _ => return None,
         }
         self.shared.map.lock().unwrap().prepare(ticket, expect)
     }

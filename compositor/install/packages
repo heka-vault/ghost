@@ -72,3 +72,5 @@ libglib2.0-bin
 pipewire-bin
 gvfs-backends
 hwdata
+tesseract-ocr
+tesseract-ocr-eng

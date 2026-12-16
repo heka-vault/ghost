@@ -1,0 +1,32 @@
+{
+  "name": "sidebar",
+  "text": "Open the sidebar",
+  "expected": "Sidebar becomes visible",
+  "passed": false,
+  "ms": null,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "send",
+      "send",
+      "moved",
+      "unverified",
+      1782
+    ]
+  ],
+  "lines": [
+    "2026-12-16T04:15:49.939900Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:15:49.975960Z  INFO audio out: streaming",
+    "seat: look: 5 labels on 1 outputs",
+    "seat: look: output 3 text Current, 15 shapes, 5 named",
+    "seat: look took 1606 ms",
+    "seat: click: no surface under the target",
+    "seat: click took 68 ms"
+  ],
+  "attached": true
+}

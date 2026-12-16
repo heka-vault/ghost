@@ -66,7 +66,12 @@ ghost-desktop-check
 Log out and choose **Ghost Desktop** at the greeter. The session expects
 exclusive ownership of Ghost's socket and microphone. Stop any separately
 managed Ghost user service before entering the session. The packaged
-supervisor uses `/usr/bin/ghostd` and verifies descriptor ABI 1. From the
+supervisor uses `/usr/bin/ghostd` and verifies descriptor ABI 2 (the four
+seat endpoints at 80–83 and Ghost's renewal line at 84, so a replacement
+worker gets new endpoints instead of a copy of a closed connection). A
+daemon that answers anything else is refused with a sentence in the session
+log naming both packages; the session package also depends on the same
+`heka-ghost-desktop` version. From the
 checkout, `make ghost-session-check GHOST_SESSION_ARGS=--deb` runs the same
 headless check. If moving from a checkout install, remove its separate
 **Ghost** greeter entry with the checkout's `make ghost-session-uninstall`
@@ -142,7 +147,7 @@ test a surfaceless allocator before enabling this step on generic CI.
 The workflow adds the session after signing and manifest generation for the
 application and publishes it alongside the existing artifacts. These workflow
 changes have **not run in CI**. The release test requires the matching daemon
-to report ABI 1. The pre-integration application artifact can only verify
+to report ABI 2. The pre-integration application artifact can only verify
 the session's headless fixture and package lifecycle with the test script's
 `--headless-only` option. A real greeter login, logind seat, physical displays,
 portal sharing, panel usability, keyring unlock and the voice loop require
@@ -154,7 +159,8 @@ The Ubuntu 26.04 build for local testing uses release version `2026.12.5`
 and the published `heka-ghost-desktop_2026.12.5_amd64.deb` as its application
 dependency. That published application returns “unknown command” for
 `desktop-session-abi`. Integrate the daemon's compositor worker and make
-`/usr/bin/ghostd desktop-session-abi` print `1` before shipping the session.
+`/usr/bin/ghostd desktop-session-abi` print `2` (since 16 December) before
+shipping the session.
 
 The 15 December SwayFX package is **24,629,096 bytes** (previous stock
 build 6,969,112). SHA-256 is

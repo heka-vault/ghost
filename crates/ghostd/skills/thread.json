@@ -1,0 +1,19 @@
+{
+  "name": "start a new thread in a project",
+  "examples": [
+    "Start a new thread in the Ghost project",
+    "Create a thread in Harbor"
+  ],
+  "family": "activate",
+  "pattern": "(?:start|open|create|make) (?:a )?(?:new )?thread in (?:the )?(?<project>[\\w-]+(?: [\\w-]+)*?)(?: project)?",
+  "slots": ["project"],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "New thread in $project",
+      "expect": "changed",
+      "contains": "$project thread"
+    }
+  ],
+  "forbid": ["send", "submit"]
+}

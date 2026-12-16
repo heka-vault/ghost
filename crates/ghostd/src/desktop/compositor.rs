@@ -2,7 +2,10 @@
 //! anything else. Capture and Stop never take the command channel's lock.
 mod drawing;
 mod inherit;
-pub use inherit::{ABI, ENV, Seat as Descriptors, adopt, adopted, inherited, install};
+pub use inherit::{
+    ABI, ENV, RENEWED, Seat as Descriptors, adopt, adopted, inherited, install, install_line,
+    renew, renewed,
+};
 mod operations;
 mod search;
 pub use operations::{Drag, Launch, Window, WindowOp};
@@ -142,8 +145,16 @@ impl Client {
         }
         let result = self
             .channel
-            .exchange(op, frame, args, bind, data)
-            .map_err(|_| Failure::Uncertain)?;
+            .call(op, frame, args, bind, data)
+            .map_err(|lost| match lost {
+                // Sent, and its reply is late: it may have acted. Never
+                // replayed; the channel stays open for the next request.
+                wire::Lost::Late => Failure::Uncertain,
+                // Nothing sent: an earlier reply is still owed.
+                wire::Lost::Busy => Failure::Busy,
+                // The connection is over (its reply, if any, is lost too).
+                wire::Lost::Closed => Failure::Uncertain,
+            })?;
         match result.status {
             0 => Ok(result),
             1 => Err(Failure::Changed),
@@ -152,9 +163,21 @@ impl Client {
         }
     }
 
-    /// A lost reply retired this connection; a new worker must attach.
+    /// The connection is over (the peer went away or broke the protocol);
+    /// a new worker must attach on new endpoints (`renew`). A late reply
+    /// no longer does this: it retires only its own request.
     pub fn closed(&self) -> bool {
         self.channel.closed
+    }
+
+    /// The slowest recent reply in ns, decaying (`wire::Channel::pace`).
+    pub fn reply_pace(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        self.channel.pace()
+    }
+
+    /// How long the next reply may take, and how many are still owed.
+    pub fn reply_budget(&self) -> (std::time::Duration, u32) {
+        (self.channel.budget(), self.channel.owed())
     }
 
     pub fn sample(&mut self) -> Result<(), Failure> {
@@ -198,8 +221,13 @@ impl Client {
     /// Only after a replacement supervisor has reconciled the heartbeat receipt
     /// and received a new local voice grant. Reobserve before arming input.
     pub fn reauthorize(&mut self, image: &Image) -> Result<(), Failure> {
+        self.reauthorize_at(image.stamp)
+    }
+
+    /// The same, from the stamp of a committed export the capture copied.
+    pub fn reauthorize_at(&mut self, stamp: Stamp) -> Result<(), Failure> {
         self.permit.clear();
-        self.call(16, Some(image.stamp), [0, 0], "").map(drop)
+        self.call(16, Some(stamp), [0, 0], "").map(drop)
     }
 
     pub fn inspect(&mut self, image: &Image) -> Result<Receipt, Failure> {

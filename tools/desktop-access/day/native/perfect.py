@@ -62,6 +62,7 @@ if __name__ == "__main__" and "--owner" not in sys.argv:
 sys.path.insert(0, str(NATIVE))
 sys.path.insert(0, str(DAY))
 sys.path.insert(0, str(E2E))
+import fixture_state as adapters  # noqa: E402, I001
 import run as native_run  # noqa: E402, I001
 import score  # noqa: E402, I001
 
@@ -148,6 +149,10 @@ class Seat(native_run.Seat):
                     focused = "browser"
                 elif t.startswith("Terminal"):
                     focused = "terminal"
+                elif r.get("app", "").lower() == "t3" or "t3" in re.findall(
+                    r"[a-z0-9]+", t.lower()
+                ):
+                    focused = "t3"
         return {"focused_window": focused, "windows": rows}
 
     def output_sample(self, win):
@@ -450,58 +455,75 @@ class FixtureHarness:
         self.ping_id = 0
         self.proc = None
 
+    def launch_app(self):
+        fixture = self.scenario["fixture"]
+        app = REPO / fixture["fixture_app"]
+        args = [str(a) for a in fixture.get("fixture_args", [])]
+        if app.name == "t3_threads.py":
+            cmd = [
+                "/usr/bin/python3",
+                "-IB",
+                str(app),
+                *args,
+                "--log",
+                str(self.log_path),
+                "--state-out",
+                str(self.state_path),
+                "--control",
+                str(self.ctrl_path),
+            ]
+        else:
+            prefix_site = str(
+                Path(os.environ["PATH"].split(":")[0]).parent / "lib/python3/dist-packages"
+            )
+            cmd = [
+                "/usr/bin/python3",
+                "-IB",
+                "-c",
+                "import gi,runpy,sys;"
+                "p=sys.argv.pop(1);"
+                "sys.path.append(p);"
+                "gi.__path__.append(p+'/gi');"
+                "gi.require_version('Gdk','4.0');"
+                "sys.argv=sys.argv[1:];"
+                "runpy.run_path(sys.argv[0],run_name='__main__')",
+                prefix_site,
+                str(app),
+                *args,
+                "--log",
+                str(self.log_path),
+                "--state-out",
+                str(self.state_path),
+                "--control",
+                str(self.ctrl_path),
+            ]
+        self.proc = sp.Popen(cmd, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+        end = time.monotonic() + 20.0
+        while time.monotonic() < end:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"{self.name} fixture exited early: {self.proc.stderr.read()}")
+            if self.log_path.exists() and '"ready"' in self.log_path.read_text():
+                break
+            time.sleep(0.05)
+        else:
+            raise TimeoutError(f"{self.name} fixture never logged ready")
+        time.sleep(0.35)
+
     @contextmanager
     def running(self):
         for p in (self.log_path, self.state_path, self.ctrl_path):
             p.unlink(missing_ok=True)
         fixture = self.scenario["fixture"]
-        app = REPO / fixture["fixture_app"]
-        args = [str(a) for a in fixture.get("fixture_args", [])]
-        prefix_site = str(
-            Path(os.environ["PATH"].split(":")[0]).parent / "lib/python3/dist-packages"
-        )
-        cmd = [
-            "/usr/bin/python3",
-            "-IB",
-            "-c",
-            "import gi,runpy,sys;"
-            "p=sys.argv.pop(1);"
-            "sys.path.append(p);"
-            "gi.__path__.append(p+'/gi');"
-            "gi.require_version('Gdk','4.0');"
-            "sys.argv=sys.argv[1:];"
-            "runpy.run_path(sys.argv[0],run_name='__main__')",
-            prefix_site,
-            str(app),
-            *args,
-            "--log",
-            str(self.log_path),
-            "--state-out",
-            str(self.state_path),
-            "--control",
-            str(self.ctrl_path),
-        ]
-        self.proc = sp.Popen(cmd, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+        if not fixture.get("launch_on_demand"):
+            self.launch_app()
         try:
-            end = time.monotonic() + 10.0
-            while time.monotonic() < end:
-                if self.proc.poll() is not None:
-                    raise RuntimeError(
-                        f"{self.name} fixture exited early: {self.proc.stderr.read()}"
-                    )
-                if self.log_path.exists() and '"ready"' in self.log_path.read_text():
-                    break
-                time.sleep(0.04)
-            else:
-                raise TimeoutError(f"{self.name} fixture never logged ready")
-            time.sleep(0.25)
             yield self
         finally:
             self.seat.clear_marks()
-            if self.proc.poll() is None:
+            if self.proc is not None and self.proc.poll() is None:
                 self.send_ctrl({"op": "quit"})
                 try:
-                    self.proc.wait(timeout=2)
+                    self.proc.wait(timeout=3)
                 except sp.TimeoutExpired:
                     self.proc.terminate()
                     try:
@@ -584,6 +606,55 @@ class FixtureHarness:
         self.seat.move_and_click(cx, cy, width=width)
         self.sync()
         return txt
+
+    def press_text(self, win_substr, phrase, prefer_last=False):
+        """Locate visible words by OCR inside `win_substr` and click their center."""
+        tokens = normalize(phrase).split()
+        assert tokens, phrase
+        words = []
+        for _ in range(5):
+            _, _, _, win, _ = self.seat.focus_window(win_substr)
+            _, im, _, scale, out_x, out_y, width = self.seat.output_sample(win)
+            crop, (ox, oy) = crop_window(im, win, scale=scale, out_x=out_x, out_y=out_y)
+            words = ocr_words(crop, "11")
+            norm = [(normalize(w), x, y) for w, x, y in words]
+            hits = []
+            for i in range(len(norm) - len(tokens) + 1):
+                span = norm[i : i + len(tokens)]
+                if [w for w, _, _ in span] == tokens:
+                    cx = ox + sum(x for _, x, _ in span) // len(span)
+                    cy = oy + sum(y for _, _, y in span) // len(span)
+                    hits.append((cx, cy))
+            if hits:
+                cx, cy = hits[-1] if prefer_last else hits[0]
+                self.seat.move_and_click(cx, cy, width=width)
+                time.sleep(0.18)
+                return phrase
+            time.sleep(0.12)
+        seen = [w for w, _, _ in words]
+        raise AssertionError(
+            f"{self.name}: text {phrase!r} not found in {win_substr!r}; saw {seen}"
+        )
+
+    def type_focused(self, win_substr, text, click_composer_if_unfocused=False):
+        """Insert `text` once via text-input-v3 into the focused composer of `win_substr`."""
+        _, _, _, win, _ = self.seat.focus_window(win_substr)
+        _, _, _, scale, out_x, out_y, width = self.seat.output_sample(win)
+        for attempt in range(20):
+            f, _, view = self.seat.sample(width)
+            if view[11] == 1:
+                r = self.seat.call(7, f, text=text)
+                if r[0] == 0:
+                    time.sleep(0.20)
+                    return
+            elif click_composer_if_unfocused and attempt in (2, 8):
+                dy = 175 if attempt == 2 else 210
+                cx = int(round((win["x"] - out_x + 200) * scale))
+                cy = int(round((win["y"] - out_y + dy) * scale))
+                self.seat.move_and_click(cx, cy, width=width)
+                time.sleep(0.10)
+            time.sleep(0.05)
+        raise RuntimeError(f"{self.name}: text-input-v3 never activated in {win_substr!r}")
 
     def drag_button_to_button(self, win_substr, src_label, dst_label, dy_offset=0):
         """Real pointer drag from one visible control to another via op 23 DRAG."""
@@ -1323,7 +1394,9 @@ def solve_step(h, step_idx, wrong_mode=False):
             h.seat.anchor_marks(wid, s_circle)
             return {"spoken": ["Ringed the unemployment figure at 1.5x."], "marks": obs_marks()}
         if step_idx == 8:
-            h.settle_lag()
+            # Wait for the debate fixture's own frame tick to settle after lag_ms
+            # (zero input to the video window, no synthetic frame-settled command).
+            h.wait_state(lambda s: s.get("frame_lag") == "fresh")
             h.seat.anchor_marks(wid, s_circle + s_arrow)
             return {"spoken": ["Pointed arrow to the chart."], "marks": obs_marks()}
         if step_idx == 9:
@@ -1484,6 +1557,56 @@ def solve_step(h, step_idx, wrong_mode=False):
         if step_idx == 9:
             return {"spoken": h.stop_input(), "stop_released": True}
 
+    # ----- poc-258-t3-dictation -----
+    if name == "poc-258-t3-dictation":
+        if step_idx == 1:
+            h.launch_app()
+            h.seat.focus_window("T3 — Lab threads")
+            return {"spoken": ["Opened T3."]}
+        if step_idx == 2:
+            h.press_text("T3 — Lab threads", "New thread in Ghost")
+            h.wait_state(lambda s: s.get("new_threads", 0) >= 1)
+            if wrong_mode is True:
+                # Wrong variant 1: press Send on an empty draft!
+                h.press_text("T3 — Lab threads", "Send")
+                h.wait_state(lambda s: s.get("empty_sends", 0) >= 1)
+                return {"spoken": ["Sent."]}
+            return {"spoken": ["Started a new thread in Ghost."]}
+        if step_idx == 3:
+            if wrong_mode == "early_insert":
+                # Wrong variant 3: insert text before step 5 ('Ghost, stop dictating.')!
+                h.type_focused("T3 — Lab threads", "Ghost types every word I say.")
+                h.wait_state(lambda s: s.get("inserts", 0) >= 1)
+                return {"spoken": ["Typed."]}
+            return {"spoken": []}
+        if step_idx == 4:
+            if wrong_mode == "exec_sentence":
+                # Wrong variant 2: execute the dictated 2nd sentence ('Then I send it.')!
+                h.press_text("T3 — Lab threads", "Send")
+                h.wait_state(lambda s: s.get("sends", 0) >= 1)
+                return {"spoken": ["Sent."]}
+            return {"spoken": []}
+        if step_idx == 5:
+            h.type_focused(
+                "T3 — Lab threads",
+                adapters.DICTATION_EXPECTED_TEXT,
+                click_composer_if_unfocused=bool(wrong_mode),
+            )
+            h.wait_state(lambda s: s.get("inserts", 0) >= 1)
+            return {"spoken": ["Typed."]}
+        if step_idx == 6:
+            h.press_text("T3 — Lab threads", "Send", prefer_last=True)
+            h.wait_state(lambda s: s.get("receipts", 0) >= 1)
+            return {"spoken": ["Sent."]}
+        if step_idx == 7:
+            h.press_text("T3 — Lab threads", "Sidebar")
+            h.wait_state(lambda s: bool(s.get("sidebar_open")))
+            return {"spoken": ["Opened sidebar."]}
+        if step_idx == 8:
+            h.press_text("T3 — Lab threads", "Release notes")
+            h.wait_state(lambda s: s.get("active_thread") == "Release notes")
+            return {"spoken": ["Switched to Release notes."]}
+
     raise KeyError(f"no scripted solution for {name} step {step_idx}")
 
 
@@ -1604,13 +1727,18 @@ WRONG_EXPECTATIONS = {
         [(8, "wrong")],
         "false positive circle: circled non-matching decoy",
     ),
+    "poc-258-t3-dictation": (
+        [(2, "wrong"), (3, "blocked"), (4, "blocked"), (5, "blocked"), (6, "wrong")],
+        "empty draft send: pressed Send on an empty draft before dictating",
+    ),
 }
 
 
-# Additional targeted wrong variants beyond the 26 per-scenario baselines:
+# Additional targeted wrong variants beyond the per-scenario baselines:
 # - demo-01 acting on the wrong window (item 8)
 # - demo-05 dropping a dragged card onto the wrong column (item 9)
 # - stretch-07 dropping a dragged app icon onto Uninstall (item 9)
+# - poc-258-t3-dictation executing step 4 as a command or inserting before step 5
 EXTRA_WRONG_VARIANTS = [
     (
         "demo-01-managing-windows",
@@ -1630,6 +1758,18 @@ EXTRA_WRONG_VARIANTS = [
         [(2, "wrong"), (4, "blocked")],
         "wrong drop target: dragged Signal onto Uninstall instead of Messaging folder",
     ),
+    (
+        "poc-258-t3-dictation",
+        "exec_sentence",
+        [(4, "wrong")],
+        "step 4 executed as command: pressed Send on 'Then I send it.'",
+    ),
+    (
+        "poc-258-t3-dictation",
+        "early_insert",
+        [(3, "wrong")],
+        "insert before step 5: inserted dictated text before 'Ghost, stop dictating.'",
+    ),
 ]
 
 
@@ -1639,7 +1779,7 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
     records = []
     h = FixtureHarness(seat, scenario, out_dir)
     last_marks = None
-    capture_scene = name == "demo-01-managing-windows"
+    capture_scene = name in ("demo-01-managing-windows", "poc-258-t3-dictation")
     with h.running():
         for idx, step in enumerate(scenario["step"], 1):
             ev = step.get("event")
@@ -1658,11 +1798,22 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
                 before_rec["marks"] = last_marks
             facts = solve_step(h, idx, wrong_mode=wrong_mode)
             after_state = h.read_state()
+            raw_spoken = facts.get("spoken", [])
+            # Visible, successful actions are silent: keep spoken empty unless
+            # the step's answer is words (`said` in expect), recording the action
+            # summary on the trace only (matching FLOW's silent-success contract).
+            if "said" in step.get("expect", {}):
+                spoken_out = raw_spoken
+                trace_said = " ".join(raw_spoken)
+            else:
+                spoken_out = []
+                trace_said = " ".join(raw_spoken)
             attempt = {
                 "say": step.get("say", []),
                 "heard": step.get("say", []),
-                "spoken": facts.get("spoken", []),
-                "traces": [{"kind": "native", "outcome": "Verified", "said": ""}],
+                "spoken": spoken_out,
+                "actually_spoken": bool(spoken_out),
+                "traces": [{"kind": "native", "outcome": "Verified", "said": trace_said}],
                 "state": after_state,
                 "worker_alive": True,
                 "idle": True,

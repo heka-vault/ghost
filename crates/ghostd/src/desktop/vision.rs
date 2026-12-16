@@ -14,6 +14,8 @@ use super::perception::{Index, Rect};
 use super::targets::{Choice, View};
 use super::windows::Navigator;
 
+pub mod annotation;
+pub mod describe;
 mod icon;
 pub mod locate;
 #[cfg(test)]

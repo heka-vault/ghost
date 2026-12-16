@@ -1,0 +1,29 @@
+{
+  "name": "switch",
+  "text": "Switch to the thread about release notes",
+  "expected": "The selected thread changes to Release notes",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Switch to the thread about release notes.",
+  "quiet_wait_ms": 3,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "seat: channel retired",
+    "seat: channel retired",
+    "2026-12-16T11:27:03.997171Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:27:04.032788Z  INFO audio out: streaming"
+  ],
+  "attached": false,
+  "said": [
+    {
+      "at": 7.89,
+      "text": "I can't see the screen right now."
+    }
+  ]
+}

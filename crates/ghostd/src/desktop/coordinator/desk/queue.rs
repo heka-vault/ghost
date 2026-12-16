@@ -45,10 +45,11 @@ fn relevant(line: &str, topic: &str) -> bool {
 /// composite shape containing another OCR row as a second meeting.
 fn reading(view: &View, topic: &str, count: bool) -> Option<(String, u32)> {
     let topic = normal(topic);
-    let labels = view
-        .labels
-        .iter()
-        .map(|l| l.words.trim())
+    if view.partial && count {
+        return None;
+    }
+    let labels = rows(view)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
     if labels.is_empty() {
@@ -128,8 +129,8 @@ impl Bound {
 }
 
 impl Desk {
-    /// Select a partition and every binding on that path. No partial
-    /// approval, no substitute path on timeout or disagreement.
+    /// Use the sole complete reviewed reading on abstention. An ambiguous
+    /// binding still needs a choice before any part of the queue can run.
     pub(super) async fn select<'a>(
         &self,
         p: &'a understand::Proposal<'_>,
@@ -177,8 +178,10 @@ impl Desk {
             },
         ));
         let (partition, results) = tokio::join!(split, bindings);
-        let Some(Answer::Partition(index)) = partition else {
-            return Err("I didn't act. Please separate the requests.".into());
+        let index = match partition {
+            Some(Answer::Partition(i)) => i,
+            _ if p.partitions.len() == 1 => 0,
+            _ => return Err("Which request should I do first?".into()),
         };
         let mut selected = Vec::new();
         for part in &p.partitions[index] {
@@ -187,8 +190,10 @@ impl Desk {
                 continue;
             };
             let options = &p.choices[i].1;
-            let Some(Answer::Procedure(choice)) = results[i] else {
-                return Err(skills::clarify(options, None));
+            let choice = match results[i] {
+                Some(Answer::Procedure(choice)) => choice,
+                _ if options.len() == 1 => 0,
+                _ => return Err(skills::clarify(options, None)),
             };
             selected.push(&options[choice]);
         }
@@ -221,13 +226,6 @@ impl Desk {
         let target = &step.target;
         let label = step.label();
         let mut refuse = |kind, line| {
-            let line: String = line;
-            let line = if line.contains("I didn't") || line.contains("I left") || kind == "compare"
-            {
-                line
-            } else {
-                format!("{line} I didn't act.")
-            };
             decision(&mut t, kind, Outcome::Refused, line);
             t.clone()
         };
@@ -256,6 +254,9 @@ impl Desk {
                         "I can't see the save list. I didn't save again.".into(),
                     );
                 };
+                if view.partial {
+                    return refuse("read", PARTIAL.into());
+                }
                 let Some((show, slot)) = resume::show(&view, self.saved) else {
                     return refuse("read", "I don't see a unique match for the saved slot. I didn't save or load anything.".into());
                 };
@@ -282,10 +283,10 @@ impl Desk {
                     let Some(view) = self.inspect(controls).await else {
                         return refuse("read", "I can't see that list.".into());
                     };
-                    (
-                        gestures::order(view.labels.iter().map(|l| l.words.as_str())),
-                        view.ready_ns,
-                    )
+                    if view.partial {
+                        return refuse("read", PARTIAL.into());
+                    }
+                    (gestures::order(rows(&view)), view.ready_ns)
                 } else {
                     let Some(view) =
                         adapter::inspect(controls, adapter::WindowTarget::Focused).await
@@ -311,6 +312,24 @@ impl Desk {
                 let Some(view) = self.inspect(controls).await else {
                     return refuse("read", "I can't see the screen right now.".into());
                 };
+                if view.partial {
+                    // Speak the visible subset if asked to read. It cannot
+                    // prove a total, certify a result or advance the queue.
+                    if step.expect == Evidence::Visible
+                        && let Some((line, n)) = reading(&view, target, false)
+                    {
+                        t.view_ns = view.ready_ns;
+                        t.count = n;
+                        decision(
+                            &mut t,
+                            "read",
+                            Outcome::Unverified,
+                            format!("{PARTIAL} {line}"),
+                        );
+                        return t;
+                    }
+                    return refuse("read", PARTIAL.into());
+                }
                 if matches!(step.expect, Evidence::Attachments | Evidence::Saved) {
                     let line = if step.expect == Evidence::Saved {
                         resume::receipt(&view).map(|slot| {
@@ -330,10 +349,7 @@ impl Desk {
                     return t;
                 }
                 if step.expect == Evidence::Literal {
-                    let Some(line) = view
-                        .labels
-                        .iter()
-                        .find(|l| Some(fingerprint(&l.words)) == self.readback)
+                    let Some(line) = rows(&view).find(|l| Some(fingerprint(l)) == self.readback)
                     else {
                         return refuse(
                             "read",
@@ -345,7 +361,7 @@ impl Desk {
                         &mut t,
                         "read",
                         Outcome::Verified,
-                        format!("On screen I read {}", line.words),
+                        format!("On screen I read {line}"),
                     );
                     return t;
                 }
@@ -378,11 +394,14 @@ impl Desk {
                     );
                 }
                 if step.expect != Evidence::Visible {
-                    return windows::manage(controls, step, t).await;
+                    return windows::manage(self, controls, step, t).await;
                 }
                 let Some(view) = self.inspect(controls).await else {
                     return refuse("window", "I can't see the windows.".into());
                 };
+                if view.partial {
+                    return refuse("windows", PARTIAL.into());
+                }
                 let apps = view
                     .windows
                     .iter()
@@ -419,6 +438,9 @@ impl Desk {
                 let Some(view) = self.inspect(controls).await else {
                     return refuse("move", "I can't see the screen right now.".into());
                 };
+                if view.partial {
+                    return refuse("move", PARTIAL.into());
+                }
                 let arrow = format!("Move {} -> {}", target, step.destination);
                 let mut matching = view.labels.iter().filter(|l| {
                     l.words.eq_ignore_ascii_case(&arrow) || l.words.eq_ignore_ascii_case(&label)
@@ -552,7 +574,11 @@ impl Desk {
                         Vec::new(),
                     );
                 }
-                queue.push(b);
+                // The person asked for the change. A preliminary read to
+                // locate its inputs is evidence for us, not a requested answer.
+                let internal = matches!(b.op, Operation::Read)
+                    && !matches!(c.skill.family.as_str(), "read" | "answer" | "find");
+                queue.push((b, internal));
             }
         }
         #[cfg(test)]
@@ -565,14 +591,17 @@ impl Desk {
         }
         let mut lines = Vec::new();
         let mut traces = Vec::new();
-        for (i, step) in queue.iter().enumerate() {
+        for (i, (step, internal)) in queue.iter().enumerate() {
             let mut t = self.perform_step(controls, heard, step).await;
+            if *internal && t.kind == "read" {
+                t.kind = "check";
+            }
             if i == 0 {
                 t.understand_ns = decided - start;
                 t.questions = calls as u32;
             }
             lines.push(t.said.clone());
-            let ok = t.outcome == Some(Outcome::Verified) && t.effect != Some(false);
+            let ok = t.completed();
             traces.push(t);
             if !ok {
                 if i + 1 < queue.len() {
@@ -609,8 +638,31 @@ pub(super) mod tests {
             windows: vec![],
             frame_ns: 1,
             ready_ns: 2,
+            ..View::default()
         }
     }
+    #[test]
+    fn read_only_evidence_never_creates_a_click_target() {
+        let mut v = view(&["Review"]);
+        v.readings = vec![
+            "December 2026".into(),
+            "December 8, Planning".into(),
+            "Click Send".into(),
+        ];
+        let (line, _) = reading(&v, "", false).unwrap();
+        assert!(line.contains("December 2026"), "{line}");
+        assert!(!line.contains("Review"), "{line}");
+        assert!(choices(&v, "Send").1.is_empty());
+        assert_eq!(
+            calendar::Calendar::default().observe(&v, "December"),
+            Some(1)
+        );
+        v.partial = true;
+        assert!(reading(&v, "", false).unwrap().0.contains("December 2026"));
+        assert!(reading(&v, "December", true).is_none());
+        assert_eq!(calendar::Calendar::default().observe(&v, "December"), None);
+    }
+
     #[test]
     fn compare_clock_times_without_model_arithmetic() {
         for (range, want) in [

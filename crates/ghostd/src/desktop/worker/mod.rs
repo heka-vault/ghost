@@ -167,7 +167,15 @@ impl Worker {
             .env_clear()
             .envs(crate::passwords::child_env())
             .env(OWNER, std::process::id().to_string())
-            .envs(seated.then_some((compositor::ENV, "1")))
+            // A worker on renewed endpoints asks for the grant again.
+            .envs(seated.then_some((
+                compositor::ENV,
+                if compositor::renewed() > 0 {
+                    compositor::RENEWED
+                } else {
+                    "1"
+                },
+            )))
             .stdin(Stdio::from(OwnedFd::from(child)))
             .stdout(stdout)
             // Diagnostics for a disposable session only (GHOST_SEAT_DEBUG):
@@ -217,11 +225,15 @@ impl Worker {
     /// say whether input landed, so this generation is retired.
     pub async fn seat(&self, request: seat::Request) -> seat::Reply {
         let look = matches!(request, seat::Request::Look);
+        // The outer bound for a hung worker only. It must exceed the
+        // worker's own waits, which stretch up to 8x on a slow machine
+        // (`Desk::patient`; a Look's 1.8 s becomes 14.4 s): a request cut
+        // here kills the worker, and its replacement must renew endpoints.
         let budget = match request {
-            seat::Request::Look => self.deadlines.observe.max(Duration::from_secs(6)),
+            seat::Request::Look => self.deadlines.observe.max(Duration::from_secs(20)),
             // An application may take seconds to map its first window.
-            seat::Request::Launch(_) => self.deadlines.perform.max(Duration::from_secs(10)),
-            _ => self.deadlines.perform.max(Duration::from_secs(6)),
+            seat::Request::Launch(_) => self.deadlines.perform.max(Duration::from_secs(25)),
+            _ => self.deadlines.perform.max(Duration::from_secs(20)),
         };
         match self.submit(Request::Seat(request), budget).await {
             Ok(Reply::Seat(reply)) => reply,

@@ -183,6 +183,7 @@ static BOOK: LazyLock<Vec<(Skill, Regex)>> = LazyLock::new(|| {
         include_str!("../../skills/marks.json"),
         include_str!("../../skills/anchor.json"),
         include_str!("../../skills/tab.json"),
+        include_str!("../../skills/thread.json"),
         include_str!("../../skills/browse.json"),
         include_str!("../../skills/file.json"),
         include_str!("../../skills/find.json"),
@@ -234,25 +235,16 @@ pub(super) fn offers(words: &str) -> Vec<Candidate> {
 /// An abstention is not evidence for a second interpretation.
 pub(super) fn clarify(options: &[Candidate], family: Option<&str>) -> String {
     match options {
-        [a, b] => format!(
-            "I didn't act. Did you mean to {} or {}?",
-            a.skill.name, b.skill.name
-        ),
-        [one] => format!(
-            "I didn't act. Could you rephrase the request to {}?",
-            one.skill.name
-        ),
+        [a, b] => format!("Did you mean to {} or {}?", a.skill.name, b.skill.name),
         _ => match family {
-            Some("activate") => "I didn't click anything. Which control should I use?".into(),
-            Some("send") => "I didn't send anything. What should I send, and where?".into(),
-            Some("draw") => "I didn't draw anything. What should I mark?".into(),
-            Some("window") => "I didn't move anything. Which window and where?".into(),
-            Some("move") => "I didn't move anything. Which item and where?".into(),
-            Some("read" | "find" | "answer") => {
-                "I couldn't tell what to look for. What should I check?".into()
-            }
-            Some("type") => "I didn't type anything. Which field should I use?".into(),
-            _ => "I didn't act. Please say one request at a time.".into(),
+            Some("activate") => "Which control should I use?".into(),
+            Some("send") => "What should I send, and where?".into(),
+            Some("draw") => "What should I mark?".into(),
+            Some("window") => "Which window and where?".into(),
+            Some("move") => "Which item and where?".into(),
+            Some("read" | "find" | "answer") => "What should I check?".into(),
+            Some("type") => "Which field should I use?".into(),
+            _ => "Which request should I do first?".into(),
         },
     }
 }

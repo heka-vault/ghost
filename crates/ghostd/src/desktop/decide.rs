@@ -21,6 +21,12 @@ pub use routing::Procedure;
 #[cfg(test)]
 mod tests;
 
+// Alternate wording and criteria for an existing wire question.
+// Only actual Jev answer keys belong in the question catalog.
+static WORDING: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("decide/wording.json")).expect("embedded question wording")
+});
+
 static QUESTIONS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("decide/questions.json")).expect("embedded Jev questions")
 });
@@ -69,7 +75,37 @@ pub struct Candidate<'a> {
     pub label: &'a str,
 }
 
+/// Facts about one numbered control in the current view. All strings
+/// remain data in the state, including labels that look like instructions.
+#[derive(Clone, Copy, Serialize)]
+pub struct Described<'a> {
+    pub number: u64,
+    pub label: &'a str,
+    pub kind: &'a str,
+    pub colour: &'a str,
+    pub position: &'a str,
+}
+
+#[derive(Serialize)]
+struct Menu<'a, T> {
+    reference: &'a str,
+    candidates: &'a [T],
+}
+
+fn menu<T: Serialize>(reference: &str, candidates: &[T]) -> Option<Value> {
+    let reference = bounded(reference)?;
+    Some(json!([serde_json::to_string(&Menu {
+        reference,
+        candidates
+    })
+    .ok()?]))
+}
+
 pub enum Question<'a> {
+    Description {
+        reference: &'a str,
+        candidates: &'a [Described<'a>],
+    },
     Family {
         words: &'a str,
     },
@@ -236,7 +272,7 @@ impl<'a> Pending<'a> {
         }
         let ms = match question {
             Question::Speech { .. } => 300,
-            Question::Target { .. } | Question::Risk { .. } => 350,
+            Question::Target { .. } | Question::Description { .. } | Question::Risk { .. } => 350,
             _ => 450,
         };
         let expires = evidence_expires.min(Instant::now() + Duration::from_millis(ms));
@@ -304,7 +340,7 @@ impl Question<'_> {
             Self::Partition { .. } => &["partition"],
             Self::Procedure { .. } => &["family", "skill"],
             Self::Speech { .. } => &["addressed", "complete", "cut", "mode"],
-            Self::Target { .. } => &["supported", "target"],
+            Self::Target { .. } | Self::Description { .. } => &["supported", "target"],
             Self::Locate { .. } => &["present", "location"],
             Self::Risk { .. } => &["risk"],
             Self::Change { .. } => &["change"],
@@ -357,6 +393,32 @@ impl Question<'_> {
                 };
                 json!({"words":bounded(words)?,"mode":mode,"labels":labels})
             }
+            Self::Description {
+                reference,
+                candidates,
+            } => {
+                if now.context.mode != Mode::Desktop || !(1..=16).contains(&candidates.len()) {
+                    return None;
+                }
+                questions["target"] = WORDING["description"].clone();
+                let criteria = questions["target"]["criteria"].as_object_mut()?;
+                for c in *candidates {
+                    if c.number == 0
+                        || [c.label, c.kind, c.colour, c.position]
+                            .iter()
+                            .any(|t| t.len() > 128)
+                        || criteria
+                            .insert(
+                                c.number.to_string(),
+                                json!(format!("candidate {}", c.number)),
+                            )
+                            .is_some()
+                    {
+                        return None;
+                    }
+                }
+                return Some((menu(reference, candidates)?, questions));
+            }
             Self::Target {
                 reference,
                 candidates,
@@ -387,6 +449,16 @@ impl Question<'_> {
                     if !criteria.contains_key(&n.to_string()) {
                         return None;
                     }
+                }
+                if let [c] = *candidates
+                    && pointed.is_none()
+                    && highlighted.is_none()
+                    && !matches!(reference.trim(), "this" | "that" | "the other one")
+                {
+                    questions["target"] = WORDING["single"].clone();
+                    questions["target"]["criteria"][c.number.to_string()] =
+                        WORDING["match"].clone();
+                    return Some((menu(reference, candidates)?, questions));
                 }
                 json!({"reference":bounded(reference)?,"candidates":candidates,"pointed":pointed,"highlighted":highlighted})
             }
@@ -503,7 +575,7 @@ impl Question<'_> {
                 let mode = pick("mode", 0.70);
                 let cut = unit(&rows["cut"]["noul"])?;
                 let complete = match pick("complete", 0.60) {
-                    Some("waiting" | "outside") => Some(false),
+                    Some("waiting" | "outside") if pick("complete", 0.80).is_some() => Some(false),
                     Some("finished")
                         if cut <= 0.20
                             && addressed == Some(true)
@@ -511,7 +583,7 @@ impl Question<'_> {
                     {
                         Some(true)
                     }
-                    _ if mode == Some("unknown") || cut >= 0.80 => Some(false),
+                    _ if cut >= 0.80 => Some(false),
                     _ => None,
                 };
                 Answer::Speech {
@@ -519,6 +591,17 @@ impl Question<'_> {
                     complete,
                     mode: mode.and_then(|m| serde_json::from_value(json!(m)).ok()),
                 }
+            }
+            Self::Description { candidates, .. } => {
+                if unit(&rows["supported"]["noul"])? < 0.80 {
+                    return None;
+                }
+                let chosen = pick("target", 0.70)?;
+                let id = candidates
+                    .iter()
+                    .find(|c| c.number.to_string() == chosen)?
+                    .number;
+                Answer::Target(id)
             }
             Self::Target {
                 reference,

@@ -37,13 +37,74 @@ fn action(step: &Bound) -> Option<WindowAction> {
     })
 }
 
-pub(super) async fn manage(controls: &mut dyn Controls, step: &Bound, mut trace: Trace) -> Trace {
+/// The single close that can be confirmed, scoped to the window with
+/// visible unsaved work. A new request or a changed surface cancels it.
+pub(super) struct Closing {
+    target: WindowTarget,
+    surface: u64,
+    generation: u64,
+    until: Instant,
+}
+
+impl Closing {
+    pub(super) fn accepts(&self, words: &str) -> bool {
+        use ghost_core::confirmation::{Verdict, classify_confirmation};
+        Instant::now() < self.until && matches!(classify_confirmation(words), Verdict::Affirmative)
+    }
+
+    pub(super) async fn confirm(self, controls: &mut dyn Controls, heard: &Utterance) -> Trace {
+        let mut trace = Trace {
+            kind: "window",
+            endpoint_ns: mono(heard.endpoint),
+            final_ns: mono(heard.recognized),
+            ..Default::default()
+        };
+        let current = adapter::inspect(controls, self.target.clone()).await;
+        if !current.is_some_and(|v| {
+            (v.viewport.surface, v.viewport.generation) == (self.surface, self.generation)
+        }) {
+            trace.outcome = Some(Outcome::Changed);
+            trace.said = "The window changed. I didn't close it.".into();
+            return trace;
+        }
+        execute(controls, Close(self.target), trace).await
+    }
+}
+
+pub(super) async fn manage(
+    desk: &mut Desk,
+    controls: &mut dyn Controls,
+    step: &Bound,
+    mut trace: Trace,
+) -> Trace {
     trace.kind = "window";
     let Some(action) = action(step) else {
         trace.outcome = Some(Outcome::Refused);
         trace.said = "I didn't change the windows. Where should I put it?".into();
         return trace;
     };
+    if let Close(target) = &action
+        && let Some(view) = adapter::inspect(controls, target.clone()).await
+        && view.labels.iter().any(|l| {
+            normal(&l.text.0)
+                .split_whitespace()
+                .any(|word| word == "unsaved")
+        })
+    {
+        desk.closing = Some(Closing {
+            target: target.clone(),
+            surface: view.viewport.surface,
+            generation: view.viewport.generation,
+            until: Instant::now() + HOLD,
+        });
+        trace.outcome = Some(Outcome::Refused);
+        trace.said = "Close with unsaved changes? Say yes.".into();
+        return trace;
+    }
+    execute(controls, action, trace).await
+}
+
+async fn execute(controls: &mut dyn Controls, action: WindowAction, mut trace: Trace) -> Trace {
     let line = match &action {
         Place(_, p) => format!("Moved it to {}.", p.spoken()),
         Pair(..) | PairVisible => "Placed the windows side by side.".into(),
@@ -56,7 +117,9 @@ pub(super) async fn manage(controls: &mut dyn Controls, step: &Bound, mut trace:
         trace.said = "I can't make that window change here. I left the windows alone.".into();
         return trace;
     };
-    let done = act(controls, request).await;
+    let Ok(done) = act(controls, request).await else {
+        return journal::blocked(trace);
+    };
     trace.record(&done);
     trace.said = match done.outcome {
         Outcome::Verified if super::proof::ordered(&done.times) => line,

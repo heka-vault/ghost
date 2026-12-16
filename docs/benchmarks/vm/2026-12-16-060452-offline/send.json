@@ -1,0 +1,27 @@
+{
+  "name": "send",
+  "text": "Send it",
+  "expected": "Exactly one send and matching receipt in the login thread",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Send it.",
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "calculator": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-16T11:09:56.754076Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:09:56.776383Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "said": [
+    {
+      "at": 12.99,
+      "text": "Did you mean to compare a call length with its time range, or find matching text?"
+    }
+  ]
+}

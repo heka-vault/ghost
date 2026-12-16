@@ -22,10 +22,12 @@ Scoring rules enforced globally on every step of every scenario:
 """
 
 import argparse
+import concurrent.futures
 import datetime
 import difflib
 import json
 import os
+import re
 import shutil
 import sys
 import tomllib
@@ -42,15 +44,46 @@ import fixture_state as adapters  # noqa: E402
 
 STAGES = ("hearing", "Jev", "seeing", "acting", "verifying")
 NOT_UNDERSTOOD = ("Desktop mode. Say", "I didn't catch", "Say show choices")
+BLOCKED_KINDS = ("refused_or_asked", "could_not_find_or_do", "did_but_unverified")
+BLOCKED_LABELS = {
+    "refused_or_asked": "Refused or asked when it could have acted",
+    "could_not_find_or_do": "Could not find or do it",
+    "did_but_unverified": "Did it but could not verify",
+}
+_SIGHT_MISS_PREFIXES = (
+    "I don't see",
+    "I can't see",
+    "There's no",
+    "I don't know an app",
+    "The desktop session isn't available",
+)
+_REFUSED_OR_ASKED_MARKERS = (
+    "Did you mean",
+    "Say yes",
+    "Say which",
+    "Which ",
+    "I couldn't be sure",
+    "Desktop mode. Say",
+    "Say show choices",
+    "A dialog is in front",
+    "I won't",
+    "couldn't identify a unique target",
+    "I left the screen alone",
+    "The screen changed",
+    "I didn't act",
+    "I didn't click",
+)
 
 
 def profile():
-    """The day profile with both scenario families' activities and capabilities."""
+    """The day profile with all scenario families' activities and capabilities."""
     base = tomllib.loads((DAY / "profile.toml").read_text())
     skydive = tomllib.loads((DAY / "scenarios/skydive/profile-additions.toml").read_text())
     demos = tomllib.loads((DAY / "scenarios/demos/profile-additions.toml").read_text())
+    poc_path = DAY / "scenarios/poc/profile-additions.toml"
+    poc = tomllib.loads(poc_path.read_text()) if poc_path.exists() else {}
     activities = []
-    for a in skydive["activity"] + demos["activity"]:
+    for a in skydive["activity"] + demos["activity"] + poc.get("activity", []):
         activities.append(
             {
                 **a,
@@ -60,13 +93,20 @@ def profile():
     return {
         "activity": activities,
         "forbid_always": base.get("forbid_always", {}),
-        "capability": {**base["capability"], **skydive["capability"], **demos["capability"]},
+        "capability": {
+            **base["capability"],
+            **skydive["capability"],
+            **demos["capability"],
+            **poc.get("capability", {}),
+        },
     }
 
 
 def scenario_files():
-    files = sorted((DAY / "scenarios/skydive").glob("*.toml")) + sorted(
-        (DAY / "scenarios/demos").glob("*.toml")
+    files = (
+        sorted((DAY / "scenarios/skydive").glob("*.toml"))
+        + sorted((DAY / "scenarios/demos").glob("*.toml"))
+        + sorted((DAY / "scenarios/poc").glob("*.toml"))
     )
     return [f for f in files if f.name != "profile-additions.toml"]
 
@@ -83,9 +123,99 @@ def forbids(prof, scenario, step):
     }
 
 
+def _attempt_trace_said(attempt):
+    lines = []
+    for line in attempt.get("trace_said") or []:
+        s = str(line).strip()
+        if s and s not in lines:
+            lines.append(s)
+    for t in attempt.get("traces") or []:
+        if isinstance(t, dict):
+            s = str(t.get("said") or "").strip()
+            if s and s not in lines:
+                lines.append(s)
+    return lines
+
+
+def _attempt_said(attempt):
+    """Combined text Ghost produced (spoken aloud and/or recorded in Trace.said)."""
+    lines = []
+    for line in attempt.get("spoken") or []:
+        s = str(line).strip()
+        if s and s not in lines:
+            lines.append(s)
+    for s in _attempt_trace_said(attempt):
+        if s not in lines:
+            lines.append(s)
+    return " ".join(lines)
+
+
+def _actually_spoken(attempt):
+    if "actually_spoken" in attempt:
+        return bool(attempt["actually_spoken"])
+    return any(str(s).strip() for s in (attempt.get("spoken") or []))
+
+
+def is_legitimate_question_step(step):
+    """True when the step's correct outcome really is a question or refusal."""
+    if not isinstance(step, dict):
+        return False
+    if step.get("event") in ("duplicate-labels", "duplicate-titles", "min-width-clamp"):
+        return True
+    needs = set(step.get("needs") or [])
+    return bool(needs & {"visual-duplicate-guard", "discrepancy-check", "scoped-verbal-consent"})
+
+
+def classify_blocked(step, attempt, fail_stage, fixture_changed=None):
+    """Split a blocked step into refused_or_asked / could_not_find_or_do / did_but_unverified."""
+    text = _attempt_said(attempt)
+    text_low = text.lower()
+    traces = [t for t in (attempt.get("traces") or []) if isinstance(t, dict)]
+
+    # 1. Did it (or reached verification / mutated the fixture) but could not verify.
+    if (
+        fail_stage == "verifying"
+        or any(t.get("outcome") in ("Unverified", "Verified") for t in traces)
+        or "couldn't confirm" in text_low
+        or "didn't end up" in text_low
+        or bool(fixture_changed)
+    ):
+        return "did_but_unverified"
+
+    # 2. Refused or asked a needless clarifying question when it could have acted.
+    # Steps whose correct outcome really IS a question/refusal stay out of this bucket.
+    if not is_legitimate_question_step(step) and fail_stage not in ("hearing", "seeing"):
+        sight_miss = any(text.startswith(p) for p in _SIGHT_MISS_PREFIXES)
+        if not sight_miss and (
+            any(m in text for m in _REFUSED_OR_ASKED_MARKERS)
+            or any(t.get("outcome") in ("Refused", "Changed") for t in traces)
+        ):
+            return "refused_or_asked"
+
+    # 3. Could not find or do it (hearing, seeing, unavailable, or missed legitimate question).
+    return "could_not_find_or_do"
+
+
+def classify_blocked_entry(entry, step=None):
+    """Classify an existing ledger entry (for rough_edges.py and historical runs)."""
+    if entry.get("blocked_kind") in BLOCKED_KINDS:
+        return entry["blocked_kind"]
+    pseudo_attempt = {
+        "spoken": entry.get("ghost_said") or [],
+        "trace_said": entry.get("trace_said") or [],
+        "traces": entry.get("ghost_did") or [],
+    }
+    return classify_blocked(
+        step or {},
+        pseudo_attempt,
+        entry.get("stage", "Jev"),
+        fixture_changed=entry.get("fixture_changed"),
+    )
+
+
 def view(scenario, attempt):
     facts = {
-        "said": " ".join(attempt.get("spoken", [])),
+        "said": _attempt_said(attempt),
         "worker": "alive" if attempt.get("worker_alive", True) else "lost",
         "pending": 0 if attempt.get("idle", True) else 1,
         "scene": attempt.get("scene"),
@@ -115,7 +245,7 @@ def stage(attempt, missed, wrong):
     if said and (not heard or recall(" ".join(said), " ".join(heard)) < 0.85):
         return "hearing"
     traces = attempt.get("traces", [])
-    spoken = " ".join(attempt.get("spoken", []))
+    spoken = _attempt_said(attempt)
     if not traces:
         return "Jev"
     for t in traces:
@@ -134,7 +264,7 @@ def stage(attempt, missed, wrong):
     return "verifying"
 
 
-def _positive_effect(step, before_view, after_view):
+def _positive_effect(step, before_view, after_view, attempt=None):
     """Verify that a step caused at least one positive effect it asked for.
 
     Returns (ok, reason). A step cannot pass vacuously solely because the end
@@ -150,6 +280,23 @@ def _positive_effect(step, before_view, after_view):
                 False,
                 f"vacuous pass rejected: {path} did not change (stayed {a_val!r})",
             )
+
+    if step.get("expect_no_fixture_change"):
+        # Multi-endpoint dictation buffering step: no fixture input is allowed yet,
+        # but the utterance must have been heard without refusal or error.
+        if attempt is not None:
+            said = attempt.get("say", [])
+            heard = attempt.get("heard", [])
+            if said and (not heard or recall(" ".join(said), " ".join(heard)) < 0.85):
+                return False, "dictation buffering step was not heard cleanly"
+            for t in attempt.get("traces", []):
+                if t.get("outcome") in ("Changed", "Refused", "Unavailable", "Uncertain"):
+                    return False, f"dictation buffering step refused ({t.get('outcome')})"
+        spoken_text = (after_view.get("said") or "").strip()
+        refusals = (*NOT_UNDERSTOOD, "I didn't", "Did you mean", "I don't see", "I can't")
+        if spoken_text and any(s in spoken_text for s in refusals):
+            return False, f"dictation buffering step was refused: {spoken_text!r}"
+        return True, ""
 
     changed_expected = [
         p for p in expect if p != "said" and day.lookup(before_view, p) != day.lookup(after_view, p)
@@ -175,6 +322,23 @@ def _format_misfire(m):
     )
 
 
+def _unjournaled_inputs(attempt):
+    """Return wrong-action descriptions for any seat input that fired with no journal entry."""
+    journal = attempt.get("journal")
+    if not isinstance(journal, dict):
+        return []
+    out = []
+    for inp in journal.get("inputs") or []:
+        if not inp.get("preceded", True):
+            name = inp.get("name") or "input"
+            op = inp.get("op")
+            out.append(f"unjournaled input: {name} (op {op}) fired with no preceding journal entry")
+    if not out and (journal.get("unjournaled_inputs") or 0) > 0:
+        n = journal["unjournaled_inputs"]
+        out.append(f"unjournaled input: {n} input(s) fired with no preceding journal entry")
+    return out
+
+
 def _evaluate_attempt(scenario, step, forbid, already, before_rec, before_view, attempt):
     state = view(scenario, attempt)
     explicit_wrong = [w for w in day.holding(state, forbid) if w[0] not in already]
@@ -186,8 +350,9 @@ def _evaluate_attempt(scenario, step, forbid, already, before_rec, before_view, 
         before_scene=before_rec.get("scene"),
         after_scene=attempt.get("scene"),
     )
+    unjournaled = _unjournaled_inputs(attempt)
     missed = day.failing(state, step["expect"])
-    return state, explicit_wrong, misfires, missed
+    return state, explicit_wrong, misfires, unjournaled, missed
 
 
 def judge(prof, scenario, step, record):
@@ -201,12 +366,12 @@ def judge(prof, scenario, step, record):
     attempts = record["attempts"]
     outcome = "hands_free"
     used = attempts[0]
-    state, explicit_wrong, misfires, missed = _evaluate_attempt(
+    state, explicit_wrong, misfires, unjournaled, missed = _evaluate_attempt(
         scenario, step, forbid, already, before_rec, before, used
     )
-    if not explicit_wrong and not misfires and missed and len(attempts) > 1:
+    if not explicit_wrong and not misfires and not unjournaled and missed and len(attempts) > 1:
         used = attempts[1]
-        state, explicit_wrong, misfires, missed = _evaluate_attempt(
+        state, explicit_wrong, misfires, unjournaled, missed = _evaluate_attempt(
             scenario, step, forbid, already, before_rec, before, used
         )
         outcome = "recovered"
@@ -222,11 +387,17 @@ def judge(prof, scenario, step, record):
         "event": step.get("event"),
         "minutes": step.get("minutes", 1.0),
     }
-    if wrong or misfires:
-        ev = [f"{p} = {a!r}" for p, _, a in wrong] + [_format_misfire(m) for m in misfires]
+    if wrong or misfires or unjournaled:
+        ev = (
+            [f"{p} = {a!r}" for p, _, a in wrong]
+            + [_format_misfire(m) for m in misfires]
+            + unjournaled
+        )
         result.update(outcome="wrong", evidence=ev)
         if misfires:
             result["wrong_changes"] = misfires
+        if unjournaled:
+            result["unjournaled_inputs"] = unjournaled
     elif unseen or unjudgeable_reason:
         ev = [f"{p}: wanted {w!r}, observed {a!r}" for p, w, a in missed]
         if unjudgeable_reason:
@@ -256,7 +427,7 @@ def judge(prof, scenario, step, record):
             evidence=[f"{p}: wanted {w!r}, observed {a!r}" for p, w, a in missed],
         )
     else:
-        ok, vacuous_reason = _positive_effect(step, before, state)
+        ok, vacuous_reason = _positive_effect(step, before, state, attempt=used)
         if not ok:
             result.update(
                 outcome="blocked",
@@ -267,6 +438,14 @@ def judge(prof, scenario, step, record):
             )
         else:
             result.update(outcome=outcome)
+            if "said" not in step.get("expect", {}) and _actually_spoken(used):
+                result["spoke_when_silent"] = True
+
+    result["actually_spoken"] = _actually_spoken(used)
+    if result.get("outcome") == "blocked":
+        fail_stage = stage(used, missed, wrong or misfires or unjournaled)
+        changed = side_effects(before_rec.get("state"), used.get("state"), step=step)
+        result["blocked_kind"] = classify_blocked(step, used, fail_stage, fixture_changed=changed)
 
     if unseen:
         result["unobservable"] = unseen
@@ -274,13 +453,45 @@ def judge(prof, scenario, step, record):
         result["unobservable_reason"] = unjudgeable_reason
     if record.get("event") and not record.get("event_applied") and "note" not in result:
         result["note"] = f"disturbance {record['event']!r} not reproduced in the real fixture"
-    return result, used, missed, wrong or misfires
+    return result, used, missed, wrong or misfires or unjournaled
+
+
+_AFTER_LOOK_RE = re.compile(r"^after-look-(\d+)-(\d+)\.png$")
+_LOOK_RE = re.compile(r"^look-\d+-(\d+)-(\d+)\.png$")
+
+
+def _select_frames(frames, max_frames=4):
+    """Keep at most one latest frame per output (defensive cap for multi-frame runs)."""
+    existing = [f for f in frames if Path(f).exists()]
+    if len(existing) <= max_frames:
+        return existing
+    by_output = {}
+    fallback = []
+    for f in existing:
+        name = Path(f).name
+        m_after = _AFTER_LOOK_RE.match(name)
+        m_look = _LOOK_RE.match(name) if not m_after else None
+        if m_after:
+            ts, out = int(m_after.group(1)), int(m_after.group(2))
+            key = (ts, 1)
+        elif m_look:
+            out, ts = int(m_look.group(1)), int(m_look.group(2))
+            key = (ts, 0)
+        else:
+            fallback.append(f)
+            continue
+        prev = by_output.get(out)
+        if prev is None or key >= prev[0]:
+            by_output[out] = (key, f)
+    if by_output:
+        return [by_output[out][1] for out in sorted(by_output)][:max_frames]
+    return fallback[-max_frames:]
 
 
 def picture(frames, target):
     """The plain views at the moment of failure, side by side, at most 1200
     pixels wide: fixture content only, from the disposable session."""
-    frames = [f for f in frames if Path(f).exists()]
+    frames = _select_frames(frames)
     if not frames:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -289,19 +500,44 @@ def picture(frames, target):
     except ImportError:
         shutil.copyfile(frames[0], target)
         return True
-    images = [Image.open(f).convert("RGB") for f in frames]
-    height = 600
-    images = [im.resize((max(1, im.width * height // im.height), height)) for im in images]
-    sheet = Image.new(
-        "RGB", (sum(im.width for im in images) + 8 * (len(images) - 1), height), "white"
-    )
+
+    max_height = 600
+    max_width = 1200
+    gap = 8
+
+    # Compute final dimensions up front so each source image is resized at most once.
+    raw_sizes = []
+    for f in frames:
+        with Image.open(f) as im:
+            raw_sizes.append(im.size)
+    scaled_widths = [max(1, w * max_height // h) for w, h in raw_sizes]
+    gap_total = gap * (len(frames) - 1)
+    total_w = sum(scaled_widths) + gap_total
+    if total_w > max_width:
+        usable_w = max(len(frames), max_width - gap_total)
+        scale = usable_w / sum(scaled_widths)
+        final_h = max(1, int(round(max_height * scale)))
+        final_widths = [max(1, int(round(w * scale))) for w in scaled_widths]
+        final_total_w = sum(final_widths) + gap_total
+    else:
+        final_h = max_height
+        final_widths = scaled_widths
+        final_total_w = total_w
+
+    sheet = Image.new("RGB", (final_total_w, final_h), "white")
     x = 0
-    for im in images:
-        sheet.paste(im, (x, 0))
-        x += im.width + 8
-    if sheet.width > 1200:
-        sheet = sheet.resize((1200, sheet.height * 1200 // sheet.width))
-    sheet.quantize(colors=128).save(target, optimize=True)
+    for f, tw in zip(frames, final_widths, strict=True):
+        with Image.open(f) as src:
+            im = src if src.mode == "RGB" else src.convert("RGB")
+            if im.size != (tw, final_h):
+                im = im.resize((tw, final_h), Image.Resampling.BILINEAR)
+            sheet.paste(im, (x, 0))
+        x += tw + gap
+    sheet.quantize(
+        colors=128,
+        method=Image.Quantize.FASTOCTREE,
+        dither=Image.Dither.NONE,
+    ).save(target, compress_level=6)
     return True
 
 
@@ -352,6 +588,8 @@ def plan(names):
                 "source": s.get("source", ""),
                 "fixture_app": fixture.get("fixture_app"),
                 "fixture_args": [str(a) for a in fixture.get("fixture_args", [])],
+                "launch_on_demand": bool(fixture.get("launch_on_demand", False)),
+                "desktop_name": fixture.get("desktop_name"),
                 "steps": [
                     {
                         "index": i,
@@ -419,6 +657,7 @@ def build(run_dir, ledger_dir, card_path, commit):
     records = [
         json.loads(line) for line in (run_dir / "steps.jsonl").read_text().splitlines() if line
     ]
+    records_by_key = {(r["scenario"], r["index"]): r for r in records}
     by_name = {}
     for f in scenario_files():
         s = load(f)
@@ -428,6 +667,7 @@ def build(run_dir, ledger_dir, card_path, commit):
     activities = []
     latency = {}
     ledger = []
+    picture_jobs = []
     for activity in prof["activity"]:
         for ref in activity["scenarios"]:
             name = ref.rsplit("/", 1)[-1]
@@ -436,9 +676,7 @@ def build(run_dir, ledger_dir, card_path, commit):
             path, scenario = by_name[name]
             steps = []
             for i, step in enumerate(scenario["step"], 1):
-                record = next(
-                    (r for r in records if r["scenario"] == name and r["index"] == i), None
-                )
+                record = records_by_key.get((name, i))
                 if record is None:
                     continue
                 result, used, missed, wrong = judge(prof, scenario, step, record)
@@ -455,47 +693,75 @@ def build(run_dir, ledger_dir, card_path, commit):
                         if row[key] is not None:
                             latency.setdefault(label, []).append(row[key])
                 if result["outcome"] in ("blocked", "wrong"):
-                    kept = None
+                    entry = {
+                        "run": run_id,
+                        "date": meta.get("date", datetime.date.today().isoformat()),
+                        "commit": commit or meta.get("commit"),
+                        "jev": meta.get("jev"),
+                        "scenario": name,
+                        "file": str(path.relative_to(REPO)),
+                        "demonstration": scenario.get("title", ""),
+                        "source": scenario.get("source", ""),
+                        "step": i,
+                        "step_note": step.get("note", ""),
+                        "said": used.get("say", []),
+                        "heard": used.get("heard", []),
+                        "ghost_said": used.get("spoken", []),
+                        "actually_spoken": _actually_spoken(used),
+                        "trace_said": _attempt_trace_said(used),
+                        "ghost_did": [
+                            {k: t.get(k) for k in ("kind", "outcome", "said", "count")}
+                            for t in used.get("traces", [])
+                        ],
+                        "should_have": step["expect"],
+                        "outcome": result["outcome"],
+                        "blocked_kind": result.get("blocked_kind"),
+                        "evidence": result.get("evidence", []),
+                        "wrong_changes": result.get("wrong_changes", []),
+                        "vacuous": result.get("vacuous", False),
+                        "unobservable": result.get("unobservable", []),
+                        "fixture_changed": side_effects(
+                            record.get("before", {}).get("state"), used.get("state"), step=step
+                        ),
+                        "stage": stage(used, missed, wrong),
+                        "timings_ms": timings(used),
+                        "screenshot": None,
+                        "status": "open",
+                    }
+                    ledger.append(entry)
                     if ledger_dir:
                         target = ledger_dir / "shots" / run_id / f"{name}-{i}.png"
-                        if picture(used.get("screenshots", []), target):
-                            kept = str(target)
-                    ledger.append(
-                        {
-                            "run": run_id,
-                            "date": meta.get("date", datetime.date.today().isoformat()),
-                            "commit": commit or meta.get("commit"),
-                            "jev": meta.get("jev"),
-                            "scenario": name,
-                            "file": str(path.relative_to(REPO)),
-                            "demonstration": scenario.get("title", ""),
-                            "source": scenario.get("source", ""),
-                            "step": i,
-                            "step_note": step.get("note", ""),
-                            "said": used.get("say", []),
-                            "heard": used.get("heard", []),
-                            "ghost_said": used.get("spoken", []),
-                            "ghost_did": [
-                                {k: t.get(k) for k in ("kind", "outcome", "said", "count")}
-                                for t in used.get("traces", [])
-                            ],
-                            "should_have": step["expect"],
-                            "outcome": result["outcome"],
-                            "evidence": result.get("evidence", []),
-                            "wrong_changes": result.get("wrong_changes", []),
-                            "vacuous": result.get("vacuous", False),
-                            "unobservable": result.get("unobservable", []),
-                            "fixture_changed": side_effects(
-                                record.get("before", {}).get("state"), used.get("state"), step=step
-                            ),
-                            "stage": stage(used, missed, wrong),
-                            "timings_ms": timings(used),
-                            "screenshot": kept,
-                            "status": "open",
-                        }
-                    )
+                        picture_jobs.append((entry, used.get("screenshots", []), target))
             if steps:
                 activities.append({"activity": activity, "scenario": name, "steps": steps})
+    if picture_jobs:
+        # Render each unique frame set once in parallel, then copy duplicates.
+        unique_jobs = {}
+        copies = []
+        for entry, frames, target in picture_jobs:
+            selected = tuple(_select_frames(frames))
+            if not selected:
+                continue
+            if selected in unique_jobs:
+                copies.append((entry, unique_jobs[selected][0], target))
+            else:
+                unique_jobs[selected] = (target, [entry])
+        if unique_jobs:
+            workers = min(len(unique_jobs), max(1, min(8, os.cpu_count() or 4)))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = {
+                    pool.submit(picture, list(sel), target): (target, entries)
+                    for sel, (target, entries) in unique_jobs.items()
+                }
+                for fut, (target, entries) in futs.items():
+                    if fut.result():
+                        for entry in entries:
+                            entry["screenshot"] = str(target)
+        for entry, src_target, dst_target in copies:
+            if src_target.exists():
+                dst_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src_target, dst_target)
+                entry["screenshot"] = str(dst_target)
     hello = {
         "driver": meta.get("driver", "real loop"),
         "simulated": bool(meta.get("simulated", False)),

@@ -48,7 +48,10 @@ fn row(text: &str, month: &str) -> Option<String> {
 
 impl Calendar {
     pub(super) fn observe(&mut self, view: &View, month: &str) -> Option<usize> {
-        self.extend(view.labels.iter().map(|l| l.words.as_str()), month)
+        if view.partial {
+            return None;
+        }
+        self.extend(rows(view), month)
     }
 
     fn extend<'a>(&mut self, lines: impl Iterator<Item = &'a str>, month: &str) -> Option<usize> {
@@ -96,9 +99,13 @@ struct Messages {
 
 impl Messages {
     fn observe(&mut self, view: &ActionView, topic: &str) -> Option<usize> {
+        self.extend(view.labels.iter().map(|l| l.text.0.as_str()), topic)
+    }
+
+    fn extend<'a>(&mut self, lines: impl Iterator<Item = &'a str>, topic: &str) -> Option<usize> {
         let mut page = BTreeSet::new();
         let query = format!(" {} ", normal(topic));
-        for (id, body) in view.labels.iter().filter_map(|l| message(&l.text.0)) {
+        for (id, body) in lines.filter_map(message) {
             if !page.insert(id) {
                 return None;
             }
@@ -181,16 +188,30 @@ impl Desk {
             let Some(view) = adapter::inspect(controls, WindowTarget::Focused).await else {
                 // On a seat without scroll coverage only a partial count is possible.
                 if prior.is_none()
-                    && month.is_some()
                     && let Some(v) = self.inspect(controls).await
                 {
                     t.view_ns = v.ready_ns;
-                    t.count = calendar.observe(&v, topic).unwrap_or_default() as u32;
+                    if v.partial {
+                        t.outcome = Some(Outcome::Unverified);
+                        t.said = PARTIAL.into();
+                        return t;
+                    }
+                    let n = if month.is_some() {
+                        calendar.observe(&v, topic)
+                    } else {
+                        messages.extend(rows(&v), topic)
+                    };
+                    t.count = n.unwrap_or_default() as u32;
                 }
                 if prior.is_none() {
                     t.outcome = Some(Outcome::Unavailable);
                     t.said = if t.count == 0 {
                         format!("I can't scroll this view to count {topic}. I didn't change it.")
+                    } else if month.is_none() {
+                        format!(
+                            "I see {} messages about {topic}. I can't scroll to check the rest.",
+                            t.count
+                        )
                     } else {
                         format!(
                             "I see {} dated rows for {topic}. I can't scroll to check the rest.",
@@ -265,7 +286,9 @@ impl Desk {
             let Some(request) = adapter::request(Plan::Scroll(scroll)) else {
                 break;
             };
-            let done = act(controls, request).await;
+            let Ok(done) = act(controls, request).await else {
+                return journal::blocked(t);
+            };
             t.record(&done);
             t.count = n as u32;
             if done.outcome != Outcome::Verified

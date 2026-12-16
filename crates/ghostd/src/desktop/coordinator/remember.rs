@@ -7,6 +7,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use ghost_core::desktop_memory::{App, Family, Route, Step};
 
+use super::desk::journal;
 use super::{Controls, Menu, ObservationId, Reply, navigation};
 use crate::desktop::memory::{self, Answer, Found, Record, fresh, record};
 use crate::desktop::{effort, hands, targets, windows};
@@ -82,16 +83,18 @@ pub(super) async fn answer(controls: &mut dyn Controls, command: memory::Command
         Answer::Back(bookmark) => back(controls, &bookmark.app).await,
         Answer::Replay(replay, line) => {
             let mut taken = Vec::new();
-            let progress = {
+            let (progress, blocked) = {
                 let mut hands = Steps {
                     controls: &mut *controls,
                     app: app.map(|a| a.id),
                     observed: None,
                     windows: None,
+                    blocked: None,
                 };
-                replay
+                let progress = replay
                     .run(&mut hands, |step: &Step, r| taken.push((step.clone(), r)))
-                    .await
+                    .await;
+                (progress, hands.blocked)
             };
             let Some(m) = controls.memory() else {
                 return Some(Reply::say(line));
@@ -100,7 +103,9 @@ pub(super) async fn answer(controls: &mut dyn Controls, command: memory::Command
                 m.record_step(&replay, &step, r);
             }
             let end = m.replayed(&replay, &progress);
-            Reply::say(if line.is_empty() {
+            Reply::say(if let Some(why) = blocked {
+                why.to_owned()
+            } else if line.is_empty() {
                 end
             } else {
                 format!("{line} {end}")
@@ -127,6 +132,9 @@ async fn back(controls: &mut dyn Controls, app: &str) -> Reply {
     match (matching.next(), matching.next()) {
         (Some(place), None) => {
             let handle = place.handle.clone();
+            if let Err(why) = journal::recall(controls, None) {
+                return Reply::say(why);
+            }
             navigation::run(controls, id, windows::Command::Focus(handle)).await
         }
         (Some(_), Some(_)) => {
@@ -143,6 +151,7 @@ struct Steps<'a> {
     app: Option<String>,
     observed: Option<ObservationId>,
     windows: Option<(ObservationId, windows::Menu)>,
+    blocked: Option<&'static str>,
 }
 
 #[async_trait]
@@ -183,6 +192,10 @@ impl memory::Hands for Steps<'_> {
                 return record::cancelled(step.family, started.elapsed());
             };
             let handle = place.handle.clone();
+            if let Err(why) = journal::recall(self.controls, None) {
+                self.blocked = Some(why);
+                return record::cancelled(step.family, started.elapsed());
+            }
             let result = self
                 .controls
                 .navigate(id, windows::Command::Focus(handle.clone()))
@@ -200,6 +213,15 @@ impl memory::Hands for Steps<'_> {
         } else {
             step.verb.as_str()
         };
+        let name = step
+            .target
+            .as_ref()
+            .and_then(|t| t.name.as_deref())
+            .unwrap_or_default();
+        if let Err(why) = journal::recall(self.controls, Some((name, verb))) {
+            self.blocked = Some(why);
+            return record::cancelled(step.family, started.elapsed());
+        }
         let outcome = self.controls.perform(id, found.index, verb).await;
         if outcome == targets::Outcome::Uncertain {
             self.controls.cancel();

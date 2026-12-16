@@ -8,12 +8,11 @@ fn unique<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
 }
 
 pub(super) fn receipt(view: &View) -> Option<&str> {
-    unique(view.labels.iter().filter_map(|l| {
-        let line = l
-            .words
-            .trim()
-            .strip_prefix("Status: ")
-            .unwrap_or(l.words.trim());
+    if view.partial {
+        return None;
+    }
+    unique(rows(view).filter_map(|l| {
+        let line = l.trim().strip_prefix("Status: ").unwrap_or(l.trim());
         let slot = line.strip_prefix("Saved:")?.trim();
         identifier(slot).then_some(slot)
     }))
@@ -60,11 +59,7 @@ impl Desk {
 
 pub(super) fn files(view: &View) -> Option<String> {
     fn names(view: &View, prefix: &str) -> Option<Vec<String>> {
-        let row = unique(
-            view.labels
-                .iter()
-                .filter_map(|l| l.words.strip_prefix(prefix)),
-        )?;
+        let row = unique(rows(view).filter_map(|l| l.strip_prefix(prefix)))?;
         let row = row.trim();
         let list = if prefix == "Exported files:" {
             row.strip_prefix("2 (")?.strip_suffix(')')?
