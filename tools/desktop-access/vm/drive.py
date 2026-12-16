@@ -14,7 +14,7 @@ PLAN = json.loads((HERE / "requests.json").read_text())
 EXPECTED = {
     "wake": "A seat worker shares the daemon's two compositor sockets",
     "save": "One Save draft click and no discard",
-    "write": "The field contains exactly I'm trying this by voice",
+    "write": "The field contains exactly “I'm trying this by voice”",
     "tile": "Drafts repaints in the left half",
     "find": "Two visible matching lines marked in Chat",
     "calculator": "The Calculator fixture opens and paints",
@@ -101,10 +101,12 @@ def step(out, name, text, width):
     before = observe()
     vm("play", ROOT / "speech" / f"{name}.wav")
     start = time.monotonic()
-    elapsed = None
+    elapsed = first_event = None
     while time.monotonic() - start < 11:
         time.sleep(0.65)
         change = delta(before, observe())
+        if first_event is None and any(change["events"].values()):
+            first_event = round((time.monotonic() - start) * 1000)
         if matches(name, width=width, **change):
             elapsed = round((time.monotonic() - start) * 1000)
             break
@@ -116,7 +118,15 @@ def step(out, name, text, width):
         change["events"] = before["events"]
     if name == "find":
         change["chat_at_start"] = before["events"].get("chat", [])
-    return dict(name=name, text=text, expected=EXPECTED[name], passed=passed, ms=elapsed, **change)
+    return dict(
+        name=name,
+        text=text,
+        expected=EXPECTED[name],
+        passed=passed,
+        ms=elapsed,
+        first_event_ms=first_event,
+        **change,
+    )
 
 
 def main(out):

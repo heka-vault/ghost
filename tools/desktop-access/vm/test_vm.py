@@ -38,3 +38,24 @@ class VoiceChecks(unittest.TestCase):
         self.assertEqual(answer("mode", {"words": "Write this example"})["choice"], "literal")
         with self.assertRaises(KeyError):
             answer("unexpected", {})
+
+    def test_blocked_report_retains_failures_without_credentials(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from report import publish
+
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            raw = root / "run"
+            raw.mkdir()
+            (raw / "stages").write_text("reset pass\nconfigure fail\n")
+            (raw / "configure.log").write_text("private-placeholder\nYour keyring is locked\n")
+            self.assertEqual(publish(raw, "live", root / "reports"), 1)
+            public = root / "reports/run"
+            diagnostics = (public / "session.txt").read_text()
+            self.assertNotIn("private-placeholder", diagnostics)
+            self.assertIn("Your keyring is locked", diagnostics)
+            self.assertEqual((public / "README.md").read_text().count("| blocked |"), len(PLAN))
+            with self.assertRaises(FileExistsError):
+                publish(raw, "live", root / "reports")

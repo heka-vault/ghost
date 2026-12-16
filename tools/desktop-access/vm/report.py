@@ -1,5 +1,6 @@
 """Publish fixture-only evidence. Leave unfiltered output and recordings off-tree."""
 
+import getpass
 import json
 import re
 import shutil
@@ -12,6 +13,7 @@ from drive import EXPECTED, PLAN
 
 def clean(text):
     text = text.replace(str(Path.home()), "~").replace(socket.gethostname(), "[host]")
+    text = re.sub(r"(?<![\w-])" + re.escape(getpass.getuser()) + r"(?![\w-])", "[user]", text)
     text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[address]", text)
     text = re.sub(r"https?://\S+", "[url]", text)
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
@@ -64,8 +66,10 @@ def describe(row):
     )
 
 
-def publish(raw, mode):
-    target = Path(__file__).resolve().parents[3] / "docs/benchmarks/vm" / raw.name
+def publish(raw, mode, reports=None):
+    if reports is None:
+        reports = Path(__file__).resolve().parents[3] / "docs/benchmarks/vm"
+    target = reports / raw.name
     target.mkdir(parents=True, exist_ok=False)
     stages = dict(line.split() for line in read(raw / "stages").splitlines())
     results = {r["name"]: r for r in map(json.loads, read(raw / "results.jsonl").splitlines())}
@@ -77,6 +81,9 @@ def publish(raw, mode):
             # Vault errors can include infrastructure names. Never publish that command's output.
             if name == "configure" and mode == "live":
                 log.append("Live credential setup failed. See private configure.log.")
+                for reason in ("Your keyring is locked", "the keyring didn't answer", "timed out"):
+                    if any(reason in line for line in lines):
+                        log.append(reason)
             else:
                 log.extend(line.rstrip() for line in lines[-30:])
         else:
@@ -93,8 +100,21 @@ def publish(raw, mode):
                     line,
                 )
             )
-    log.extend(read(raw / "jev.txt").splitlines())
-    (target / "session.txt").write_text(clean("\n".join(dict.fromkeys(log)) + "\n"))
+    jev = read(raw / "jev.txt").splitlines()
+    if mode == "offline" and "speech" in stages and not jev:
+        failed.append("fixture Jev")
+        stages["fixture Jev"] = "fail"
+        log.append("No local Jev answer recorded")
+    if "speech" in stages and not any("classifier: jev via typesafe" in line for line in log):
+        failed.append("Jev configuration")
+        stages["Jev configuration"] = "fail"
+        log.append("No TypeSafe classifier configured in daemon log")
+    if "speech" in stages:
+        stages["seat worker"] = "pass" if results.get("wake", {}).get("attached") else "fail"
+        if stages["seat worker"] == "fail":
+            failed.append("seat worker")
+    log.extend(jev)
+    (target / "session.txt").write_text(clean("\n".join(log) + "\n"))
     for picture in raw.glob("*.png"):
         shutil.copyfile(picture, target / picture.name)
     score = sum(r["passed"] for r in results.values())
@@ -151,13 +171,13 @@ def publish(raw, mode):
             if not row["passed"]:
                 stage, actual = describe(row)
                 ledger.append(
-                    f"- **{stage}** · “{words}” · {actual}. Expected {EXPECTED[name]}. "
+                    f"- **{stage}** · “{words}” · {actual}. Goal — {EXPECTED[name]}. "
                     f"{shot} · {evidence}"
                 )
         else:
             status, duration, evidence = "blocked", "—", "—"
             ledger.append(
-                f"- **setup** · “{words}” did not complete. Expected {EXPECTED[name]}. "
+                f"- **setup** · “{words}” did not complete. Goal — {EXPECTED[name]}. "
                 "See [diagnostics](session.txt)."
             )
         lines.append(f"| {words} | {status} | {duration} | {shot} | {evidence} |")
