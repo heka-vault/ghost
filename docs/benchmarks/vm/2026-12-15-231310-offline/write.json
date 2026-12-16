@@ -1,0 +1,38 @@
+{
+  "name": "write",
+  "text": "Write this I'm trying this by voice",
+  "expected": "The field contains exactly I'm trying this by voice",
+  "passed": false,
+  "ms": null,
+  "events": {
+    "drafts": [
+      [
+        "text",
+        "I'm trying this by voice."
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "type",
+      "",
+      "done",
+      "effect",
+      804
+    ]
+  ],
+  "lines": [
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: refused on a busy export; arming again",
+    "seat: text submitted, serial 1",
+    "seat: type took 698 ms",
+    "2026-12-16T04:14:09.297936Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:14:09.320646Z  INFO audio out: streaming"
+  ],
+  "attached": true
+}
