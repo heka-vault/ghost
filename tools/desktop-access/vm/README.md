@@ -63,3 +63,35 @@ The verifier checks the login seat, common supervisor, live SwayFX libraries
 and theme, both socket peers, panel, audio and English OCR. QEMU sends
 Super+Space to open Fuzzel. The daemon holds the four descriptors until
 the first desktop command starts the separate worker.
+
+## What the speech test measures
+
+The normal packaged wake detectors listen for specific openers. The test
+account selects transcript wake with “Ghost” and “Hey Ghost” so the requested
+bare name can enter desktop mode. The daemon must open the HDA microphone
+and start its worker when it hears the first utterance. Kokoro uses the
+locked wake-training environment and am_michael. The test plays trimmed
+WAVs in real time. Timings are elapsed host milliseconds from paplay return
+to the first matching poll, including SSH and polling latency. Device
+buffering makes these estimates. A separate recorder captures HDA playback.
+
+The lab installs GTK Cairo bindings and Electron dependencies separately
+from the product. GTK runs inside a private fixture directory with the
+session's actual Wayland socket. Calculator has a system desktop entry.
+The existing Electron 44.4.2 lab runs only generated local files with
+network access blocked by its main process and Chromium sandbox disabled.
+Each score uses new events only. Tiling additionally requires the worker's
+scene verification. Chat cannot log compositor overlays, so Find checks
+the worker's hit count and successful mark submission on the painted chat.
+The QEMU screenshot supplies independent visual evidence.
+
+The default fixture uses the closed answers and 90 ms delay from
+`coordinator/e2e.rs` behind a guest-local TLS endpoint. A disposable
+certificate and hosts entry exist only in this overlay. Offline means
+no Jev API access. Apt and the first model and Electron downloads use
+the network. Live mode always starts on a new overlay and rejects these
+fixture overrides. It reads only TYPESAFE_API_KEY from the named project
+through the host vault, piping it over SSH to `ghostd passwords set`.
+The guest has no swap and both its keyring and Ghost data directories
+are tmpfs. The rig generates an ephemeral keyring password before GDM,
+so this does not verify password login. Never snapshot a running guest.
