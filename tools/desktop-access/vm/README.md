@@ -40,3 +40,15 @@ on that host, since software GLES alone may lack a suitable allocator.
 `vm record /absolute/output.wav` records only the guest speaker until
 terminated. Both run on a private PulseAudio socket with two null sinks.
 QEMU’s Unix-only VNC server supplies the screenshots independently of the guest.
+
+## Packages
+
+`tools/desktop-access/vm/build` uses Docker to build the application on
+Ubuntu 24.04 and the session on Ubuntu 26.04. Use `build app` or
+`build session` for one half. Commit application changes first, as the
+container builds an archive of HEAD. The compositor build uses the checkout
+read-only. Packages land under `~/vm/ghost/packages`. The full Tauri deb
+uses normal sidecars, resources and production frontend. It omits release
+signing, updater artifacts and error reporting. The archive has no Git
+metadata, so the embedded build record only identifies the version.
+Docker writes its reusable Rust and Node caches in `~/vm/ghost/build`.
