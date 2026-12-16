@@ -124,21 +124,68 @@ fn uncertain_words_do_not_turn_a_line_into_a_different_instruction() {
 
 #[test]
 fn isolate_low_contrast_strokes_in_the_crop_only() {
-    for (bg, ink, expected) in [
-        (53, 71, 255),
-        (220, 206, 52),
-        (30, 230, 230),
-        (100, 101, 101),
+    // A one-row crop of a dark page reaches the edge: left to Tesseract.
+    for (bg, ink, paper, expected) in [
+        (53, 71, 53, 255),
+        (220, 206, 220, 52),
+        (30, 230, 30, 230),
+        (100, 101, 100, 101),
     ] {
         let mut pixels = [bg; 48 * 4];
         pixels[24 * 4..25 * 4].fill(ink);
         let image = ocr::image(&pixels, 48, VideoFormat::BGRx, [4, 0, 40, 1]).unwrap();
         let mut pgm = b"P5\n40 1\n255\n".to_vec();
-        let mut row = [bg; 40];
+        let mut row = [paper; 40];
         row[20] = expected;
         pgm.extend(row);
         assert_eq!(image, pgm, "background {bg}, foreground {ink}");
     }
+}
+
+#[test]
+fn light_labels_on_dark_buttons_reach_ocr_dark_on_light() {
+    // Twenty rows: a white window, a dark button with two light strokes on
+    // its middle row, white again. A dark bar as wide as a run but one row
+    // tall (a bold glyph) is not a surface and stays ink.
+    let mut button = vec![255u8; 20];
+    button.extend([56; 20]);
+    button.extend([56; 5]);
+    button.extend([56; 20]);
+    button.extend([255; 20]);
+    let width = button.len();
+    let mut text = button.clone();
+    text[40..45].copy_from_slice(&[240, 240, 56, 56, 240]);
+    let mut bar = vec![255u8; width];
+    bar[30..50].fill(20);
+    let mut rows: Vec<Vec<u8>> = vec![button.clone(); 20];
+    rows[10] = text;
+    rows[2] = bar;
+    let pixels: Vec<u8> = rows.concat().iter().flat_map(|v| [*v, *v, *v, 0]).collect();
+    let image = ocr::image(
+        &pixels,
+        width as u32,
+        VideoFormat::BGRx,
+        [0, 0, width as u32, 20],
+    )
+    .unwrap();
+    let body = &image[image.len() - 20 * width..];
+    let row = |y: usize| &body[y * width..(y + 1) * width];
+    assert!(
+        row(10)[..40].iter().all(|v| *v == 255),
+        "window and button paper: {:?}",
+        row(10)
+    );
+    assert_eq!(
+        &row(10)[40..45],
+        &[20, 20, 255, 255, 20],
+        "the strokes turn to ink"
+    );
+    assert!(row(10)[45..].iter().all(|v| *v == 255), "{:?}", row(10));
+    assert!(
+        row(2)[30..50].iter().all(|v| *v == 20),
+        "a glyph bar stays: {:?}",
+        row(2)
+    );
 }
 
 #[tokio::test]

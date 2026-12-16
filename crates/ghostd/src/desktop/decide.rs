@@ -499,10 +499,15 @@ impl Question<'_> {
                 Answer::Location(bounds)
             }
             Self::Risk { .. } => {
+                // Ordinary must be sure. A consequence is taken from half
+                // confidence: since 2026-12-15 a flagged consequence is the
+                // only thing that holds a plainly named click, and a flag
+                // costs one question, a miss one unasked press
+                // (tools/desktop-access/engines/risk_tune.py).
                 let min = if rows["risk"]["choice"] == "ordinary" {
                     0.95
                 } else {
-                    0.85
+                    RISK_FLAG
                 };
                 Answer::Risk(serde_json::from_value(typed("risk", min)?).ok()?)
             }
@@ -516,6 +521,10 @@ impl Question<'_> {
         })
     }
 }
+
+/// The confidence at which Jev's send, delete, pay or credentials answer
+/// holds a click for the operator's yes.
+pub const RISK_FLAG: f64 = 0.50;
 
 fn unit(v: &Value) -> Option<f64> {
     v.as_f64().filter(|x| (0.0..=1.0).contains(x))

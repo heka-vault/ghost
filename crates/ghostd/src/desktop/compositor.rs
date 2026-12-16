@@ -18,7 +18,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixDatagram;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-pub use wire::{Image, Observer, Receipt, Stamp, Stop, Surface, Update};
+pub use wire::{Geometry, Image, Observer, Receipt, Stamp, Stop, Surface, Update};
 
 /// The local supervisor installs one checked frame for the next primitive.
 /// Never give this handle to the OCR worker or a decision engine.
@@ -147,6 +147,14 @@ impl Client {
 
     pub fn sample(&mut self) -> Result<(), Failure> {
         self.call(1, None, [0, 0], "").map(drop)
+    }
+
+    /// PAIRED (25): one committed frame of this output with a plain twin
+    /// beside it (compositor/README.md, "Same-frame inspection"). FX only;
+    /// stock Sway refuses it as an unknown operation. A later request for
+    /// another output replaces this one in the compositor.
+    pub fn request_paired(&mut self, stamp: Stamp) -> Result<(), Failure> {
+        self.call(25, Some(stamp), [0, 0], "").map(drop)
     }
 
     /// Only after a replacement supervisor has reconciled the heartbeat receipt

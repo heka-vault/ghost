@@ -9,7 +9,7 @@ use std::time::Duration;
 use pipewire::spa::param::video::VideoFormat;
 
 use super::super::compositor::{Image as Export, Observer, Stamp, Update};
-use super::{Arrival, Capture, Cursor, Frame, Image, Place, Point, Shared, State, now};
+use super::{Arrival, Capture, Cursor, Frame, Image, Place, Point, Shared, Shown, State, now};
 
 const XRGB: u32 = 0x3432_5258;
 
@@ -78,6 +78,13 @@ fn format(code: u32) -> VideoFormat {
 
 /// Copy one export, retire older evidence on a new scene, and publish the
 /// frame, its arrival and the pointer as the compositor reported them.
+///
+/// On FX a paired export carries a plain twin; its plain pixels become the
+/// evidence frame and the displayed pixels ride along for what the person
+/// sees. Once an output has a plain frame, a displayed-only export of the
+/// same scene renews only the stamp and the pointer: plain and displayed
+/// pixels are never compared with each other, and a displayed change marks
+/// the output `behind` until the next pair.
 fn accept(state: &Shared, export: &Export) -> Option<()> {
     let stamp = export.stamp;
     let node = u32::try_from(stamp.output).ok().filter(|n| *n != 0)?;
@@ -87,7 +94,11 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
         transform: stamp.transform,
         format: format(export.format),
     };
-    let pixels = image.copy(&export.pixels, export.stride)?;
+    let displayed = image.copy(&export.pixels, export.stride)?;
+    let plain = match &export.plain {
+        Some(p) => Some(image.copy(p, export.stride)?),
+        None => None,
+    };
     let received = now();
     let mut state = state.lock().unwrap();
     if state.closed {
@@ -96,17 +107,53 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
     let key = (stamp.epoch, stamp.generation);
     let previous = state.seat.get(&node).copied();
     let new_scene = previous.is_none_or(|p| p.key != key);
+    let held_plain = state.latest.get(&node).filter(|f| f.plain()).cloned();
+    if plain.is_none()
+        && !new_scene
+        && state.paired.contains(&node)
+        && let Some(held) = held_plain
+    {
+        if held.displayed() != displayed.as_slice() {
+            state.behind.insert(node);
+        }
+        state.seat.insert(
+            node,
+            Output {
+                key,
+                skipped: export.skipped,
+                stamp,
+            },
+        );
+        cursor(&mut state, node, &stamp, export.hotspot, received);
+        state.changed();
+        return Some(());
+    }
     if new_scene {
         state.generation += 1;
         state.sequences.remove(&node);
         state.latest.remove(&node);
         state.cursors.remove(&node);
     }
+    let (pixels, shown) = match plain {
+        Some(plain) => {
+            state.paired.insert(node);
+            state.behind.remove(&node);
+            (
+                plain,
+                Some(Arc::new(Shown {
+                    pixels: displayed,
+                    windows: export.windows.clone(),
+                })),
+            )
+        }
+        None => (displayed, None),
+    };
     let gap = previous.is_some_and(|p| p.skipped != export.skipped) || state.gaps.remove(&node);
     let frame = match state.latest.get(&node) {
         Some(old)
             if old.image == image
                 && old.pixels == pixels
+                && old.plain() == shown.is_some()
                 && old.stamp().is_some_and(|s| same_mapping(&s, &stamp)) =>
         {
             old.clone()
@@ -115,6 +162,7 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
             place: Place::Seat(stamp),
             image,
             pixels,
+            shown,
         }),
     };
     let generation = state.generation;
@@ -143,13 +191,21 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
         },
     );
     state.latest.insert(node, frame);
-    let [left, top, w, h] = logical(&stamp);
+    cursor(&mut state, node, &stamp, export.hotspot, received);
+    state.changed();
+    Some(())
+}
+
+/// The pointer as the compositor reported it with this export.
+fn cursor(state: &mut State, node: u32, stamp: &Stamp, hotspot: [i32; 2], received: i64) {
+    let [left, top, w, h] = logical(stamp);
     let [px, py] = stamp.pointer;
     let inside = px >= f64::from(left)
         && py >= f64::from(top)
         && px < f64::from(left + w)
         && py < f64::from(top + h);
     let scale = f64::from(stamp.scale_milli) / 1000.;
+    let generation = state.generation;
     state.cursors.insert(
         node,
         Cursor {
@@ -160,13 +216,11 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
                     ((py - f64::from(top)) * scale) as i32,
                 ]
             }),
-            hotspot: export.hotspot,
+            hotspot,
             pts: stamp.sample_ns as i64,
             received,
         },
     );
-    state.changed();
-    Some(())
 }
 
 fn run(state: &Shared, observer: &Observer) {
@@ -247,6 +301,12 @@ impl Capture {
         (!state.closed).then(|| state.seat.get(&node).map(|o| o.stamp))?
     }
 
+    /// Whether `node`'s displayed pixels changed after its plain frame was
+    /// read: the worker asks for a new pair before trusting that frame.
+    pub fn behind(&self, node: u32) -> bool {
+        self.state.lock().unwrap().behind.contains(&node)
+    }
+
     /// Block a worker thread until an export of `node` sampled after
     /// `after_ns` satisfies `ready`, or the limit passes.
     pub fn stamp_after(
@@ -308,7 +368,52 @@ mod tests {
             hotspot: [1, 1],
             sprite_size: [0, 0],
             sprite: vec![],
+            plain: None,
+            windows: vec![],
         }
+    }
+
+    fn paired(generation: u64, sequence: u64, shown: u8, plain: u8) -> Export {
+        let mut e = export(generation, sequence, shown, [0.0; 2]);
+        e.plain = Some(vec![plain; e.pixels.len()]);
+        e
+    }
+
+    #[test]
+    fn plain_pixels_are_the_evidence_and_displayed_ones_ride_along() {
+        let state = Shared::default();
+        // A displayed-only export first: the frame is what was displayed.
+        accept(&state, &export(1, 1, 10, [0.0; 2])).unwrap();
+        assert!(!state.lock().unwrap().latest[&7].plain());
+        // A pair: plain pixels for evidence, displayed for the person.
+        accept(&state, &paired(1, 2, 10, 50)).unwrap();
+        let held = state.lock().unwrap().latest[&7].clone();
+        assert!(held.plain());
+        assert!(held.pixels().iter().all(|p| *p == 50), "evidence is plain");
+        assert!(held.displayed().iter().all(|p| *p == 10), "person sees FX");
+        let arrival = state.lock().unwrap().arrivals[&7].clone();
+        // Displayed-only exports after it, unchanged then changed: the plain
+        // frame and its arrival stay; the stamp moves; a change marks it behind.
+        for (sequence, shade, behind) in [(3, 10, false), (4, 11, true)] {
+            accept(&state, &export(1, sequence, shade, [0.0; 2])).unwrap();
+            let s = state.lock().unwrap();
+            assert!(
+                Arc::ptr_eq(&s.latest[&7], &held),
+                "plain frame kept at {sequence}"
+            );
+            assert_eq!(s.arrivals[&7], arrival, "no renewal from pixels unread");
+            assert_eq!(s.seat_output(7).unwrap().sequence, sequence);
+            assert_eq!(s.behind.contains(&7), behind, "sequence {sequence}");
+        }
+        // The next pair catches up.
+        accept(&state, &paired(1, 5, 11, 51)).unwrap();
+        let s = state.lock().unwrap();
+        assert!(s.latest[&7].pixels().iter().all(|p| *p == 51));
+        assert!(!s.behind.contains(&7));
+        drop(s);
+        // A new scene takes whatever comes first, so the output never vanishes.
+        accept(&state, &export(2, 6, 12, [0.0; 2])).unwrap();
+        assert!(!state.lock().unwrap().latest[&7].plain());
     }
 
     #[test]

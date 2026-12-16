@@ -129,6 +129,26 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
             + (theme / "sway/config").read_text()
             + (shell / "showcase").read_text()
         )
+    if args.demo and fx and os.environ.get("GHOST_THEME", "dracula") == "dracula":
+        # The default desktop's look on the demo catalog: Dracula's GTK
+        # theme, window colours and title bars, and Ghost's marks in its
+        # palette, staged in this session's own configuration only.
+        shell = Path(__file__).resolve().parent / "session.d"
+        theme = Path(root, ".config")
+        staging = dict(env, XDG_CONFIG_HOME=str(theme), GHOST_BASE="swayfx", GHOST_THEME="dracula")
+        if "DRACULA_ARCHIVE" in os.environ:
+            staging["DRACULA_ARCHIVE"] = str(Path(os.environ["DRACULA_ARCHIVE"]).resolve())
+        subprocess.run([shell / "prepare"], env=staging, cwd=root, check=True)
+        env.update(
+            GHOST_THEME="dracula",
+            GTK_THEME="Dracula",
+            XDG_CONFIG_HOME=str(theme),
+            XCURSOR_PATH=f"{theme}/dracula/share/icons:/usr/share/icons",
+            XCURSOR_THEME="Dracula-cursors",
+        )
+        env["XDG_DATA_DIRS"] += f":{theme}/dracula/share"
+        themes = Path(__file__).resolve().parent / "themes/dracula/sway"
+        config.write_text(config.read_text() + themes.read_text())
     if args.immediate:
         backend["GHOST_IMMEDIATE"] = "1"
     if args.nested:

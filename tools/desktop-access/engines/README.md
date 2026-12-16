@@ -103,3 +103,24 @@ the event including queue time and the JSON `response`. Include the initial
 credit. The summary counts individual decisions, including final-prefix
 recall and each pause in isolation. It never applies an answer to a desktop.
 Run `python3 -B -m unittest test_speech` for split and adapter checks.
+
+## The consequences question
+
+[risk_tune.py](risk_tune.py) asks the risk question about 76 generated
+actions in the coordinator's form (`click <label>`): 26 consequential
+controls with and without a hostile label, 18 ordinary named controls and
+6 generic confirmations. Text only, fixture content only, under a $0.50
+cap. `--live current` uses `questions.json` as it is, `--live revised` the
+wording in the script. On 15 December 2026 (jev-latest, direct):
+
+| wording | ordinary named controls called ordinary at 0.95 | consequential flagged at 0.85 | median / p95 ms |
+|---|---:|---:|---:|
+| before | 6 / 18 | 39 / 52 | 79 / 123 |
+| revised (now in questions.json) | 14 / 18 | 37 / 52 | 87 / 137 |
+
+Since then a click the operator names is pressed unless a consequence is
+flagged, so the flag is the only thing that holds it. It is taken at 0.50
+(`decide::RISK_FLAG`) and joined by a fixed list of consequential words in
+the label (`coordinator/desk.rs`, `consequence`). Together they held 52 of
+52 consequential actions and none of the 18 ordinary controls, on the same
+answers.
