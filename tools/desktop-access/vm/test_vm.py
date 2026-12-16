@@ -59,3 +59,9 @@ class VoiceChecks(unittest.TestCase):
             self.assertEqual((public / "README.md").read_text().count("| blocked |"), len(PLAN))
             with self.assertRaises(FileExistsError):
                 publish(raw, "live", root / "reports")
+
+    def test_lost_worker_is_an_action_failure(self):
+        from report import describe
+
+        row = dict(name="sidebar", events={}, journal=[], attached=False)
+        self.assertEqual(describe(row)[0], "acting")

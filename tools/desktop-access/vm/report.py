@@ -32,7 +32,7 @@ def describe(row):
     if name == "wake":
         return "hearing", "No confirmed worker connection and screen read after wake"
     if not row["attached"]:
-        return "hearing", "No attached seat worker at the end of this request"
+        return "acting", "No attached seat worker at the end of this request"
     if name in ("write", "dictate"):
         entries = [e[1] for e in changes.get("drafts", []) if e[0] == "text"]
         entries += [e["text"] for e in changes.get("threads", []) if e["kind"] == "text"]
@@ -96,7 +96,7 @@ def publish(raw, mode, reports=None):
                     r"\d+ (?:waybar|fuzzel)|eng$|swayfx$|u_seq ESTAB|\d+\s+alsa_|"
                     r"(?:heka-)?ghost-desktop\s+\d)|models ready|audio in: streaming|"
                     r"confirmation classifier:|\bERROR\b|CRITICAL|\bWARNING\b"
-                    r"|Session never registered",
+                    r"|Session never registered|gkr-pam:|^seat: channel retired",
                     line,
                 )
             )
@@ -110,9 +110,14 @@ def publish(raw, mode, reports=None):
         stages["Jev configuration"] = "fail"
         log.append("No TypeSafe classifier configured in daemon log")
     if "speech" in stages:
-        stages["seat worker"] = "pass" if results.get("wake", {}).get("attached") else "fail"
-        if stages["seat worker"] == "fail":
-            failed.append("seat worker")
+        stages["worker attachment"] = "pass" if results.get("wake", {}).get("attached") else "fail"
+        if stages["worker attachment"] == "fail":
+            failed.append("worker attachment")
+        elif any(r.get("attached") is False for r in results.values()):
+            stages["worker continuity"] = "fail"
+            failed.append("worker continuity")
+        elif len(results) == len(PLAN) and all(r.get("attached") for r in results.values()):
+            stages["worker continuity"] = "pass"
     log.extend(jev)
     (target / "session.txt").write_text(clean("\n".join(log) + "\n"))
     for picture in raw.glob("*.png"):
@@ -162,6 +167,12 @@ def publish(raw, mode, reports=None):
     ]
     ledger = []
     for name in failed:
+        if name == "worker continuity":
+            ledger.append(
+                "- **acting** · Keep the worker connected during desktop mode. "
+                "The socket check failed after initial attachment. See [diagnostics](session.txt)."
+            )
+            continue
         ledger.append(
             f"- **{name}** failed during setup or execution. Expected successful completion. "
             "See [diagnostics](session.txt)."

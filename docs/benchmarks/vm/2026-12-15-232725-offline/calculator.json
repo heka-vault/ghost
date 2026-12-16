@@ -1,0 +1,94 @@
+{
+  "name": "calculator",
+  "text": "Open the calculator",
+  "expected": "The Calculator fixture opens and paints",
+  "passed": true,
+  "ms": 3451,
+  "first_event_ms": 2292,
+  "events": {
+    "drafts": [],
+    "calculator": [
+      [
+        "open",
+        "calculator"
+      ],
+      [
+        "paint",
+        620,
+        420,
+        0,
+        1
+      ],
+      [
+        "focus",
+        true
+      ]
+    ],
+    "chat": [
+      [
+        "focus",
+        false
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "open",
+      "calculator",
+      "done",
+      "effect",
+      1727
+    ]
+  ],
+  "lines": [
+    "seat: refused on a busy export; arming again",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 0 new of [(0, 3, false), (4, 3, false), (5, 3, false)]",
+    "seat: launch: 1 new of [(0, 3, false), (4, 3, false), (5, 3, false), (6, 3, false)]",
+    "seat: launch took 1622 ms",
+    "2026-12-16T04:35:08.401363Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T04:35:08.456854Z  INFO audio out: streaming"
+  ],
+  "attached": true
+}
