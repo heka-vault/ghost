@@ -119,6 +119,10 @@ def publish(raw, mode, reports=None):
         shutil.copyfile(picture, target / picture.name)
     score = sum(r["passed"] for r in results.values())
     provider = "Offline fixture Jev" if mode == "offline" else "Live TypeSafe Jev requested"
+    if mode == "live" and any(
+        entry[3] == "effect" for r in results.values() for entry in r.get("journal", [])
+    ):
+        provider = "Live TypeSafe Jev, observed effect confirmed in the desktop journal"
     lines = [
         f"# Ghost Desktop VM · {raw.name}",
         "",
@@ -137,7 +141,8 @@ def publish(raw, mode, reports=None):
     if "build" not in stages:
         lines.append("- Packages · reused local artifacts, checked on install")
     for name, status in stages.items():
-        lines.append(f"- {name} · {status}")
+        label = "Speech playback and observation" if name == "speech" else name
+        lines.append(f"- {label} · {status}")
     lines.append(f"- Spoken outcomes · {'pass' if score == len(PLAN) else 'fail'}")
     lines += [
         "",
@@ -149,7 +154,8 @@ def publish(raw, mode, reports=None):
         "",
         "Times are milliseconds from playback return to the first passing observation, including "
         "polling and SSH. A dash means no measured success. Audio buffering and late events can "
-        "shift a result into a later request. Journal durations measure the action only.",
+        "shift a result into a later request. Journal durations measure the action only. "
+        "The first fixture event can be a partial edit or a focus change.",
         "",
         "| Request | Result | ms | QEMU | Evidence |",
         "|---|---|---:|---|---|",
@@ -170,9 +176,11 @@ def publish(raw, mode, reports=None):
             evidence = f"[log]({name}.json)"
             if not row["passed"]:
                 stage, actual = describe(row)
+                when = row.get("first_event_ms")
+                timing = f"First fixture event at {when} ms. " if when else ""
                 ledger.append(
                     f"- **{stage}** · “{words}” · {actual}. Goal — {EXPECTED[name]}. "
-                    f"{shot} · {evidence}"
+                    f"{timing}{shot} · {evidence}"
                 )
         else:
             status, duration, evidence = "blocked", "—", "—"
@@ -193,10 +201,9 @@ def publish(raw, mode, reports=None):
         "## Workstation limits",
         "",
         "Virgl cannot establish native GPU scanout or mixed-scale behavior on two "
-        "physical monitors. "
-        "HDA omits room acoustics and the reSpeaker microphone. Automatic login with an "
-        "ephemeral "
-        "keyring does not test unlocking the login keyring with a password.",
+        "physical monitors. HDA omits room acoustics and the reSpeaker microphone. "
+        "Automatic login with an ephemeral keyring does not test unlocking the login keyring "
+        "with a password.",
     ]
     (target / "README.md").write_text(clean("\n".join(lines) + "\n"))
     print(target / "README.md")
