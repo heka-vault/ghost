@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+root=$HOME/vm/ghost
+dir=tools/desktop-access/vm
+export GHOST_CACHE_DIR=$root/models UV_PROJECT_ENVIRONMENT=$root/synth-env
+scripts/models.sh kokoro
+digest=$(sha256sum "$dir"/{requests.json,speech.py} tools/wake-train/uv.lock | sha256sum)
+if [[ ! -f $root/speech/digest || $(cat "$root/speech/digest") != "$digest" ]]; then
+    taskset -c 0-2 uv run --locked --project tools/wake-train python "$dir/speech.py"
+    echo "$digest" >"$root/speech/digest"
+fi

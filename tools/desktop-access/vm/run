@@ -1,0 +1,60 @@
+#!/bin/bash
+# Reset, install, log in and drive the real packaged session. Keep raw logs private.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../../.."
+case ${1:---offline} in
+    --offline) mode=offline ;;
+    --live) mode=live ;;
+    *) echo 'usage: tools/desktop-access/vm/run [--offline|--live]' >&2; exit 2 ;;
+esac
+root=$HOME/vm/ghost
+dir=$PWD/tools/desktop-access/vm
+mkdir -p "$root/runs"
+exec 9>"$root/lock"
+flock -n 9 || { echo 'A VM run is in progress.' >&2; exit 1; }
+stamp=$(date +%Y-%m-%d-%H%M%S)-$mode
+out=$root/runs/$stamp
+mkdir "$out"
+echo "$stamp"
+git rev-parse HEAD >"$out/revision"
+stage=setup
+finish() {
+    code=$?
+    trap - EXIT
+    set +e
+    if ((code)); then echo "$stage fail" >>"$out/stages"; fi
+    if [[ -e $root/qemu.pid ]]; then
+        "$dir/vm" shot "$out/final.png"
+        "$dir/vm" ssh 'cat ~/.local/state/ghost-session/session.log' >"$out/session.log" 2>&1
+        "$dir/vm" ssh 'sudo journalctl -b -u gdm -o cat; journalctl --user -b -u drafts -u chat -u threads -o cat' >"$out/guest.log" 2>&1
+        if [[ $mode == offline ]]; then
+            "$dir/vm" ssh 'sudo journalctl -u fixture-jev -o cat | grep "^fixture Jev"' >"$out/jev.txt"
+        fi
+        "$dir/vm" stop || echo 'shutdown fail' >>"$out/stages"
+    fi
+    python3 "$dir/report.py" "$out" "$mode"
+    exit $?
+}
+trap finish EXIT
+step() {
+    stage=$1
+    shift
+    echo "$stage"
+    "$@" >"$out/$stage.log" 2>&1
+    echo "$stage pass" >>"$out/stages"
+}
+if [[ ! -f $root/clean.qcow2 ]]; then step create "$dir/vm" create; fi
+"$dir/vm" stop
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+if [[ ! -f $root/packages/ghost-desktop_${version}_amd64.deb ||
+      ! -f $root/packages/heka-ghost-desktop_${version}_amd64.deb ]]; then
+    step build "$dir/build"
+fi
+step synthesis "$dir/render"
+step reset "$dir/vm" reset
+step install "$dir/install" "$out"
+step fixtures "$dir/fixtures"
+step configure "$dir/configure" "$mode"
+step login "$dir/session" "$out"
+step speech python3 "$dir/drive.py" "$out"
