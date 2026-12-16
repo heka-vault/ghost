@@ -35,7 +35,7 @@ for command in ["qmp_capabilities", sys.argv[1]]:
 PY
 }
 stop() {
-    if [[ -S monitor ]]; then monitor quit; fi
+    if [[ -f qemu.pid ]]; then monitor quit; fi
     for _ in {1..60}; do [[ -f qemu.pid ]] || break; sleep 1; done
     [[ ! -f qemu.pid ]]
     if [[ -S pulse.sock ]]; then pactl exit; sleep 1; fi
@@ -43,7 +43,7 @@ stop() {
 boot() {
     mkdir -p pulse state
     mod=$(echo "$root"/audio/usr/lib/pulse-*/modules)
-    LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$mod" DBUS_SESSION_BUS_ADDRESS=disabled: pulseaudio -n --daemonize --exit-idle-time=-1 --disable-shm --log-target="file:$root/audio.log" \
+    LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$mod" DBUS_SESSION_BUS_ADDRESS=unix:path=$root/no-bus pulseaudio -n --daemonize --exit-idle-time=-1 --disable-shm --log-target="file:$root/audio.log" \
         --dl-search-path="$mod" -L "module-native-protocol-unix socket=$root/pulse.sock auth-anonymous=1" \
         -L 'module-null-sink sink_name=mic' -L 'module-null-sink sink_name=speaker'
     gpu=(-device virtio-vga-gl -display egl-headless,rendernode=/dev/dri/renderD128)
@@ -92,7 +92,8 @@ SEED
     xorriso -as mkisofs -quiet -o seed.iso -V cidata -J -r user-data meta-data
     qemu-img create -f qcow2 -F qcow2 -b "$root/$image" base.qcow2 48G
     boot base.qcow2
-    remote 'cloud-init status --wait && sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ubuntu-desktop-minimal gdm3 linux-modules-extra-$(uname -r) mesa-utils pulseaudio-utils && sudo systemctl set-default graphical.target'
+    remote 'cloud-init status --wait && sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ubuntu-desktop-minimal gdm3 pipewire-pulse wireplumber mesa-utils pulseaudio-utils alsa-utils && sudo systemctl set-default graphical.target'
+    remote "sudo amixer -c0 sset Capture 100% cap && sudo amixer -c0 sset Master 100% unmute && sudo alsactl store"
     remote 'sudo poweroff' || true
     for _ in {1..90}; do [[ -f qemu.pid ]] || break; sleep 1; done
     [[ ! -f qemu.pid ]]
@@ -103,7 +104,8 @@ SEED
 reset)
     stop
     qemu-img create -f qcow2 -F qcow2 -b "$root/clean.qcow2" run.qcow2
-    boot run.qcow2 ;;
+    boot run.qcow2
+    remote 'systemctl is-active gdm && sudo eglinfo -B 2>/dev/null | grep -m1 "OpenGL ES profile renderer" && test -c /dev/snd/pcmC0D0c && test -c /dev/snd/pcmC0D0p' ;;
 stop) stop ;;
 destroy)
     stop

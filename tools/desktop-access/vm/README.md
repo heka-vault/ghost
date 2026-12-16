@@ -1,0 +1,42 @@
+# Ghost Desktop on KVM
+
+Run from the checkout root on Ubuntu 26.04 amd64 with KVM, QEMU system
+x86 and its GL and PulseAudio modules, qemu-img, OpenSSH, curl, xorriso,
+Python 3 and apt. No host service is required for sound. The script extracts
+pulseaudio and pulseaudio-utils locally, using the host's shared libraries.
+Use one rig per account. Keep the default SSH port free or export
+`GHOST_VM_PORT` before creation and use it throughout.
+
+```sh
+tools/desktop-access/vm/vm create
+tools/desktop-access/vm/vm reset
+tools/desktop-access/vm/vm ssh 'loginctl list-sessions'
+tools/desktop-access/vm/vm shot "$HOME/vm/ghost/greeter.png"
+tools/desktop-access/vm/vm stop
+tools/desktop-access/vm/vm destroy
+```
+
+Creation verifies Canonical's 20261212 Resolute cloud image against the
+SHA-256 from the dated release's SHA256SUMS, provisions a disposable
+sudo account with a new local SSH key via NoCloud and installs
+ubuntu-desktop-minimal and GDM from the current Ubuntu archives. Archive
+updates can change a new build. Reset discards the writable overlay and
+boots a new one on the powered-off, read-only clean disk. It checks GDM,
+GLES and the HDA devices. SSH forwards on loopback only. To attach to the
+serial console run `socat -,raw,echo=0 UNIX-CONNECT:$HOME/vm/ghost/serial`.
+The account uses SSH keys, with no serial password.
+
+Everything lives in `~/vm/ghost`. Allow 808 MiB for the pinned image,
+about 2 GiB more for the clean desktop, plus changed blocks in the run
+disk (48 GiB virtual capacity). Use `du -h ~/vm/ghost/*.qcow2` for current
+allocation. Destroy removes VM images, seed and keys, retaining local
+tools, logs, builds and recordings. QEMU uses 3 vCPUs and 12 GiB RAM.
+The graphics file records the QEMU selection. The default uses virgl
+with the first render node. Set SOFTWARE=1 to try unaccelerated virtio
+when the node is unavailable. Verify the reported renderer and login
+on that host, since software GLES alone may lack a suitable allocator.
+
+`vm play /absolute/input.wav` feeds only the emulated HDA capture input.
+`vm record /absolute/output.wav` records only the guest speaker until
+terminated. Both run on a private PulseAudio socket with two null sinks.
+QMP takes the screenshots independently of the guest.
