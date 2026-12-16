@@ -81,7 +81,7 @@ def delta(before, now):
     )
 
 
-def step(out, name, text, width):
+def step(out, name, text, width, began):
     app = {"wake": "drafts", "find": "chat", "dictate": "threads"}.get(name)
     if app:
         vm("ssh", f'systemd-run --user --unit={app} "$HOME/launch-fixture" {app}')
@@ -97,6 +97,9 @@ def step(out, name, text, width):
             raise RuntimeError(f"{app} did not paint or report ready")
         vm("shot", out / f"{app}.png")
     before = observe()
+    # Seconds into speaker.wav at which this request was played; listen.py
+    # transcribes Ghost's speech between one request and the next.
+    played = round(time.monotonic() - began, 2)
     vm("play", ROOT / "speech" / f"{name}.wav")
     start = time.monotonic()
     elapsed = first_event = None
@@ -123,6 +126,7 @@ def step(out, name, text, width):
         passed=passed,
         ms=elapsed,
         first_event_ms=first_event,
+        played=played,
         **change,
     )
 
@@ -133,10 +137,11 @@ def main(out):
 
     width = Image.open(out / "login.png").width
     recorder = subprocess.Popen([HERE / "vm", "record", out / "speaker.wav"])
+    began = time.monotonic()
     try:
         for name, text in PLAN.items():
             try:
-                row = step(out, name, text, width)
+                row = step(out, name, text, width, began)
             except (subprocess.SubprocessError, RuntimeError, ValueError) as error:
                 row = dict(
                     name=name, text=text, expected=EXPECTED[name], passed=False, error=str(error)

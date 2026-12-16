@@ -33,6 +33,16 @@ finish() {
         fi
         "$dir/vm" stop || echo 'shutdown fail' >>"$out/stages"
     fi
+    # What Ghost said, from the speaker recording, after the VM has stopped.
+    if [[ -s $out/results.jsonl && -s $out/speaker.wav ]]; then
+        if UV_PROJECT_ENVIRONMENT=$root/oracle-env taskset -c 0-2 uv run -q --locked \
+            --project tools/oracle python -I "$dir/listen.py" "$out" "$root/speech" \
+            "$root/models/models/parakeet-tdt-0.6b-v3" >"$out/listen.log" 2>&1; then
+            echo 'listen pass' >>"$out/stages"
+        else
+            echo 'listen fail' >>"$out/stages"
+        fi
+    fi
     python3 "$dir/report.py" "$out" "$mode"
     exit $?
 }

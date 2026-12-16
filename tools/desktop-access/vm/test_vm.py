@@ -39,6 +39,22 @@ class VoiceChecks(unittest.TestCase):
         with self.assertRaises(KeyError):
             answer("unexpected", {})
 
+    def test_fixture_accepts_only_faithful_proposals(self):
+        words = "open the sidebar and switch to release notes"
+        for key, state, expected in [
+            ("partition", {"words": words, "parts": ["open the sidebar", "switch"]}, "match"),
+            ("partition", {"words": words, "parts": ["switch", "open the sidebar"]}, "none"),
+            ("partition", {"words": words, "parts": ["close the sidebar"]}, "none"),
+            ("slots", {"words": words, "slots": {"thread": "release notes"}}, "match"),
+            ("slots", {"words": words, "slots": {}}, "match"),
+            ("slots", {"words": words, "slots": {"thread": "launch notes"}}, "none"),
+            ("skill", {"words": words, "skill": "sidebar"}, "match"),
+            ("family", {"words": words, "operation": "activate"}, "activate"),
+            ("family", {"words": words}, "none"),
+        ]:
+            with self.subTest(key=key, state=state):
+                self.assertEqual(answer(key, state)["choice"], expected)
+
     def test_blocked_report_retains_failures_without_credentials(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -59,6 +75,55 @@ class VoiceChecks(unittest.TestCase):
             self.assertEqual((public / "README.md").read_text().count("| blocked |"), len(PLAN))
             with self.assertRaises(FileExistsError):
                 publish(raw, "live", root / "reports")
+
+    def test_ghosts_words_name_the_failed_stage(self):
+        from report import describe
+
+        base = dict(name="save", events={}, journal=[], attached=True)
+        for said, attached, journal, stage in [
+            ("Did you mean to click or open?", True, [], "understanding"),
+            ("Desktop mode. Say show choices or list windows.", True, [], "understanding"),
+            ("I don't see saved draft.", True, [], "seeing"),
+            ("I can't see the screen right now.", False, [], "seeing"),
+            ("I couldn't do that.", True, [], "acting"),
+            ("", True, [], "hearing"),
+            ("", True, [["click", "save draft", "not_found", "unverified", 9]], "seeing"),
+            ("", True, [["click", "save draft", "refused", "unverified", 9]], "acting"),
+            ("Clicked.", True, [["click", "save draft", "done", "effect", 9]], "verifying"),
+        ]:
+            row = dict(base, said=[dict(at=1, text=said)], attached=attached, journal=journal)
+            with self.subTest(said=said, journal=journal):
+                self.assertEqual(describe(row)[0], stage)
+        self.assertEqual(describe(dict(base, error="ssh timed out"))[0], "rig")
+
+    def test_listening_windows_and_spans(self):
+        from listen import QUIET_GAP, RATE, spans, windows
+
+        rows = [dict(name="a", played=1.0), dict(name="b"), dict(name="c", played=4.5)]
+        self.assertEqual(windows(rows, 6 * RATE), {"a": (RATE, 72000), "c": (72000, 6 * RATE)})
+        speech, gap, click = [True] * 10, [False] * (QUIET_GAP - 1), [True] * 3
+        self.assertEqual(spans(speech + gap + speech), [(0, 10 + QUIET_GAP - 1 + 10)])
+        self.assertEqual(spans(speech + [False] * QUIET_GAP + click), [(0, 10)])
+
+    def test_last_result_comes_from_the_same_mode(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from report import previous
+
+        with TemporaryDirectory() as work:
+            reports = Path(work)
+            for name, passed in [("1-offline", True), ("2-live", False), ("3-offline", None)]:
+                (reports / name).mkdir()
+                if passed is not None:
+                    (reports / name / "wake.json").write_text(
+                        f'{{"passed": {str(passed).lower()}}}'
+                    )
+            self.assertEqual(
+                previous(reports, "4-offline", "offline"), ("1-offline", {"wake": True})
+            )
+            self.assertEqual(previous(reports, "4-live", "live"), ("2-live", {"wake": False}))
+            self.assertEqual(previous(reports, "1-offline", "offline"), (None, {}))
 
     def test_lost_worker_is_an_action_failure(self):
         from report import describe

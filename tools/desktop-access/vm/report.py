@@ -23,14 +23,39 @@ def read(path):
     return path.read_text(errors="replace") if path.is_file() else ""
 
 
+# Ghost's own words, as the host transcribed them from the guest's speaker,
+# mark the first stage that failed. The order matters: a reply that asks
+# what was meant is understanding even when it also names a control.
+SAID = (
+    ("understanding", ("did you mean", "desktop mode. say", "didn't catch", "say show choices")),
+    ("seeing", ("don't see", "can't see", "couldn't find", "can't find", "can't identify")),
+    ("acting", ("couldn't do that", "can't activate", "couldn't confirm", "didn't type")),
+    ("verifying", ("couldn't verify", "can't verify")),
+)
+STAGE = {"not_found": "seeing", "unchanged": "verifying", "done": "verifying"}
+
+
+def spoken(row):
+    return " / ".join(u["text"] for u in row.get("said", []) if u["text"]) or ""
+
+
 def describe(row):
+    """The first failed stage (hearing, understanding, seeing, acting, verifying) and why.
+
+    `rig` marks a harness failure, never Ghost's.
+    """
     if "error" in row:
-        return "verifying", row["error"]
+        return "rig", row["error"]
     name = row["name"]
     changes = row["events"]
     journal = row["journal"]
+    words = spoken(row).lower()
+    attached = "" if row["attached"] else " (seat worker not attached at the end)"
     if name == "wake":
         return "hearing", "No confirmed worker connection and screen read after wake"
+    for stage, marks in SAID:
+        if any(m in words for m in marks):
+            return stage, f"Ghost answered instead of acting{attached}"
     if not row["attached"]:
         return "acting", "No attached seat worker at the end of this request"
     if name in ("write", "dictate"):
@@ -48,22 +73,27 @@ def describe(row):
             return "verifying", f"Observed {sends}, expected one matching pair and exact text"
     if name == "sidebar" and any(r[0] == "send" for r in journal):
         return "acting", "Sidebar did not open. A send outcome arrived during this step"
-    if name == "send" and not journal:
-        return "verifying", "No send or receipt arrived during the observation window"
     if journal:
         verb, target, outcome, verified, ms = journal[-1]
-        stage = {"not_found": "seeing", "unchanged": "verifying", "done": "verifying"}.get(
-            outcome, "acting"
-        )
         return (
-            stage,
+            STAGE.get(outcome, "acting"),
             f"Journal recorded {verb} {target} {outcome}, {verified} ({ms} ms). "
             "No matching fixture result",
         )
-    return (
-        "verifying",
-        "No matching fixture event or journal outcome. Earlier failure point unknown",
-    )
+    if not words and not any(changes.values()):
+        return "hearing", "Ghost said and did nothing"
+    return "verifying", "No matching fixture event or journal outcome"
+
+
+def previous(reports, current, mode):
+    """Each request's result in the last published report of the same mode."""
+    older = sorted(d for d in reports.glob(f"*-{mode}") if d.is_dir() and d.name < current)
+    for report in reversed(older):
+        rows = {n: report / f"{n}.json" for n in PLAN}
+        if any(f.is_file() for f in rows.values()):
+            seen = {n: json.loads(f.read_text())["passed"] for n, f in rows.items() if f.is_file()}
+            return report.name, seen
+    return None, {}
 
 
 def publish(raw, mode, reports=None):
@@ -71,8 +101,13 @@ def publish(raw, mode, reports=None):
         reports = Path(__file__).resolve().parents[3] / "docs/benchmarks/vm"
     target = reports / raw.name
     target.mkdir(parents=True, exist_ok=False)
+    before, last = previous(reports, raw.name, mode)
     stages = dict(line.split() for line in read(raw / "stages").splitlines())
     results = {r["name"]: r for r in map(json.loads, read(raw / "results.jsonl").splitlines())}
+    heard = json.loads(read(raw / "said.json") or "{}")
+    for name, row in results.items():
+        row["said"] = heard.get("said", {}).get(name, [])
+        row["played"] = heard.get("played", {}).get(name)
     failed = [s for s, status in stages.items() if status == "fail"]
     log = []
     for name in ("setup", "reset", "install", "login", "session", "guest", *failed):
@@ -131,8 +166,9 @@ def publish(raw, mode, reports=None):
     lines = [
         f"# Ghost Desktop VM · {raw.name}",
         "",
-        f"{provider}. **{score}/{len(PLAN)}** requests passed. "
-        f"Checkout `{read(raw / 'revision').strip()}`.",
+        f"{provider}. **{score}/{len(PLAN)}** requests passed"
+        + (f" (last time {sum(last.values())}/{len(PLAN)}). " if last else ". ")
+        + f"Checkout `{read(raw / 'revision').strip()}`.",
         "",
         "Ubuntu 26.04 on KVM, 3 vCPUs, 12 GiB. Full Tauri and Ghost Desktop Debian packages. "
         "GDM automatic login, transcript wake, Kokoro am_michael through HDA. "
@@ -160,10 +196,13 @@ def publish(raw, mode, reports=None):
         "Times are milliseconds from playback return to the first passing observation, including "
         "polling and SSH. A dash means no measured success. Audio buffering and late events can "
         "shift a result into a later request. Journal durations measure the action only. "
-        "The first fixture event can be a partial edit or a focus change.",
+        "The first fixture event can be a partial edit or a focus change. "
+        "*Ghost said* is the host's Parakeet transcript of the guest's speaker between this "
+        "request and the next; a release build logs neither what Ghost heard nor what it said. "
+        + (f"*Last* is [{before}](../{before}/README.md)." if before else "No earlier report."),
         "",
-        "| Request | Result | ms | QEMU | Evidence |",
-        "|---|---|---:|---|---|",
+        "| Request | Result | Last | ms | Ghost said | QEMU | Evidence |",
+        "|---|---|---|---:|---|---|---|",
     ]
     ledger = []
     for name in failed:
@@ -189,17 +228,25 @@ def publish(raw, mode, reports=None):
                 stage, actual = describe(row)
                 when = row.get("first_event_ms")
                 timing = f"First fixture event at {when} ms. " if when else ""
+                said = spoken(row)
+                did = "; ".join(f"{r[0]} {r[1]} {r[2]}" for r in row.get("journal", []))
                 ledger.append(
-                    f"- **{stage}** · “{words}” · {actual}. Goal — {EXPECTED[name]}. "
-                    f"{timing}{shot} · {evidence}"
+                    f"- **{stage}** · “{words}” · {actual}. "
+                    f"Ghost said {f'“{said}”' if said else 'nothing'} · "
+                    f"did {did or 'nothing in the journal'} · goal: {EXPECTED[name]}. "
+                    f"{timing}The request file reads as “{row.get('played') or '?'}” · "
+                    f"{shot} · {evidence}"
                 )
         else:
             status, duration, evidence = "blocked", "—", "—"
+            row = {}
             ledger.append(
                 f"- **setup** · “{words}” did not complete. Goal — {EXPECTED[name]}. "
                 "See [diagnostics](session.txt)."
             )
-        lines.append(f"| {words} | {status} | {duration} | {shot} | {evidence} |")
+        was = {True: "pass", False: "fail"}.get(last.get(name), "—")
+        said = spoken(row).replace("|", "/") or "—"
+        lines.append(f"| {words} | {status} | {was} | {duration} | {said} | {shot} | {evidence} |")
     lines += [
         "",
         "## Failure ledger",
