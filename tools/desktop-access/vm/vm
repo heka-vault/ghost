@@ -26,7 +26,8 @@ s.connect("monitor")
 f = s.makefile()
 assert "QMP" in json.loads(f.readline())
 for command in ["qmp_capabilities", sys.argv[1]]:
-    s.sendall(json.dumps(dict(execute=command)).encode()+b"\n")
+    args = {"command-line": "sendkey " + sys.argv[2]} if command == "human-monitor-command" else {}
+    s.sendall(json.dumps(dict(execute=command, arguments=args)).encode()+b"\n")
     while True:
         reply=json.loads(f.readline())
         if "event" not in reply:
@@ -111,6 +112,7 @@ destroy)
     stop
     rm -f clean.qcow2 run.qcow2 base.qcow2 "$image" seed.iso user-data meta-data known key key.pub ;;
 ssh) shift; remote "$@" ;;
+key) monitor human-monitor-command "$2" ;;
 shot) python3 "$here/screenshot.py" "${2:?absolute png path}" ;;
 play) paplay -d mic "$2" ;;
 record) exec parec -d speaker.monitor --file-format=wav "$2" ;;

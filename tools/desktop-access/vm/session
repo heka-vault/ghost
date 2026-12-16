@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+out=${1:?absolute output directory}
+./vm ssh bash -se <login
+for _ in {1..90}; do
+    if ./vm ssh 'grep -Fq "audio in: streaming" ~/.local/state/ghost-session/session.log' 2>/dev/null; then break; fi
+    sleep 1
+done
+./vm shot "$out/login.png"
+./vm ssh bash -se <verify
+./vm key meta_l-spc
+sleep 1
+./vm shot "$out/launcher.png"
+./vm ssh 'pgrep -ax fuzzel'
+./vm key esc
