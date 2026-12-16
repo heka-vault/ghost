@@ -1,0 +1,21 @@
+#!/bin/bash
+# Build the same unsigned Debian artifacts as the release, without updater keys.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+root=$HOME/vm/ghost
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+mkdir -p "$root"/{packages,build}
+container=(docker run --rm --cpus=3 --memory=12g -e CARGO_BUILD_JOBS=3
+    -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" -v "$root/packages:/out")
+case ${1:-all} in
+all|app)
+    git archive HEAD | docker run --rm -i -v "$root/build:/work" ubuntu:26.04 \
+        bash -ec 'rm -rf /work/src; mkdir /work/src; tar -x -C /work/src'
+    "${container[@]}" -v "$root/build:/work" -w /work/src -e REV="$(git rev-parse HEAD)" \
+        -e HOME=/work -e CI=true -e DEBIAN_FRONTEND=noninteractive \
+        ubuntu:24.04 bash tools/desktop-access/vm/bundle
+    [[ ${1:-all} == all ]] || exit 0 ;;
+session) ;;
+*) exit 2 ;;
+esac
+"${container[@]}" -v "$PWD:/src:ro" ubuntu:26.04 /src/compositor/debian/build /out "$version"
