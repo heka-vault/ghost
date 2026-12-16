@@ -5,7 +5,7 @@ apt-get install -y -qq --no-install-recommends ca-certificates curl build-essent
     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
     libxdo-dev libssl-dev clang libclang-dev lld patchelf libpipewire-0.3-dev \
     libspa-0.2-dev libpulse-dev libasound2-dev libespeak-ng-dev libopus-dev \
-    unzip xz-utils git file python3
+    cmake unzip xz-utils git file python3
 export PATH=/work/.cargo/bin:/work/node/bin:$PATH CARGO_TARGET_DIR=/work/target
 if ! command -v rustup; then
     curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
