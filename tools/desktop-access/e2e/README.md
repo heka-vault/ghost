@@ -136,6 +136,17 @@ lists it, so a harness gap is never a pass. The fake's disturbance events
 (scale, lag, duplicate labels, modals) are start-time flags of the real
 fixtures and are not reproduced mid-scenario; the ledger says so.
 
+`GHOST_E2E_LEDGER=DIR` sends a full run's ledger, shots and
+`rough-edges.md` to DIR instead of `docs/benchmarks/`, for a run that is
+not the published one.
+
+On a host other than the development workstation (a fresh Ubuntu 26.04,
+4 cores, Intel render node), the lab build also needed `libudev-dev` in the
+private prefix (`libinput.h` includes it), and Tesseract has to be the
+system's (`tesseract-ocr tesseract-ocr-eng`), since the worker runs
+`/usr/bin/tesseract`. The release build of `ghostd` and the test binary
+took about 30 minutes with three jobs, and all 27 scenarios live about 28.
+
 `score.py holds SCENARIO INDEX STATE SAID` is what the test asks before a
 recovery; `score.py plan` writes the plan the test reads (the daemon has no
 TOML parser, and none was added).

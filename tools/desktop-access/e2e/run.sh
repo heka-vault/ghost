@@ -177,8 +177,11 @@ python3 -c 'import json,sys; json.dump(dict(date=sys.argv[1], commit=sys.argv[2]
 python3 -B tools/desktop-access/e2e/score.py build "$GHOST_E2E_OUT" --commit "$commit" \
     "${include_heldout[@]}" --ledger "$ledger" --card "$GHOST_E2E_OUT/scorecard.md"
 if (("${#scenarios[@]}" == 0)); then
+    # A scratch ledger keeps its rough edges beside it, out of docs/.
+    rough=()
+    [[ $ledger == docs/benchmarks/ledger ]] || rough=(--out "$ledger/rough-edges.md")
     python3 -B tools/desktop-access/e2e/rough_edges.py \
         "${include_heldout[@]}" \
         --scorecard "$GHOST_E2E_OUT/scorecard.md" \
-        --ledger "$ledger/skydive-real.jsonl"
+        --ledger "$ledger/skydive-real.jsonl" "${rough[@]}"
 fi

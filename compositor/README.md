@@ -26,7 +26,7 @@ trap 'rm -rf "$p"' EXIT
 (
     cd "$p"
     apt download libgbm-dev libgbm1 libegl-dev libgles-dev meson ninja-build libinput-dev python3-gi-cairo python3-cairo \
-        libdrm-dev libjson-c-dev libpcre2-dev libevdev-dev \
+        libdrm-dev libjson-c-dev libpcre2-dev libevdev-dev libudev-dev \
         libxcb-icccm4-dev libxcb-ewmh-dev libxcb-ewmh2 libxcb-composite0-dev \
         libxcb-res0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
         libxcb-res0 libxcb-composite0 grim xterm libutempter0 foot libfcft4t64 libutf8proc3
