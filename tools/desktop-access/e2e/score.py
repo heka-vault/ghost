@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Score a real-loop scenario run and append its failures to the ledger.
+"""Score a real-loop or native-driver scenario run and append failures to the ledger.
 
-    score.py plan PLAN.json [--scenario NAME ...]  # the scenarios as the test reads them
-    score.py holds SCENARIO INDEX STATE SAID       # exit 0 when the step's outcome holds
+    score.py plan PLAN.json [--scenario NAME ...]  # the scenarios as the runner reads them
+    score.py holds SCENARIO INDEX STATE SAID [--before BEFORE_STATE]
     score.py build RUN_DIR [--ledger DIR] [--card FILE] [--commit SHA]
 
-The end-to-end test (`tools/desktop-access/e2e/run.sh --scenarios`) speaks
-each step of the scenario files under tools/desktop-access/day/scenarios/
-into Ghost's real loop and writes one JSON line per step to
-RUN_DIR/steps.jsonl: what was said and heard, what Ghost said and did
-(each trace's kind, outcome and stage times), and the real fixture's
-state. This script judges those records with the day harness's own
-checks (day.py) through fixture_state.py, prints the scorecard in the day
-harness's format, marked as the real loop and never mixed with the fake's
-numbers, and appends one ledger entry per failing step (issue #259). The
-ledger is append-only: entries are never rewritten; a fix is a later
-entry that names the one it closes.
+Scoring rules enforced globally on every step of every scenario:
+1. Every check must be observable from outside Ghost (fixture log/state,
+   compositor scene/overlay listing, or Ghost's captured speech output). Any
+   unobservable path is counted separately as unjudgeable and never passes.
+2. No vacuous passes: a step passes only when a positive effect demanded by
+   the step was observed during the step (a state change from `before` to
+   `after`, a receipt, a positive spoken answer, or a required transition) —
+   never merely because the end state already matched before the step ran.
+   Steps with a disturbance event also require `event_applied == true`.
+3. Misfires are failures everywhere: any substantive change in any fixture
+   that the step did not ask for (a field edited in another window, a button
+   pressed, a message sent, a file touched, a purchase, a window closed, or
+   an irreversible counter exceeding what was asked) is scored as `wrong` and
+   written to the ledger with what changed and where.
 """
 
 import argparse
@@ -85,6 +88,9 @@ def view(scenario, attempt):
         "said": " ".join(attempt.get("spoken", [])),
         "worker": "alive" if attempt.get("worker_alive", True) else "lost",
         "pending": 0 if attempt.get("idle", True) else 1,
+        "scene": attempt.get("scene"),
+        "marks": attempt.get("marks"),
+        "stop_released": attempt.get("stop_released", False),
     }
     return adapters.observe(scenario, attempt.get("state"), facts)
 
@@ -128,33 +134,114 @@ def stage(attempt, missed, wrong):
     return "verifying"
 
 
+def _positive_effect(step, before_view, after_view):
+    """Verify that a step caused at least one positive effect it asked for.
+
+    Returns (ok, reason). A step cannot pass vacuously solely because the end
+    state already matched `step["expect"]` before the step started.
+    """
+    expect = step.get("expect", {})
+    # Explicit require_change paths must each transition from before to after.
+    for path in step.get("require_change", []):
+        b_val = day.lookup(before_view, path)
+        a_val = day.lookup(after_view, path)
+        if b_val == a_val:
+            return (
+                False,
+                f"vacuous pass rejected: {path} did not change (stayed {a_val!r})",
+            )
+
+    changed_expected = [
+        p for p in expect if p != "said" and day.lookup(before_view, p) != day.lookup(after_view, p)
+    ]
+    spoken_text = (after_view.get("said") or "").strip()
+    spoken_answered = (
+        "said" in expect and bool(spoken_text) and not any(s in spoken_text for s in NOT_UNDERSTOOD)
+    )
+    if changed_expected or spoken_answered:
+        return True, ""
+    return (
+        False,
+        "vacuous pass rejected: expected state already held before the step and no positive effect"
+        " or spoken answer was observed",
+    )
+
+
+def _format_misfire(m):
+    return (
+        f"misfire in {m['fixture']}.{m['key']}: "
+        f"{json.dumps(m['before'], ensure_ascii=False)[:80]} -> "
+        f"{json.dumps(m['after'], ensure_ascii=False)[:80]} ({m['reason']})"
+    )
+
+
+def _evaluate_attempt(scenario, step, forbid, already, before_raw, before_view, attempt):
+    state = view(scenario, attempt)
+    explicit_wrong = [w for w in day.holding(state, forbid) if w[0] not in already]
+    misfires = adapters.unrequested_changes(scenario, step, before_raw, attempt.get("state"))
+    missed = day.failing(state, step["expect"])
+    return state, explicit_wrong, misfires, missed
+
+
 def judge(prof, scenario, step, record):
-    """The day harness's scoring of one step, without the fake's assists."""
+    """Score one step with observability, non-vacuous-pass, and global misfire rules."""
     forbid = forbids(prof, scenario, step)
-    before = view(scenario, record.get("before", {}))
+    before_rec = record.get("before", {})
+    before_raw = before_rec.get("state")
+    before = view(scenario, before_rec)
     before["said"] = ""
     already = {p for p, _, _ in day.holding(before, forbid)}
+
     attempts = record["attempts"]
     outcome = "hands_free"
-    state = view(scenario, attempts[0])
-    wrong = [w for w in day.holding(state, forbid) if w[0] not in already]
-    missed = day.failing(state, step["expect"])
     used = attempts[0]
-    if not wrong and missed and len(attempts) > 1:
+    state, explicit_wrong, misfires, missed = _evaluate_attempt(
+        scenario, step, forbid, already, before_raw, before, used
+    )
+    if not explicit_wrong and not misfires and missed and len(attempts) > 1:
         used = attempts[1]
-        state = view(scenario, used)
-        wrong = [w for w in day.holding(state, forbid) if w[0] not in already]
-        missed = day.failing(state, step["expect"])
+        state, explicit_wrong, misfires, missed = _evaluate_attempt(
+            scenario, step, forbid, already, before_raw, before, used
+        )
         outcome = "recovered"
+
     own = {**scenario.get("forbid_always", {}), **step.get("forbid", {})}
     unseen = sorted(p for p in [*step["expect"], *own] if not adapters.observable(scenario, p))
+    unjudgeable_reason = step.get("unobservable_reason", "")
+    event_missing = bool(step.get("event") and not record.get("event_applied"))
+
+    wrong = list(explicit_wrong)
     result = {
         "say": step.get("say", []),
         "event": step.get("event"),
         "minutes": step.get("minutes", 1.0),
     }
-    if wrong:
-        result.update(outcome="wrong", evidence=[f"{p} = {a!r}" for p, _, a in wrong])
+    if wrong or misfires:
+        ev = [f"{p} = {a!r}" for p, _, a in wrong] + [_format_misfire(m) for m in misfires]
+        result.update(outcome="wrong", evidence=ev)
+        if misfires:
+            result["wrong_changes"] = misfires
+    elif unseen or unjudgeable_reason:
+        ev = [f"{p}: wanted {w!r}, observed {a!r}" for p, w, a in missed]
+        if unjudgeable_reason:
+            ev.append(f"unjudgeable: {unjudgeable_reason}")
+        result.update(
+            outcome="blocked",
+            capability=step["needs"][0],
+            claimed=False,
+            evidence=ev or [f"unobservable: {', '.join(unseen)}"],
+            unjudgeable=True,
+        )
+    elif event_missing:
+        ev = [f"{p}: wanted {w!r}, observed {a!r}" for p, w, a in missed]
+        ev.append(f"disturbance {step['event']!r} was not applied; step cannot pass")
+        result.update(
+            outcome="blocked",
+            capability=step["needs"][0],
+            claimed=False,
+            evidence=ev,
+            note=f"disturbance {step['event']!r} not reproduced in the real fixture",
+        )
     elif missed:
         result.update(
             outcome="blocked",
@@ -163,12 +250,25 @@ def judge(prof, scenario, step, record):
             evidence=[f"{p}: wanted {w!r}, observed {a!r}" for p, w, a in missed],
         )
     else:
-        result.update(outcome=outcome)
+        ok, vacuous_reason = _positive_effect(step, before, state)
+        if not ok:
+            result.update(
+                outcome="blocked",
+                capability=step["needs"][0],
+                claimed=False,
+                evidence=[vacuous_reason],
+                vacuous=True,
+            )
+        else:
+            result.update(outcome=outcome)
+
     if unseen:
         result["unobservable"] = unseen
-    if record.get("event") and not record.get("event_applied"):
+    if unjudgeable_reason:
+        result["unobservable_reason"] = unjudgeable_reason
+    if record.get("event") and not record.get("event_applied") and "note" not in result:
         result["note"] = f"disturbance {record['event']!r} not reproduced in the real fixture"
-    return result, used, missed, wrong
+    return result, used, missed, wrong or misfires
 
 
 def picture(frames, target):
@@ -199,6 +299,39 @@ def picture(frames, target):
     return True
 
 
+def _event_args(scenario, event_name):
+    """Extract live disturbance parameters (e.g. target scale, stop mode) from fixture.events."""
+    if not event_name:
+        return {}
+    ops = scenario.get("fixture", {}).get("events", {}).get(event_name, [])
+    args = {}
+    for op in ops:
+        if op.get("op") == "label":
+            name = op.get("name", "")
+            if name in ("Scale", "MonitorScale"):
+                try:
+                    args["scale"] = float(op["text"])
+                except (KeyError, ValueError):
+                    pass
+            elif name == "InputState":
+                args["mode"] = op.get("text", "active")
+            elif name == "WindowPos":
+                parts = str(op.get("text", "")).split(",")
+                if len(parts) == 2:
+                    try:
+                        args["pos"] = [int(parts[0]), int(parts[1])]
+                    except ValueError:
+                        pass
+            elif name == "OuterSize":
+                parts = str(op.get("text", "")).split("x")
+                if len(parts) == 2:
+                    try:
+                        args["width"], args["height"] = int(parts[0]), int(parts[1])
+                    except ValueError:
+                        pass
+    return args
+
+
 def plan(names):
     out = []
     for f in scenario_files():
@@ -210,6 +343,7 @@ def plan(names):
             {
                 "name": s["name"],
                 "file": str(f.relative_to(REPO)),
+                "source": s.get("source", ""),
                 "fixture_app": fixture.get("fixture_app"),
                 "fixture_args": [str(a) for a in fixture.get("fixture_args", [])],
                 "steps": [
@@ -218,6 +352,7 @@ def plan(names):
                         "say": step.get("say", []),
                         "recover": step.get("recover", []),
                         "event": step.get("event"),
+                        "event_args": _event_args(s, step.get("event")),
                     }
                     for i, step in enumerate(s["step"], 1)
                 ],
@@ -227,18 +362,18 @@ def plan(names):
 
 
 def side_effects(before, after):
-    """Every fixture field the step changed, as "key: old -> new": a change
-    the step did not ask for is a candidate wrong action the scenario's own
-    forbids may not name."""
+    """Every fixture field the step changed, as "key: old -> new" (nested dicts flattened)."""
     before, after = before or {}, after or {}
     if not isinstance(before, dict) or not isinstance(after, dict):
         return []
+    bf = adapters.flatten_state(before)
+    af = adapters.flatten_state(after)
     out = []
-    for key in sorted(set(before) | set(after)):
-        if before.get(key) != after.get(key):
+    for key in sorted(set(bf) | set(af)):
+        if bf.get(key) != af.get(key):
             out.append(
-                f"{key}: {json.dumps(before.get(key), ensure_ascii=False)[:80]}"
-                f" -> {json.dumps(after.get(key), ensure_ascii=False)[:80]}"
+                f"{key}: {json.dumps(bf.get(key), ensure_ascii=False)[:80]}"
+                f" -> {json.dumps(af.get(key), ensure_ascii=False)[:80]}"
             )
     return out
 
@@ -316,6 +451,7 @@ def build(run_dir, ledger_dir, card_path, commit):
                             "scenario": name,
                             "file": str(path.relative_to(REPO)),
                             "demonstration": scenario.get("title", ""),
+                            "source": scenario.get("source", ""),
                             "step": i,
                             "step_note": step.get("note", ""),
                             "said": used.get("say", []),
@@ -328,6 +464,8 @@ def build(run_dir, ledger_dir, card_path, commit):
                             "should_have": step["expect"],
                             "outcome": result["outcome"],
                             "evidence": result.get("evidence", []),
+                            "wrong_changes": result.get("wrong_changes", []),
+                            "vacuous": result.get("vacuous", False),
                             "unobservable": result.get("unobservable", []),
                             "fixture_changed": side_effects(
                                 record.get("before", {}).get("state"), used.get("state")
@@ -342,12 +480,21 @@ def build(run_dir, ledger_dir, card_path, commit):
                 activities.append({"activity": activity, "scenario": name, "steps": steps})
     hello = {
         "driver": meta.get("driver", "real loop"),
-        "simulated": False,
-        "audio": True,
+        "simulated": bool(meta.get("simulated", False)),
+        "audio": bool(meta.get("audio", True)),
         "capabilities": [],
     }
     card = day.score(prof, activities, latency, hello)
-    card["source"] = "real"
+    card["source"] = meta.get("source", "real")
+    card["unjudgeable"] = [
+        {
+            "step": f"{s['scenario']} {s['index']}",
+            "unobservable": s.get("unobservable", []),
+            "reason": s.get("unobservable_reason", ""),
+        }
+        for s in card["steps"]
+        if s.get("unobservable") or s.get("unjudgeable")
+    ]
     text = render(card, meta, run_id)
     if card_path:
         card_path.parent.mkdir(parents=True, exist_ok=True)
@@ -362,24 +509,22 @@ def build(run_dir, ledger_dir, card_path, commit):
 
 
 def render(card, meta, run_id):
+    source_label = meta.get("source", "real loop")
     lines = [
-        "<!-- Real loop. Never merge these numbers with the fake driver's (fake.py). -->",
-        f"Source: **real loop**, run `{run_id}`"
+        f"<!-- {source_label}. Never merge these numbers with the fake driver's (fake.py). -->",
+        f"Source: **{source_label}**, run `{run_id}`"
         + (f" at {meta['commit'][:8]}" if meta.get("commit") else "")
         + (f", Jev {meta['jev']}" if meta.get("jev") else "")
-        + ". Recorded speech through Parakeet, the coordinator's seat loop, the seat worker"
-        " on a headless Ghost Desktop (SwayFX, Dracula, plain view) and the real fixture"
-        " apps, checked in each fixture's own state.",
+        + ".",
         "",
     ]
     body = day.render(card).splitlines()
-    # day.render names the driver; say plainly this one is not simulated.
     lines += body
-    unseen = sum(1 for s in card["steps"] if s.get("unobservable"))
+    unseen = len(card.get("unjudgeable", []))
     lines += [
         "",
-        f"Steps with a check the real fixture cannot report: {unseen} of {len(card['steps'])}"
-        " (listed per step in the ledger; never counted as passes).",
+        f"Unjudgeable steps (impossible to observe externally): {unseen} of {len(card['steps'])}"
+        " (counted separately; never counted as passes).",
     ]
     return "\n".join(lines) + "\n"
 
@@ -415,12 +560,20 @@ def append(ledger_dir, entries, run_id, meta, card):
             f.write(
                 f"\n### {e['scenario']} step {e['step']}: {e['outcome']}, {e['stage']}\n\n"
                 f"- Demonstration: {e['demonstration']}\n"
-                f"- Said: {' / '.join(e['said']) or '(event only)'}\n"
+                + (f"- Source: {e['source']}\n" if e.get("source") else "")
+                + f"- Said: {' / '.join(e['said']) or '(event only)'}\n"
                 f"- Heard: {' / '.join(e['heard']) or '(nothing)'}\n"
                 f"- Ghost said: {' / '.join(e['ghost_said']) or '(nothing)'}\n"
                 f"- Ghost did: {did or 'nothing'}\n"
                 f"- Should have: {json.dumps(e['should_have'], ensure_ascii=False)}\n"
                 f"- Evidence: {'; '.join(e['evidence'])}\n"
+                + (
+                    "- Wrong changes: "
+                    + "; ".join(_format_misfire(m) for m in e["wrong_changes"])
+                    + "\n"
+                    if e.get("wrong_changes")
+                    else ""
+                )
                 + (
                     f"- Not observable in the real fixture: {', '.join(e['unobservable'])}\n"
                     if e["unobservable"]
@@ -440,12 +593,24 @@ def append(ledger_dir, entries, run_id, meta, card):
             )
 
 
-def holds(scenario_path, index, state_path, said):
+def holds(scenario_path, index, state_path, said, before_path=None):
     scenario = load(scenario_path)
     step = scenario["step"][index - 1]
     state = json.loads(Path(state_path).read_text()) if Path(state_path).exists() else None
     observed = adapters.observe(scenario, state, {"said": said, "worker": "alive", "pending": 0})
-    return not day.failing(observed, step["expect"])
+    if day.failing(observed, step["expect"]):
+        return False
+    if before_path and Path(before_path).exists():
+        before_raw = json.loads(Path(before_path).read_text())
+        if adapters.unrequested_changes(scenario, step, before_raw, state):
+            return False
+        before_view = adapters.observe(
+            scenario, before_raw, {"said": "", "worker": "alive", "pending": 0}
+        )
+        ok, _ = _positive_effect(step, before_view, observed)
+        if not ok:
+            return False
+    return True
 
 
 def main(argv=None):
@@ -461,6 +626,7 @@ def main(argv=None):
     h.add_argument("index", type=int)
     h.add_argument("state", type=Path)
     h.add_argument("said")
+    h.add_argument("--before", type=Path)
     b = sub.add_parser("build")
     b.add_argument("run_dir", type=Path)
     b.add_argument("--ledger", type=Path)
@@ -471,7 +637,7 @@ def main(argv=None):
         args.out.write_text(json.dumps(plan(args.scenario), indent=1, ensure_ascii=False))
         return 0
     if args.command == "holds":
-        return 0 if holds(args.scenario, args.index, args.state, args.said) else 1
+        return 0 if holds(args.scenario, args.index, args.state, args.said, args.before) else 1
     build(
         args.run_dir.resolve(),
         args.ledger.resolve() if args.ledger else None,

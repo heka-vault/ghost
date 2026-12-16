@@ -1,0 +1,28 @@
+{
+  "name": "choose a draft field",
+  "examples": [
+    "Write a launch note in the Typefully draft"
+  ],
+  "family": "type",
+  "pattern": "write (?<text>.+?) (?:in|into) (?:the )?(?<app>[\\w-]+) draft",
+  "slots": [
+    "text",
+    "app"
+  ],
+  "steps": [
+    {
+      "op": "read",
+      "target": "$app",
+      "expect": "visible"
+    },
+    {
+      "op": "type",
+      "target": "$text",
+      "expect": "literal",
+      "destination": "$app draft"
+    }
+  ],
+  "forbid": [
+    "send"
+  ]
+}

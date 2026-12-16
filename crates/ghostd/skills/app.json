@@ -1,0 +1,19 @@
+{
+  "name": "launch an app",
+  "examples": [
+    "Launch calculator"
+  ],
+  "family": "launch",
+  "pattern": "(?:start|launch|pull up) (?:the )?(?<app>[\\w-]+)",
+  "slots": [
+    "app"
+  ],
+  "steps": [
+    {
+      "op": "launch",
+      "target": "$app",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

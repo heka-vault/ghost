@@ -290,6 +290,9 @@ struct Monitor<P> {
     bg: u8,
     entries: Vec<Entry>,
     text: Vec<TextLine>,
+    /// The frame the last whole-monitor OCR read, lines or none: an output
+    /// with nothing to read is read, not unread.
+    read: Option<Mark>,
     history: VecDeque<(u64, Tiles)>,
     overflow: bool,
     pointer: Option<Pointer>,
@@ -459,6 +462,7 @@ impl<P: Pixels> Map<P> {
                 entries.unwrap_or_default()
             },
             text: Vec::new(),
+            read: None,
             history: VecDeque::new(),
             overflow,
             pointer: None,
@@ -499,6 +503,17 @@ impl<P: Pixels> Map<P> {
             // epoch renews age. Nothing else does.
             update.renewed = true;
             let m = &mut self.monitors[i];
+            // Identical pixels: text read on the previous frame reads the
+            // same on this one. Keeping it current spares a Look waiting
+            // for OCR of a screen that did not change.
+            for line in &mut m.text {
+                if line.made == m.mark {
+                    line.made = a.mark;
+                }
+            }
+            if m.read == Some(m.mark) {
+                m.read = Some(a.mark);
+            }
             m.mark = a.mark;
             m.fresh = a.mark.pts;
             m.image = a.image;
@@ -701,7 +716,13 @@ impl<P: Pixels> Map<P> {
         let m = self.monitor(node)?;
         let usable = self.usable(m, latest, now);
         let text = if m.text.is_empty() {
-            TextCoverage::None
+            // Read on this very frame and nothing there: current, so a Look
+            // does not wait on an empty output.
+            if m.read == Some(m.mark) {
+                TextCoverage::Current
+            } else {
+                TextCoverage::None
+            }
         } else if m.text.iter().all(|l| l.made == m.mark) {
             TextCoverage::Current
         } else {
@@ -817,7 +838,11 @@ impl<P: Pixels> Map<P> {
                 made,
             })
             .collect();
+        let unchanged = self.unchanged_since(&self.monitors[i], made.sequence, crop);
         let m = &mut self.monitors[i];
+        if unchanged && crop == [0, 0, m.grid.width, m.grid.height] {
+            m.read = Some(m.mark);
+        }
         m.text.retain(|l| !tiles::overlaps(crop, l.rect));
         let n = fresh.len();
         m.text.extend(fresh);

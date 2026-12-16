@@ -108,3 +108,8 @@ python3 -c 'import json,sys; json.dump(dict(date=sys.argv[1], commit=sys.argv[2]
 "$test" "$name" --exact --ignored --nocapture --test-threads=1 || echo "the run ended with status $?" >&2
 python3 -B tools/desktop-access/e2e/score.py build "$GHOST_E2E_OUT" --commit "$commit" \
     --ledger "${GHOST_E2E_LEDGER:-docs/benchmarks/ledger}" --card "$GHOST_E2E_OUT/scorecard.md"
+if (("${#scenarios[@]}" == 0)); then
+    python3 -B tools/desktop-access/e2e/rough_edges.py \
+        --scorecard "$GHOST_E2E_OUT/scorecard.md" \
+        --ledger "${GHOST_E2E_LEDGER:-docs/benchmarks/ledger}/skydive-real.jsonl"
+fi

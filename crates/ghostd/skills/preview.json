@@ -1,0 +1,17 @@
+{
+  "name": "render previews",
+  "examples": [
+    "Render previews"
+  ],
+  "family": "activate",
+  "pattern": "render (?:all )?(?:five )?previews?",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Render preview",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

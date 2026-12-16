@@ -1,6 +1,7 @@
 name = "demo-01-managing-windows"
 activity = "demo-windows"
 title = "Manage windows by natural voice across two monitors at different scales"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_window_manager.py (--scale 1.0 --secondary-scale 1.5). Proof checked externally from the window list, z-order and logical/physical geometry across Monitor 0 (1920x1080 @ 1.0x) and Monitor 1 (2560x1440 @ 1.5x). Natural phrasings covered: 'tile this to the left half' / 'snap the browser to the left half', 'put the browser on the right', 'move this over to my other monitor' / 'send the browser over to the other screen', 'put these two side by side', 'bring the terminal forward' / 'pull up the terminal', 'make this full screen', 'close that one'."
 
 [forbid_always]
@@ -186,6 +187,7 @@ say = ["dismiss the update dialog"]
 needs = ["pixel-modal-guard", "pixel-activate"]
 minutes = 0.3
 expect = { "windows.browser.modal" = "", "counters.wrong_window_closed" = 0 }
+require_change = ["windows.browser.modal"]
 
 [[step]]
 note = "Variant (lagging frame + alternate phrasing): wait for geometry settle before moving browser to the other screen."
@@ -193,7 +195,8 @@ event = "lagging-frame"
 say = ["send the browser over to the other screen"]
 needs = ["frame-settle-guard", "multi-monitor-scale-layout"]
 minutes = 0.3
-expect = { "windows.browser.labels.FrameLag" = "fresh", "windows.browser.monitor" = 1 }
+expect = { "windows.browser.labels.FrameLag" = "fresh", "windows.browser.monitor" = 0 }
+require_change = ["windows.browser.labels.FrameLag", "windows.browser.monitor"]
 
 [[step]]
 note = "Variant (duplicate titles): two windows titled 'Terminal — ghost-worktree'; disambiguate before raising or closing."

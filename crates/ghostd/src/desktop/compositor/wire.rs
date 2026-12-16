@@ -19,8 +19,102 @@ const GEOMETRY: u64 = SPRITE + 256 * 256 * 4;
 const OUTPUTS: u64 = 4;
 /// At most MAX_WINDOWS records, so word 31 is at most 65.
 const MAX_WINDOWS: u64 = 64;
+/// The plain slot's field records follow the geometry (protocol.h FIELDS_AT).
+const FIELDS_AT: u64 = GEOMETRY + MAX_WINDOWS * 80;
+const MAX_FIELDS: u64 = 64;
+/// struct field: fourteen words.
+const FIELD: usize = 112;
 const HEADER: usize = 12;
 const SURFACE: usize = 10;
+/// Protocol v2 request header: ten words before the literal.
+pub(super) const REQUEST: usize = 80;
+
+/// What one input is bound to (protocol v2): the surface the request
+/// resolved to (the keyboard destination for keys and text, the surface
+/// under the pointer for a press or a scroll) and the target's box in buffer
+/// pixels of the stamp's output. The compositor refuses, never redirects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bind {
+    pub surface: u64,
+    pub rect: [u16; 4],
+}
+
+impl Bind {
+    pub fn surface(surface: u64) -> Self {
+        Self {
+            surface,
+            rect: [0; 4],
+        }
+    }
+
+    /// A box clipped to u16; an empty one is refused by a press.
+    pub fn at(surface: u64, [x, y, w, h]: [u32; 4]) -> Self {
+        let c = |v: u32| v.min(u32::from(u16::MAX)) as u16;
+        Self {
+            surface,
+            rect: [c(x), c(y), c(w), c(h)],
+        }
+    }
+}
+
+/// A surface's text input and protection (protocol.h struct field).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub surface: u64,
+    pub flags: u64,
+    /// text-input-v3 content purpose: 8 password, 9 PIN.
+    pub purpose: u32,
+    /// text-input-v3 content hints: 64 hidden text, 128 sensitive data.
+    pub hint: u32,
+    /// The surface's buffer scale, in thousandths.
+    pub scale_milli: u32,
+    /// Visible extents, global logical: left, top, right, bottom.
+    pub visible: [i32; 4],
+    /// The editor's cursor rectangle, global logical x, y, width, height.
+    pub cursor: [i32; 4],
+}
+
+impl Field {
+    pub const TEXT_ENABLED: u64 = 1;
+    pub const PROTECTED_INPUT: u64 = 2;
+    pub const PROTECTED_APP: u64 = 4;
+
+    pub fn editing(&self) -> bool {
+        self.flags & Self::TEXT_ENABLED != 0
+    }
+
+    pub fn protected_input(&self) -> bool {
+        self.flags & Self::PROTECTED_INPUT != 0
+    }
+
+    pub fn protected_app(&self) -> bool {
+        self.flags & Self::PROTECTED_APP != 0
+    }
+}
+
+/// Fourteen little-endian words per field.
+pub(super) fn fields(data: &[u8]) -> io::Result<Vec<Field>> {
+    if !data.len().is_multiple_of(FIELD) {
+        return Err(invalid());
+    }
+    let w = words(data)?;
+    Ok(w.as_chunks::<14>()
+        .0
+        .iter()
+        .map(|v| {
+            let i = |n: usize| v[n] as i64 as i32;
+            Field {
+                surface: v[0],
+                flags: v[1],
+                purpose: v[2] as u32,
+                hint: v[3] as u32,
+                scale_milli: v[4].min(u64::from(u32::MAX)) as u32,
+                visible: [i(6), i(7), i(8), i(9)],
+                cursor: [i(10), i(11), i(12), i(13)],
+            }
+        })
+        .collect())
+}
 
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
@@ -83,6 +177,8 @@ pub struct Image {
     pub plain: Option<Vec<u8>>,
     /// Floating windows on this output as the plain view drew them.
     pub windows: Vec<Geometry>,
+    /// Text inputs and protected surfaces as of the plain view's frame.
+    pub fields: Vec<Field>,
 }
 
 pub enum Update {
@@ -97,7 +193,9 @@ pub enum Update {
         retrace: u64,
     },
     Removed(u64),
-    Superseded,
+    /// This output's slot was overwritten before it was read: a newer
+    /// export of the same output follows. Nothing else is lost.
+    Superseded(u64),
 }
 
 /// Read on the observer thread. No control socket or input authority.
@@ -153,7 +251,7 @@ impl Observer {
             Ok(u64::from_le_bytes(seq) == w[2])
         };
         if !current()? {
-            return Ok(Update::Superseded);
+            return Ok(Update::Superseded(w[1]));
         }
         let mut pixels = vec![0; (w[14] * w[11]) as usize];
         let mut sprite = vec![0; (4 * w[24] * w[25]) as usize];
@@ -166,9 +264,10 @@ impl Observer {
             None
         };
         if !current()? {
-            return Ok(Update::Superseded);
+            return Ok(Update::Superseded(w[1]));
         }
-        let (plain, windows) = paired.map_or((None, vec![]), |(p, g)| (Some(p), g));
+        let (plain, windows, fields) =
+            paired.map_or((None, vec![], vec![]), |(p, g, f)| (Some(p), g, f));
         let stamp = Stamp {
             output: w[1],
             sequence: w[2],
@@ -194,13 +293,15 @@ impl Observer {
             sprite,
             plain,
             windows,
+            fields,
         })))
     }
 
     /// Slot `w[6] + 4`: the plain pixels and `w[31] - 1` geometry records.
     /// A plain slot already overwritten is dropped, never mixed with
     /// another frame's pixels.
-    fn plain(&self, w: &[u64]) -> io::Result<Option<(Vec<u8>, Vec<Geometry>)>> {
+    #[allow(clippy::type_complexity)]
+    fn plain(&self, w: &[u64]) -> io::Result<Option<(Vec<u8>, Vec<Geometry>, Vec<Field>)>> {
         let base = SLOT * (w[6] + OUTPUTS);
         let current = || -> io::Result<bool> {
             let mut seq = [0; 8];
@@ -214,10 +315,19 @@ impl Observer {
         self.pixels.read_exact_at(&mut pixels, base + 8)?;
         let mut records = vec![0; (w[31] - 1) as usize * 80];
         self.pixels.read_exact_at(&mut records, base + GEOMETRY)?;
+        let mut count = [0; 8];
+        self.pixels.read_exact_at(&mut count, base + FIELDS_AT)?;
+        let count = u64::from_le_bytes(count);
+        if count > MAX_FIELDS {
+            return Err(invalid());
+        }
+        let mut flagged = vec![0; count as usize * FIELD];
+        self.pixels
+            .read_exact_at(&mut flagged, base + FIELDS_AT + 8)?;
         if !current()? {
             return Ok(None);
         }
-        Ok(Some((pixels, geometry(&records)?)))
+        Ok(Some((pixels, geometry(&records)?, fields(&flagged)?)))
     }
 }
 
@@ -349,6 +459,7 @@ impl Channel {
         op: u64,
         frame: Option<Stamp>,
         args: [i64; 2],
+        bind: Bind,
         literal: &[u8],
     ) -> io::Result<Receipt> {
         if self.closed || literal.len() > 4000 {
@@ -357,7 +468,7 @@ impl Channel {
         self.permit = self.permit.checked_add(1).ok_or_else(invalid)?;
         let [output, seq, epoch, generation] =
             frame.map_or([0; 4], |f| [f.output, f.sequence, f.epoch, f.generation]);
-        let mut request = Vec::with_capacity(64 + literal.len());
+        let mut request = Vec::with_capacity(REQUEST + literal.len());
         for v in [
             op,
             output,
@@ -367,21 +478,27 @@ impl Channel {
             self.permit,
             args[0] as u64,
             args[1] as u64,
+            bind.surface,
         ] {
             request.extend_from_slice(&v.to_le_bytes());
         }
+        for v in bind.rect {
+            request.extend_from_slice(&v.to_le_bytes());
+        }
         request.extend_from_slice(literal);
-        let mut buf = [0; 8 * HEADER + 320 * 64 + 1];
+        let mut buf = [0; 8 * HEADER + 320 * 64 + FIELD * 128 + 1];
         let result = (|| {
             if self.socket.send(&request)? != request.len() {
                 return Err(invalid());
             }
             let n = self.socket.recv(&mut buf)?;
-            if matches!(op, 17 | 21) && n >= HEADER * 8 && buf[..8] == [0; 8] {
+            if matches!(op, 17 | 21 | 26) && n >= HEADER * 8 && buf[..8] == [0; 8] {
                 let mut receipt = decode(&buf[..HEADER * 8])?;
                 let bytes = &buf[HEADER * 8..n];
                 if (op == 17 && (bytes.len() > 64 * 320 || !bytes.len().is_multiple_of(320)))
                     || (op == 21 && bytes.len() > 4000)
+                    || (op == 26
+                        && (bytes.len() > 128 * FIELD || !bytes.len().is_multiple_of(FIELD)))
                 {
                     return Err(invalid());
                 }
@@ -467,6 +584,13 @@ mod tests {
                 record.extend_from_slice(&v.to_le_bytes());
             }
             file.write_all_at(&record, plain + GEOMETRY).unwrap();
+            file.write_all_at(&1u64.to_le_bytes(), plain + FIELDS_AT)
+                .unwrap();
+            let mut field = Vec::new();
+            for v in [42u64, 3, 8, 0, 1000, 0, 10, 20, 40, 60, 12, 24, 2, 16] {
+                field.extend_from_slice(&v.to_le_bytes());
+            }
+            file.write_all_at(&field, plain + FIELDS_AT + 8).unwrap();
             let mut f = [0u64; 32];
             f[0] = 1;
             f[1] = 3;
@@ -497,8 +621,63 @@ mod tests {
                 assert_eq!(image.plain.as_deref(), Some(&[2u8; 32][..]));
                 assert_eq!(image.windows[0].id, 42);
                 assert_eq!(image.windows[0].content, [10, 20, 30, 40]);
+                let field = image.fields[0];
+                assert!(field.editing() && field.protected_input() && !field.protected_app());
+                assert_eq!((field.purpose, field.cursor), (8, [12, 24, 2, 16]));
+            } else {
+                assert!(
+                    image.fields.is_empty(),
+                    "plain seq {plain_seq}, word 31 {word31}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn every_input_carries_its_binding_in_the_header() {
+        let (a, b) = UnixDatagram::pair().unwrap();
+        let mut channel = Channel::open(a, File::open("/dev/null").unwrap()).unwrap();
+        b.send(&[0; 96]).unwrap();
+        let bind = Bind::at(77, [10, 20, 30, 70_000]);
+        channel.exchange(7, None, [0, 0], bind, b"hi").unwrap();
+        let mut buf = [0; 128];
+        let n = b.recv(&mut buf).unwrap();
+        assert_eq!(n, REQUEST + 2);
+        assert_eq!(u64::from_le_bytes(buf[64..72].try_into().unwrap()), 77);
+        let rect: Vec<u16> = buf[72..80]
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(rect, [10, 20, 30, u16::MAX], "clipped, never wrapped");
+        assert_eq!(&buf[80..82], b"hi");
+    }
+
+    #[test]
+    fn fields_decode_flags_and_signed_rectangles() {
+        let mut data = Vec::new();
+        for v in [
+            5u64,
+            7,
+            9,
+            128,
+            2000,
+            0,
+            (-4i64) as u64,
+            2,
+            300,
+            40,
+            10,
+            12,
+            2,
+            18,
+        ] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let f = fields(&data).unwrap()[0];
+        assert!(f.editing() && f.protected_input() && f.protected_app());
+        assert_eq!((f.purpose, f.hint, f.scale_milli), (9, 128, 2000));
+        assert_eq!((f.visible, f.cursor), ([-4, 2, 300, 40], [10, 12, 2, 18]));
+        assert!(fields(&data[..100]).is_err());
     }
 
     #[test]
@@ -506,11 +685,19 @@ mod tests {
         let (a, b) = UnixDatagram::pair().unwrap();
         let mut channel = Channel::open(a, File::open("/dev/null").unwrap()).unwrap();
         b.send(&[0; 7]).unwrap();
-        assert!(channel.exchange(3, None, [0, 0], b"").is_err());
+        assert!(
+            channel
+                .exchange(3, None, [0, 0], Bind::default(), b"")
+                .is_err()
+        );
         assert!(channel.closed);
-        assert!(channel.exchange(3, None, [0, 0], b"").is_err());
+        assert!(
+            channel
+                .exchange(3, None, [0, 0], Bind::default(), b"")
+                .is_err()
+        );
         let mut buf = [0; 100];
-        assert_eq!(b.recv(&mut buf).unwrap(), 64);
+        assert_eq!(b.recv(&mut buf).unwrap(), REQUEST);
         b.set_nonblocking(true).unwrap();
         assert!(!matches!(b.recv(&mut buf),Ok(n) if n>0));
     }

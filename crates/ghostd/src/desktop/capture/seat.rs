@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use pipewire::spa::param::video::VideoFormat;
 
-use super::super::compositor::{Image as Export, Observer, Stamp, Update};
+use super::super::compositor::{Field, Image as Export, Observer, Stamp, Update};
 use super::{Arrival, Capture, Cursor, Frame, Image, Place, Point, Shared, Shown, State, now};
 
 const XRGB: u32 = 0x3432_5258;
@@ -42,6 +42,42 @@ pub(super) fn logical(stamp: &Stamp) -> [i32; 4] {
     } else {
         [stamp.origin[0], stamp.origin[1], w, h]
     }
+}
+
+/// A global logical rectangle (left, top, right, bottom) in buffer pixels
+/// of an unrotated export, clipped to it.
+pub fn to_buffer(stamp: &Stamp, [l, t, r, b]: [i32; 4]) -> Option<[u32; 4]> {
+    if stamp.transform != 0 || stamp.scale_milli == 0 {
+        return None;
+    }
+    let scale = f64::from(stamp.scale_milli) / 1000.;
+    let x = |v: i32| ((f64::from(v - stamp.origin[0]) * scale).max(0.0) as u32).min(stamp.size[0]);
+    let y = |v: i32| ((f64::from(v - stamp.origin[1]) * scale).max(0.0) as u32).min(stamp.size[1]);
+    let (x0, y0, x1, y1) = (x(l), y(t), x(r), y(b));
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+/// What the compositor reported as protected with this frame, in its
+/// pixels. A password manager is protected whole. A protected input is
+/// protected across its surface's width, from a caret height above the
+/// cursor to two below (the field's own box is not in the protocol), or
+/// whole when the client sent no cursor rectangle.
+pub fn protected(stamp: &Stamp, fields: &[Field]) -> Vec<[u32; 4]> {
+    let mut out = Vec::new();
+    for f in fields {
+        let [l, t, r, b] = f.visible;
+        if f.protected_app() || (f.protected_input() && f.cursor[3] <= 0) {
+            out.extend(to_buffer(stamp, [l, t, r, b]));
+        } else if f.protected_input() {
+            let [_, cy, _, ch] = f.cursor;
+            let ch = ch.max(8);
+            out.extend(to_buffer(
+                stamp,
+                [l, (cy - ch).max(t), r, (cy + 3 * ch).min(b)],
+            ));
+        }
+    }
+    out
 }
 
 /// An unrotated export only: buffer pixel to global logical coordinates.
@@ -149,11 +185,13 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
         None => (displayed, None),
     };
     let gap = previous.is_some_and(|p| p.skipped != export.skipped) || state.gaps.remove(&node);
+    let protected = protected(&stamp, &export.fields);
     let frame = match state.latest.get(&node) {
         Some(old)
             if old.image == image
                 && old.pixels == pixels
                 && old.plain() == shown.is_some()
+                && old.protected == protected
                 && old.stamp().is_some_and(|s| same_mapping(&s, &stamp)) =>
         {
             old.clone()
@@ -163,6 +201,7 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
             image,
             pixels,
             shown,
+            protected,
         }),
     };
     let generation = state.generation;
@@ -243,13 +282,18 @@ fn run(state: &Shared, observer: &Observer) {
                 }
                 s.changed();
             }
-            Ok(Update::Superseded) => {
+            // One output's slot was overwritten before it was read: a newer
+            // export of that output follows. Mark the gap so incremental
+            // evidence starts over on that output; nothing else is lost.
+            // (Losing every output here reset the whole map, so a Look
+            // waited for every output to be read again.)
+            Ok(Update::Superseded(output)) => {
                 let mut s = state.lock().unwrap();
-                let nodes: Vec<u32> = s.latest.keys().copied().collect();
-                for node in nodes {
-                    s.lose(node);
+                if let Ok(node) = u32::try_from(output)
+                    && node != 0
+                {
+                    s.gaps.insert(node);
                 }
-                s.generation += 1;
                 s.changed();
             }
             Err(e)
@@ -370,6 +414,7 @@ mod tests {
             sprite: vec![],
             plain: None,
             windows: vec![],
+            fields: vec![],
         }
     }
 

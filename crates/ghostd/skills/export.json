@@ -1,0 +1,19 @@
+{
+  "name": "stage an upload",
+  "examples": [
+    "Export and stage the upload"
+  ],
+  "family": "activate",
+  "pattern": "export and stage (?:the )?upload",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Export & Stage",
+      "expect": "changed"
+    }
+  ],
+  "forbid": [
+    "publish"
+  ]
+}

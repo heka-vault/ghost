@@ -1,0 +1,20 @@
+{
+  "name": "choose the named option",
+  "examples": [
+    "Continue editing",
+    "Keep streaming"
+  ],
+  "family": "activate",
+  "pattern": "(?<control>continue editing|keep local time|keep streaming|keep local session|keep local save|allow offline)",
+  "slots": [
+    "control"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "$control",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

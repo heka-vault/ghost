@@ -1,0 +1,17 @@
+{
+  "name": "move the board",
+  "examples": [
+    "Move the board to the other side"
+  ],
+  "family": "move",
+  "pattern": "(?:now )?move the board to the other side",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Move board side",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

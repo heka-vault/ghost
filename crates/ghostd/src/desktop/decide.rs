@@ -68,6 +68,21 @@ pub struct Candidate<'a> {
 }
 
 pub enum Question<'a> {
+    Family {
+        words: &'a str,
+    },
+    /// Speech only. The caller offers an ordered list of exact spans.
+    Partition {
+        words: &'a str,
+        parts: &'a [&'a str],
+    },
+    Procedure {
+        words: &'a str,
+        operation: &'a str,
+        skill: &'a str,
+        slots: &'a std::collections::BTreeMap<String, String>,
+    },
+
     Speech {
         words: &'a str,
         labels: &'a [&'a str],
@@ -146,6 +161,9 @@ pub enum Icon {
 
 #[derive(Debug, PartialEq)]
 pub enum Answer {
+    Family(String),
+    Partition,
+    Procedure,
     Speech {
         addressed: Option<bool>,
         complete: Option<bool>,
@@ -282,6 +300,9 @@ fn bounded(text: &str) -> Option<&str> {
 impl Question<'_> {
     fn keys(&self) -> &'static [&'static str] {
         match self {
+            Self::Family { .. } => &["family"],
+            Self::Partition { .. } => &["partition"],
+            Self::Procedure { .. } => &["family", "skill", "slots"],
             Self::Speech { .. } => &["addressed", "complete", "cut", "mode"],
             Self::Target { .. } => &["supported", "target"],
             Self::Locate { .. } => &["present", "location"],
@@ -301,6 +322,59 @@ impl Question<'_> {
             .collect();
         let mut frames = Vec::new();
         let state = match self {
+            Self::Family { words } => {
+                if now.context.mode != Mode::Desktop {
+                    return None;
+                }
+                json!({"words":bounded(words)?})
+            }
+            Self::Partition { words, parts } => {
+                if now.context.mode != Mode::Desktop || !(1..=8).contains(&parts.len()) {
+                    return None;
+                }
+                let mut rest = bounded(words)?;
+                for part in *parts {
+                    rest = rest.split_once(bounded(part)?)?.1;
+                }
+                // Keep words first. Reordering the state object to put
+                // parts first lost 9/45 correct accepts on the tuning set.
+                #[derive(Serialize)]
+                struct Split<'a> {
+                    words: &'a str,
+                    parts: &'a [&'a str],
+                }
+                let state = serde_json::to_string(&Split { words, parts }).ok()?;
+                return Some((json!([state]), questions));
+            }
+            Self::Procedure {
+                words,
+                operation,
+                skill,
+                slots,
+            } => {
+                if now.context.mode != Mode::Desktop
+                    || slots.len() > 8
+                    || slots.values().any(|v| v.is_empty() || !words.contains(v))
+                {
+                    return None;
+                }
+                #[derive(Serialize)]
+                struct Binding<'a> {
+                    words: &'a str,
+                    skill: &'a str,
+                    operation: &'a str,
+                    slots: &'a std::collections::BTreeMap<String, String>,
+                }
+                let state = serde_json::to_string(&Binding {
+                    words: bounded(words)?,
+                    skill: bounded(skill)?,
+                    operation: bounded(operation)?,
+                    slots,
+                })
+                .ok()?;
+                return Some((json!([state]), questions));
+            }
+
             Self::Speech { words, labels } => {
                 if labels.len() > 16 || labels.iter().any(|label| label.len() > 128) {
                     return None;
@@ -437,6 +511,24 @@ impl Question<'_> {
         };
         let effect = || serde_json::from_value::<Effect>(typed("effect", 0.95)?).ok();
         Some(match self {
+            Self::Family { .. } => {
+                let name = pick("family", 0.80)?;
+                (name != "none" && QUESTIONS["family"]["criteria"].get(name).is_some())
+                    .then(|| Answer::Family(name.to_owned()))?
+            }
+            Self::Partition { .. } => {
+                (pick("partition", 0.25)? == "match").then_some(Answer::Partition)?
+            }
+            Self::Procedure { operation, .. } => {
+                let family = pick("family", 0.80)?;
+                (family == *operation
+                    && family != "none"
+                    && QUESTIONS["family"]["criteria"].get(family).is_some()
+                    && pick("skill", 0.25)? == "match"
+                    && pick("slots", 0.35)? == "match")
+                    .then_some(Answer::Procedure)?
+            }
+
             Self::Speech { .. } => {
                 let addressed = predicate(&rows["addressed"]);
                 let mode = pick("mode", 0.70);

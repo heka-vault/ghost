@@ -20,6 +20,7 @@ use tokio_util::task::AbortOnDropHandle;
 use super::compositor::Stamp;
 use super::portal::Session;
 pub use geometry::Point;
+pub use seat::{protected as protected_rects, to_buffer};
 /// The logical rectangle of a compositor export's output.
 pub fn seat_logical(stamp: &Stamp) -> [i32; 4] {
     seat::logical(stamp)
@@ -158,6 +159,10 @@ pub struct Frame {
     /// (blur, shadows and rounding as the person sees them) and the
     /// floating windows' content geometry.
     shown: Option<Arc<Shown>>,
+    /// Protected rectangles in these pixels (left, top, width, height): a
+    /// protected input or a password manager, as the compositor reported
+    /// them with this very frame. Never read, never sent.
+    protected: Vec<[u32; 4]>,
 }
 
 /// The displayed view of a paired export, packed like `Frame::pixels`.
@@ -215,6 +220,27 @@ impl Frame {
     /// Read from the compositor's plain view (no effects, cursor or marks).
     pub fn plain(&self) -> bool {
         self.shown.is_some()
+    }
+    /// A frame of Ghost's own session from packed BGRx pixels, for tests.
+    #[cfg(test)]
+    pub fn for_test(stamp: Stamp, pixels: Vec<u8>, protected: Vec<[u32; 4]>) -> Arc<Self> {
+        Arc::new(Self {
+            place: Place::Seat(stamp),
+            image: Image {
+                size: stamp.size,
+                crop: [0, 0, stamp.size[0], stamp.size[1]],
+                transform: 0,
+                format: VideoFormat::BGRx,
+            },
+            pixels,
+            shown: None,
+            protected,
+        })
+    }
+
+    /// Protected rectangles the compositor reported with this frame.
+    pub fn protected(&self) -> &[[u32; 4]] {
+        &self.protected
     }
     /// Floating windows' content rectangles from the plain view, if paired.
     pub fn windows(&self) -> &[super::compositor::Geometry] {
@@ -446,6 +472,7 @@ fn accept(
             image,
             pixels,
             shown: None,
+            protected: Vec::new(),
         }),
     };
     let mut state = state.lock().unwrap();

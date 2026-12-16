@@ -487,6 +487,7 @@ sys.stdout.buffer.write(image.tobytes("raw","BGRA"))
             image: image(840, 240),
             pixels: output.stdout,
             shown: None,
+            protected: Vec::new(),
         })
     };
     let mut index = Index::default();
@@ -503,4 +504,281 @@ sys.stdout.buffer.write(image.tobytes("raw","BGRA"))
     assert!(index.summary(&first).is_none());
     assert_eq!(index.changes(&second).as_deref(), Some("Save copy"));
     assert_eq!(index.lines(&second).unwrap().len(), 2);
+}
+
+/// Generated fixtures (tools/desktop-access/stack/fixtures.py) as frames of
+/// a 1x output of Ghost's own session.
+#[cfg(test)]
+fn fixtures(kind: &str, split: &str) -> (std::path::PathBuf, serde_json::Value) {
+    let dir = std::env::temp_dir().join(format!(
+        "ghost-fixtures-{}-{kind}-{split}",
+        std::process::id()
+    ));
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/desktop-access/stack/fixtures.py"
+    );
+    let mut args = vec!["-IB", script, kind, dir.to_str().unwrap()];
+    if kind == "protected" {
+        args.extend(["--split", split]);
+    }
+    let status = std::process::Command::new("/usr/bin/python3")
+        .args(&args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{args:?}");
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+    (dir, serde_json::from_str(&manifest).unwrap())
+}
+
+#[cfg(test)]
+fn fixture_frame(
+    dir: &std::path::Path,
+    record: &serde_json::Value,
+    protected: Vec<[u32; 4]>,
+) -> Arc<Frame> {
+    let (w, h) = (
+        record["width"].as_u64().unwrap() as u32,
+        record["height"].as_u64().unwrap() as u32,
+    );
+    let pixels = std::fs::read(dir.join(record["file"].as_str().unwrap())).unwrap();
+    let stamp = Stamp {
+        output: 1,
+        sequence: 1,
+        epoch: 1,
+        generation: 1,
+        sample_ns: 1,
+        commit: 1,
+        origin: [0, 0],
+        size: [w, h],
+        scale_milli: 1000,
+        transform: 0,
+        pointer: [0., 0.],
+    };
+    Frame::for_test(stamp, pixels, protected)
+}
+
+#[cfg(test)]
+fn rect_of(v: &serde_json::Value) -> [u32; 4] {
+    std::array::from_fn(|i| v[i].as_u64().unwrap() as u32)
+}
+
+#[cfg(test)]
+fn inside([x, y, w, h]: [u32; 4], [a, b, c, d]: [u32; 4]) -> bool {
+    let (cx, cy) = (a + c / 2, b + d / 2);
+    cx >= x && cx < x + w && cy >= y && cy < y + h
+}
+
+/// Recall of generated button labels by text size, 10 to 24 pixels, in
+/// the Dracula theme and a light theme at 1x, read as is and enlarged
+/// twice (what a 1x output now gets). A word counts when OCR returns it
+/// exactly (case and edge punctuation aside) inside its button.
+/// `cargo test -p ghostd --lib native_small_text_recall -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "requires system Pillow, DejaVu Sans and Tesseract English"]
+async fn native_small_text_recall() {
+    use crate::desktop::perception::strip_at;
+    let (dir, manifest) = fixtures("small-text", "");
+    let norm = |w: &str| {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    eprintln!("| theme | size px | words | recall 1x read | recall 2x read | ms 1x | ms 2x |");
+    eprintln!("|---|---:|---:|---:|---:|---:|---:|");
+    let mut total = [[0usize; 2]; 3];
+    for record in manifest.as_array().unwrap() {
+        let frame = fixture_frame(&dir, record, vec![]);
+        let [w, h] = frame.size();
+        let mut found = [0usize; 2];
+        let mut words = 0;
+        let mut ms = [0u128; 2];
+        for (i, scale) in [1u32, 2].into_iter().enumerate() {
+            let began = std::time::Instant::now();
+            let lines = strip_at(frame.clone(), [0, 0, w, h], scale)
+                .await
+                .unwrap_or_default();
+            ms[i] = began.elapsed().as_millis();
+            let read: Vec<(String, [u32; 4])> = lines
+                .iter()
+                .flat_map(|l| l.words.iter().map(|w| (norm(&w.text), w.rect)))
+                .collect();
+            words = 0;
+            for label in record["labels"].as_array().unwrap() {
+                let button = rect_of(&label["rect"]);
+                for word in label["text"].as_str().unwrap().split_whitespace() {
+                    words += 1;
+                    if read
+                        .iter()
+                        .any(|(t, r)| *t == norm(word) && inside(button, *r))
+                    {
+                        found[i] += 1;
+                    } else if std::env::var_os("GHOST_RECALL_MISSES").is_some() {
+                        let near: Vec<&String> = read
+                            .iter()
+                            .filter(|(_, r)| inside(button, *r))
+                            .map(|(t, _)| t)
+                            .collect();
+                        eprintln!(
+                            "miss {} {} x{scale}: {word:?} read {near:?}",
+                            record["theme"], record["size"]
+                        );
+                    }
+                }
+            }
+        }
+        let theme = match record["theme"].as_str() {
+            Some("dracula") => 0,
+            Some("light") => 1,
+            _ => 2,
+        };
+        total[theme][0] += found[0];
+        total[theme][1] += found[1];
+        eprintln!(
+            "| {} | {} | {words} | {:.0} % | {:.0} % | {} | {} |",
+            record["theme"].as_str().unwrap(),
+            record["size"],
+            100.0 * found[0] as f64 / words as f64,
+            100.0 * found[1] as f64 / words as f64,
+            ms[0],
+            ms[1]
+        );
+    }
+    eprintln!(
+        "totals found (1x, 2x): dracula {:?}, light {:?}, mixed {:?}",
+        total[0], total[1], total[2]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The protected-field detector on generated forms, chosen on the tune
+/// split and measured on held-out layouts, fonts and glyphs: rows of
+/// bullets in the pixels and the fields of labels naming a secret. Prints
+/// false positives and negatives per kind, and checks that no generated
+/// secret survives OCR, with and without the compositor's report.
+/// `cargo test -p ghostd --lib native_protected_field_detection -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "requires system Pillow, Lato, Ubuntu, Noto, FreeSans and Tesseract English"]
+async fn native_protected_field_detection() {
+    use crate::desktop::perception::{Index, protect};
+    let splits = std::env::var("GHOST_PROTECTED_SPLITS").unwrap_or_else(|_| "tune,held".into());
+    for split in splits.split(',') {
+        let (dir, manifest) = fixtures("protected", split);
+        let mut counts: std::collections::BTreeMap<String, [usize; 4]> = Default::default();
+        let mut leaks = 0;
+        let mut leaks_reported = 0;
+        let mut fields = 0;
+        for record in manifest.as_array().unwrap() {
+            let frame = fixture_frame(&dir, record, vec![]);
+            let [w, h] = frame.size();
+            let mut index = Index::default();
+            if index.update(frame.clone()).await.is_none() {
+                index
+                    .update(frame.clone())
+                    .await
+                    .expect("OCR of a generated form");
+            }
+            let mut found: Vec<[u32; 4]> = protect::bullet_rows(frame.pixels(), w, [0, 0, w, h]);
+            found.extend_from_slice(index.protected(&frame).unwrap_or_default());
+            let text: String = index
+                .lines(&frame)
+                .unwrap_or_default()
+                .iter()
+                .flat_map(|l| l.words.iter().map(|w| w.text.clone()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut reported = Vec::new();
+            for field in record["fields"].as_array().unwrap() {
+                fields += 1;
+                let rect = rect_of(&field["rect"]);
+                let truth = field["protected"].as_bool().unwrap();
+                let flagged = found.iter().any(|r| {
+                    r[0] < rect[0] + rect[2]
+                        && rect[0] < r[0] + r[2]
+                        && r[1] < rect[1] + rect[3]
+                        && rect[1] < r[1] + r[3]
+                });
+                if truth && !flagged && std::env::var_os("GHOST_PROTECTED_MISSES").is_some() {
+                    let near: Vec<String> = index
+                        .lines(&frame)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|l| {
+                            l.rect[1] + l.rect[3] + 40 >= rect[1]
+                                && l.rect[1] <= rect[1] + rect[3] + 10
+                        })
+                        .map(|l| {
+                            l.words
+                                .iter()
+                                .map(|w| w.text.clone())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .collect();
+                    eprintln!(
+                        "miss {} {} {:?} layout {} size {}: near {near:?}",
+                        record["file"],
+                        field["kind"],
+                        field["label"],
+                        record["layout"],
+                        record["size"]
+                    );
+                }
+                let c = counts
+                    .entry(field["kind"].as_str().unwrap().into())
+                    .or_default();
+                c[usize::from(truth) * 2 + usize::from(flagged)] += 1;
+                if let Some(secret) = field["secret"].as_str() {
+                    if text.contains(&secret[..6]) {
+                        leaks += 1;
+                    }
+                    reported.push(rect);
+                }
+            }
+            // The compositor's report covers the same secrets: never read.
+            let masked = fixture_frame(&dir, record, reported);
+            let mut index = Index::default();
+            if index.update(masked.clone()).await.is_none() {
+                index
+                    .update(masked.clone())
+                    .await
+                    .expect("OCR of a masked form");
+            }
+            let text: String = index
+                .lines(&masked)
+                .unwrap_or_default()
+                .iter()
+                .flat_map(|l| l.words.iter().map(|w| w.text.clone()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            for field in record["fields"].as_array().unwrap() {
+                if let Some(secret) = field["secret"].as_str()
+                    && text.contains(&secret[..6])
+                {
+                    leaks_reported += 1;
+                }
+            }
+        }
+        eprintln!("split {split}: {fields} fields");
+        eprintln!("| kind | protected | flagged | missed (FN) | flagged wrongly (FP) | clear |");
+        eprintln!("|---|---|---:|---:|---:|---:|");
+        let (mut fp, mut fneg, mut pos, mut neg) = (0, 0, 0, 0);
+        for (kind, [tn, fp_k, fn_k, tp]) in &counts {
+            let truth = tp + fn_k > 0;
+            eprintln!(
+                "| {kind} | {} | {tp} | {fn_k} | {fp_k} | {tn} |",
+                if truth { "yes" } else { "no" }
+            );
+            fp += fp_k;
+            fneg += fn_k;
+            pos += tp + fn_k;
+            neg += tn + fp_k;
+        }
+        eprintln!(
+            "split {split}: false negatives {fneg}/{pos} ({:.1} %), false positives {fp}/{neg} ({:.1} %), secrets read {leaks}, read when reported {leaks_reported}",
+            100.0 * fneg as f64 / pos.max(1) as f64,
+            100.0 * fp as f64 / neg.max(1) as f64
+        );
+        assert_eq!(leaks_reported, 0, "a reported protected field was read");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

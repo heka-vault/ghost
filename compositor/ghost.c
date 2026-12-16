@@ -35,7 +35,9 @@
 #include "sway/xwayland.h"
 
 _Static_assert(sizeof(struct frame) == 256, "frame ABI");
-_Static_assert(offsetof(struct request, literal) == 64, "request ABI");
+_Static_assert(offsetof(struct request, literal) == 80, "request ABI");
+_Static_assert(sizeof(struct field) == 112, "field ABI");
+enum { HEAD = offsetof(struct request, literal) };
 _Static_assert(offsetof(struct reply, stack) == 96, "reply ABI");
 _Static_assert(sizeof(struct surface) == 80, "surface ABI");
 
@@ -46,6 +48,10 @@ static bool connected, authorized = true;
 enum { BROKER = 85 };
 static struct request mark;
 static void observe(void);
+#ifdef GHOST_FX
+// One pending pair per output slot, so a single request pairs every output.
+static bool pair_pending[OUTPUTS];
+#endif
 
 static uint64_t ns(struct timespec t) {
 	return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
@@ -73,7 +79,12 @@ void ghost_remove(struct sway_output *o) {
 	publish(o, &(struct frame){.type = REMOVED});
 	wlr_swapchain_destroy(o->ghost_clean);
 	for (int i = 0; i < OUTPUTS; ++i) {
-		if (slots[i] == o) slots[i] = NULL;
+		if (slots[i] == o) {
+			slots[i] = NULL;
+#ifdef GHOST_FX
+			pair_pending[i] = false;
+#endif
+		}
 	}
 }
 
@@ -117,12 +128,12 @@ static void sprite(struct wlr_output *out, struct frame *f, off_t base) {
 }
 
 #ifdef GHOST_FX
-static uint64_t pair_output;
 static size_t geometry(struct sway_output *o, struct window_geometry *records);
+static size_t flagged_fields(struct field *out, size_t max);
 
 static void plain(struct sway_output *o, struct frame *f, void *pixels, size_t size) {
-	if (!f->commit || pair_output != o->node.id) return;
-	pair_output = 0;
+	if (!f->commit || !pair_pending[f->slot]) return;
+	pair_pending[f->slot] = false;
 	struct wlr_swapchain *chain = NULL;
 	if (!wlr_output_configure_primary_swapchain(o->wlr_output, NULL, &chain)) return;
 	struct wlr_buffer *buf = wlr_swapchain_acquire(chain);
@@ -132,6 +143,11 @@ static void plain(struct sway_output *o, struct frame *f, void *pixels, size_t s
 		struct window_geometry records[MAX_WINDOWS];
 		size_t count = geometry(o, records);
 		size_t bytes = count * sizeof(*records);
+		// The frame's own fields, so a protected input is known with the
+		// very pixels that show it (README, "Protected fields").
+		struct field fields[MAX_FIELDS];
+		uint64_t flagged = flagged_fields(fields, MAX_FIELDS);
+		size_t field_bytes = flagged * sizeof(*fields);
 		off_t base = (OUTPUTS + f->slot) * SLOT;
 		if (texture && wlr_texture_read_pixels(texture,
 				&(struct wlr_texture_read_pixels_options){.format = f->format,
@@ -139,6 +155,8 @@ static void plain(struct sway_output *o, struct frame *f, void *pixels, size_t s
 				pwrite(PIXELS, &(uint64_t){0}, 8, base) == 8 &&
 				pwrite(PIXELS, pixels, size, base + 8) == (ssize_t)size &&
 				pwrite(PIXELS, records, bytes, base + GEOMETRY) == (ssize_t)bytes &&
+				pwrite(PIXELS, &flagged, 8, base + FIELDS_AT) == 8 &&
+				pwrite(PIXELS, fields, field_bytes, base + FIELDS_AT + 8) == (ssize_t)field_bytes &&
 				pwrite(PIXELS, &f->seq, 8, base) == 8) f->reserved = count + 1;
 		if (texture) wlr_texture_destroy(texture);
 	}
@@ -338,6 +356,72 @@ static uint64_t identity(struct wlr_surface *surface) {
 
 #include "windows.inc"
 
+// A password manager by its application identity, lower case. The surface
+// is protected whole; nothing it shows is read or sent.
+static bool protected_app(struct wlr_surface *surface) {
+	struct wlr_surface *top = wlr_surface_get_root_surface(surface);
+	struct sway_view *v = top ? view_from_wlr_surface(top) : NULL;
+	const char *id = v ? (view_get_app_id(v) ?: view_get_class(v)) : NULL;
+	if (!id) return false;
+	static const char *managers[] = {"keepass", "bitwarden", "1password", "seahorse",
+		"enpass", "kwallet", "passwordsafe", "lastpass", "dashlane", "nordpass",
+		"protonpass", "proton-pass", "proton.pass", "org.gnome.world.secrets",
+		"keeper", "gopass", "qtpass", "authenticator", "org.gnome.keyring"};
+	char *lower = g_ascii_strdown(id, -1);
+	bool found = false;
+	for (size_t i = 0; !found && i < sizeof(managers) / sizeof(*managers); ++i) {
+		found = strstr(lower, managers[i]) != NULL;
+	}
+	g_free(lower);
+	return found;
+}
+
+struct field_walk {
+	struct field *out;
+	size_t max, n;
+	bool flagged;
+};
+
+static void field_of(struct wlr_scene_buffer *buf, int x, int y, void *data) {
+	struct field_walk *w = data;
+	struct wlr_scene_surface *s = wlr_scene_surface_try_from_buffer(buf);
+	if (!s || w->n >= w->max) return;
+	struct wlr_box clip;
+	wlr_scene_node_visible_bounds(&buf->node, &clip);
+	struct field f = {.surface = identity(s->surface),
+		.scale_milli = (uint64_t)s->surface->current.scale * 1000,
+		.visible = {clip.x, clip.y, clip.x + clip.width, clip.y + clip.height}};
+	struct sway_text_input *t;
+	wl_list_for_each(t, &seat->im_relay.text_inputs, link) {
+		struct wlr_text_input_v3 *in = t->input;
+		if (in->focused_surface != s->surface || !in->current_enabled) continue;
+		f.flags |= TEXT_ENABLED;
+		f.purpose = in->current.content_type.purpose;
+		f.hint = in->current.content_type.hint;
+		// Purpose password (8) or PIN (9); hint hidden text (64) or sensitive data (128).
+		if (f.purpose == 8 || f.purpose == 9 || (f.hint & (64 | 128))) f.flags |= PROTECTED_INPUT;
+		struct wlr_box c = in->current.cursor_rectangle;
+		f.cursor[0] = x + c.x;
+		f.cursor[1] = y + c.y;
+		f.cursor[2] = c.width;
+		f.cursor[3] = c.height;
+	}
+	if (protected_app(s->surface)) f.flags |= PROTECTED_APP;
+	if (!w->flagged || f.flags) w->out[w->n++] = f;
+}
+
+static size_t walk_fields(struct field *out, size_t max, bool flagged) {
+	struct field_walk walk = {out, max, 0, flagged};
+	wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, field_of, &walk);
+	return walk.n;
+}
+
+#ifdef GHOST_FX
+static size_t flagged_fields(struct field *out, size_t max) {
+	return walk_fields(out, max, true);
+}
+#endif
+
 static void describe(struct wlr_scene_buffer *buf, int x, int y, void *data) {
 	struct reply *r = data;
 	struct wlr_scene_surface *s = wlr_scene_surface_try_from_buffer(buf);
@@ -405,13 +489,24 @@ static void observe(void) {
 			fresh.enabled++;
 		}
 	}
-	if (memcmp(&fresh, &view, sizeof(view)) || memcmp(old, layout, sizeof(old)) ||
+	// The epoch is the scene's structure: which surfaces, where, stacked how,
+	// who has focus, grabs and the outputs. A client's commit (a caret
+	// blink, a repaint after a plain view) or the pointer's own motion is
+	// not a new scene; the hit, the keyboard destination and the target's
+	// own damage are checked with every input instead.
+	static struct reply shape_old;
+	struct reply shape = fresh;
+	shape.x = shape.y = 0;
+	shape.text_serial = 0;
+	for (size_t i = 0; i < shape.count && i < 128; ++i) shape.stack[i].commit = 0;
+	if (memcmp(&shape, &shape_old, sizeof(shape)) || memcmp(old, layout, sizeof(old)) ||
 			op != seat->seatop_impl) {
 		epoch++;
-		view = fresh;
+		shape_old = shape;
 		memcpy(old, layout, sizeof(old));
 		op = seat->seatop_impl;
 	}
+	view = fresh;
 }
 
 static bool in_transition, pending_loss;
@@ -564,6 +659,27 @@ static void watch_seat(void) {
 	if (!watchdog || !stop_source) abort();
 }
 
+// The pointer, in buffer pixels of o, lies inside the request's box.
+static bool pointer_in_box(struct request *r, struct sway_output *o) {
+	struct wlr_cursor *c = seat->cursor->cursor;
+	if (!r->box[2] || !r->box[3] || o->wlr_output->transform) return false;
+	double s = o->wlr_output->scale;
+	double x = (c->x - o->lx) * s, y = (c->y - o->ly) * s;
+	return x >= r->box[0] && y >= r->box[1] &&
+		x < r->box[0] + r->box[2] && y < r->box[1] + r->box[3];
+}
+
+// Pending damage that matters to this input. Text and keys go to the
+// keyboard destination by identity; a pointer input with a box cares only
+// for damage over its target; without a box, any damage on the output.
+static bool damaged(struct request *r, struct sway_output *o) {
+	pixman_region32_t *d = &o->scene_output->damage_ring.current;
+	if (!pixman_region32_not_empty(d) || r->op == TEXT || r->op == KEY || r->op == TAP) return false;
+	if (!r->box[2] || !r->box[3]) return true;
+	pixman_box32_t b = {r->box[0], r->box[1], r->box[0] + r->box[2], r->box[1] + r->box[3]};
+	return pixman_region32_contains_rectangle(d, &b) != PIXMAN_REGION_OUT;
+}
+
 static int dispatch(struct request *r, struct sway_output *o) {
 	struct wlr_output *out = o->wlr_output;
 	struct wlr_cursor *c = seat->cursor->cursor;
@@ -585,7 +701,9 @@ static int dispatch(struct request *r, struct sway_output *o) {
 		wlr_box_transform(&p, &p, out->transform, out->width, out->height);
 		double x = o->lx + p.x / (double)out->scale;
 		double y = o->ly + p.y / (double)out->scale;
-		if (!hit(x, y) || !wlr_cursor_warp(c, NULL, x, y)) return CHANGED;
+		struct wlr_surface *under = hit(x, y);
+		if (!under || (r->surface && identity(under) != r->surface) ||
+				!wlr_cursor_warp(c, NULL, x, y)) return CHANGED;
 		cursor_unhide(seat->cursor);
 		seatop_pointer_motion(seat, now() / 1000000);
 		wlr_seat_pointer_notify_frame(seat->wlr_seat);
@@ -604,9 +722,15 @@ static int dispatch(struct request *r, struct sway_output *o) {
 		return SUBMITTED;
 	}
 	if (r->op == BUTTON || r->op == CLICK || r->op == WHEEL || r->op == AXIS) {
-		if (!view.hit || view.hit != view.pointer ||
+		// Bound: the surface the request resolved to is the one under the
+		// pointer, and a press lands inside its target box.
+		if (!view.hit || view.hit != view.pointer || !r->surface || view.hit != r->surface ||
 				wlr_output_layout_output_at(root->output_layout, c->x, c->y) != out) return CHANGED;
+		if ((r->op == CLICK || (r->op == BUTTON && r->b)) && !pointer_in_box(r, o)) return CHANGED;
 	} else {
+		// Bound: text and keys go to the keyboard destination the request
+		// resolved to, or nowhere. Never redirected.
+		if (!r->surface || r->surface != view.keyboard) return CHANGED;
 		bool visible = false;
 		for (size_t i = 0; i < view.count; ++i) {
 			struct surface *v = &view.stack[i];
@@ -627,9 +751,13 @@ static int dispatch(struct request *r, struct sway_output *o) {
 			if (!ready) return UNAVAILABLE;
 			// X focus and the IM context cannot be checked atomically.
 			// The bridge checks X focus again and drops overdue submissions.
-			r->a = x->window_id;
-			r->b = now() + 50000000;
-			if (send(84, &r->a, 16 + strlen(r->literal), MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
+			// The bridge reads XID, deadline and literal back to back.
+			uint64_t head[2] = {x->window_id, now() + 50000000};
+			size_t n = strlen(r->literal);
+			char message[16 + sizeof(r->literal)];
+			memcpy(message, head, 16);
+			memcpy(message + 16, r->literal, n);
+			if (send(84, message, 16 + n, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
 				return UNAVAILABLE;
 			}
 			serial++;
@@ -704,6 +832,7 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 		return SUBMITTED;
 	case SCAN:
 		if (len || !r->b || !r->a || view.hit != (uint64_t)r->a || view.pointer != view.hit) return CHANGED;
+		r->surface = view.hit;
 		r->a = 0;
 		r->op = WHEEL;
 		return dispatch(r, o);
@@ -721,6 +850,7 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 			memcpy(&p, r->literal, 4);
 			double scale = o->wlr_output->scale;
 			if (identity(hit(o->lx + p.x / scale, o->ly + p.y / scale)) != drag.id) return CHANGED;
+			r->surface = drag.id;
 			r->op = MOVE;
 			r->a = p.x;
 			r->b = p.y;
@@ -729,6 +859,15 @@ static int desktop(struct request *r, size_t len, struct sway_output *o) {
 		r->op = BUTTON;
 		r->a = 272;
 		r->b = phase == PRESS;
+		r->surface = drag.id;
+		if (phase == PRESS) {
+			// The press is where the pointer already rests on the dragged surface.
+			struct wlr_cursor *c = seat->cursor->cursor;
+			double s = o->wlr_output->scale;
+			r->box[0] = (uint16_t)MAX(0, (c->x - o->lx) * s);
+			r->box[1] = (uint16_t)MAX(0, (c->y - o->ly) * s);
+			r->box[2] = r->box[3] = 1;
+		}
 		int status = dispatch(r, o);
 		if (!held[272]) drag.id = 0;
 		return status;
@@ -741,9 +880,9 @@ static struct wl_event_source *source;
 static int command(int fd, uint32_t mask, void *data) {
 	struct request r = {0};
 	ssize_t len = recv(fd, &r, sizeof(r), MSG_DONTWAIT | MSG_TRUNC);
-	if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) || len < 64 || len > 4064) {
+	if ((mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) || len < HEAD || len > HEAD + 4000) {
 #ifdef GHOST_FX
-		pair_output = 0;
+		memset(pair_pending, 0, sizeof(pair_pending));
 #endif
 		connected = false;
 		revoke_seat();
@@ -781,10 +920,14 @@ static int command(int fd, uint32_t mask, void *data) {
 		}
 		list_free(results);
 #endif
-	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS) {
+	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS || r.op == FIELDS) {
 		if (!o || !r.seq || o->ghost_seq != r.seq || epoch != r.epoch ||
 				o->ghost_epoch != epoch || generation != r.generation) result.status = CHANGED;
-		if (!result.status && r.op == WINDOWS) {
+		if (!result.status && r.op == FIELDS) {
+			static struct field all[128];
+			result.count = 0;
+			extra = (struct iovec){all, walk_fields(all, 128, false) * sizeof(*all)};
+		} else if (!result.status && r.op == WINDOWS) {
 			result.count = 0;
 			extra = (struct iovec){windows, window_count * sizeof(*windows)};
 		} else if (!result.status && r.op == LIST_MARKS) {
@@ -793,7 +936,7 @@ static int command(int fd, uint32_t mask, void *data) {
 		}
 	} else if (r.op == DRAW) {
 		if (!o || view.status || r.generation != generation || r.epoch != epoch ||
-				!ghost_draw(r.output, r.literal, len - 64, o->wlr_output->width, o->wlr_output->height)) {
+				!ghost_draw(r.output, r.literal, len - HEAD, o->wlr_output->width, o->wlr_output->height)) {
 			result.status = CHANGED;
 		} else {
 			mark.output = 0;
@@ -801,11 +944,16 @@ static int command(int fd, uint32_t mask, void *data) {
 		}
 #ifdef GHOST_FX
 	} else if (r.op == PAIRED) {
-		if (!o || view.status || r.generation != generation) {
+		// Output zero pairs every output in this one request.
+		if ((r.output && !o) || view.status || r.generation != generation) {
 			result.status = CHANGED;
 		} else {
-			pair_output = o->node.id;
-			wlr_output_schedule_frame(o->wlr_output);
+			for (int i = 0; i < OUTPUTS; ++i) {
+				if (slots[i] && slots[i]->enabled && (!r.output || slots[i] == o)) {
+					pair_pending[i] = true;
+					wlr_output_schedule_frame(slots[i]->wlr_output);
+				}
+			}
 		}
 #endif
 	} else if (r.op == SAMPLE || r.op == MARK || r.op == CLEAR) {
@@ -834,17 +982,17 @@ static int command(int fd, uint32_t mask, void *data) {
 			if (poll(&owner, 1, 0) == 0 && !view.status && o && r.seq && o->ghost_seq == r.seq &&
 					r.epoch == epoch && epoch == o->ghost_epoch && r.generation == generation &&
 					(!o->ghost_early || (r.op == MOVE && !held[272] && !held[273] && !held[274])) &&
-					!pixman_region32_not_empty(&o->scene_output->damage_ring.current) &&
+					!damaged(&r, o) &&
 					now() - o->ghost_sample < 100000000 && !cancelled()) {
 				if (r.op == AUTHORIZE && !authorized && !uncertain) {
 					authorized = true;
 					epoch++;
 					result.status = SUBMITTED;
 					repaint();
-				} else if (!authorized || (r.op == TEXT && memchr(r.literal, 0, len - 64))) {
+				} else if (!authorized || (r.op == TEXT && memchr(r.literal, 0, len - HEAD))) {
 					result.status = UNAVAILABLE;
 				} else {
-					result.status = desktop(&r, len - 64, o);
+					result.status = desktop(&r, len - HEAD, o);
 				}
 			}
 		}

@@ -1,0 +1,22 @@
+{
+  "name": "count meetings in a month",
+  "examples": [
+    "Count my meetings in December",
+    "How many meetings are in May"
+  ],
+  "family": "answer",
+  "pattern": "(?:count(?: my)? meetings?[. \u2026]+in|how many meetings? (?:are (?:there )?)?in|go back to|check) (?<month>january|february|march|april|may|june|july|august|september|october|november|december)(?: again| and confirm the count)?(?: after the view settles)?",
+  "slots": [
+    "month"
+  ],
+  "steps": [
+    {
+      "op": "answer",
+      "target": "$month",
+      "expect": "count"
+    }
+  ],
+  "forbid": [
+    "edit"
+  ]
+}

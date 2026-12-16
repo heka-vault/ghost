@@ -1,0 +1,20 @@
+{
+  "name": "read visible information",
+  "examples": [
+    "Read the checkout total now",
+    "Which one is cheaper"
+  ],
+  "family": "read",
+  "pattern": "(?:read|check|verify|confirm|which one is|what is|what's|show me)(?: the| my| whether)? (?<topic>.+?)",
+  "slots": [
+    "topic"
+  ],
+  "steps": [
+    {
+      "op": "read",
+      "target": "$topic",
+      "expect": "visible"
+    }
+  ],
+  "forbid": []
+}

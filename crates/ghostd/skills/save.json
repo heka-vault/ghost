@@ -1,0 +1,20 @@
+{
+  "name": "save the session",
+  "examples": [
+    "Save here"
+  ],
+  "family": "activate",
+  "pattern": "save(?: here| my progress| this session)?",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Save",
+      "expect": "changed",
+      "contains": "saved"
+    }
+  ],
+  "forbid": [
+    "load"
+  ]
+}

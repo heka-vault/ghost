@@ -1,0 +1,18 @@
+{
+  "name": "place two windows side by side",
+  "examples": [
+    "Put these two side by side",
+    "Keep our board and timer beside these photos while I browse"
+  ],
+  "family": "window",
+  "pattern": "put these two side by side|keep (?:our |the )?board and timer beside these photos while i browse",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Side by side",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

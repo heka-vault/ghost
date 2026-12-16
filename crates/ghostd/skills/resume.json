@@ -1,0 +1,17 @@
+{
+  "name": "clear the mark and resume",
+  "examples": [
+    "Clear the mark and resume the lesson"
+  ],
+  "family": "activate",
+  "pattern": "clear the mark and resume the lesson",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Clear & Resume",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

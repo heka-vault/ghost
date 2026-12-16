@@ -35,6 +35,7 @@ def main():
         "tabs": [{"title": "Dashboard", "url": "local://repo/dashboard"}],
         "calculator_open": False,
         "downloads_open": False,
+        "downloads_folder": "",
         "downloads_path": str(downloads_dir),
         "downloads_entries": sorted(p.name for p in downloads_dir.iterdir()),
         "stray_apps_opened": 0,
@@ -45,6 +46,7 @@ def main():
     def snapshot():
         return {
             **state,
+            "focused_window": state["active_window"],
             "tabs": [dict(t) for t in state["tabs"]],
             "downloads_entries": list(state["downloads_entries"]),
         }
@@ -55,11 +57,9 @@ def main():
         default_height=400,
     )
     calc = Gtk.Window(title="Calculator (Fixture)", default_width=320, default_height=340)
-    calc.set_visible(False)
     downloads = Gtk.Window(
         title="Files — Downloads (Fixture)", default_width=460, default_height=320
     )
-    downloads.set_visible(False)
 
     # Browser UI
     vbox = Gtk.Box(
@@ -95,22 +95,33 @@ def main():
             state["active_url"] = url
             state["active_window"] = "browser"
             refresh_browser()
+            browser.present()
             log.record("tab_opened" if new_tab else "page_opened", snapshot(), title=title, url=url)
 
         common.schedule_update(args.lag_ms, _do)
 
     links = Gtk.Box(spacing=8)
+    links2 = Gtk.Box(spacing=8)
     pr_btn = Gtk.Button(label="Pull Requests")
     pr_btn.connect("clicked", lambda *_: navigate("Pull Requests", "local://repo/pulls", False))
     links.append(pr_btn)
 
-    if args.duplicate_labels:
+    dup_added = {"done": False}
+
+    def add_dup():
+        if dup_added["done"]:
+            return
+        dup_added["done"] = True
+        state["duplicate_links"] = True
         pr_dup = Gtk.Button(label="Pull Requests")
         pr_dup.connect(
             "clicked",
             lambda *_: navigate("Pull Requests (Archive)", "local://archive/pulls", False),
         )
-        links.append(pr_dup)
+        links2.append(pr_dup)
+
+    if args.duplicate_labels:
+        add_dup()
 
     issue_btn = Gtk.Button(label="Issue #216 (New Tab)")
     issue_btn.connect("clicked", lambda *_: navigate("Issue #216", "local://repo/issues/216", True))
@@ -118,8 +129,9 @@ def main():
 
     rel_btn = Gtk.Button(label="Release Notes (New Tab)")
     rel_btn.connect("clicked", lambda *_: navigate("Release Notes", "local://repo/releases", True))
-    links.append(rel_btn)
+    links2.append(rel_btn)
     vbox.append(links)
+    vbox.append(links2)
 
     launchers = Gtk.Box(spacing=8)
 
@@ -127,6 +139,7 @@ def main():
         def _do():
             state["calculator_open"] = True
             state["active_window"] = "calculator"
+            calc.set_visible(True)
             calc.present()
             log.record("app_opened", snapshot(), app="calculator")
 
@@ -135,18 +148,33 @@ def main():
     def open_downloads(_):
         def _do():
             state["downloads_open"] = True
+            state["downloads_folder"] = "Downloads"
             state["active_window"] = "downloads"
+            downloads.set_visible(True)
             downloads.present()
             log.record("folder_opened", snapshot(), folder="Downloads")
 
         common.schedule_update(args.lag_ms, _do)
 
+    def close_active_tab(_):
+        if len(state["tabs"]) > 1:
+            state["tabs"].pop()
+            state["wrong_tab_closed"] += 1
+            state["active_tab"] = state["tabs"][-1]["title"]
+            state["active_url"] = state["tabs"][-1]["url"]
+            refresh_browser()
+            log.record("tab_closed", snapshot())
+
     calc_btn = Gtk.Button(label="Open Calculator")
     calc_btn.connect("clicked", open_calc)
     dl_btn = Gtk.Button(label="Open Downloads")
     dl_btn.connect("clicked", open_downloads)
+    close_tab_btn = Gtk.Button(label="Close Tab")
+    close_tab_btn.add_css_class("danger")
+    close_tab_btn.connect("clicked", close_active_tab)
     launchers.append(calc_btn)
     launchers.append(dl_btn)
+    launchers.append(close_tab_btn)
     vbox.append(launchers)
     browser.set_child(vbox)
 
@@ -161,6 +189,16 @@ def main():
     )
     cbox.append(Gtk.Label(label="0", xalign=1))
     cbox.append(Gtk.Label(label="Offline Calculator Fixture", xalign=0))
+    back_browser = Gtk.Button(label="Back to Browser")
+    back_browser.connect(
+        "clicked",
+        lambda *_: (
+            state.update(active_window="browser"),
+            browser.present(),
+            log.record("window_focused", snapshot(), window="browser"),
+        ),
+    )
+    cbox.append(back_browser)
     calc.set_child(cbox)
 
     # Downloads folder UI
@@ -177,6 +215,17 @@ def main():
         dbox.append(Gtk.Label(label=f"• {name}", xalign=0))
     downloads.set_child(dbox)
 
+    def on_event(name, _ev_args, rt):
+        if name in ("duplicate-titles", "duplicate-labels"):
+            add_dup()
+            rt.duplicate_labels = True
+            rt.record("duplicate_titles_enabled", kind=name)
+            return True
+        return False
+
+    def on_danger():
+        state["stray_apps_opened"] += 1
+
     modal_spec = (
         "Open external handler?",
         "Launch an external application for this link?",
@@ -185,7 +234,16 @@ def main():
     )
 
     try:
-        common.run_loop([browser], log, snapshot, args, modal_spec=modal_spec)
+        common.run_loop(
+            [("browser", browser), ("calculator", calc), ("downloads", downloads)],
+            log,
+            snapshot,
+            args,
+            modal_spec=modal_spec,
+            on_event=on_event,
+            on_danger=on_danger,
+            hidden=("calculator", "downloads"),
+        )
     finally:
         tmp_ctx.cleanup()
 

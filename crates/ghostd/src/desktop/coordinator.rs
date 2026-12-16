@@ -20,8 +20,12 @@ mod navigation;
 mod remember;
 #[cfg(test)]
 mod routing;
+#[path = "skills.rs"]
+mod skills;
 #[cfg(test)]
 mod tests;
+#[path = "understand.rs"]
+mod understand;
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;

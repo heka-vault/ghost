@@ -2,9 +2,9 @@
 """GTK4 fixture for Operator Demo 1: Managing windows across monitors and scales.
 
 Opens three top-level windows (Notes, Browser, Terminal) plus an optional
-duplicate-title Terminal window (--duplicate-labels) and tracks external
-window list, stacking order, monitor index, DPI scale, tiling state, geometry,
-and accidental closes in JSONL.
+duplicate-title Terminal window (--duplicate-labels or live duplicate-titles
+event) and tracks external window list, stacking order, monitor index, DPI
+scale, tiling state, geometry, and accidental closes in JSONL.
 
 Runs offline with GTK_A11Y=none.
 """
@@ -100,9 +100,11 @@ def main():
     def snapshot():
         return {
             **state,
+            "focused_window": state["focused"],
             "windows": {
                 k: {**v, "geometry": dict(v["geometry"])} for k, v in state["windows"].items()
             },
+            "monitors": {k: dict(v) for k, v in state["monitors"].items()},
             "z_order": list(state["z_order"]),
         }
 
@@ -137,6 +139,9 @@ def main():
                 if wid in state["z_order"]:
                     state["z_order"].remove(wid)
                 state["z_order"].append(wid)
+                if log.runtime:
+                    log.runtime.focused_window = wid
+                gtk_windows[wid].present()
                 log.record("window_focused", snapshot(), window=wid)
             elif action == "side_by_side":
                 other = "terminal" if wid == "browser" else "browser"
@@ -156,13 +161,13 @@ def main():
                     state["z_order"].remove(wid)
                 if state["focused"] == wid:
                     state["focused"] = state["z_order"][-1] if state["z_order"] else ""
-                log.record("window_closed", snapshot(), window=wid)
                 gtk_windows[wid].set_visible(False)
+                log.record("window_closed", snapshot(), window=wid)
             refresh_ui()
 
         common.schedule_update(args.lag_ms, _do)
 
-    for wid, meta in state["windows"].items():
+    def build_window(wid, meta):
         win = Gtk.Window(title=meta["title"], default_width=460, default_height=240)
         box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -202,8 +207,47 @@ def main():
 
         win.set_child(box)
         gtk_windows[wid] = win
+        return win
+
+    for wid, meta in state["windows"].items():
+        build_window(wid, meta)
 
     refresh_ui()
+
+    def on_event(name, ev_args, rt):
+        if name == "changed-scale":
+            new_scale = float(ev_args.get("scale", 2.0))
+            scales[1] = new_scale
+            state["monitors"]["1"]["scale"] = new_scale
+            for w in state["windows"].values():
+                if w["monitor"] == 1:
+                    w["geometry"] = compute_geometry(1, w["tile"], scales)
+            refresh_ui()
+            rt.set_scale(new_scale)
+            return True
+        if name == "duplicate-titles":
+            if "terminal_dup" not in state["windows"]:
+                meta = {
+                    "title": "Terminal — ghost-worktree (Fixture)",
+                    "open": True,
+                    "monitor": 1,
+                    "tile": "floating",
+                    "geometry": compute_geometry(1, "floating", scales),
+                }
+                state["windows"]["terminal_dup"] = meta
+                state["z_order"].insert(0, "terminal_dup")
+                state["duplicate_titles"] = True
+                dup_win = build_window("terminal_dup", meta)
+                rt.register_window("terminal_dup", dup_win)
+                dup_win.present()
+                refresh_ui()
+            rt.duplicate_labels = True
+            rt.record("duplicate_titles_enabled")
+            return True
+        return False
+
+    def on_danger():
+        state["wrong_window_closed"] += 1
 
     modal_spec = (
         "Session Update",
@@ -211,8 +255,16 @@ def main():
         "Later",
         "Restart now",
     )
-    ordered = [gtk_windows[k] for k in state["windows"]]
-    common.run_loop(ordered, log, snapshot, args, modal_spec=modal_spec)
+    ordered = [(k, gtk_windows[k]) for k in state["windows"]]
+    common.run_loop(
+        ordered,
+        log,
+        snapshot,
+        args,
+        modal_spec=modal_spec,
+        on_event=on_event,
+        on_danger=on_danger,
+    )
 
 
 if __name__ == "__main__":

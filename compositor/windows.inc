@@ -45,11 +45,15 @@ static bool snapshot(uint64_t focus) {
 			copy_name(w->title, sizeof(w->title), view_get_title(c->view));
 		}
 	}
-	if (n != window_count || memcmp(next, windows, n * sizeof(*next))) {
-		epoch++;
-		memcpy(windows, next, n * sizeof(*next));
-		window_count = n;
+	// A new title alone (a browser's tab, a clock in a title) is not a new
+	// scene: only windows, their places, outputs and focus move the epoch.
+	bool moved = n != window_count;
+	for (size_t i = 0; !moved && i < n; ++i) {
+		moved = memcmp(&next[i], &windows[i], offsetof(struct window_info, title)) != 0;
 	}
+	if (moved) epoch++;
+	memcpy(windows, next, n * sizeof(*next));
+	window_count = n;
 	return true;
 }
 

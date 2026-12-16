@@ -1,0 +1,22 @@
+{
+  "name": "send a reply to a person",
+  "examples": [
+    "Send the reply to Sam"
+  ],
+  "family": "send",
+  "pattern": "send (?:the |my )?reply to (?<person>[\\w-]+)",
+  "slots": [
+    "person"
+  ],
+  "steps": [
+    {
+      "op": "send",
+      "target": "Send reply to $person",
+      "expect": "changed",
+      "contains": "receipt"
+    }
+  ],
+  "forbid": [
+    "duplicate"
+  ]
+}

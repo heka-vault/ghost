@@ -1,0 +1,23 @@
+{
+  "name": "select a payment method",
+  "examples": [
+    "Change payment to pay on delivery",
+    "Switch to pay on delivery"
+  ],
+  "family": "activate",
+  "pattern": "(?:change(?: payment)? to|switch to|choose|select) (?<method>pay on delivery|saved card)",
+  "slots": [
+    "method"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "$method",
+      "expect": "changed",
+      "contains": "payment"
+    }
+  ],
+  "forbid": [
+    "order"
+  ]
+}

@@ -405,9 +405,9 @@ make ghost-session-check</code></pre>
           <li>
             <strong>The decision engine sees only what a decision needs.</strong> After you address Ghost, the words of a
             request and small crops of the screen go to Jev, through TypeSafe's API, to answer one question at a time.
-            Holding back a crop that shows a password or another protected field is designed and not built yet: today
-            Ghost cannot tell from pixels that a field is protected, so treat anything visible near what you ask about as
-            something that may be sent.
+            A field that an app marks as a password or PIN is masked before Ghost reads the screen and is never sent.
+            For a field the app does not mark, Ghost goes by how it looks, and in our tests that missed about one
+            secret in ten, so treat an unmasked secret visible near what you ask about as something that may be sent.
           </li>
           <li>
             <strong>Coding agents get what you tell them.</strong> Words you address to a thread in T3 Code go to that

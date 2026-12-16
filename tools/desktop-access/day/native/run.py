@@ -51,13 +51,31 @@ class Seat:
         self.frames.settimeout(1)
         self.permit = 0
 
-    def call(self, op, f=(0,) * 32, a=0, b=0, text=""):
-        self.permit += 1
+    def send(self, op, f, a, b, surface, box, text, permit=0):
         self.control.send(
-            struct.pack("8q", op, f[1], f[2], f[5], f[30], self.permit, a, b)
+            struct.pack("8qQ4H", op, f[1], f[2], f[5], f[30], permit, a, b, surface, *box)
             + (text if isinstance(text, bytes) else text.encode())
         )
-        data = self.control.recv(21000)
+        return self.control.recv(21000)
+
+    def bound(self, op, f):
+        """Protocol v2: the surface an input resolved to, on its own frame."""
+        if op not in (4, 5, 6, 7, 10, 11, 13):
+            return 0, (0, 0, 0, 0)
+        seen = struct.unpack_from("12q", self.send(14, f, 0, 0, 0, (0, 0, 0, 0), b""))
+        if seen[0]:
+            return 0, (0, 0, 0, 0)
+        if op in (5, 7, 11):
+            return seen[5], (0, 0, 0, 0)
+        scale = f[12] / 1000
+        x = max(0, int((seen[8] / 1000 - f[8]) * scale))
+        y = max(0, int((seen[9] / 1000 - f[9]) * scale))
+        return seen[4], (x, y, 1, 1)
+
+    def call(self, op, f=(0,) * 32, a=0, b=0, text=""):
+        surface, box = self.bound(op, f)
+        self.permit += 1
+        data = self.send(op, f, a, b, surface, box, text, self.permit)
         if op in (17, 21):
             return struct.unpack("12q", data[:96]), data[96:]
         return struct.unpack(f"{len(data) // 8}q", data)

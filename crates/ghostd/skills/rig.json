@@ -1,0 +1,23 @@
+{
+  "name": "match each rig to its reference",
+  "examples": [
+    "Match each rig to its reference"
+  ],
+  "family": "edit",
+  "pattern": "match (?:each|every) rig to its reference",
+  "slots": [],
+  "steps": [
+    {
+      "op": "read",
+      "target": "reference",
+      "expect": "visible"
+    },
+    {
+      "op": "edit",
+      "target": "Match references",
+      "expect": "changed",
+      "contains": "matched"
+    }
+  ],
+  "forbid": []
+}

@@ -45,7 +45,21 @@ pub(super) async fn collect(mut child: Child, image: Vec<u8>) -> Option<Vec<u8>>
     status.success().then_some(bytes)
 }
 
-pub(super) fn image(pixels: &[u8], width: u32, format: VideoFormat, crop: Rect) -> Option<Vec<u8>> {
+/// The grey page Tesseract reads: `crop` of the frame, protected `masks`
+/// filled with the paper beside them before anything else, and every side
+/// multiplied by `scale` (1 to 4) so small glyphs reach the height Tesseract
+/// reads best. [parse] divides the boxes back.
+pub(super) fn image(
+    pixels: &[u8],
+    width: u32,
+    format: VideoFormat,
+    crop: Rect,
+    scale: u32,
+    masks: &[Rect],
+) -> Option<Vec<u8>> {
+    if !(1..=4).contains(&scale) {
+        return None;
+    }
     let (r, b) = match format {
         VideoFormat::BGRx | VideoFormat::BGRA => (2, 0),
         VideoFormat::RGBx | VideoFormat::RGBA => (0, 2),
@@ -60,16 +74,47 @@ pub(super) fn image(pixels: &[u8], width: u32, format: VideoFormat, crop: Rect) 
             ((77 * u32::from(p[r]) + 150 * u32::from(p[1]) + 29 * u32::from(p[b])) >> 8) as u8
         }));
     }
+    super::protect::mask_grey(&mut grey, crop, masks);
+    islands(&mut grey, w);
     polarity(&mut grey, w);
-    let mut bytes = format!("P5\n{w} {h}\n255\n").into_bytes();
-    let header = bytes.len();
-    bytes.extend_from_slice(&grey);
     if w > 0 {
-        for row in bytes[header..].chunks_exact_mut(w) {
+        for row in grey.chunks_exact_mut(w) {
             contrast(row);
         }
     }
+    let (grey, w, h) = if scale > 1 {
+        (
+            enlarge(&grey, w, h, scale as usize),
+            w * scale as usize,
+            h * scale as usize,
+        )
+    } else {
+        (grey, w, h)
+    };
+    let mut bytes = format!("P5\n{w} {h}\n255\n").into_bytes();
+    bytes.extend_from_slice(&grey);
     Some(bytes)
+}
+
+/// Bilinear enlargement by a whole factor, sampling pixel centres.
+fn enlarge(grey: &[u8], w: usize, h: usize, k: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * k * h * k];
+    if w == 0 || h == 0 {
+        return out;
+    }
+    let at = |x: usize, y: usize| f32::from(grey[y.min(h - 1) * w + x.min(w - 1)]);
+    for oy in 0..h * k {
+        let sy = ((oy as f32 + 0.5) / k as f32 - 0.5).max(0.0);
+        let (y0, fy) = (sy as usize, sy.fract());
+        for ox in 0..w * k {
+            let sx = ((ox as f32 + 0.5) / k as f32 - 0.5).max(0.0);
+            let (x0, fx) = (sx as usize, sx.fract());
+            let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1, y0) * fx;
+            let bottom = at(x0, y0 + 1) * (1.0 - fx) + at(x0 + 1, y0 + 1) * fx;
+            out[oy * w * k + ox] = (top * (1.0 - fy) + bottom * fy).round() as u8;
+        }
+    }
+    out
 }
 
 /// A flat background darker than this is a dark surface (a Dracula button).
@@ -153,6 +198,90 @@ fn polarity(grey: &mut [u8], w: usize) {
     }
 }
 
+/// Dark surfaces too small for [polarity]'s rows: a button whose padding
+/// and letter gaps are shorter than its 16-pixel runs (labels of 10 to 16
+/// pixels). A dark surface is one four-connected region of near-equal dark
+/// grey, at least 16 by 10 pixels, filling at least half its box, away from
+/// the page's edges, with light paper just left and right of it. Inside its
+/// box the surface becomes white paper and everything else (the label's
+/// strokes) dark ink by how much lighter it is than the surface.
+fn islands(grey: &mut [u8], w: usize) {
+    if w == 0 {
+        return;
+    }
+    let h = grey.len() / w;
+    let mut label = vec![u32::MAX; w * h];
+    let mut stack = Vec::new();
+    let mut found = Vec::new();
+    for start in 0..w * h {
+        if grey[start] >= DARK || label[start] != u32::MAX {
+            continue;
+        }
+        let id = found.len() as u32;
+        let base = grey[start];
+        let (mut x0, mut y0, mut x1, mut y1, mut n) = (w, h, 0, 0, 0usize);
+        label[start] = id;
+        stack.clear();
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % w, i / w);
+            n += 1;
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+            let mut visit = |j: usize| {
+                if label[j] == u32::MAX && grey[j] < DARK && grey[j].abs_diff(base) <= SHADE {
+                    label[j] = id;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                visit(i - 1);
+            }
+            if x + 1 < w {
+                visit(i + 1);
+            }
+            if y > 0 {
+                visit(i - w);
+            }
+            if y + 1 < h {
+                visit(i + w);
+            }
+        }
+        found.push((base, [x0, y0, x1, y1], n));
+    }
+    for (id, (base, [x0, y0, x1, y1], n)) in found.into_iter().enumerate() {
+        let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+        let cy = (y0 + y1) / 2;
+        if bw < 16
+            || bh < 10
+            || n * 2 < bw * bh
+            || x0 == 0
+            || y0 == 0
+            || x1 + 1 >= w
+            || y1 + 1 >= h
+            || grey[cy * w + x0 - 1] < DARK
+            || grey[cy * w + x1 + 1] < DARK
+        {
+            continue;
+        }
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let i = y * w + x;
+                // The surface, and the holes in its letters (the same grey,
+                // enclosed by a stroke), are paper.
+                if label[i] == id as u32 || grey[i] <= base.saturating_add(SHADE) {
+                    grey[i] = 255;
+                } else {
+                    let lift = u32::from(grey[i] - base) * 255 / (255 - u32::from(base));
+                    grey[i] = 255 - lift.min(255) as u8;
+                }
+            }
+        }
+    }
+}
+
 // Faint labels on flat buttons can disappear under a screen-wide threshold.
 // Stretch only low-contrast strokes bracketed by the same flat background.
 fn contrast(row: &mut [u8]) {
@@ -181,7 +310,10 @@ fn contrast(row: &mut [u8]) {
     }
 }
 
-pub(super) fn parse(bytes: &[u8], [x, y, width, height]: Rect) -> Option<Vec<Line>> {
+/// Tesseract's TSV for an image of `crop` enlarged `scale` times: boxes are
+/// divided back to frame pixels (rounding outwards).
+pub(super) fn parse(bytes: &[u8], [x, y, width, height]: Rect, scale: u32) -> Option<Vec<Line>> {
+    let scale = scale.max(1);
     let mut rows = std::str::from_utf8(bytes).ok()?.lines();
     if rows.next()?
         != "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
@@ -216,6 +348,12 @@ pub(super) fn parse(bytes: &[u8], [x, y, width, height]: Rect) -> Option<Vec<Lin
         let top: u32 = fields.next()?.parse().ok()?;
         let w: u32 = fields.next()?.parse().ok()?;
         let h: u32 = fields.next()?.parse().ok()?;
+        let (left, top, w, h) = (
+            left / scale,
+            top / scale,
+            (left + w).div_ceil(scale) - left / scale,
+            (top + h).div_ceil(scale) - top / scale,
+        );
         let confidence: f32 = fields.next()?.parse().ok()?;
         let text = fields.next()?.trim();
         if w == 0

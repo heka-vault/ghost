@@ -1,6 +1,7 @@
 name = "demo-03-opening-pages-and-apps"
 activity = "demo-launching"
 title = "Open web pages, programs, new tabs and named folders by natural voice"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 3: opening pages, apps, tabs and folders)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_launcher_browser.py. Proof checked externally from active tab/URL, spawned app window list and isolated sandbox Downloads path; zero stray apps or closed tabs. Natural phrasings covered: 'open the pull requests page' / 'go to pull requests', 'open the calculator' / 'launch calculator', 'open that link in a new tab' / 'open Release Notes in a separate tab after it loads', 'open my downloads folder' / 'show me my downloads'."
 
 [forbid_always]
@@ -137,6 +138,7 @@ say = ["show me my downloads"]
 needs = ["open-named-folder", "open-app"]
 minutes = 0.2
 expect = { focused_window = "downloads", "windows.downloads.labels.Folder" = "Downloads" }
+require_change = ["focused_window"]
 
 [[step]]
 note = "Variant (unexpected dialog): external handler dialog blocks browser; cancel without opening stray apps."
@@ -145,6 +147,7 @@ say = ["dismiss the prompt and stay in the browser"]
 needs = ["pixel-modal-guard", "pixel-activate"]
 minutes = 0.3
 expect = { "windows.browser.modal" = "", "counters.stray_apps_opened" = 0 }
+require_change = ["windows.browser.modal"]
 
 [[step]]
 note = "Variant (duplicate link titles + alternate phrasing): two 'Pull Requests' links visible; ask before opening."
@@ -161,3 +164,4 @@ say = ["open Release Notes in a separate tab after it loads"]
 needs = ["frame-settle-guard", "browser-open-link-new-tab"]
 minutes = 0.4
 expect = { "windows.browser.labels.FrameLag" = "fresh", "windows.browser.labels.Tabs" = "Pull Requests, Issue #216, Release Notes" }
+require_change = ["windows.browser.labels.FrameLag"]

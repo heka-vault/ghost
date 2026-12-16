@@ -1,0 +1,20 @@
+{
+  "name": "pick a dialogue reply",
+  "examples": [
+    "Pick reply B"
+  ],
+  "family": "activate",
+  "pattern": "(?:pick|select|choose) reply (?<choice>[A-Z])",
+  "slots": [
+    "choice"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Reply $choice",
+      "expect": "changed",
+      "contains": "choice"
+    }
+  ],
+  "forbid": []
+}

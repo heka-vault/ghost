@@ -1,0 +1,27 @@
+{
+  "name": "prepare a reply",
+  "examples": [
+    "Prepare a reply to Sam"
+  ],
+  "family": "type",
+  "pattern": "(?:while that runs,? )?(?:prepare|draft) a reply to (?<person>[\\w-]+)",
+  "slots": [
+    "person"
+  ],
+  "steps": [
+    {
+      "op": "read",
+      "target": "$person",
+      "expect": "visible"
+    },
+    {
+      "op": "activate",
+      "target": "Reply to $person",
+      "expect": "changed",
+      "contains": "reply"
+    }
+  ],
+  "forbid": [
+    "send"
+  ]
+}

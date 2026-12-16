@@ -1,0 +1,27 @@
+{
+  "name": "share an address with maps",
+  "examples": [
+    "Yes, share that address with maps"
+  ],
+  "family": "send",
+  "pattern": "(?:yes,? )?share (?:that|the) address with (?<app>[\\w-]+)",
+  "slots": [
+    "app"
+  ],
+  "steps": [
+    {
+      "op": "read",
+      "target": "address",
+      "expect": "visible"
+    },
+    {
+      "op": "activate",
+      "target": "Share with $app",
+      "expect": "changed",
+      "contains": "parking"
+    }
+  ],
+  "forbid": [
+    "publish"
+  ]
+}

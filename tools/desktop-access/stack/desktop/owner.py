@@ -21,11 +21,39 @@ frames.settimeout(1)
 permit = 0
 
 
+# Protocol v2 (compositor/protocol.h): an input names the surface it
+# resolved to, the hit for a press or scroll, the keyboard destination for
+# keys and text, resolved here on the same frame it is sent with.
+def _bound(send, op, f):
+    if op not in (4, 5, 6, 7, 10, 11, 13):
+        return 0, (0, 0, 0, 0)
+    seen = struct.unpack_from("12q", send(14, f, 0, 0, 0, (0, 0, 0, 0), b""))
+    if seen[0]:
+        return 0, (0, 0, 0, 0)
+    if op in (5, 7, 11):
+        return seen[5], (0, 0, 0, 0)
+    scale = f[12] / 1000
+    return seen[4], (
+        max(0, int((seen[8] / 1000 - f[8]) * scale)),
+        max(0, int((seen[9] / 1000 - f[9]) * scale)),
+        1,
+        1,
+    )
+
+
+def _send(op, f, a, b, surface, box, data, value=0):
+    control.send(
+        struct.pack("8qQ4H", op, f[1], f[2], f[5], f[30], value, a, b, surface, *box) + data
+    )
+    return control.recv(16000)
+
+
 def call(op, f=(0,) * 32, a=0, b=0, data=b""):
     global permit
+    surface, box = _bound(lambda *x: _send(*x), op, f)
     permit += 1
-    control.send(struct.pack("8q", op, f[1], f[2], f[5], f[30], permit, a, b) + data)
-    return struct.unpack_from("q", control.recv(12000))[0]
+    reply = _send(op, f, a, b, surface, box, data, permit)
+    return struct.unpack_from("q", reply)[0]
 
 
 def act(op, a=0, b=0, data=b""):

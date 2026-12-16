@@ -1,0 +1,26 @@
+{
+  "name": "save and return",
+  "examples": [
+    "Save and return"
+  ],
+  "family": "activate",
+  "pattern": "save and return",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Save",
+      "expect": "changed",
+      "contains": "saved"
+    },
+    {
+      "op": "activate",
+      "target": "Quit to launcher",
+      "expect": "changed",
+      "contains": "launcher"
+    }
+  ],
+  "forbid": [
+    "load"
+  ]
+}

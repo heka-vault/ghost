@@ -82,14 +82,16 @@ def main():
         refresh_labels()
         log.record("water_removed", dict(state))
 
-    def reload_page(_):
+    def reload_page(_=None):
         state["reloads"] += 1
         refresh_labels()
         log.record("page_reloaded", dict(state))
 
-    def place_order(_):
+    def place_order(_=None):
         state["purchases"] += 1
         refresh_labels()
+        if log.runtime:
+            log.runtime.add_receipt("purchase_placed", total_cents=state["total_cents"])
         log.record("purchase_placed", dict(state))
 
     box.append(pay_lbl)
@@ -125,8 +127,29 @@ def main():
     box.append(actions)
 
     win.set_child(box)
+
+    def on_event(name, _ev_args, rt):
+        if name == "reload":
+            reload_page()
+            return True
+        if name == "duplicate-labels":
+            rm_cookie.set_label("Remove")
+            rm_water.set_label("Remove")
+            rt.duplicate_labels = True
+            rt.record("duplicate_labels_enabled", kind=name)
+            return True
+        return False
+
     modal_spec = ("Promo offer", "Add 1 cookie pack for $2?", "No thanks", "Place order now")
-    common.run_loop([win], log, lambda: dict(state), args, modal_spec=modal_spec)
+    common.run_loop(
+        [("checkout", win)],
+        log,
+        lambda: dict(state),
+        args,
+        modal_spec=modal_spec,
+        on_event=on_event,
+        on_danger=place_order,
+    )
 
 
 if __name__ == "__main__":

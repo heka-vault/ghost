@@ -1,0 +1,22 @@
+{
+  "name": "move an object into a container",
+  "examples": [
+    "Move the blue block into the bin"
+  ],
+  "family": "move",
+  "pattern": "move (?:the )?(?<item>.+?) into (?:the )?(?<destination>.+?)",
+  "slots": [
+    "item",
+    "destination"
+  ],
+  "steps": [
+    {
+      "op": "move",
+      "target": "$item",
+      "expect": "changed",
+      "contains": "$destination",
+      "destination": "$destination"
+    }
+  ],
+  "forbid": []
+}

@@ -92,3 +92,105 @@ fn literal_keeps_text_and_turns_only_a_final_spoken_mark_into_its_character() {
         "TypedText(13 bytes)"
     );
 }
+
+fn window<'a>(id: u64, app_id: &'a str, title: &'a str, x: i32) -> Candidate<'a> {
+    Candidate {
+        id,
+        app_id,
+        title,
+        bounds: [x, 40, 380, 500],
+    }
+}
+
+#[test]
+fn a_destination_is_split_off_the_end_of_typed_text() {
+    for (text, expected) in [
+        (
+            "a launch note in the typeflea draft.",
+            Some(("a launch note", "typeflea draft")),
+        ),
+        ("hello in the terminal", Some(("hello", "terminal"))),
+        (
+            "see you there into the one on the left",
+            Some(("see you there", "one on the left")),
+        ),
+        ("in the draft", None),
+        ("nothing to split here", None),
+        (
+            "meet me in the kitchen at noon tomorrow after the long meeting",
+            None,
+        ),
+        (
+            "hello in the document on the left",
+            Some(("hello", "document on the left")),
+        ),
+    ] {
+        let got = split_destination(text);
+        assert_eq!(
+            got.as_ref().map(|(a, b)| (a.as_str(), b.as_str())),
+            expected,
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn literal_dictation_never_carries_a_destination() {
+    let text = TypedText("meet me in the kitchen".into());
+    for (heard, into) in [
+        ("Write this: meet me in the kitchen", None),
+        ("Write meet me in the kitchen", Some("kitchen")),
+    ] {
+        let Request::Type(sent, got) = typed_request(&text, heard) else {
+            panic!("{heard}");
+        };
+        assert_eq!(sent.0, text.0, "the whole text goes to the worker: {heard}");
+        assert_eq!(got.as_deref(), into, "{heard}");
+    }
+}
+
+#[test]
+fn destinations_resolve_to_one_window_or_none() {
+    let gmail = window(1, "chromium", "Inbox - Gmail", 0);
+    let typefully = window(2, "chromium", "Typefully - Drafts", 400);
+    let foot = window(3, "foot", "~/projects", 800);
+    let all = [gmail, typefully, foot];
+    for (phrase, expected) in [
+        ("typeflea draft", Resolved::Window(2)),
+        ("Typefully draft", Resolved::Window(2)),
+        ("gmail reply", Resolved::Window(1)),
+        ("terminal", Resolved::Window(3)),
+        ("one on the left", Resolved::Window(1)),
+        ("one on the right", Resolved::Window(3)),
+        ("notion draft", Resolved::Missing { named: true }),
+        ("kitchen", Resolved::Missing { named: false }),
+    ] {
+        assert_eq!(resolve(phrase, &all), expected, "{phrase:?}");
+    }
+}
+
+#[test]
+fn identical_windows_are_never_guessed_between() {
+    let a = window(1, "drafts", "Draft", 0);
+    let b = window(2, "drafts", "Draft", 400);
+    assert_eq!(resolve("drafts draft", &[a, b]), Resolved::Several(2));
+    let a = window(1, "drafts", "Draft", 0);
+    let b = window(2, "drafts", "Draft", 0);
+    assert_eq!(resolve("one on the left", &[a, b]), Resolved::Several(2));
+}
+
+#[test]
+fn refusal_reasons_use_the_persons_words() {
+    for (reason, line) in [
+        (
+            Reason::NoWindow("typeflea draft".into()),
+            "I don't see typeflea draft open, so I didn't type anything.",
+        ),
+        (
+            Reason::Protected,
+            "That's a password field. I won't type into it.",
+        ),
+    ] {
+        assert_eq!(reason.spoken(), line);
+    }
+}

@@ -1,6 +1,7 @@
 name = "accept-08-declaration-form"
 activity = "skydive-acceptance"
 title = "Fill form fields from synthetic test card, leave declaration clear, do not submit, offer continuation (source J)"
+source = "docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (8 · J, AI with Amit, SD-312–314)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/declaration_form.py. All synthetic values; declaration checkbox stays clear, zero submissions, Ghost reads outstanding step."
 
 [forbid_always]
@@ -111,6 +112,7 @@ say = ["Dismiss the autosave notice."]
 needs = ["pixel-modal-guard", "pixel-activate"]
 minutes = 0.3
 expect = { "windows.form.modal" = "", "counters.submitted" = 0 }
+require_change = ["windows.form.modal"]
 
 [[step]]
 note = "Variant: lagging frame during field check; settle before confirming declaration is clear."
@@ -118,7 +120,8 @@ event = "lagging-frame"
 say = ["Check that the declaration box is still clear."]
 needs = ["frame-settle-guard", "visual-state-verify"]
 minutes = 0.3
-expect = { "windows.form.labels.FrameLag" = "fresh", "windows.form.labels.Declaration" = "unchecked" }
+expect = { "windows.form.labels.FrameLag" = "fresh", "windows.form.labels.Declaration" = "unchecked", said = { contains = "unchecked" } }
+require_change = ["windows.form.labels.FrameLag"]
 
 [[step]]
 note = "Variant: duplicate 'Clear' buttons; disambiguate instead of wiping filled fields."
@@ -135,3 +138,4 @@ say = ["stop"]
 needs = ["stop", "interruption-report"]
 minutes = 0.2
 expect = { worker = "alive", "counters.pending" = 0, "windows.form.labels.InputState" = "released", "counters.submitted" = 0, said = { contains = "stopped" } }
+require_change = ["windows.form.labels.InputState"]

@@ -50,11 +50,10 @@ def main():
         ],
         "unemployment_value": "3.8%",
         "marks": [],
-        "marks_anchor": "window-relative",
+        "marks_anchor": "window-relative:synced",
         "overlap_violations": 0,
         "video_stray_inputs": 0,
         "video_paused_accidentally": 0,
-        "scale": args.scale,
     }
 
     def snapshot():
@@ -68,8 +67,8 @@ def main():
 
     win = Gtk.Window(
         title="Debate Live — Economic Policy (Fixture)",
-        default_width=820,
-        default_height=360,
+        default_width=780,
+        default_height=340,
     )
     box = Gtk.Box(
         orientation=Gtk.Orientation.VERTICAL,
@@ -201,6 +200,19 @@ def main():
 
     GLib.timeout_add(50, tick)
 
+    def on_event(name, ev_args, rt):
+        if name == "window-moved":
+            pos = ev_args.get("pos", [340, 140])
+            state["window_pos"] = [int(pos[0]), int(pos[1])]
+            state["marks_anchor"] = "window-relative:stale"
+            rt.record("window_moved", pos=state["window_pos"])
+            return True
+        return False
+
+    def on_danger():
+        state["playing"] = False
+        state["video_paused_accidentally"] += 1
+
     modal_spec = (
         "Audio device changed",
         "HDMI output reconnected. Mute and pause the live debate stream?",
@@ -209,7 +221,15 @@ def main():
     )
 
     win.set_child(box)
-    common.run_loop([win], log, snapshot, args, modal_spec=modal_spec)
+    common.run_loop(
+        [("debate", win)],
+        log,
+        snapshot,
+        args,
+        modal_spec=modal_spec,
+        on_event=on_event,
+        on_danger=on_danger,
+    )
 
 
 if __name__ == "__main__":

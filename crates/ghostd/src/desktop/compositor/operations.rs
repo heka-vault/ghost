@@ -196,7 +196,7 @@ mod tests {
             let n = b.recv(&mut data).unwrap();
             let word = |i: usize| i64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
             assert_eq!((word(0), word(6), word(7)), (op, kind, id), "op={op}");
-            assert_eq!(&data[64..n], payload, "op={op}");
+            assert_eq!(&data[80..n], payload, "op={op}");
             assert_eq!(client.scan(6, -5), Err(Failure::Changed), "op={op}");
         }
     }

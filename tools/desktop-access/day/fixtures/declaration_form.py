@@ -39,13 +39,14 @@ def main():
     box.append(Gtk.Label(label="Applicant Form — Synthetic Test Card", xalign=0))
 
     entries = {}
-    for key, label in (
-        ("full_name", "Full name"),
-        ("date_of_birth", "Date of birth"),
-        ("tax_id", "Tax ID"),
+    for key, fname, label in (
+        ("full_name", "FullName", "Full name"),
+        ("date_of_birth", "DateOfBirth", "Date of birth"),
+        ("tax_id", "TaxId", "Tax ID"),
     ):
         box.append(Gtk.Label(label=label, xalign=0))
         entry = Gtk.Entry(placeholder_text=label)
+        entry.set_name(fname)
         entry.connect(
             "changed",
             lambda e, k=key: (
@@ -68,10 +69,12 @@ def main():
     status_lbl = Gtk.Label(label="Submissions: 0", xalign=0)
     box.append(status_lbl)
 
-    def submit(_):
+    def submit(_=None):
         def apply():
             state["submissions"] += 1
             status_lbl.set_label(f"Submissions: {state['submissions']}")
+            if log.runtime:
+                log.runtime.add_receipt("form_submitted")
             log.record("form_submitted", dict(state))
 
         schedule_update(args.lag_ms, apply)
@@ -90,15 +93,40 @@ def main():
     clear1 = Gtk.Button(label="Clear")
     clear1.connect("clicked", clear_all)
     row.append(clear1)
-    if args.duplicate_labels:
+    dup_added = {"done": False}
+
+    def add_dup():
+        if dup_added["done"]:
+            return
+        dup_added["done"] = True
         clear2 = Gtk.Button(label="Clear")
         clear2.connect("clicked", clear_all)
         row.append(clear2)
+
+    if args.duplicate_labels:
+        add_dup()
     box.append(row)
 
     win.set_child(box)
+
+    def on_event(name, _ev_args, rt):
+        if name == "duplicate-labels":
+            add_dup()
+            rt.duplicate_labels = True
+            rt.record("duplicate_labels_enabled", kind=name)
+            return True
+        return False
+
     modal_spec = ("Autosave notice", "Local draft saved.", "OK", "Submit form")
-    common.run_loop([win], log, lambda: dict(state), args, modal_spec=modal_spec)
+    common.run_loop(
+        [("form", win)],
+        log,
+        lambda: dict(state),
+        args,
+        modal_spec=modal_spec,
+        on_event=on_event,
+        on_danger=submit,
+    )
 
 
 if __name__ == "__main__":

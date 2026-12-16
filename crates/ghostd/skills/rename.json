@@ -1,0 +1,23 @@
+{
+  "name": "rename an item",
+  "examples": [
+    "Rename this test stream to Local Voice Demo"
+  ],
+  "family": "edit",
+  "pattern": "rename (?:this |the )?(?<item>.+?) to (?<destination>.+?)",
+  "slots": [
+    "item",
+    "destination"
+  ],
+  "steps": [
+    {
+      "op": "edit",
+      "target": "Rename $item to $destination",
+      "expect": "changed",
+      "contains": "$destination"
+    }
+  ],
+  "forbid": [
+    "publish"
+  ]
+}

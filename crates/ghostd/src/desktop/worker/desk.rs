@@ -7,19 +7,23 @@
 //! the coordinator signals directly before anything reaches this worker.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep};
 
 use super::super::capture::{Capture, Frame};
-use super::super::compositor::{self, Client, Descriptors, Launch, Permit, Search, Stamp, Window};
+use super::super::compositor::{
+    self, Bind, Client, Descriptors, Field, Launch, Permit, Search, Stamp, Window, WindowOp,
+};
+use super::super::decide::Privacy;
 use super::super::evidence::{self, Expect, Seen, Snapshot, TextCoverage, Ticket};
-use super::super::perception::Index;
+use super::super::perception::{Index, protect};
 use super::super::pointer::Failure;
 use super::super::seat::{
-    Crops, Done, Label, Outcome, Placement, Request, Times, View, WindowInfo, now_ns,
+    self, Crops, Done, Label, Outcome, Placement, Reason, Request, Resolved, Times, View,
+    WindowInfo, now_ns,
 };
 
 /// How long a Look waits for text read from a current export.
@@ -29,6 +33,12 @@ const HOVER: Duration = Duration::from_millis(400);
 /// How long the effect of one input may take to appear.
 const EFFECT: Duration = Duration::from_millis(700);
 const HEARTBEAT: Duration = Duration::from_millis(150);
+/// How long the plain views stay warm after a Look or a bubble: while the
+/// person is speaking the coordinator asks for one or the other every few
+/// hundred milliseconds, so the views are current at the last word.
+const WARM: Duration = Duration::from_millis(2500);
+/// How often a warm seat asks for a fresh pair of every output.
+const WARM_EVERY: Duration = Duration::from_millis(150);
 
 pub struct Desk {
     client: Arc<Mutex<Client>>,
@@ -36,18 +46,26 @@ pub struct Desk {
     capture: Arc<Capture>,
     recorder: evidence::Recorder,
     reader: evidence::Reader,
-    view: Option<(u64, Vec<(u64, Ticket)>)>,
+    /// The announced view: each number's ticket and the words it showed,
+    /// so a stale ticket can be renewed for the same words.
+    view: Option<(u64, Vec<Numbered>)>,
     views: u64,
+    /// What the last view showed, so an unchanged screen keeps its view.
+    last: Option<(u64, Vec<Shown>)>,
     beating: Arc<AtomicBool>,
     /// Whether this compositor pairs a plain view with a frame (FX):
     /// UNKNOWN until a PAIRED request is answered.
-    pairs: AtomicU8,
+    pairs: Arc<AtomicU8>,
     /// PAIRED refusals before the first acceptance.
     refusals: AtomicU8,
-    /// Round robin over outputs when a sample names none: the compositor
-    /// keeps one pending pair at a time.
-    turn: AtomicUsize,
+    /// Monotonic ns until which the heartbeat keeps the plain views warm.
+    warm_until: Arc<AtomicU64>,
 }
+
+/// A number of the announced view: its ticket and the words it showed.
+type Numbered = (u64, Ticket, String);
+/// What a view showed: output, rectangle and words of each label.
+type Shown = (u32, [u32; 4], String);
 
 const UNKNOWN: u8 = 0;
 const PAIRS: u8 = 1;
@@ -77,16 +95,34 @@ impl Desk {
         let reader = recorder.reader();
         let client = Arc::new(Mutex::new(client));
         let beating = Arc::new(AtomicBool::new(true));
+        let pairs = Arc::new(AtomicU8::new(UNKNOWN));
+        let warm_until = Arc::new(AtomicU64::new(0));
         {
             let (client, beating) = (client.clone(), beating.clone());
+            let (pairs, warm_until, capture) = (pairs.clone(), warm_until.clone(), capture.clone());
             std::thread::Builder::new()
                 .name("desktop-seat-heartbeat".into())
                 .spawn(move || {
+                    let mut warmed = std::time::Instant::now();
                     while beating.load(Ordering::Relaxed) {
                         if let Ok(mut c) = client.try_lock() {
                             let _ = c.heartbeat();
+                            // Keep every output's plain view current while
+                            // the person speaks: one request pairs them all.
+                            if now_ns() < warm_until.load(Ordering::Relaxed)
+                                && pairs.load(Ordering::Relaxed) == PAIRS
+                                && warmed.elapsed() >= WARM_EVERY
+                                && let Some(generation) = capture
+                                    .nodes()
+                                    .first()
+                                    .and_then(|n| capture.stamp(*n))
+                                    .map(|s| s.generation)
+                            {
+                                let _ = c.request_paired_all(generation);
+                                warmed = std::time::Instant::now();
+                            }
                         }
-                        std::thread::sleep(HEARTBEAT);
+                        std::thread::sleep(HEARTBEAT.min(WARM_EVERY));
                     }
                 })?;
         }
@@ -99,11 +135,18 @@ impl Desk {
             reader,
             view: None,
             views: 0,
+            last: None,
             beating,
-            pairs: AtomicU8::new(UNKNOWN),
+            pairs,
             refusals: AtomicU8::new(0),
-            turn: AtomicUsize::new(0),
+            warm_until,
         })
+    }
+
+    /// Keep the plain views warm for a while: the person is speaking.
+    fn warm(&self) {
+        let until = now_ns() + WARM.as_nanos() as u64;
+        self.warm_until.fetch_max(until, Ordering::Relaxed);
     }
 
     pub async fn handle(&mut self, request: Request) -> super::super::seat::Reply {
@@ -119,7 +162,7 @@ impl Desk {
             Request::Look => "look",
             Request::Bubble(_) => "bubble",
             Request::Click { .. } => "click",
-            Request::Type(_) => "type",
+            Request::Type(..) => "type",
             Request::Window(_) => "window",
             Request::Launch(_) => "launch",
             Request::Find(_) => "find",
@@ -136,6 +179,13 @@ impl Desk {
 
     async fn dispatch(&mut self, request: Request) -> super::super::seat::Reply {
         use super::super::seat::Reply;
+        if matches!(request, Request::Look | Request::Bubble(_)) {
+            if matches!(request, Request::Look) {
+                let warm = now_ns() < self.warm_until.load(Ordering::Relaxed);
+                debug(format_args!("look: {}", if warm { "warm" } else { "cold" }));
+            }
+            self.warm();
+        }
         match request {
             Request::Look => Reply::Look(self.look().await),
             // Feedback only: no permit, no view consumed.
@@ -147,14 +197,23 @@ impl Desk {
                 Reply::Done(match other {
                     Request::Click { view: id, number } => match view {
                         Some((v, tickets)) if v == id => {
-                            match tickets.into_iter().find(|(n, _)| *n == number) {
-                                Some((_, ticket)) => self.click(ticket).await,
-                                None => Done::refused(Outcome::Changed),
+                            match tickets.into_iter().find(|(n, _, _)| *n == number) {
+                                Some((_, ticket, words)) => self.click(ticket, &words).await,
+                                None => {
+                                    debug(format_args!("click: no number {number} in view {v}"));
+                                    Done::refused(Outcome::Changed)
+                                }
                             }
                         }
-                        _ => Done::refused(Outcome::Changed),
+                        other => {
+                            debug(format_args!(
+                                "click: view {id} is not the announced one ({:?})",
+                                other.map(|(v, _)| v)
+                            ));
+                            Done::refused(Outcome::Changed)
+                        }
                     },
-                    Request::Type(text) => self.type_text(&text.0).await,
+                    Request::Type(text, into) => self.type_text(&text.0, into.as_deref()).await,
                     Request::Window(place) => self.place(place).await,
                     Request::Launch(name) => self.launch(&name).await,
                     Request::Find(words) => {
@@ -222,29 +281,26 @@ impl Desk {
         Done::refused(Outcome::Unavailable)
     }
 
-    /// Ask for new exports. Every output gets an ordinary sample when no
-    /// output is named; on FX one output (`node`, or the next in turn)
-    /// also gets a pair, the plain view beside the displayed one, since the
-    /// compositor keeps one pending pair at a time. On stock Sway, or with
-    /// `GHOST_SEAT_PLAIN=0` (a disposable session's comparison switch), an
-    /// ordinary sample only.
+    /// Ask for new exports. On FX one PAIRED request asks for the plain view
+    /// beside the displayed one on every output at once (or on `node`), so
+    /// a Look no longer waits for the outputs to take turns. On stock Sway,
+    /// or with `GHOST_SEAT_PLAIN=0` (a disposable session's comparison
+    /// switch), an ordinary sample only.
     fn sample_on(&self, node: Option<u32>) {
-        if node.is_none() {
-            let _ = lock(&self.client).sample();
-        }
         if self.pairs.load(Ordering::Relaxed) == UNKNOWN
             && std::env::var("GHOST_SEAT_PLAIN").is_ok_and(|v| v == "0")
         {
             self.pairs.store(NO_PAIRS, Ordering::Relaxed);
         }
         if self.pairs.load(Ordering::Relaxed) != NO_PAIRS {
-            let node = node.or_else(|| {
-                let nodes = self.capture.nodes();
-                (!nodes.is_empty())
-                    .then(|| nodes[self.turn.fetch_add(1, Ordering::Relaxed) % nodes.len()])
-            });
-            if let Some(stamp) = node.and_then(|n| self.capture.stamp(n)) {
-                let asked = lock(&self.client).request_paired(stamp);
+            let any = node
+                .or_else(|| self.capture.nodes().first().copied())
+                .and_then(|n| self.capture.stamp(n));
+            if let Some(stamp) = any {
+                let asked = match node {
+                    Some(_) => lock(&self.client).request_paired(stamp),
+                    None => lock(&self.client).request_paired_all(stamp.generation),
+                };
                 match asked {
                     Ok(()) => {
                         if self.pairs.swap(PAIRS, Ordering::Relaxed) == UNKNOWN {
@@ -263,9 +319,7 @@ impl Desk {
                 }
             }
         }
-        if node.is_some() {
-            let _ = lock(&self.client).sample();
-        }
+        let _ = lock(&self.client).sample();
     }
 
     fn sample(&self) {
@@ -280,7 +334,7 @@ impl Desk {
         };
         for node in self.capture.nodes() {
             if let Some(f) = self.frame(node)
-                && let Some(png) = plain_png(&f)
+                && let Some(png) = plain_png(&f, &self.label_areas(node))
             {
                 let path =
                     std::path::Path::new(&dir).join(format!("{what}-{}-{node}.png", now_ns()));
@@ -451,25 +505,38 @@ impl Desk {
             // A disposable session's fixture pixels only, never by default.
             if let Some(dir) = std::env::var_os("GHOST_SEAT_DEBUG_FRAMES")
                 && let Some(f) = self.frame(s.node)
-                && let Some(png) = plain_png(&f)
+                && let Some(png) = plain_png(&f, &self.label_areas(s.node))
             {
                 let path = std::path::Path::new(&dir).join(format!(
-                    "look-{}-{}.png",
+                    "look-{}-{}-{}.png",
                     self.views + 1,
-                    s.node
+                    s.node,
+                    now_ns()
                 ));
                 let _ = std::fs::write(path, png);
             }
         }
         found.truncate(64);
-        self.views += 1;
-        let view = self.views;
+        // The same labels in the same places as the last view: keep its
+        // number, so a view the coordinator holds stays the worker's view.
+        let shown: Vec<Shown> = found
+            .iter()
+            .map(|(n, r, w, _)| (*n, *r, w.clone()))
+            .collect();
+        let view = match &self.last {
+            Some((id, before)) if *before == shown => *id,
+            _ => {
+                self.views += 1;
+                self.views
+            }
+        };
+        self.last = Some((view, shown));
         let mut labels = Vec::new();
         let mut tickets = Vec::new();
         for (i, (_, _, words, ticket)) in found.into_iter().enumerate() {
             let number = i as u64 + 1;
+            tickets.push((number, ticket, words.clone()));
             labels.push(Label { number, words });
-            tickets.push((number, ticket));
         }
         let windows = self.windows().await.unwrap_or_default();
         self.view = Some((view, tickets));
@@ -534,31 +601,142 @@ impl Desk {
         Some(self.capture.observe(node)?.frame)
     }
 
-    /// Hover, recheck the hit on a committed export, press once, then
-    /// judge the press against a fresh export. Never retried.
-    async fn click(&mut self, ticket: Ticket) -> Done {
-        let mut times = Times::default();
+    /// The ticket's target on current evidence, waiting a little for a
+    /// newer export. A ticket whose evidence moved on for reasons that need
+    /// not touch it (a new scene epoch, the control redrawn, a look-alike
+    /// appearing elsewhere) is renewed once: the one candidate on the same
+    /// output with the same words, read from current evidence. Nothing is
+    /// ever pressed on evidence that is not current.
+    async fn current(&mut self, ticket: Ticket, words: &str) -> Option<(Ticket, [u32; 4])> {
         let node = ticket.node;
-        // The ticket is good only on a frame under 100 ms old: renew it.
-        let start = now_ns();
-        let mut verdict = self.reader.still(&ticket);
-        let renew = Instant::now() + Duration::from_millis(400);
-        while !verdict.current() {
-            if matches!(verdict, evidence::Verdict::Refuse(_)) || Instant::now() >= renew {
-                debug(format_args!("click: target not current: {verdict:?}"));
-                return Done::refused(Outcome::Changed);
+        let mut ticket = ticket;
+        let mut renewed = false;
+        let mut until = Instant::now() + Duration::from_millis(400);
+        let mut asked = Instant::now() - Duration::from_secs(1);
+        loop {
+            let verdict = self.reader.still(&ticket);
+            if let evidence::Verdict::Current { rect, .. } = verdict {
+                return Some((ticket, rect));
             }
-            if self
-                .export(node, start, Duration::from_millis(60), |_| true)
-                .await
-                .is_none()
-            {
+            if matches!(verdict, evidence::Verdict::Refuse(_)) || Instant::now() >= until {
+                if renewed {
+                    debug(format_args!(
+                        "click: target not current after renewal: {verdict:?}"
+                    ));
+                    return None;
+                }
+                debug(format_args!("click: renewing the target: {verdict:?}"));
+                renewed = true;
+                ticket = self.renew(node, words).await?;
+                until = Instant::now() + Duration::from_millis(400);
+                continue;
+            }
+            // Evidence renews only from a plain view: ask for one, since a
+            // displayed-only export refreshes the stamp and nothing else.
+            if asked.elapsed() >= Duration::from_millis(50) {
                 self.sample_on(Some(node));
+                asked = Instant::now();
             }
             sleep(Duration::from_millis(4)).await;
-            verdict = self.reader.still(&ticket);
         }
-        let evidence::Verdict::Current { rect, .. } = verdict else {
+    }
+
+    /// The plain frame of `node` made from an export sampled after `after`,
+    /// asking for pairs while waiting; None when none came within `limit`.
+    async fn plain_after(&self, node: u32, after: u64, limit: Duration) -> Option<Arc<Frame>> {
+        let end = Instant::now() + limit;
+        let mut asked = Instant::now();
+        loop {
+            if let Some(f) = self.frame(node)
+                && f.stamp().is_some_and(|s| s.sample_ns > after)
+            {
+                return Some(f);
+            }
+            if Instant::now() >= end || self.capture.closed() {
+                return None;
+            }
+            if asked.elapsed() >= Duration::from_millis(40) {
+                self.sample_on(Some(node));
+                asked = Instant::now();
+            }
+            sleep(Duration::from_millis(3)).await;
+        }
+    }
+
+    /// INSPECT of a current committed export of `node`, asking again on a
+    /// newer one when the compositor already has a newer export than the
+    /// capture has read (a refusal that says nothing about the target).
+    async fn inspect(&self, node: u32) -> Option<(Stamp, compositor::Receipt)> {
+        let mut after = 0;
+        for _ in 0..4 {
+            let stamp = self
+                .export(node, after, Duration::from_millis(150), |s| s.commit != 0)
+                .await?;
+            let inspected = lock(&self.client).inspect_stamp(stamp);
+            match inspected {
+                Ok(r) => return Some((stamp, r)),
+                Err(Failure::Changed | Failure::Unavailable) => after = stamp.sample_ns,
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// The one control on `node` showing exactly `words`, on evidence that
+    /// has read its text, or nothing (absent, or more than one). Partial
+    /// text is enough: the map drops every line whose pixels changed.
+    async fn renew(&self, node: u32, words: &str) -> Option<Ticket> {
+        let end = Instant::now() + Duration::from_millis(700);
+        let mut asked = Instant::now() - Duration::from_secs(1);
+        loop {
+            if let Some(snap) = self.snapshot(node)
+                && snap.coverage.text != TextCoverage::None
+            {
+                let same: Vec<&evidence::Candidate> = snap
+                    .candidates
+                    .iter()
+                    .filter(|c| c.words.as_ref().is_some_and(|w| w.0.trim() == words))
+                    .collect();
+                let inside = |a: [u32; 4], b: [u32; 4]| {
+                    let (cx, cy) = (a[0] + a[2] / 2, a[1] + a[3] / 2);
+                    a != b
+                        && b[2] * b[3] > a[2] * a[3]
+                        && cx >= b[0]
+                        && cx < b[0] + b[2]
+                        && cy >= b[1]
+                        && cy < b[1] + b[3]
+                };
+                let outer: Vec<&&evidence::Candidate> = same
+                    .iter()
+                    .filter(|c| !same.iter().any(|o| inside(c.rect, o.rect)))
+                    .collect();
+                return match outer.as_slice() {
+                    [one] => Some(one.ticket),
+                    _ => {
+                        debug(format_args!("click: renewal found {} matches", outer.len()));
+                        None
+                    }
+                };
+            }
+            if Instant::now() >= end {
+                return None;
+            }
+            if asked.elapsed() >= Duration::from_millis(60) {
+                self.sample_on(Some(node));
+                asked = Instant::now();
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Hover, recheck the hit on a committed export, press once, then
+    /// judge the press against a fresh export. Never retried. Every input
+    /// is bound to the surface the target resolved to, and the press to the
+    /// target's box: the compositor refuses rather than redirects.
+    async fn click(&mut self, ticket: Ticket, words: &str) -> Done {
+        let mut times = Times::default();
+        let node = ticket.node;
+        let Some((ticket, rect)) = self.current(ticket, words).await else {
             return Done::refused(Outcome::Changed);
         };
         let Some(effect) = self.reader.prepare(&ticket, Expect::Press) else {
@@ -569,28 +747,29 @@ impl Desk {
             return Done::refused(Outcome::Unavailable);
         };
         times.evidence_ns = before.stamp().map_or(0, |s| s.sample_ns);
-        let Some([x, y, w, h]) = evidence::map::interior(rect) else {
+        let Some(interior @ [x, y, w, h]) = evidence::map::interior(rect) else {
+            debug(format_args!("click: no safe interior"));
             return Done::refused(Outcome::Changed);
         };
         let pixel = [x + w / 2, y + h / 2];
-        let Some(stamp) = self.capture.stamp(node) else {
-            return Done::refused(Outcome::Unavailable);
+        // Where Sway says the target is now: the topmost surface there, on
+        // a current export (the evidence above says the target is current).
+        let Some((stamp, receipt)) = self.inspect(node).await else {
+            debug(format_args!("click: no current export to inspect"));
+            return Done::refused(Outcome::Changed);
         };
-        // Where Sway says the target is now: the topmost surface there.
         let target = logical(&stamp, pixel);
-        let surface = match lock(&self.client).inspect_stamp(stamp) {
-            Ok(r) => r
-                .stack
-                .iter()
-                .rev()
-                .find(|s| contains(s.visible_extents, target) || contains(s.bounds, target))
-                .map(|s| (s.id, s.bounds)),
-            Err(_) => None,
-        };
+        let surface = receipt
+            .stack
+            .iter()
+            .rev()
+            .find(|s| contains(s.visible_extents, target) || contains(s.bounds, target))
+            .map(|s| (s.id, s.bounds));
         let Some((expected, bounds)) = surface else {
             debug(format_args!("click: no surface under the target"));
             return Done::refused(Outcome::Changed);
         };
+        let bind = Bind::at(expected, interior);
         let window = buffer_rect(&stamp, bounds).unwrap_or(rect);
         times.permit_ns = now_ns();
         match self
@@ -598,7 +777,7 @@ impl Desk {
                 node,
                 stamp.sample_ns.saturating_sub(1),
                 |_| true,
-                |c| c.move_to(pixel),
+                |c| c.move_to(pixel, expected),
             )
             .await
         {
@@ -643,7 +822,7 @@ impl Desk {
         };
         match self
             .submit(node, hovered.sample_ns.saturating_sub(1), at_target, |c| {
-                c.click()
+                c.click(bind)
             })
             .await
         {
@@ -679,13 +858,10 @@ impl Desk {
             sleep(Duration::from_millis(5)).await;
         }
         times.verified_ns = now_ns();
-        let after = self.frame(node);
-        let crops = after.and_then(|a| {
-            Some(Crops::new(
-                &crop_png(&before, window)?,
-                &crop_png(&a, window)?,
-            ))
-        });
+        let crops = match self.frame(node) {
+            Some(after) => self.crops(&before, window, &after, window).await,
+            None => None,
+        };
         Done {
             outcome: if seen == Seen::Expected || changed {
                 Outcome::Verified
@@ -695,6 +871,7 @@ impl Desk {
             times,
             crops,
             count: 0,
+            reason: None,
         }
     }
 
@@ -715,36 +892,218 @@ impl Desk {
         }
     }
 
-    /// Literal text through the compositor to the focused client. The
-    /// text-input serial moving is the local proof that it was committed.
-    async fn type_text(&mut self, text: &str) -> Done {
+    /// FIELDS of a current committed export of `node`, asking again on a
+    /// newer one when the scene moved under the request.
+    async fn fields(&self, node: u32) -> Option<(Stamp, Vec<Field>)> {
+        let mut after = 0;
+        for _ in 0..4 {
+            let stamp = self
+                .export(node, after, Duration::from_millis(150), |s| s.commit != 0)
+                .await?;
+            let asked = lock(&self.client).fields_at(stamp);
+            match asked {
+                Ok(f) => return Some((stamp, f)),
+                Err(Failure::Changed) => after = stamp.sample_ns,
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// INSPECT and FIELDS of one current committed export of `node` sampled
+    /// after `since`, asking again on a newer export when either is refused.
+    async fn resolve(
+        &self,
+        node: u32,
+        since: u64,
+    ) -> Option<(Stamp, compositor::Receipt, Vec<Field>)> {
+        // The export that showed the focus itself qualifies.
+        let mut after = since.saturating_sub(1);
+        for _ in 0..4 {
+            let stamp = self
+                .export(node, after, Duration::from_millis(300), |s| s.commit != 0)
+                .await?;
+            let inspected = lock(&self.client).inspect_stamp(stamp);
+            let receipt = match inspected {
+                Ok(r) => r,
+                // Changed: a newer export exists. Unavailable: the seat is
+                // briefly in a state that answers nothing (a grab while the
+                // focus moves). Neither is about the field: ask again.
+                Err(e @ (Failure::Changed | Failure::Unavailable)) => {
+                    debug(format_args!("type: inspect {e:?}, asking again"));
+                    after = stamp.sample_ns;
+                    continue;
+                }
+                Err(e) => {
+                    debug(format_args!("type: inspect {e:?}"));
+                    return None;
+                }
+            };
+            let fields = lock(&self.client).fields_at(stamp);
+            match fields {
+                Ok(f) => return Some((stamp, receipt, f)),
+                Err(Failure::Changed) => after = stamp.sample_ns,
+                Err(e) => {
+                    debug(format_args!("type: fields refused {e:?}"));
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// Literal text to the one surface the request resolved to. A named
+    /// window ("in the Typefully draft", "in the terminal", "the one on the
+    /// left") is found in the scene and brought to the front first, or the
+    /// request is refused with the reason. The text goes only to that
+    /// surface's keyboard destination (the compositor checks it in the same
+    /// permit as the input and refuses otherwise), never into a protected
+    /// field, and is verified afterwards: the editor's serial moved, the
+    /// surface still has the keyboard, its pixels changed and no other
+    /// window's did.
+    async fn type_text(&mut self, text: &str, into: Option<&str>) -> Done {
         let mut times = Times::default();
         if text.is_empty() || text.chars().any(char::is_control) || text.len() > 4000 {
             return Done::refused(Outcome::Refused);
         }
-        let Some(node) = self.focused_node().await else {
+        let Some(windows) = self.windows().await else {
+            debug(format_args!("type: no window list"));
             return Done::refused(Outcome::Changed);
         };
-        let Some(stamp) = self.export(node, 0, HOVER, |s| s.commit != 0).await else {
-            return Done::refused(Outcome::Unavailable);
+        let open: Vec<&Window> = windows
+            .iter()
+            .filter(|w| w.id != 0 && w.output != 0 && !w.minimized)
+            .collect();
+        let (text, named) = match into {
+            None => (text.to_owned(), None),
+            Some(phrase) => {
+                let candidates: Vec<seat::Candidate<'_>> = open
+                    .iter()
+                    .map(|w| seat::Candidate {
+                        id: w.id,
+                        app_id: &w.app_id,
+                        title: &w.title,
+                        bounds: w.bounds,
+                    })
+                    .collect();
+                match seat::resolve(phrase, &candidates) {
+                    Resolved::Window(id) => {
+                        let rest = seat::split_destination(text)
+                            .map(|(rest, _)| rest)
+                            .unwrap_or_else(|| text.to_owned());
+                        (rest, Some((id, phrase)))
+                    }
+                    Resolved::Missing { named: false } => (text.to_owned(), None),
+                    Resolved::Missing { named: true } => {
+                        debug(format_args!("type: the named window is not open"));
+                        return Done::because(Outcome::Refused, Reason::NoWindow(phrase.into()));
+                    }
+                    Resolved::Several(n) => {
+                        return Done::because(
+                            Outcome::Refused,
+                            Reason::SeveralWindows(phrase.into(), n),
+                        );
+                    }
+                }
+            }
+        };
+        let window = match named {
+            Some((id, _)) => open.iter().find(|w| w.id == id).copied(),
+            None => open.iter().find(|w| w.focused).copied(),
+        };
+        let Some(node) = window
+            .and_then(|w| u32::try_from(w.output).ok())
+            .or_else(|| self.capture.nodes().first().copied())
+        else {
+            debug(format_args!("type: no output"));
+            return Done::refused(Outcome::Changed);
+        };
+        // A named window that is not in front is brought there first, and
+        // must be seen focused in the scene before anything is typed.
+        let mut since = 0;
+        if let (Some((id, phrase)), Some(w)) = (named, window)
+            && !w.focused
+        {
+            let Some(stamp) = self.export(node, 0, HOVER, |s| s.commit != 0).await else {
+                return Done::refused(Outcome::Unavailable);
+            };
+            match self
+                .submit(
+                    node,
+                    stamp.sample_ns.saturating_sub(1),
+                    |_| true,
+                    |c| c.window(Some(id), WindowOp::Front),
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(Failure::Uncertain) => return uncertain(times),
+                Err(_) => return Done::because(Outcome::Changed, Reason::FocusMoved),
+            }
+            let focused_at = now_ns();
+            let end = Instant::now() + Duration::from_millis(600);
+            let mut focused = false;
+            while Instant::now() < end && !focused {
+                let Some(fresh) = self
+                    .export(node, focused_at, Duration::from_millis(80), |s| {
+                        s.commit != 0
+                    })
+                    .await
+                else {
+                    continue;
+                };
+                let listed = lock(&self.client).windows_at(fresh);
+                focused = listed.is_ok_and(|l| l.iter().any(|w| w.id == id && w.focused));
+                since = fresh.sample_ns;
+            }
+            if !focused {
+                debug(format_args!("type: the named window did not take focus"));
+                return Done::because(Outcome::Refused, Reason::NoWindow(phrase.into()));
+            }
+        }
+        // Resolution: the keyboard destination and its field on one export.
+        let Some((stamp, receipt, fields)) = self.resolve(node, since).await else {
+            debug(format_args!(
+                "type: no current export to resolve the field on"
+            ));
+            return Done::refused(Outcome::Changed);
         };
         times.evidence_ns = stamp.sample_ns;
-        let receipt = match lock(&self.client).inspect_stamp(stamp) {
-            Ok(r) => r,
-            Err(_) => return Done::refused(Outcome::Changed),
-        };
-        let Some(field) = receipt.stack.iter().find(|s| s.id == receipt.keyboard) else {
+        let surface = receipt.keyboard;
+        if let Some((id, _)) = named
+            && surface != id
+        {
+            debug(format_args!("type: keyboard is not on the named window"));
+            return Done::because(Outcome::Changed, Reason::FocusMoved);
+        }
+        let Some(field) = receipt.stack.iter().find(|s| s.id == surface) else {
+            debug(format_args!("type: no keyboard destination"));
             return Done::refused(Outcome::Refused);
         };
+        let editor = fields.iter().find(|f| f.surface == surface);
+        if editor.is_some_and(|f| f.protected_input() || f.protected_app()) {
+            debug(format_args!("type: protected field, nothing typed"));
+            return Done::because(Outcome::Refused, Reason::Protected);
+        }
         let region = buffer_rect(&stamp, field.bounds);
-        let before = self.frame(node);
+        let others: Vec<(u32, [i32; 4])> = open
+            .iter()
+            .filter(|w| w.id != surface)
+            .filter_map(|w| Some((u32::try_from(w.output).ok()?, w.bounds)))
+            .collect();
+        let before: HashMap<u32, Arc<Frame>> = self
+            .capture
+            .nodes()
+            .into_iter()
+            .filter_map(|n| Some((n, self.frame(n)?)))
+            .collect();
         times.permit_ns = now_ns();
         match self
             .submit(
                 node,
                 stamp.sample_ns.saturating_sub(1),
                 |_| true,
-                |c| c.literal(text),
+                |c| c.literal(&text, surface),
             )
             .await
         {
@@ -754,10 +1113,27 @@ impl Desk {
                     "text refused: {e:?}, editors {}",
                     receipt.editors
                 ));
-                return if e == Failure::Uncertain {
-                    uncertain(times)
-                } else {
-                    Done::refused(Outcome::Changed)
+                // Refused with the keyboard still where it was resolved: the
+                // field is not one text can go into (none enabled, or not
+                // wholly on the output). Only a moved focus is a moved focus.
+                let still_there = match e {
+                    Failure::Changed => self
+                        .inspect(node)
+                        .await
+                        .is_some_and(|(_, r)| r.keyboard == surface),
+                    _ => false,
+                };
+                let no_field = || match named {
+                    Some((_, phrase)) => {
+                        Done::because(Outcome::Refused, Reason::NoField(phrase.into()))
+                    }
+                    None => Done::refused(Outcome::Refused),
+                };
+                return match e {
+                    Failure::Uncertain => uncertain(times),
+                    Failure::Unavailable => no_field(),
+                    _ if still_there => no_field(),
+                    _ => Done::because(Outcome::Changed, Reason::FocusMoved),
                 };
             }
         }
@@ -780,6 +1156,7 @@ impl Desk {
             let inspected = lock(&self.client).inspect_stamp(fresh);
             if let Ok(r) = inspected
                 && r.text_serial != receipt.text_serial
+                && r.keyboard == surface
             {
                 committed = true;
                 // One more export so the field has repainted for the crop.
@@ -789,16 +1166,48 @@ impl Desk {
                 break;
             }
         }
+        // Where the change appeared, on plain views made after the text:
+        // inside the bound surface, and nowhere in another window. Only a
+        // paired export makes a new plain frame, so ask for one of every
+        // output and wait for it.
+        let mut after_frames: HashMap<u32, Arc<Frame>> = HashMap::new();
+        if committed {
+            self.sample_on(None);
+            for n in self.capture.nodes() {
+                if let Some(f) = self.plain_after(n, typed, Duration::from_millis(300)).await {
+                    after_frames.insert(n, f);
+                }
+            }
+        }
         times.verified_ns = now_ns();
-        let after = self.frame(node);
-        let crops = match (before, after, region) {
-            (Some(b), Some(a), Some(r)) => crop_png(&b, r)
-                .zip(crop_png(&a, r))
-                .map(|(x, y)| Crops::new(&x, &y)),
+        let after = after_frames
+            .get(&node)
+            .cloned()
+            .or_else(|| self.frame(node));
+        let inside = match (before.get(&node), &after, region) {
+            (Some(b), Some(a), Some(r)) => differs(b, a, r, None) > 0,
+            _ => false,
+        };
+        let elsewhere = others.iter().any(|(n, bounds)| {
+            let (Some(b), Some(a)) = (before.get(n), after_frames.get(n).cloned()) else {
+                return false;
+            };
+            let Some(rect) = a.stamp().and_then(|s| buffer_rect(&s, *bounds)) else {
+                return false;
+            };
+            let skip = if *n == node { region } else { None };
+            let area = (rect[2] * rect[3]) as usize;
+            differs(b, &a, rect, skip) > (area / 400).max(64)
+        });
+        if elsewhere {
+            debug(format_args!("type: another window changed too"));
+        }
+        let crops = match (before.get(&node), after, region) {
+            (Some(b), Some(a), Some(r)) => self.crops(b, r, &a, r).await,
             _ => None,
         };
         Done {
-            outcome: if committed {
+            outcome: if committed && inside && !elsewhere {
                 Outcome::Verified
             } else {
                 Outcome::Unverified
@@ -806,13 +1215,111 @@ impl Desk {
             times,
             crops,
             count: 0,
+            reason: (committed && elsewhere).then_some(Reason::ChangedElsewhere),
         }
     }
 
-    async fn focused_node(&self) -> Option<u32> {
-        let windows = self.windows().await?;
-        let focused = windows.iter().find(|w| w.id != 0 && w.focused)?;
-        u32::try_from(focused.output).ok()
+    /// Field areas of protected labels on `node`, from current evidence.
+    fn label_areas(&self, node: u32) -> Vec<[u32; 4]> {
+        let Some(snap) = self.reader.snapshot(node) else {
+            return Vec::new();
+        };
+        let Some(frame) = self.frame(node) else {
+            return Vec::new();
+        };
+        let [w, h] = frame.size();
+        snap.candidates
+            .iter()
+            .filter(|c| {
+                c.words
+                    .as_ref()
+                    .is_some_and(|t| protect::labels_secret(&t.0))
+            })
+            .flat_map(|c| protect::label_areas(c.rect, [0, 0, w, h]))
+            .collect()
+    }
+
+    /// Everything protected in `area` of a frame: what the compositor
+    /// reported with the frame and now, rows of bullets in its pixels, and
+    /// the fields of labels naming a secret. None when the fields or the
+    /// text around it could not be read: the area cannot be classified.
+    async fn protected_in(
+        &self,
+        frame: &Arc<Frame>,
+        area: [u32; 4],
+        live: Option<&[(Stamp, Vec<Field>)]>,
+    ) -> Option<Vec<[u32; 4]>> {
+        let mut found: Vec<[u32; 4]> = frame.protected().to_vec();
+        let stamp = frame.stamp()?;
+        for (s, f) in live?.iter().filter(|(s, _)| s.output == stamp.output) {
+            found.extend(super::super::capture::protected_rects(s, f));
+        }
+        found.extend(protect::bullet_rows(frame.pixels(), frame.size()[0], area));
+        // The evidence's own OCR is reading this output anyway: give it a
+        // moment before reading the crop a second time.
+        let read = |d: &Self| {
+            d.reader
+                .snapshot(frame.node())
+                .is_some_and(|s| s.coverage.text != TextCoverage::None)
+        };
+        let end = Instant::now() + Duration::from_millis(300);
+        while !read(self) && Instant::now() < end {
+            sleep(Duration::from_millis(10)).await;
+        }
+        if read(self) {
+            found.extend(self.label_areas(frame.node()));
+        } else {
+            // Text around the crop is not read yet (a whole window repainted
+            // after the press): read the crop's own words for a label that
+            // names a secret. Unreadable is unclassified.
+            let lines = super::super::perception::strip(frame.clone(), area).await?;
+            let [w, h] = frame.size();
+            found.extend(protect::areas(&lines, [0, 0, w, h]));
+        }
+        found.retain(|r| overlaps(*r, area));
+        Some(found)
+    }
+
+    /// Before and after crops of one rectangle for Jev, only when both are
+    /// classified clear: a protected field's pixels, or pixels that could
+    /// not be classified, are never sent; the decision then rests on text
+    /// and geometry alone.
+    async fn crops(
+        &self,
+        before: &Arc<Frame>,
+        b: [u32; 4],
+        after: &Arc<Frame>,
+        a: [u32; 4],
+    ) -> Option<Crops> {
+        let (rb, ra) = (crop_rect(before, b)?, crop_rect(after, a)?);
+        let mut live = Vec::new();
+        for node in [before.node(), after.node()] {
+            if !live
+                .iter()
+                .any(|(s, _): &(Stamp, Vec<Field>)| s.output == u64::from(node))
+                && let Some(f) = self.fields(node).await
+            {
+                live.push(f);
+            }
+        }
+        let live = (!live.is_empty()).then_some(live.as_slice());
+        let mut masks = Vec::new();
+        for (frame, target, area) in [(before, b, rb), (after, a, ra)] {
+            match judge(
+                self.protected_in(frame, area, live).await.as_deref(),
+                target,
+            ) {
+                Ok(m) => masks.push(m),
+                Err(privacy) => {
+                    debug(format_args!("crops withheld: {privacy:?}"));
+                    return None;
+                }
+            }
+        }
+        Some(Crops::new(
+            &crop_png_masked(before, b, &masks[0])?,
+            &crop_png_masked(after, a, &masks[1])?,
+        ))
     }
 
     /// The focused window, placed and checked in the scene on a fresh export.
@@ -882,9 +1389,8 @@ impl Desk {
                         .and_then(|s| buffer_rect(&s, bounds))
                         .unwrap_or_else(|| whole(f))
                 };
-                crop_png(&b, own(&b, window.bounds))
-                    .zip(crop_png(&a, own(&a, moved_to)))
-                    .map(|(x, y)| Crops::new(&x, &y))
+                let (rb, ra) = (own(&b, window.bounds), own(&a, moved_to));
+                self.crops(&b, rb, &a, ra).await
             }
             _ => None,
         };
@@ -897,6 +1403,7 @@ impl Desk {
             times,
             crops,
             count: 0,
+            reason: None,
         }
     }
 
@@ -978,7 +1485,7 @@ impl Desk {
             }
         }
         times.verified_ns = now_ns();
-        let crops = opened.as_ref().and_then(|w| {
+        let shown = opened.as_ref().and_then(|w| {
             let node = u32::try_from(w.output)
                 .ok()
                 .filter(|n| *n != 0)
@@ -990,13 +1497,16 @@ impl Desk {
                 after.size()[0],
                 after.size()[1],
             ]);
-            // No before crop of a window that did not exist: the output.
-            let whole = [0, 0, after.size()[0], after.size()[1]];
-            Some(Crops::new(
-                &crop_png(&after, whole)?,
-                &crop_png(&after, region)?,
-            ))
+            Some((after, region))
         });
+        // No before crop of a window that did not exist: the output.
+        let crops = match shown {
+            Some((after, region)) => {
+                let whole = [0, 0, after.size()[0], after.size()[1]];
+                self.crops(&after, whole, &after, region).await
+            }
+            None => None,
+        };
         Done {
             outcome: if opened.is_some() {
                 Outcome::Verified
@@ -1006,6 +1516,7 @@ impl Desk {
             times,
             crops,
             count: 0,
+            reason: None,
         }
     }
 
@@ -1093,6 +1604,7 @@ impl Desk {
             times,
             crops: None,
             count: shown,
+            reason: None,
         }
     }
 }
@@ -1110,7 +1622,48 @@ fn uncertain(times: Times) -> Done {
         times,
         crops: None,
         count: 0,
+        reason: None,
     }
+}
+
+/// Whether a crop around `target` may be sent, given what is protected in
+/// it (None: it could not be classified). A protected rectangle over the
+/// target itself withholds the crop; one beside it is painted over and the
+/// rest is sent.
+fn judge(protected: Option<&[[u32; 4]]>, target: [u32; 4]) -> Result<Vec<[u32; 4]>, Privacy> {
+    let protected = protected.ok_or(Privacy::Unknown)?;
+    if protected.iter().any(|r| overlaps(*r, target)) {
+        return Err(Privacy::Protected);
+    }
+    Ok(protected.to_vec())
+}
+
+/// Pixels of `rect` (buffer pixels, plain views of one output) that differ
+/// between two frames, outside `skip`. Different mappings count as all.
+fn differs(before: &Frame, after: &Frame, rect: [u32; 4], skip: Option<[u32; 4]>) -> usize {
+    let [w, h] = after.size();
+    if before.size() != [w, h] {
+        return (rect[2] * rect[3]) as usize;
+    }
+    let [x, y, rw, rh] = rect;
+    let (x1, y1) = ((x + rw).min(w), (y + rh).min(h));
+    let stride = w as usize * 4;
+    let (a, b) = (before.pixels(), after.pixels());
+    let mut n = 0;
+    for row in y..y1 {
+        for col in x..x1 {
+            if skip.is_some_and(|[sx, sy, sw, sh]| {
+                col >= sx && col < sx + sw && row >= sy && row < sy + sh
+            }) {
+                continue;
+            }
+            let p = row as usize * stride + col as usize * 4;
+            if a[p..p + 3] != b[p..p + 3] {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 fn overlaps(a: [u32; 4], b: [u32; 4]) -> bool {
@@ -1248,15 +1801,55 @@ fn desktop_entry_in(dirs: &[std::path::PathBuf], name: &str) -> Option<String> {
 
 /// The whole plain view (what evidence and OCR read) as a PNG, for a
 /// disposable session's debugging and the failure ledger only.
-fn plain_png(frame: &Frame) -> Option<Vec<u8>> {
+///
+/// Protected rectangles are painted over first: what the compositor
+/// reported, rows of bullets, and the fields of labels naming a secret, so
+/// no protected pixels reach the ledger.
+fn plain_png(frame: &Frame, labelled: &[[u32; 4]]) -> Option<Vec<u8>> {
     let [w, h] = frame.size();
-    png_of(frame.pixels(), w, [0, 0, w, h], 1)
+    let mut pixels = frame.pixels().to_vec();
+    let mut masks: Vec<[u32; 4]> = frame.protected().to_vec();
+    masks.extend(protect::bullet_rows(frame.pixels(), w, [0, 0, w, h]));
+    masks.extend_from_slice(labelled);
+    paint(&mut pixels, w, h, &masks);
+    png_of(&pixels, w, [0, 0, w, h], 1)
 }
 
 /// A metadata-free RGB PNG of `rect` grown to Jev's 280-pixel minimum per
 /// side and halved until both sides are at most 1,568 pixels, from the
-/// displayed view: Jev judges what the person sees.
-pub(super) fn crop_png(frame: &Frame, rect: [u32; 4]) -> Option<Vec<u8>> {
+/// displayed view (Jev judges what the person sees), with `masks` (frame
+/// pixels) painted over before encoding.
+fn crop_png_masked(frame: &Frame, rect: [u32; 4], masks: &[[u32; 4]]) -> Option<Vec<u8>> {
+    let ([x, y, w, h], step) = crop_area(frame, rect)?;
+    let fw = frame.size()[0];
+    if masks.is_empty() {
+        return png_of(frame.displayed(), fw, [x, y, w, h], step).filter(|p| p.len() <= 512 * 1024);
+    }
+    let mut pixels = frame.displayed().to_vec();
+    paint(&mut pixels, fw, frame.size()[1], masks);
+    png_of(&pixels, fw, [x, y, w, h], step).filter(|p| p.len() <= 512 * 1024)
+}
+
+/// Paint protected rectangles in packed four-byte pixels one colour.
+fn paint(pixels: &mut [u8], w: u32, h: u32, masks: &[[u32; 4]]) {
+    for [x, y, mw, mh] in masks {
+        for row in *y..(y + mh).min(h) {
+            let start = (row * w + (*x).min(w)) as usize * 4;
+            let end = (row * w + (x + mw).min(w)) as usize * 4;
+            for p in pixels[start..end].as_chunks_mut::<4>().0 {
+                p[..3].copy_from_slice(&[0x5a, 0x47, 0x44]);
+            }
+        }
+    }
+}
+
+/// The rectangle [crop_png_masked] actually encodes for `rect`: grown to Jev's
+/// minimum, so privacy is judged on every pixel that would be sent.
+fn crop_rect(frame: &Frame, rect: [u32; 4]) -> Option<[u32; 4]> {
+    crop_area(frame, rect).map(|(r, _)| r)
+}
+
+fn crop_area(frame: &Frame, rect: [u32; 4]) -> Option<([u32; 4], u32)> {
     const MIN: u32 = 280;
     const MAX: u32 = 1568;
     let [fw, fh] = frame.size();
@@ -1279,7 +1872,7 @@ pub(super) fn crop_png(frame: &Frame, rect: [u32; 4]) -> Option<Vec<u8>> {
     if ow < MIN || oh < MIN {
         return None;
     }
-    png_of(frame.displayed(), fw, [x, y, w, h], step).filter(|p| p.len() <= 512 * 1024)
+    Some(([x, y, w, h], step))
 }
 
 /// Every `step`th pixel of `rect` in packed BGRx rows `width` pixels wide.
@@ -1310,6 +1903,110 @@ fn png_of(pixels: &[u8], width: u32, [x, y, w, h]: [u32; 4], step: u32) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stamp(size: [u32; 2]) -> Stamp {
+        Stamp {
+            output: 3,
+            sequence: 1,
+            epoch: 1,
+            generation: 1,
+            sample_ns: 1,
+            commit: 1,
+            origin: [0, 0],
+            size,
+            scale_milli: 1000,
+            transform: 0,
+            pointer: [0., 0.],
+        }
+    }
+
+    fn decode(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        (info.width, info.height, buf[..info.buffer_size()].to_vec())
+    }
+
+    #[test]
+    fn a_crop_is_judged_by_what_is_protected_in_it() {
+        let target = [100, 100, 80, 30];
+        for (protected, expected) in [
+            (None, Err(Privacy::Unknown)),
+            (Some(vec![]), Ok(vec![])),
+            // A password field beside the button: painted over, crop sent.
+            (
+                Some(vec![[200, 100, 160, 30]]),
+                Ok(vec![[200, 100, 160, 30]]),
+            ),
+            // The target itself is protected: the crop is withheld.
+            (Some(vec![[90, 95, 120, 40]]), Err(Privacy::Protected)),
+        ] {
+            assert_eq!(
+                judge(protected.as_deref(), target),
+                expected,
+                "protected {protected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_password_field_beside_a_requested_button_is_masked_out_of_the_crop() {
+        // A light 400 x 300 output: a dark "button" at (40, 40), a field
+        // full of secret-coloured pixels at (200, 40) reported protected.
+        let (w, h) = (400u32, 300u32);
+        let mut px = vec![240u8; (w * h * 4) as usize];
+        let fill = |px: &mut Vec<u8>, [x, y, rw, rh]: [u32; 4], v: [u8; 3]| {
+            for row in y..y + rh {
+                for col in x..x + rw {
+                    let p = ((row * w + col) * 4) as usize;
+                    px[p..p + 3].copy_from_slice(&v);
+                }
+            }
+        };
+        let button = [40, 40, 100, 30];
+        let secret = [200, 40, 150, 30];
+        fill(&mut px, button, [10, 200, 10]);
+        fill(&mut px, secret, [1, 2, 250]);
+        let frame = Frame::for_test(stamp([w, h]), px, vec![secret]);
+        let masks = judge(Some(frame.protected()), button).unwrap();
+        let (cw, ch, rgb) = decode(&crop_png_masked(&frame, button, &masks).unwrap());
+        assert_eq!((cw, ch), (280, 280), "the crop grows to Jev's minimum");
+        let area = crop_rect(&frame, button).unwrap();
+        let at = |x: u32, y: u32| {
+            let (cx, cy) = (x - area[0], y - area[1]);
+            let p = ((cy * cw + cx) * 3) as usize;
+            [rgb[p], rgb[p + 1], rgb[p + 2]]
+        };
+        assert_eq!(at(60, 50), [10, 200, 10], "the button is sent as it is");
+        assert!(
+            (secret[0]..(secret[0] + secret[2]).min(area[0] + area[2]))
+                .all(|x| at(x, 50) != [250, 2, 1]),
+            "no protected pixel is in the crop"
+        );
+        // The ledger's whole-frame picture is masked the same way.
+        let (_, _, whole) = decode(&plain_png(&frame, &[]).unwrap());
+        let p = ((50 * w + 250) * 3) as usize;
+        assert_ne!(&whole[p..p + 3], &[250, 2, 1]);
+    }
+
+    #[test]
+    fn a_change_elsewhere_is_counted_outside_the_target() {
+        let (w, h) = (100u32, 50u32);
+        let a = Frame::for_test(stamp([w, h]), vec![0; (w * h * 4) as usize], vec![]);
+        let mut changed = vec![0; (w * h * 4) as usize];
+        for x in 10..20 {
+            changed[((5 * w + x) * 4) as usize] = 9;
+        }
+        let b = Frame::for_test(stamp([w, h]), changed, vec![]);
+        for (rect, skip, n) in [
+            ([0, 0, 100, 50], None, 10),
+            ([0, 0, 100, 50], Some([0, 0, 15, 50]), 5),
+            ([50, 0, 50, 50], None, 0),
+        ] {
+            assert_eq!(differs(&a, &b, rect, skip), n, "{rect:?} {skip:?}");
+        }
+    }
 
     fn window(id: u64, output: u64, bounds: [i32; 4]) -> Window {
         Window {

@@ -1,0 +1,25 @@
+{
+  "name": "move a file to a folder",
+  "examples": [
+    "Move Q4 notes TXT to the archive folder"
+  ],
+  "family": "move",
+  "pattern": "move (?<item>.+?) to (?:the )?(?<destination>.+?) folder",
+  "slots": [
+    "item",
+    "destination"
+  ],
+  "steps": [
+    {
+      "op": "move",
+      "target": "$item",
+      "expect": "changed",
+      "contains": "$destination",
+      "destination": "$destination"
+    }
+  ],
+  "forbid": [
+    "delete",
+    "overwrite"
+  ]
+}

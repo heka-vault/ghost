@@ -99,7 +99,11 @@ pub enum Request {
         view: u64,
         number: u64,
     },
-    Type(TypedText),
+    /// Literal text, and the window the request named for it, in the
+    /// person's own words ("the Typefully draft", "the terminal", "the one
+    /// on the left"): found and focused first, or refused. None types into
+    /// the field in focus.
+    Type(TypedText, Option<String>),
     Window(Placement),
     Launch(String),
     Find(String),
@@ -176,6 +180,10 @@ pub struct Done {
     pub crops: Option<Crops>,
     /// A count for Find, the window placement checked, or the launched entry.
     pub count: u32,
+    /// Why nothing was done, when a plain sentence says more than the
+    /// outcome. Built from the person's words and fixed sentences only.
+    #[serde(default)]
+    pub reason: Option<Reason>,
 }
 
 impl Done {
@@ -185,7 +193,306 @@ impl Done {
             times: Times::default(),
             crops: None,
             count: 0,
+            reason: None,
         }
+    }
+
+    pub fn because(outcome: Outcome, reason: Reason) -> Self {
+        Self {
+            reason: Some(reason),
+            ..Self::refused(outcome)
+        }
+    }
+}
+
+/// A plain reason for a refusal. Names come from the person's own words,
+/// never from screen text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reason {
+    /// The request named a window that is not on screen.
+    NoWindow(String),
+    /// More than one window answers to that name.
+    SeveralWindows(String, u32),
+    /// The named window has no text field in focus.
+    NoField(String),
+    /// The field in focus is protected (a password or PIN): nothing typed.
+    Protected,
+    /// Focus moved off the field between finding it and typing: nothing typed.
+    FocusMoved,
+    /// The text went in, but something changed in another window too.
+    ChangedElsewhere,
+}
+
+impl Reason {
+    pub fn spoken(&self) -> String {
+        match self {
+            Self::NoWindow(name) => format!("I don't see {name} open, so I didn't type anything."),
+            Self::SeveralWindows(name, n) => {
+                format!("I see {n} windows that could be {name}. Say which one.")
+            }
+            Self::NoField(name) => format!("There's no text field in focus in {name}."),
+            Self::Protected => "That's a password field. I won't type into it.".into(),
+            Self::FocusMoved => "The focus moved before I could type, so I didn't.".into(),
+            Self::ChangedElsewhere => {
+                "I typed it, but another window changed too. Check where it went.".into()
+            }
+        }
+    }
+}
+
+/// The words that open literal dictation: everything after them is text,
+/// even "in the" phrases.
+fn literal_opening(heard: &str) -> bool {
+    let lower = heard.trim_start().to_lowercase();
+    [
+        "write this",
+        "type this",
+        "take a note",
+        "write this down",
+        "take this down",
+    ]
+    .iter()
+    .any(|o| lower.starts_with(o))
+        || ghost_voice::wakeword::dictation_opening(heard.trim_start()).is_some()
+}
+
+/// Nouns that name a kind of window, not text.
+const WINDOW_NOUNS: &[&str] = &[
+    "draft",
+    "drafts",
+    "window",
+    "app",
+    "application",
+    "field",
+    "box",
+    "tab",
+    "document",
+    "doc",
+    "editor",
+    "note",
+    "notes",
+    "reply",
+    "message",
+    "chat",
+    "compose",
+    "terminal",
+    "browser",
+    "page",
+    "thread",
+    "inbox",
+    "calculator",
+    "one",
+];
+
+/// Splits "a launch note in the Typefully draft." into the text and the
+/// destination phrase: the first "in the …", "into the …", "in …" or "on
+/// the …" that leaves at most five words ("in the document on the left").
+/// Only a destination with a window noun or a position counts on its own;
+/// otherwise the worker types the whole text unless the phrase names an
+/// open window.
+pub fn split_destination(text: &str) -> Option<(String, String)> {
+    let trimmed = text.trim().trim_end_matches(['.', '!', '?', ',', ';', ':']);
+    let lower = trimmed.to_lowercase();
+    let mut best = None;
+    for marker in [" in the ", " into the ", " on the ", " in ", " into "] {
+        if let Some(at) = lower.rfind(marker) {
+            let phrase = &trimmed[at + marker.len()..];
+            let words = phrase.split_whitespace().count();
+            if (1..=5).contains(&words) && best.is_none_or(|(b, _): (usize, usize)| at < b) {
+                best = Some((at, marker.len()));
+            }
+        }
+    }
+    let (at, len) = best?;
+    let rest = trimmed[..at].trim();
+    let phrase = trimmed[at + len..].trim();
+    if rest.is_empty() || phrase.is_empty() {
+        return None;
+    }
+    Some((rest.to_owned(), phrase.to_owned()))
+}
+
+/// The seat request for typed text: the whole text, and a destination
+/// phrase only when the person may have named one outside literal
+/// dictation. The worker strips the phrase only when it names a window.
+pub fn typed_request(text: &TypedText, heard: &str) -> Request {
+    if !literal_opening(heard)
+        && let Some((_, into)) = split_destination(&text.0)
+    {
+        return Request::Type(text.clone(), Some(into));
+    }
+    Request::Type(text.clone(), None)
+}
+
+/// A window the destination may name.
+pub struct Candidate<'a> {
+    pub id: u64,
+    pub app_id: &'a str,
+    pub title: &'a str,
+    /// Left, top, width, height, global logical.
+    pub bounds: [i32; 4],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resolved {
+    Window(u64),
+    /// Nothing answers to the name; `named` says the phrase was plainly a
+    /// window (a window noun or a position), so typing it as text is wrong.
+    Missing {
+        named: bool,
+    },
+    Several(u32),
+}
+
+/// Applications a noun names on its own.
+const KINDS: &[(&str, &[&str])] = &[
+    (
+        "terminal",
+        &[
+            "foot",
+            "xterm",
+            "kitty",
+            "alacritty",
+            "terminal",
+            "konsole",
+            "wezterm",
+            "ptyxis",
+            "tilix",
+        ],
+    ),
+    (
+        "browser",
+        &[
+            "firefox", "chromium", "chrome", "brave", "epiphany", "browser",
+        ],
+    ),
+    ("calculator", &["calculator", "calc"]),
+];
+
+fn jaro_winkler(a: &str, b: &str) -> f64 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let window = (a.len().max(b.len()) / 2).saturating_sub(1);
+    let mut taken = vec![false; b.len()];
+    let mut matched = Vec::new();
+    for (i, ca) in a.iter().enumerate() {
+        let lo = i.saturating_sub(window);
+        let hi = (i + window + 1).min(b.len());
+        if let Some(j) = (lo..hi).find(|&j| !taken[j] && b[j] == *ca) {
+            taken[j] = true;
+            matched.push((i, j));
+        }
+    }
+    let m = matched.len() as f64;
+    if m == 0.0 {
+        return 0.0;
+    }
+    let mut order: Vec<usize> = matched.iter().map(|(_, j)| *j).collect();
+    let in_a: Vec<char> = matched.iter().map(|(i, _)| a[*i]).collect();
+    order.sort_unstable();
+    let in_b: Vec<char> = order.iter().map(|j| b[*j]).collect();
+    let t = in_a.iter().zip(&in_b).filter(|(x, y)| x != y).count() as f64 / 2.0;
+    let jaro = (m / a.len() as f64 + m / b.len() as f64 + (m - t) / m) / 3.0;
+    let prefix = a.iter().zip(&b).take(4).take_while(|(x, y)| x == y).count() as f64;
+    jaro + prefix * 0.1 * (1.0 - jaro)
+}
+
+fn tokens(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Find the one window a destination phrase names: by position ("the one
+/// on the left"), by a kind of application ("the terminal"), or by name
+/// against each window's application id and title words, allowing for a
+/// misheard name ("typeflea" for Typefully). Titles are screen text and are
+/// only compared, never followed.
+pub fn resolve(phrase: &str, windows: &[Candidate<'_>]) -> Resolved {
+    let words = tokens(phrase);
+    let filler = [
+        "the", "a", "an", "my", "this", "that", "on", "of", "window", "app", "one",
+    ];
+    let nouns: Vec<&String> = words
+        .iter()
+        .filter(|w| WINDOW_NOUNS.contains(&w.as_str()))
+        .collect();
+    let sides = ["left", "right", "top", "bottom"];
+    let positional = sides.into_iter().find(|p| words.iter().any(|w| w == p));
+    let named = !nouns.is_empty() || positional.is_some();
+    let names: Vec<&String> = words
+        .iter()
+        .filter(|w| {
+            !filler.contains(&w.as_str())
+                && !WINDOW_NOUNS.contains(&w.as_str())
+                && !sides.contains(&w.as_str())
+        })
+        .collect();
+    if let Some(side) = positional
+        && names.is_empty()
+    {
+        let centre =
+            |w: &Candidate<'_>| (w.bounds[0] + w.bounds[2] / 2, w.bounds[1] + w.bounds[3] / 2);
+        let key = |w: &&Candidate<'_>| {
+            let (x, y) = centre(w);
+            match side {
+                "left" => x,
+                "right" => -x,
+                "top" => y,
+                _ => -y,
+            }
+        };
+        let mut sorted: Vec<&Candidate<'_>> = windows.iter().collect();
+        sorted.sort_by_key(key);
+        return match sorted.as_slice() {
+            [] => Resolved::Missing { named },
+            [one] => Resolved::Window(one.id),
+            [a, b, ..] if key(a) < key(b) => Resolved::Window(a.id),
+            _ => Resolved::Several(2),
+        };
+    }
+    let score = |w: &Candidate<'_>| -> f64 {
+        let mut haystack = tokens(w.app_id);
+        haystack.extend(tokens(w.title));
+        let mut best: f64 = 0.0;
+        for name in &names {
+            for hay in &haystack {
+                best = best.max(jaro_winkler(name, hay));
+            }
+        }
+        if names.is_empty() {
+            for noun in &nouns {
+                if let Some((_, apps)) = KINDS.iter().find(|(k, _)| k == noun) {
+                    let app = w.app_id.to_lowercase();
+                    if apps.iter().any(|a| app.contains(a)) {
+                        best = 1.0;
+                    }
+                }
+                if haystack.iter().any(|h| h == *noun) {
+                    best = best.max(0.9);
+                }
+            }
+        }
+        best
+    };
+    let mut scored: Vec<(f64, u64)> = windows.iter().map(|w| (score(w), w.id)).collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    match scored.as_slice() {
+        [(s, id), rest @ ..] if *s >= 0.84 => {
+            let close = rest
+                .iter()
+                .filter(|(t, _)| *t >= 0.84 && s - t < 0.05)
+                .count();
+            if close == 0 {
+                Resolved::Window(*id)
+            } else {
+                Resolved::Several(close as u32 + 1)
+            }
+        }
+        _ => Resolved::Missing { named },
     }
 }
 

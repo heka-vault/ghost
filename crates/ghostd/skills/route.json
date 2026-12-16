@@ -1,0 +1,21 @@
+{
+  "name": "continue past a route notice",
+  "examples": [
+    "Continue past the route notice"
+  ],
+  "family": "activate",
+  "pattern": "continue past (?:the )?(?<name>[\\w ]+) notice",
+  "slots": [
+    "name"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Continue",
+      "expect": "changed"
+    }
+  ],
+  "forbid": [
+    "delete"
+  ]
+}

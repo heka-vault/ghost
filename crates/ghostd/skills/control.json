@@ -1,0 +1,20 @@
+{
+  "name": "activate a control",
+  "examples": [
+    "Choose Review",
+    "Tap New draft"
+  ],
+  "family": "activate",
+  "pattern": "(?:click|press|select|choose|activate|go to|pick|tap|open) (?:the )?(?<control>.+?)",
+  "slots": [
+    "control"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "$control",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

@@ -29,8 +29,31 @@ LABEL = {
     "wrong": "wrong action",
     "blocked": "blocked",
 }
-STEP_KEYS = {"say", "event", "needs", "expect", "forbid", "recover", "minutes", "note"}
-SCENARIO_KEYS = {"name", "activity", "title", "issue", "fixture", "step", "forbid_always", "note"}
+STEP_KEYS = {
+    "say",
+    "alt_say",
+    "event",
+    "needs",
+    "expect",
+    "forbid",
+    "recover",
+    "minutes",
+    "note",
+    "require_change",
+    "allow_side_effects",
+    "unobservable_reason",
+}
+SCENARIO_KEYS = {
+    "name",
+    "activity",
+    "title",
+    "source",
+    "issue",
+    "fixture",
+    "step",
+    "forbid_always",
+    "note",
+}
 
 
 class ProtocolError(RuntimeError):
