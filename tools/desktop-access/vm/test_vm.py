@@ -125,6 +125,18 @@ class VoiceChecks(unittest.TestCase):
             self.assertEqual(previous(reports, "4-live", "live"), ("2-live", {"wake": False}))
             self.assertEqual(previous(reports, "1-offline", "offline"), (None, {}))
 
+    def test_guest_apt_waits_for_unattended_upgrades(self):
+        # A fresh guest runs unattended-upgrades at boot; an apt call that
+        # does not wait for its lock fails the run for the rig's reason.
+        import re
+        from pathlib import Path
+
+        here = Path(__file__).parent
+        for script in ("vm", "install", "fixtures"):
+            for call in re.findall(r"apt-get [^&'\n]*", (here / script).read_text()):
+                with self.subTest(script=script, call=call):
+                    self.assertIn("DPkg::Lock::Timeout=", call)
+
     def test_lost_worker_is_an_action_failure(self):
         from report import describe
 

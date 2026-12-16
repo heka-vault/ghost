@@ -93,7 +93,7 @@ SEED
     xorriso -as mkisofs -quiet -o seed.iso -V cidata -J -r user-data meta-data
     qemu-img create -f qcow2 -F qcow2 -b "$root/$image" base.qcow2 48G
     boot base.qcow2
-    remote 'cloud-init status --wait && sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ubuntu-desktop-minimal gdm3 pipewire-pulse wireplumber mesa-utils pulseaudio-utils alsa-utils && sudo systemctl set-default graphical.target'
+    remote 'cloud-init status --wait && sudo apt-get -o DPkg::Lock::Timeout=600 update && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends ubuntu-desktop-minimal gdm3 pipewire-pulse wireplumber mesa-utils pulseaudio-utils alsa-utils && sudo systemctl set-default graphical.target'
     remote "sudo amixer -c0 sset Capture 100% cap && sudo amixer -c0 sset Master 100% unmute && sudo alsactl store"
     remote 'sudo poweroff' || true
     for _ in {1..90}; do [[ -f qemu.pid ]] || break; sleep 1; done

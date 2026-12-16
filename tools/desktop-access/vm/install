@@ -16,8 +16,8 @@ sleep 3
 (cd "$root/packages" && sha256sum "${files[@]}")
 tar -C "$root/packages" -cf - "${files[@]}" |
     "$vm" ssh 'mkdir packages && tar -C packages -xf - &&
-        sudo apt-get update -qq &&
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ./packages/*.deb &&
+        sudo apt-get -o DPkg::Lock::Timeout=600 update -qq &&
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y ./packages/*.deb &&
         dpkg-query -W ghost-desktop heka-ghost-desktop'
 "$vm" shot "$out/install.png"
 export GHOST_CACHE_DIR=$root/models
