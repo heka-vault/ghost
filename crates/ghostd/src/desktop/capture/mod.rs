@@ -151,7 +151,19 @@ impl Place {
 pub struct Frame {
     place: Place,
     image: Image,
+    /// What evidence and OCR read: the plain view when the compositor
+    /// paired one with this frame, otherwise the displayed one.
     pixels: Vec<u8>,
+    /// Ghost's own session on FX: the displayed twin of plain `pixels`
+    /// (blur, shadows and rounding as the person sees them) and the
+    /// floating windows' content geometry.
+    shown: Option<Arc<Shown>>,
+}
+
+/// The displayed view of a paired export, packed like `Frame::pixels`.
+pub struct Shown {
+    pub pixels: Vec<u8>,
+    pub windows: Vec<super::compositor::Geometry>,
 }
 
 impl Frame {
@@ -194,6 +206,19 @@ impl Frame {
 
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+    /// What the person sees: the displayed twin of a plain frame, or the
+    /// same pixels when nothing was paired.
+    pub fn displayed(&self) -> &[u8] {
+        self.shown.as_deref().map_or(&self.pixels, |s| &s.pixels)
+    }
+    /// Read from the compositor's plain view (no effects, cursor or marks).
+    pub fn plain(&self) -> bool {
+        self.shown.is_some()
+    }
+    /// Floating windows' content rectangles from the plain view, if paired.
+    pub fn windows(&self) -> &[super::compositor::Geometry] {
+        self.shown.as_deref().map_or(&[], |s| &s.windows)
     }
     pub fn format(&self) -> VideoFormat {
         self.image.format
@@ -261,6 +286,12 @@ struct State {
     /// Ghost's own session: the newest export per output, even when its
     /// pixels equal the frame already held.
     seat: HashMap<u32, seat::Output>,
+    /// Outputs whose evidence comes from paired plain exports: their plain
+    /// frame is kept until the next pair, and a displayed-only export
+    /// renews only the stamp and the pointer.
+    paired: HashSet<u32>,
+    /// Outputs whose displayed pixels moved on since their plain frame.
+    pub(super) behind: HashSet<u32>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -414,6 +445,7 @@ fn accept(
             },
             image,
             pixels,
+            shown: None,
         }),
     };
     let mut state = state.lock().unwrap();

@@ -1,0 +1,44 @@
+#!/bin/bash
+# The compositor for make ghost-desktop-try, built once into a private
+# prefix (default ~/.cache/ghost/desktop/try-prefix) and rebuilt only when
+# Ghost's compositor sources change. Nothing is installed system-wide: the
+# build tools and headers Ubuntu 26.04 lacks are unpacked into the prefix
+# (compositor/README.md, "Run the paired lab"), with no root.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+p=$(realpath -m "${1:?prefix}")
+[[ $p != / && $p != /usr && $p != /usr/local ]]
+stamp=$(cd "$repo/compositor" && cat build 01-* 02-* *.c *.h *.inc session.d/03-desktop.patch \
+    session.d/drawing.patch 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [[ -x $p/bin/sway && -f $p/.ghost-source && $(cat "$p/.ghost-source") == "$stamp" ]]; then
+    exit 0
+fi
+echo "Building Ghost Desktop's compositor into $p (about ten minutes, once)."
+rm -rf "$p"
+mkdir -p "$p"
+(
+    cd "$p"
+    apt-get download libgbm-dev libgbm1 libegl-dev libgles-dev meson ninja-build libinput-dev \
+        python3-gi-cairo python3-cairo libdrm-dev libjson-c-dev libpcre2-dev libevdev-dev \
+        libxcb-icccm4-dev libxcb-ewmh-dev libxcb-ewmh2 libxcb-composite0-dev \
+        libxcb-res0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
+        libxcb-res0 libxcb-composite0 >/dev/null
+    for a in *.deb; do dpkg-deb -x "$a" .; done
+    rm -f ./*.deb
+    sed -i "s|^prefix=/usr$|prefix=$p/usr|" usr/lib/x86_64-linux-gnu/pkgconfig/*.pc
+    zip=$(ls ~/.cache/electron/*/electron-v44.4.2-linux-x64.zip 2>/dev/null | head -1 || true)
+    if [[ -n $zip ]]; then
+        unzip -q "$zip" -d electron
+    else
+        echo "No cached Electron 44.4.2: the T3 stand-in window is left out."
+    fi
+)
+export PATH="$p/usr/bin:$PATH" PYTHONPATH="$p/usr/lib/python3/dist-packages"
+export LD_LIBRARY_PATH="$p/usr/lib/x86_64-linux-gnu" LIBRARY_PATH="$p/usr/lib/x86_64-linux-gnu"
+export PKG_CONFIG_PATH="$p/usr/lib/x86_64-linux-gnu/pkgconfig"
+export C_INCLUDE_PATH="$p/usr/include/json-c:/usr/include/xcb:$p/usr/include"
+nice "$repo/compositor/build" "$p" >"$p/build.log" 2>&1 || {
+    echo "The compositor build failed; see $p/build.log" >&2
+    exit 1
+}
+printf '%s\n' "$stamp" >"$p/.ghost-source"

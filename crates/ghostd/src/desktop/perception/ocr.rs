@@ -52,18 +52,105 @@ pub(super) fn image(pixels: &[u8], width: u32, format: VideoFormat, crop: Rect) 
         _ => return None,
     };
     let [x, y, w, h] = crop.map(|v| v as usize);
-    let mut bytes = format!("P5\n{w} {h}\n255\n").into_bytes();
-    bytes.reserve_exact(w * h);
+    let mut grey = Vec::with_capacity(w * h);
     for row in y..y + h {
         let start = (row * width as usize + x) * 4;
         let data = pixels.get(start..start + w * 4)?;
-        let offset = bytes.len();
-        bytes.extend(data.as_chunks::<4>().0.iter().map(|p| {
+        grey.extend(data.as_chunks::<4>().0.iter().map(|p| {
             ((77 * u32::from(p[r]) + 150 * u32::from(p[1]) + 29 * u32::from(p[b])) >> 8) as u8
         }));
-        contrast(&mut bytes[offset..]);
+    }
+    polarity(&mut grey, w);
+    let mut bytes = format!("P5\n{w} {h}\n255\n").into_bytes();
+    let header = bytes.len();
+    bytes.extend_from_slice(&grey);
+    if w > 0 {
+        for row in bytes[header..].chunks_exact_mut(w) {
+            contrast(row);
+        }
     }
     Some(bytes)
+}
+
+/// A flat background darker than this is a dark surface (a Dracula button).
+const DARK: u8 = 96;
+/// A surface continues this many rows above or below; a glyph's bar does not.
+const REACH: usize = 8;
+/// Surfaces may shade slightly from row to row.
+const SHADE: u8 = 6;
+
+// Tesseract reads dark ink on light paper and binarises a page with one
+// threshold, so a light label on a dark button inside a light window (Ghost
+// Desktop's Dracula theme) reads as nothing. A dark surface island, a run of
+// at least 16 equal pixels that also continues REACH rows away, with light
+// surface on both sides in its row, becomes white paper with its strokes
+// scaled to dark ink, and its dark border turns white. A dark page that
+// reaches the edge is left to Tesseract, which inverts whole lines itself.
+fn polarity(grey: &mut [u8], w: usize) {
+    if w == 0 {
+        return;
+    }
+    let h = grey.len() / w;
+    let source = grey.to_vec();
+    let at = |x: usize, y: usize| source[y * w + x];
+    for y in 0..h {
+        let row = &source[y * w..(y + 1) * w];
+        // Surface runs in this row: (start, end, value).
+        let mut runs: Vec<(usize, usize, u8)> = Vec::new();
+        let mut start = 0;
+        while start < w {
+            let mut end = start + 1;
+            while end < w && row[end] == row[start] {
+                end += 1;
+            }
+            let v = row[start];
+            let centre = (start + end) / 2;
+            let continues = [y.checked_sub(REACH), Some(y + REACH).filter(|r| *r < h)]
+                .into_iter()
+                .flatten()
+                .any(|r| at(centre, r).abs_diff(v) <= SHADE);
+            if end - start >= 16 && (v >= DARK || continues) {
+                runs.push((start, end, v));
+            }
+            start = end;
+        }
+        let mut paper: Vec<Option<u8>> = vec![None; w];
+        let mut i = 0;
+        while i < runs.len() {
+            if runs[i].2 >= DARK {
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while j + 1 < runs.len() && runs[j + 1].2 < DARK {
+                j += 1;
+            }
+            if i > 0 && j + 1 < runs.len() {
+                for k in i..=j {
+                    let (s, e, b) = runs[k];
+                    paper[s..e].fill(Some(b));
+                    if k > i {
+                        paper[runs[k - 1].1..s].fill(Some(b));
+                    }
+                }
+                for (from, to) in [(runs[i - 1].1, runs[i].0), (runs[j].1, runs[j + 1].0)] {
+                    for x in from..to {
+                        if row[x] < DARK {
+                            paper[x] = Some(row[x]);
+                        }
+                    }
+                }
+            }
+            i = j + 1;
+        }
+        for (x, p) in paper.into_iter().enumerate() {
+            if let Some(b) = p {
+                let v = row[x];
+                let lift = u32::from(v.saturating_sub(b)) * 255 / (255 - u32::from(b));
+                grey[y * w + x] = 255 - lift.min(255) as u8;
+            }
+        }
+    }
 }
 
 // Faint labels on flat buttons can disappear under a screen-wide threshold.

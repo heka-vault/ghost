@@ -38,6 +38,10 @@ fn repo() -> PathBuf {
 #[test]
 #[ignore = "needs a compositor build and the speech models: tools/desktop-access/e2e/run.sh"]
 fn spoken_requests_travel_the_whole_loop() {
+    if let Ok(list) = std::env::var("GHOST_E2E_RENDER") {
+        render_only(Path::new(&list));
+        return;
+    }
     if std::env::var_os(compositor::ENV).is_none() {
         // Outside the session: start one, with this test as its owner.
         let prefix = std::env::var("GHOST_E2E_PREFIX").expect("GHOST_E2E_PREFIX");
@@ -54,6 +58,7 @@ fn spoken_requests_travel_the_whole_loop() {
             "GHOST_E2E_ELECTRON",
             "GHOST_SEAT_DEBUG",
             "GHOST_SEAT_DEBUG_FRAMES",
+            "GHOST_E2E_PLAN",
             "TYPESAFE_API_KEY",
         ] {
             keep.extend(["--keep-env".to_owned(), name.to_owned()]);
@@ -83,6 +88,32 @@ fn spoken_requests_travel_the_whole_loop() {
         .build()
         .unwrap()
         .block_on(inside());
+}
+
+/// Render each line of `list` with Kokoro into the utterance cache, as the
+/// proof would before playing it, and nothing else: for checks that play
+/// the same speech into a virtual microphone (compositor/session.d/try-check).
+fn render_only(list: &Path) {
+    let cache = std::env::var("GHOST_CACHE_DIR").expect("GHOST_CACHE_DIR");
+    let vars = |name: &str| match name {
+        "GHOST_CACHE_DIR" => Some(cache.clone()),
+        "GHOST_ESPEAK_DATA" => std::env::var(name).ok(),
+        _ => None,
+    };
+    let voice = ghost_voice::VoiceSettings::from_vars(vars).unwrap();
+    let synth: ghost_voice::tts::SharedSynth = Arc::new(Mutex::new(
+        ghost_infer::Kokoro::load(&voice.kokoro_paths()).expect("Kokoro"),
+    ));
+    let utterances = PathBuf::from(
+        std::env::var("GHOST_E2E_UTTERANCES")
+            .unwrap_or_else(|_| "/tmp/ghost-e2e-utterances".into()),
+    );
+    let speaker = ghost_voice::perf::audio::Voice::new(synth, &utterances);
+    for line in std::fs::read_to_string(list).unwrap().lines() {
+        if !line.trim().is_empty() {
+            speaker.render(line.trim()).expect("Kokoro");
+        }
+    }
 }
 
 /// What Ghost said, and when it was handed to the voice.
@@ -413,6 +444,24 @@ async fn inside() {
     let mut spoken = Spoken::default();
     let mut mode = Mode::Navigation;
 
+    // The scenario feed (issue #259): the plan from score.py, each step
+    // spoken and recorded for the scorer, in place of the fixed requests.
+    if let Ok(plan) = std::env::var("GHOST_E2E_PLAN") {
+        let plan: Vec<Value> =
+            serde_json::from_str(&std::fs::read_to_string(&plan).unwrap()).unwrap();
+        let record = out.join("steps.jsonl");
+        let heard_by = spoken.clone();
+        let driver = scenarios(&plan, &speaker, &mouth, &mut traced, &heard_by, &record);
+        tokio::select! {
+            biased;
+            () = driver => {}
+            _ = super::desk::listen(&d, &mut mode, &mut controls, &mut spoken, &mut rx, Some(partials), &mut desk) => {
+                panic!("the seat loop ended early");
+            }
+        }
+        return;
+    }
+
     // The apps, accessibility off (the launcher sets GTK_A11Y=none).
     let mut apps = vec![launch("drafts")];
     until("the drafts fixture", Duration::from_secs(10), || {
@@ -453,7 +502,9 @@ async fn inside() {
         check: |_| {
             let last = events("drafts").into_iter().rev().find(|e| e[0] == "paint");
             match last.as_ref().map(|e| (e[1].as_i64(), e[2].as_i64())) {
-                Some((Some(400), Some(_))) => Ok(()),
+                // The left half of the 800-wide output, less Dracula's
+                // 2 px border on each side when the theme draws one.
+                Some((Some(396..=400), Some(_))) => Ok(()),
                 other => Err(format!("last paint {other:?}")),
             }
         },
@@ -720,6 +771,276 @@ async fn inside() {
         .filter_map(|(said, _, _, r)| r.as_ref().err().map(|e| format!("{said}: {e}")))
         .collect();
     assert!(failed.is_empty(), "failed requests:\n{}", failed.join("\n"));
+}
+
+/// One utterance, played as the proof plays requests, and what followed it:
+/// the traces of seat work and every line Ghost said, until Ghost has been
+/// quiet for 1.5 s (or said nothing for 8 s). The operator's words are the
+/// fixture speech the plan names.
+async fn utter(
+    said: &str,
+    speaker: &ghost_voice::perf::audio::Voice,
+    mouth: &ghost_voice::transport::Mouth,
+    traced: &mut mpsc::UnboundedReceiver<Trace>,
+    spoken: &Spoken,
+) -> Value {
+    let pcm = speaker.render(said).expect("Kokoro");
+    let mut audio = vec![0i16; 16_000 / 2];
+    audio.extend_from_slice(&trim(&pcm.pcm));
+    let lines_before = spoken.0.lock().unwrap().len();
+    super::desk::HEARD.lock().unwrap().clear();
+    mouth.say(&audio).await.ok();
+    let last = now_ns();
+    let mut traces = Vec::new();
+    let quiet = |n: usize| spoken.0.lock().unwrap().len() == n;
+    let start = Instant::now();
+    let mut seen = lines_before + super::desk::HEARD.lock().unwrap().len();
+    let mut since = Instant::now();
+    loop {
+        if let Ok(t) = traced.try_recv() {
+            traces.push(t);
+            since = Instant::now();
+            continue;
+        }
+        // Ghost speaking, or the recognizer closing another segment of the
+        // same request (a pause splits it), keeps the step open.
+        let now = spoken.0.lock().unwrap().len() + super::desk::HEARD.lock().unwrap().len();
+        if now != seen {
+            seen = now;
+            since = Instant::now();
+        }
+        let anything = !traces.is_empty() || !quiet(lines_before);
+        if (anything && since.elapsed() > Duration::from_millis(2000))
+            || (!anything && start.elapsed() > Duration::from_secs(8))
+            || start.elapsed() > Duration::from_secs(30)
+        {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    let lines: Vec<String> = spoken.0.lock().unwrap()[lines_before..]
+        .iter()
+        .map(|(_, l)| l.clone())
+        .collect();
+    json!({
+        "said": said,
+        "heard": super::desk::HEARD.lock().unwrap().clone(),
+        "last_syllable_ns": last,
+        "spoken": lines,
+        "traces": traces.iter().map(|t| json!({
+            "kind": t.kind,
+            "outcome": t.outcome.map(|o| format!("{o:?}")),
+            "effect": t.effect,
+            "count": t.count,
+            "said": t.said,
+            "endpoint_ns": t.endpoint_ns,
+            "final_ns": t.final_ns,
+            "evidence_ns": t.view_ns.max(t.evidence_ns),
+            "permit_ns": t.permit_ns,
+            "motion_ns": t.motion_ns,
+            "input_ns": t.input_ns,
+            "verified_ns": t.verified_ns,
+            "feedback_ns": t.feedback_ns,
+            "jev": t.jev,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The newest plain-view frame per output the worker wrote
+/// (GHOST_SEAT_DEBUG_FRAMES), for the ledger's picture of a failure.
+fn newest_frames() -> Vec<String> {
+    let Some(dir) = std::env::var_os("GHOST_SEAT_DEBUG_FRAMES") else {
+        return vec![];
+    };
+    let mut newest: BTreeMap<String, (std::time::SystemTime, PathBuf)> = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(output) = name.strip_suffix(".png").and_then(|n| n.rsplit('-').next()) else {
+            continue;
+        };
+        let Ok(at) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        if newest.get(output).is_none_or(|(t, _)| *t < at) {
+            newest.insert(output.to_owned(), (at, entry.path()));
+        }
+    }
+    newest
+        .into_values()
+        .map(|(_, p)| p.display().to_string())
+        .collect()
+}
+
+fn state(path: &Path) -> Value {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Each scenario of the plan: its real fixture app started with a log and
+/// a state file, each step spoken, and one record per step appended to
+/// `record` for tools/desktop-access/e2e/score.py, which judges it. A step's
+/// `recover` is spoken only when score.py says the outcome did not hold.
+/// Disturbance events are not reproduced in the real fixtures; the record
+/// says so.
+async fn scenarios(
+    plan: &[Value],
+    speaker: &ghost_voice::perf::audio::Voice,
+    mouth: &ghost_voice::transport::Mouth,
+    traced: &mut mpsc::UnboundedReceiver<Trace>,
+    spoken: &Spoken,
+    record: &Path,
+) {
+    use std::io::Write as _;
+    let here = std::env::current_dir().unwrap();
+    let score = repo().join("tools/desktop-access/e2e/score.py");
+    for scenario in plan {
+        let name = scenario["name"].as_str().unwrap_or_default().to_owned();
+        let log = here.join(format!("{name}.jsonl"));
+        let state_file = here.join(format!("{name}.state.json"));
+        let mut app = None;
+        if let Some(fixture) = scenario["fixture_app"].as_str() {
+            let args: Vec<String> = scenario["fixture_args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str().map(str::to_owned))
+                .collect();
+            app = Std::new("/usr/bin/python3")
+                .arg("-IB")
+                .arg(repo().join(fixture))
+                .args(&args)
+                .arg("--log")
+                .arg(&log)
+                .arg("--state-out")
+                .arg(&state_file)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .ok();
+            let end = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < end
+                && !std::fs::read_to_string(&log).is_ok_and(|l| l.contains("\"ready\""))
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+            sleep(Duration::from_millis(800)).await;
+        }
+        eprintln!("e2e scenario {name}");
+        for step in scenario["steps"].as_array().into_iter().flatten() {
+            let before = state(&state_file);
+            let says: Vec<&str> = step["say"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect();
+            let mut attempts = Vec::new();
+            for list in [says.clone(), vec![]] {
+                let list = if attempts.is_empty() {
+                    list
+                } else {
+                    let recover: Vec<&str> = step["recover"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str())
+                        .collect();
+                    if recover.is_empty() {
+                        break;
+                    }
+                    // Only when the first attempt's outcome did not hold.
+                    let spoken_so_far = attempts
+                        .last()
+                        .and_then(|a: &Value| a["spoken"].as_array().cloned())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let held = Std::new("/usr/bin/python3")
+                        .arg("-IB")
+                        .arg(&score)
+                        .arg("holds")
+                        .arg(repo().join(scenario["file"].as_str().unwrap_or_default()))
+                        .arg(step["index"].to_string())
+                        .arg(&state_file)
+                        .arg(spoken_so_far)
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    if held {
+                        break;
+                    }
+                    recover
+                };
+                let mut said = Vec::new();
+                let mut heard = Vec::new();
+                let mut lines = Vec::new();
+                let mut traces = Vec::new();
+                let mut last = 0;
+                for words in &list {
+                    let u = utter(words, speaker, mouth, traced, spoken).await;
+                    said.push(words.to_string());
+                    heard.extend(u["heard"].as_array().cloned().unwrap_or_default());
+                    lines.extend(u["spoken"].as_array().cloned().unwrap_or_default());
+                    traces.extend(u["traces"].as_array().cloned().unwrap_or_default());
+                    last = u["last_syllable_ns"].as_u64().unwrap_or(0);
+                }
+                sleep(Duration::from_millis(500)).await;
+                let lost = lines
+                    .iter()
+                    .any(|l| l.as_str() == Some("The desktop session isn't available."));
+                attempts.push(json!({
+                    "say": said,
+                    "heard": heard,
+                    "spoken": lines,
+                    "traces": traces,
+                    "last_syllable_ns": last,
+                    "state": state(&state_file),
+                    "worker_alive": !lost,
+                    "idle": true,
+                    "screenshots": newest_frames(),
+                }));
+            }
+            let line = json!({
+                "scenario": name,
+                "index": step["index"],
+                "event": step["event"],
+                "event_applied": false,
+                "before": {"state": before},
+                "attempts": attempts,
+            });
+            eprintln!(
+                "e2e step {name} {}: {}",
+                step["index"],
+                attempts
+                    .last()
+                    .map(|a| a["spoken"].to_string())
+                    .unwrap_or_default()
+            );
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(record)
+                .unwrap();
+            writeln!(f, "{line}").unwrap();
+        }
+        if let Some(mut app) = app {
+            let _ = app.kill();
+            let _ = app.wait();
+        }
+        if let Some(fixture) = scenario["fixture_app"].as_str() {
+            // Windows the fixture left behind (dialogs it opened) go with it.
+            let _ = Std::new("/usr/bin/pkill")
+                .args([
+                    "-f",
+                    &format!("^/usr/bin/python3 -IB {}", repo().join(fixture).display()),
+                ])
+                .status();
+        }
+        let _ = std::fs::copy(&log, record.with_file_name(format!("{name}.fixture.jsonl")));
+        sleep(Duration::from_millis(600)).await;
+    }
 }
 
 /// Drop trailing quiet so the end of the audio is the last syllable.

@@ -7,7 +7,7 @@
 //! the coordinator signals directly before anything reaches this worker.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,7 +39,19 @@ pub struct Desk {
     view: Option<(u64, Vec<(u64, Ticket)>)>,
     views: u64,
     beating: Arc<AtomicBool>,
+    /// Whether this compositor pairs a plain view with a frame (FX):
+    /// UNKNOWN until a PAIRED request is answered.
+    pairs: AtomicU8,
+    /// PAIRED refusals before the first acceptance.
+    refusals: AtomicU8,
+    /// Round robin over outputs when a sample names none: the compositor
+    /// keeps one pending pair at a time.
+    turn: AtomicUsize,
 }
+
+const UNKNOWN: u8 = 0;
+const PAIRS: u8 = 1;
+const NO_PAIRS: u8 = 2;
 
 impl Drop for Desk {
     fn drop(&mut self) {
@@ -88,6 +100,9 @@ impl Desk {
             view: None,
             views: 0,
             beating,
+            pairs: AtomicU8::new(UNKNOWN),
+            refusals: AtomicU8::new(0),
+            turn: AtomicUsize::new(0),
         })
     }
 
@@ -115,6 +130,7 @@ impl Desk {
             "{kind} took {} ms",
             began.elapsed().as_millis()
         ));
+        self.debug_frames(&format!("after-{kind}"));
         reply
     }
 
@@ -206,8 +222,71 @@ impl Desk {
         Done::refused(Outcome::Unavailable)
     }
 
+    /// Ask for new exports. Every output gets an ordinary sample when no
+    /// output is named; on FX one output (`node`, or the next in turn)
+    /// also gets a pair, the plain view beside the displayed one, since the
+    /// compositor keeps one pending pair at a time. On stock Sway, or with
+    /// `GHOST_SEAT_PLAIN=0` (a disposable session's comparison switch), an
+    /// ordinary sample only.
+    fn sample_on(&self, node: Option<u32>) {
+        if node.is_none() {
+            let _ = lock(&self.client).sample();
+        }
+        if self.pairs.load(Ordering::Relaxed) == UNKNOWN
+            && std::env::var("GHOST_SEAT_PLAIN").is_ok_and(|v| v == "0")
+        {
+            self.pairs.store(NO_PAIRS, Ordering::Relaxed);
+        }
+        if self.pairs.load(Ordering::Relaxed) != NO_PAIRS {
+            let node = node.or_else(|| {
+                let nodes = self.capture.nodes();
+                (!nodes.is_empty())
+                    .then(|| nodes[self.turn.fetch_add(1, Ordering::Relaxed) % nodes.len()])
+            });
+            if let Some(stamp) = node.and_then(|n| self.capture.stamp(n)) {
+                let asked = lock(&self.client).request_paired(stamp);
+                match asked {
+                    Ok(()) => {
+                        if self.pairs.swap(PAIRS, Ordering::Relaxed) == UNKNOWN {
+                            debug(format_args!("pairs: plain view on"));
+                        }
+                        return;
+                    }
+                    Err(Failure::Changed) if self.pairs.load(Ordering::Relaxed) == UNKNOWN => {
+                        // Stock Sway refuses the unknown operation every time.
+                        if self.refusals.fetch_add(1, Ordering::Relaxed) >= 4 {
+                            self.pairs.store(NO_PAIRS, Ordering::Relaxed);
+                            debug(format_args!("pairs: not offered; displayed view only"));
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        if node.is_some() {
+            let _ = lock(&self.client).sample();
+        }
+    }
+
     fn sample(&self) {
-        let _ = lock(&self.client).sample();
+        self.sample_on(None);
+    }
+
+    /// A disposable session's fixture pixels only, never by default: the
+    /// plain view of every output, for the failure ledger.
+    fn debug_frames(&self, what: &str) {
+        let Some(dir) = std::env::var_os("GHOST_SEAT_DEBUG_FRAMES") else {
+            return;
+        };
+        for node in self.capture.nodes() {
+            if let Some(f) = self.frame(node)
+                && let Some(png) = plain_png(&f)
+            {
+                let path =
+                    std::path::Path::new(&dir).join(format!("{what}-{}-{node}.png", now_ns()));
+                let _ = std::fs::write(path, png);
+            }
+        }
     }
 
     /// The newest export of `node` sampled after `after` that satisfies
@@ -232,7 +311,7 @@ impl Desk {
                 return None;
             }
             if asked.elapsed() >= Duration::from_millis(30) {
-                self.sample();
+                self.sample_on(Some(node));
                 asked = Instant::now();
             }
             sleep(Duration::from_millis(3)).await;
@@ -372,7 +451,7 @@ impl Desk {
             // A disposable session's fixture pixels only, never by default.
             if let Some(dir) = std::env::var_os("GHOST_SEAT_DEBUG_FRAMES")
                 && let Some(f) = self.frame(s.node)
-                && let Some(png) = crop_png(&f, [0, 0, f.size()[0], f.size()[1]])
+                && let Some(png) = plain_png(&f)
             {
                 let path = std::path::Path::new(&dir).join(format!(
                     "look-{}-{}.png",
@@ -474,7 +553,7 @@ impl Desk {
                 .await
                 .is_none()
             {
-                self.sample();
+                self.sample_on(Some(node));
             }
             sleep(Duration::from_millis(4)).await;
             verdict = self.reader.still(&ticket);
@@ -773,6 +852,7 @@ impl Desk {
         let end = Instant::now() + EFFECT;
         let mut placed = false;
         let mut after_node = node;
+        let mut moved_to = window.bounds;
         while Instant::now() < end && !placed {
             let Some(fresh) = self
                 .export(node, sent, Duration::from_millis(80), |s| s.commit != 0)
@@ -789,13 +869,21 @@ impl Desk {
             };
             placed = placed_as(place, window, w, &outputs);
             after_node = u32::try_from(w.output).unwrap_or(node);
+            moved_to = w.bounds;
         }
         times.verified_ns = now_ns();
+        // The window's own rectangle on each side, so Jev compares the
+        // window before and after rather than two whole outputs.
         let crops = match (before_frame, self.frame(after_node)) {
             (Some(b), Some(a)) => {
                 let whole = |f: &Frame| [0, 0, f.size()[0], f.size()[1]];
-                crop_png(&b, whole(&b))
-                    .zip(crop_png(&a, whole(&a)))
+                let own = |f: &Frame, bounds| {
+                    f.stamp()
+                        .and_then(|s| buffer_rect(&s, bounds))
+                        .unwrap_or_else(|| whole(f))
+                };
+                crop_png(&b, own(&b, window.bounds))
+                    .zip(crop_png(&a, own(&a, moved_to)))
                     .map(|(x, y)| Crops::new(&x, &y))
             }
             _ => None,
@@ -1158,8 +1246,16 @@ fn desktop_entry_in(dirs: &[std::path::PathBuf], name: &str) -> Option<String> {
     (found.len() == 1).then(|| found.remove(0).0)
 }
 
+/// The whole plain view (what evidence and OCR read) as a PNG, for a
+/// disposable session's debugging and the failure ledger only.
+fn plain_png(frame: &Frame) -> Option<Vec<u8>> {
+    let [w, h] = frame.size();
+    png_of(frame.pixels(), w, [0, 0, w, h], 1)
+}
+
 /// A metadata-free RGB PNG of `rect` grown to Jev's 280-pixel minimum per
-/// side and halved until both sides are at most 1,568 pixels.
+/// side and halved until both sides are at most 1,568 pixels, from the
+/// displayed view: Jev judges what the person sees.
 pub(super) fn crop_png(frame: &Frame, rect: [u32; 4]) -> Option<Vec<u8>> {
     const MIN: u32 = 280;
     const MAX: u32 = 1568;
@@ -1183,8 +1279,13 @@ pub(super) fn crop_png(frame: &Frame, rect: [u32; 4]) -> Option<Vec<u8>> {
     if ow < MIN || oh < MIN {
         return None;
     }
-    let pixels = frame.pixels();
-    let stride = fw as usize * 4;
+    png_of(frame.displayed(), fw, [x, y, w, h], step).filter(|p| p.len() <= 512 * 1024)
+}
+
+/// Every `step`th pixel of `rect` in packed BGRx rows `width` pixels wide.
+fn png_of(pixels: &[u8], width: u32, [x, y, w, h]: [u32; 4], step: u32) -> Option<Vec<u8>> {
+    let (ow, oh) = (w / step, h / step);
+    let stride = width as usize * 4;
     let mut rgb = Vec::with_capacity(ow as usize * oh as usize * 3);
     for row in 0..oh {
         let sy = (y + row * step) as usize;
@@ -1203,7 +1304,7 @@ pub(super) fn crop_png(frame: &Frame, rect: [u32; 4]) -> Option<Vec<u8>> {
         let mut writer = encoder.write_header().ok()?;
         writer.write_image_data(&rgb).ok()?;
     }
-    (out.len() <= 512 * 1024).then_some(out)
+    Some(out)
 }
 
 #[cfg(test)]

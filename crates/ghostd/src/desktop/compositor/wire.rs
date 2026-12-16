@@ -13,6 +13,12 @@ fn monotonic_ns() -> u64 {
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
 const SPRITE: u64 = 4096 * 2160 * 4 + 8;
+/// The plain slot's window records follow the sprite (protocol.h GEOMETRY).
+const GEOMETRY: u64 = SPRITE + 256 * 256 * 4;
+/// Plain slots follow the four displayed slots.
+const OUTPUTS: u64 = 4;
+/// At most MAX_WINDOWS records, so word 31 is at most 65.
+const MAX_WINDOWS: u64 = 64;
 const HEADER: usize = 12;
 const SURFACE: usize = 10;
 
@@ -49,6 +55,18 @@ pub struct Stamp {
     pub pointer: [f64; 2],
 }
 
+/// One floating window's content as the plain view drew it, in global
+/// logical pixels (compositor/README.md, "Same-frame inspection"). Join by
+/// `id` with WINDOWS; the shadow is measured from the outer window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Geometry {
+    pub id: u64,
+    pub content: [i32; 4],
+    pub radius: i32,
+    /// Left, top, right and bottom shadow extents.
+    pub shadow: [i32; 4],
+}
+
 pub struct Image {
     pub stamp: Stamp,
     pub stride: usize,
@@ -59,6 +77,12 @@ pub struct Image {
     pub hotspot: [i32; 2],
     pub sprite_size: [u32; 2],
     pub sprite: Vec<u8>,
+    /// The same frame without blur, shadow, rounding, cursor or Ghost's
+    /// marks, at the same stride, when PAIRED asked for it (FX only).
+    /// Target finding and OCR read this; the person sees `pixels`.
+    pub plain: Option<Vec<u8>>,
+    /// Floating windows on this output as the plain view drew them.
+    pub windows: Vec<Geometry>,
 }
 
 pub enum Update {
@@ -118,6 +142,7 @@ impl Observer {
             || !matches!(w[15], 0x34325258 | 0x34325241)
             || w[24] > 256
             || w[25] > 256
+            || w[31] > MAX_WINDOWS + 1
         {
             return Err(invalid());
         }
@@ -134,9 +159,16 @@ impl Observer {
         let mut sprite = vec![0; (4 * w[24] * w[25]) as usize];
         self.pixels.read_exact_at(&mut pixels, base + 8)?;
         self.pixels.read_exact_at(&mut sprite, base + SPRITE)?;
+        // The plain twin of a committed frame, read under the same sequence.
+        let paired = if w[31] != 0 && w[3] != 0 {
+            self.plain(w)?
+        } else {
+            None
+        };
         if !current()? {
             return Ok(Update::Superseded);
         }
+        let (plain, windows) = paired.map_or((None, vec![]), |(p, g)| (Some(p), g));
         let stamp = Stamp {
             output: w[1],
             sequence: w[2],
@@ -160,8 +192,55 @@ impl Observer {
             hotspot: [w[22] as i32, w[23] as i32],
             sprite_size: [w[24] as u32, w[25] as u32],
             sprite,
+            plain,
+            windows,
         })))
     }
+
+    /// Slot `w[6] + 4`: the plain pixels and `w[31] - 1` geometry records.
+    /// A plain slot already overwritten is dropped, never mixed with
+    /// another frame's pixels.
+    fn plain(&self, w: &[u64]) -> io::Result<Option<(Vec<u8>, Vec<Geometry>)>> {
+        let base = SLOT * (w[6] + OUTPUTS);
+        let current = || -> io::Result<bool> {
+            let mut seq = [0; 8];
+            self.pixels.read_exact_at(&mut seq, base)?;
+            Ok(u64::from_le_bytes(seq) == w[2])
+        };
+        if !current()? {
+            return Ok(None);
+        }
+        let mut pixels = vec![0; (w[14] * w[11]) as usize];
+        self.pixels.read_exact_at(&mut pixels, base + 8)?;
+        let mut records = vec![0; (w[31] - 1) as usize * 80];
+        self.pixels.read_exact_at(&mut records, base + GEOMETRY)?;
+        if !current()? {
+            return Ok(None);
+        }
+        Ok(Some((pixels, geometry(&records)?)))
+    }
+}
+
+/// Ten little-endian words per window: unsigned id, then signed content
+/// x, y, width, height, outer radius and the four shadow extents.
+fn geometry(data: &[u8]) -> io::Result<Vec<Geometry>> {
+    if !data.len().is_multiple_of(80) {
+        return Err(invalid());
+    }
+    let w = words(data)?;
+    Ok(w.as_chunks::<10>()
+        .0
+        .iter()
+        .map(|v| {
+            let i = |n: usize| v[n] as i64 as i32;
+            Geometry {
+                id: v[0],
+                content: [i(1), i(2), i(3), i(4)],
+                radius: i(5),
+                shadow: [i(6), i(7), i(8), i(9)],
+            }
+        })
+        .collect())
 }
 
 pub struct Surface {
@@ -342,6 +421,83 @@ mod tests {
             let mut data = vec![0; n];
             data[56..64].copy_from_slice(&count.to_le_bytes());
             assert_eq!(decode(&data).is_ok(), valid, "count={count} n={n}");
+        }
+    }
+
+    #[test]
+    fn geometry_records_decode_signed_words() {
+        let mut data = Vec::new();
+        for v in [7u64, (-12i64) as u64, 40, 300, 200, 10, 1, 2, 3, 4] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let g = geometry(&data).unwrap();
+        assert_eq!(
+            g,
+            vec![Geometry {
+                id: 7,
+                content: [-12, 40, 300, 200],
+                radius: 10,
+                shadow: [1, 2, 3, 4]
+            }]
+        );
+        assert!(geometry(&data[..79]).is_err(), "a torn record");
+        assert!(geometry(&[]).unwrap().is_empty());
+    }
+
+    /// One frame record and a pixel file laid out as compositor/ghost.c
+    /// writes them: slot 1 displayed, slot 5 plain with one window.
+    #[test]
+    fn a_paired_frame_carries_both_views_under_one_sequence() {
+        use std::os::unix::fs::FileExt as _;
+        for (plain_seq, word31, expect_plain) in [
+            (9u64, 2u64, true),
+            (8, 2, false), // plain slot overwritten by an older pair
+            (9, 0, false), // an ordinary sample
+        ] {
+            let file = tempfile::tempfile().unwrap();
+            let (w, h, stride) = (4u64, 2u64, 16u64);
+            let base = SLOT;
+            file.write_all_at(&9u64.to_le_bytes(), base).unwrap();
+            file.write_all_at(&[1; 32], base + 8).unwrap();
+            let plain = SLOT * 5;
+            file.write_all_at(&plain_seq.to_le_bytes(), plain).unwrap();
+            file.write_all_at(&[2; 32], plain + 8).unwrap();
+            let mut record = Vec::new();
+            for v in [42u64, 10, 20, 30, 40, 8, 0, 0, 0, 0] {
+                record.extend_from_slice(&v.to_le_bytes());
+            }
+            file.write_all_at(&record, plain + GEOMETRY).unwrap();
+            let mut f = [0u64; 32];
+            f[0] = 1;
+            f[1] = 3;
+            f[2] = 9;
+            f[3] = 5;
+            f[6] = 1;
+            f[10] = w;
+            f[11] = h;
+            f[12] = 1000;
+            f[14] = stride;
+            f[15] = 0x34325258;
+            f[31] = word31;
+            let (a, _b) = UnixDatagram::pair().unwrap();
+            let observer = Observer {
+                stream: a,
+                pixels: file,
+            };
+            let Update::Scene(image) = observer.copy(&f).unwrap() else {
+                panic!("not a scene for {plain_seq} {word31}");
+            };
+            assert_eq!(image.pixels, vec![1; 32]);
+            assert_eq!(
+                image.plain.is_some(),
+                expect_plain,
+                "plain seq {plain_seq}, word 31 {word31}"
+            );
+            if expect_plain {
+                assert_eq!(image.plain.as_deref(), Some(&[2u8; 32][..]));
+                assert_eq!(image.windows[0].id, 42);
+                assert_eq!(image.windows[0].content, [10, 20, 30, 40]);
+            }
         }
     }
 

@@ -91,24 +91,51 @@ driver, as the operator would; the row then says “(after yes)” and the
 timings count from the yes. Known failures are reported under the table
 and do not fail the run.
 
-## The seam for scenario files
+## The scenario feed (issue #259)
 
-`tools/desktop-access/day/scenarios/` (`skydive/`, `demos/`) declare steps as
-TOML: `say = [...]`, `expect = {...}`, `forbid = {...}`, a `[fixture]` with
-the app and its arguments. To run them here in place of the hard-coded plan,
-replace the `plan` built in `inside()` with one read from a scenario file:
+```sh
+tools/desktop-access/e2e/run.sh PREFIX --release --live --scenarios           # all 26
+tools/desktop-access/e2e/run.sh PREFIX --release --scenarios accept-07-checkout-cart
+```
 
-- `say` maps to `Request::said` (one request per phrase).
-- `[fixture] fixture_app` and `fixture_args` map to `Request::app`; the
-  fixture must append its JSON-lines log to the session directory, as
-  `desktop.py` and the day fixtures' `--log` do.
-- `expect` and `forbid` need an evaluator over the fixture's
-  `--state-out` JSON (the day harness has one,
-  `tools/desktop-access/day/`), called from `check`.
-- Scenario disturbances (scale, lag, duplicate labels, modals) are fixture
-  arguments and need no change here.
+`--scenarios` replaces the fixed requests with the scenario files under
+`tools/desktop-access/day/scenarios/` (`skydive/` and `demos/`, or the
+names given). For each scenario the test starts its real fixture app from
+`tools/desktop-access/day/fixtures/` with `--log` and `--state-out`, speaks
+each step's `say` (and its `recover` when the outcome did not hold), and
+appends one record per step to `$GHOST_E2E_OUT/<run>/steps.jsonl`: what was
+said and heard, every line Ghost said, each seat trace (kind, outcome, stage
+times), the fixture's state before and after, and the newest plain-view
+frame of each output. Nothing is judged in Rust.
 
-The day fixtures (`mail_drafts.py` and the rest) use GTK widgets at default
-sizes; the evidence map's OCR reads 20 px text reliably and misses some
-14 px button text, so expect those to need either larger text in the
-fixtures or better OCR before they pass.
+[score.py](score.py) then judges the records with the day harness's own
+checks (`day.py`'s `failing` and `holding`) and writes:
+
+- **the scorecard** in the day harness's format, marked as the real loop
+  (`simulated: false`, `audio: true`) in `<run>/scorecard.md` and `.json`.
+  It never reads or mixes the fake driver's numbers.
+- **the failure ledger**, appended to
+  [docs/benchmarks/ledger/skydive-real.jsonl](../../../docs/benchmarks/ledger/skydive-real.jsonl)
+  and [skydive-real.md](../../../docs/benchmarks/ledger/skydive-real.md),
+  never rewritten: one entry per failing step with the scenario and its
+  Skydive demonstration, the request, what was heard, what Ghost said and
+  did, what should have happened, the evidence, the stage that failed
+  first, the timings, every fixture field the step changed, and a picture
+  of the plain views at that moment under `ledger/shots/<run>/`.
+
+The stage is the first that failed: **hearing** (the recognizer's words
+cover under 85 % of the request's), **Jev** (heard, but not understood as a
+task, or held for a yes, or the target not bound), **seeing** (“I don't
+see …”), **acting** (refused or uncertain at the seat) or **verifying**
+(Ghost acted or said it did, and the fixture does not show the outcome).
+
+The scenario files were written against the fake's world model.
+[fixture_state.py](fixture_state.py) maps each real fixture's state onto those paths.
+A path no adapter maps is *unobservable*: its check fails and the ledger
+lists it, so a harness gap is never a pass. The fake's disturbance events
+(scale, lag, duplicate labels, modals) are start-time flags of the real
+fixtures and are not reproduced mid-scenario; the ledger says so.
+
+`score.py holds SCENARIO INDEX STATE SAID` is what the test asks before a
+recovery; `score.py plan` writes the plan the test reads (the daemon has no
+TOML parser, and none was added).

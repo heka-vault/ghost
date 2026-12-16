@@ -135,7 +135,8 @@ async fn reject_malformed_and_unoffered() {
         json!({"risk":true}),
         json!({"risk":{"type":"choice","choice":"send","probabilities":{"send":1}}}),
         json!({"risk":{"type":"choice","choice":"send","confidence":1.1,"probabilities":{"send":1}}}),
-        json!({"risk":{"type":"choice","choice":"send","confidence":0.7,"probabilities":{"send":1}}}),
+        json!({"risk":{"type":"choice","choice":"send","confidence":0.45,"probabilities":{"send":1}}}),
+        json!({"risk":{"type":"choice","choice":"ordinary","confidence":0.94,"probabilities":{"ordinary":1}}}),
         json!({"risk":{"type":"choice","choice":"execute","confidence":1,"probabilities":{"execute":1}}}),
     ] {
         assert!(

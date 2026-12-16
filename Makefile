@@ -168,6 +168,14 @@ stop: ## stop this checkout's daemon (make start, make daemon or make dev) and w
 
 restart: stop start ## stop the background daemon, wait for it, start it again
 
+TRY_PREFIX ?= $(HOME)/.cache/ghost/desktop/try-prefix
+ghost-desktop-try: ## Ghost Desktop in a window of this desktop, with this checkout's Ghost on its seat (docs/ghost-desktop-try.md); STOP_GHOST=1 stops a running Ghost and starts it again afterwards
+	@compositor/session.d/try --check $(if $(STOP_GHOST),--stop-ghost) "$(TRY_PREFIX)" ghostd
+	@compositor/session.d/try-build "$(TRY_PREFIX)"
+	@cargo build --release -q -p ghostd --bin ghostd
+	@scripts/onnxruntime.sh >/dev/null && scripts/models.sh >/dev/null && scripts/models.sh parakeet >/dev/null && scripts/models.sh kokoro >/dev/null
+	@compositor/session.d/try $(if $(STOP_GHOST),--stop-ghost) "$(TRY_PREFIX)" "$${CARGO_TARGET_DIR:-target}/release/ghostd"
+
 ##@ Talk to the running Ghost (either one)
 
 wake: ## simulate the wake word
@@ -372,7 +380,7 @@ sidecars: ## only the bundle's binaries, the runtime library and the model files
 
 ##@ The Ghost Wayland session
 
-.PHONY: ghost-session-install ghost-session-system ghost-session-uninstall ghost-session-check
+.PHONY: ghost-session-install ghost-session-system ghost-session-uninstall ghost-session-check ghost-desktop-try
 ghost-session-install: ## build and install the private Ghost desktop
 	@compositor/install/manage install $(GHOST_SESSION_ARGS)
 

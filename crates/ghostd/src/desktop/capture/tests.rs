@@ -486,6 +486,7 @@ sys.stdout.buffer.write(image.tobytes("raw","BGRA"))
             },
             image: image(840, 240),
             pixels: output.stdout,
+            shown: None,
         })
     };
     let mut index = Index::default();

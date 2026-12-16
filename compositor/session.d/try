@@ -1,0 +1,471 @@
+#!/usr/bin/python3 -I
+"""Ghost Desktop in a window of the current desktop, with Ghost from this
+checkout on its seat (make ghost-desktop-try, docs/ghost-desktop-try.md).
+
+    compositor/session.d/try PREFIX GHOSTD [--stop-ghost] [--log FILE]
+
+PREFIX is a compositor build (compositor/build PREFIX). GHOSTD is the
+daemon to run. The compositor, its apps and the fixture apps get a private
+home, runtime directory and catalog. Ghost alone runs in the person's own
+environment, so the microphone, the speaker, the settings and the vault
+(Jev's key included, resolved by the daemon itself) are the ones `make dev`
+uses. Only one Ghost may hold the microphone: a running one is named and
+left alone unless --stop-ghost, which stops it and starts it again on exit.
+"""
+
+import argparse
+import os
+import resource
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+FIXTURES = REPO / "tools/desktop-access/day/fixtures"
+
+FIRST_WORDS = [
+    ("Hey Ghost, desktop mode.", "Ghost takes commands from now on without its name"),
+    ("Click Save draft.", "presses the button in the Drafts window"),
+    ("Write this. I'm trying this by voice, smiley face.", "types into the focused field"),
+    ("Tile this to the left half of the screen.", "moves the focused window"),
+    ("Find all the comments that mention ghost.", "numbers the matches in Chat"),
+]
+
+
+def say(line=""):
+    print(line, flush=True)
+
+
+# Only one Ghost may hold the microphone.
+def cmdline(pid):
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[:-1]
+    except OSError:
+        return []
+
+
+def environ(pid):
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        return None
+    return dict(e.decode(errors="replace").split("=", 1) for e in raw if b"=" in e)
+
+
+def parent_of(pid):
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def service_active():
+    try:
+        return (
+            subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", "ghostd"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+    except OSError:
+        return False
+
+
+def running(procs=None, service=None):
+    """Every Ghost that could hold the microphone: (kind, pid, argv)."""
+    procs = procs if procs is not None else {
+        int(e.name): cmdline(e.name) for e in Path("/proc").iterdir() if e.name.isdigit()
+    }
+    found = [("service", None, None)] if (service_active() if service is None else service) else []
+    apps = set()
+    for pid, argv in sorted(procs.items()):
+        if pid == os.getpid() or not argv:
+            continue
+        name = Path(argv[0].decode(errors="replace")).name
+        if name == "heka-ghost-desktop" and b"--floating" not in argv:
+            apps.add(pid)
+            found.append(("app", pid, argv))
+    for pid, argv in sorted(procs.items()):
+        if len(argv) >= 2 and Path(argv[0].decode(errors="replace")).name == "ghostd" and argv[1] == b"run":
+            # The app's own daemon goes with the app.
+            if parent_of(pid) not in apps:
+                found.append(("daemon", pid, argv))
+    return found
+
+
+def describe(found):
+    words = {
+        "service": "the ghostd service",
+        "app": "the Ghost app",
+        "daemon": "a Ghost daemon started by hand (make dev or make start)",
+    }
+    return " and ".join(dict.fromkeys(words[k] for k, _, _ in found))
+
+
+def wait_gone(pids, limit=15):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if not any(Path(f"/proc/{p}").exists() for p in pids):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def stop_ghost(found):
+    """Stop what can be put back exactly; return how to put it back."""
+    if any(kind == "daemon" for kind, _, _ in found):
+        raise SystemExit(
+            "A Ghost daemon started by hand is running. Stop it with make stop "
+            "(or Ctrl+C where it runs), then try again."
+        )
+    restore = []
+    for kind, pid, argv in found:
+        if kind == "service":
+            subprocess.run(["systemctl", "--user", "stop", "ghostd"], check=True)
+            restore.append(("service", None, None))
+            say("Stopped the ghostd service; it starts again when this ends.")
+        elif kind == "app":
+            env = environ(pid)
+            os.kill(pid, signal.SIGTERM)
+            if not wait_gone([pid]):
+                raise SystemExit("The Ghost app did not quit. Quit it from its tray, then try again.")
+            restore.append(("app", env, argv))
+            say("Quit the Ghost app; it opens again when this ends.")
+    # The app's own daemon follows it out; wait so the microphone is free.
+    end = time.monotonic() + 15
+    while time.monotonic() < end and any(k != "service" for k, _, _ in running(service=False)):
+        time.sleep(0.2)
+    return restore
+
+
+def restore_ghost(restore):
+    for kind, env, argv in restore:
+        try:
+            if kind == "service":
+                subprocess.run(["systemctl", "--user", "start", "ghostd"], check=False)
+                say("Started the ghostd service again.")
+            elif kind == "app":
+                subprocess.Popen(
+                    [a.decode() for a in argv],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                say("Opened the Ghost app again.")
+        except OSError as error:
+            say(f"Could not restore {kind}: {error}")
+
+
+def endpoints():
+    control, peer = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    frames, stream = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    stop = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
+    pixels = os.memfd_create("ghost-clean")
+    os.ftruncate(pixels, 8 * 36 * 1024 * 1024)
+    reader = os.open(f"/proc/self/fd/{pixels}", os.O_RDONLY)
+    return control, frames, stop, reader, peer, stream, pixels
+
+
+def start(argv, fds=(), env=None, cwd=None, out=None):
+    for i, fd in enumerate(fds, 80):
+        os.dup2(fd, i)
+    try:
+        return subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            pass_fds=range(80, 80 + len(fds)),
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=out,
+        )
+    finally:
+        os.closerange(80, 80 + len(fds))
+
+
+def stop(child, limit=8):
+    if child is None or child.poll() is not None:
+        return
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+        child.wait(timeout=limit)
+    except ProcessLookupError:
+        pass
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+
+
+def session(prefix, ghostd, root, parent, log, fixtures=True):
+    """The compositor nested in `parent`, Ghost on its seat, the fixtures."""
+    fx = (prefix / "bin/ghost-base").exists() and (
+        (prefix / "bin/ghost-base").read_text().strip() == "swayfx"
+    )
+    private = dict(
+        HOME=root,
+        XDG_RUNTIME_DIR=root,
+        TMPDIR=root,
+        LANG="C.UTF-8",
+        PATH=f"{prefix}/usr/bin:{prefix}/bin:/usr/bin:/bin",
+        LD_LIBRARY_PATH=f"{prefix}/lib:{prefix}/usr/lib/x86_64-linux-gnu",
+        DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent",
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent",
+        GTK_A11Y="none",
+        GSK_RENDERER="cairo",
+        GIO_USE_VFS="local",
+        GDK_BACKEND="wayland",
+        GDK_DEBUG="no-portals",
+        GHOST_PANEL="1",
+    )
+    catalog = Path(root, "catalog")
+    catalog.mkdir()
+    (catalog / "mime").symlink_to("/usr/share/mime")
+    private["XDG_DATA_DIRS"] = str(catalog)
+    private["XDG_DATA_HOME"] = str(catalog)
+    config = Path(root, "config")
+    config.write_text(
+        "xwayland enable\nfocus_follows_mouse no\nswaybg_command -\n"
+        "output * mode 1280x800\n"
+        "for_window [all] floating enable\ndefault_floating_border none\n"
+    )
+    if fx:
+        config.write_text(config.read_text() + (prefix / "share/ghost/effects").read_text())
+        theme = Path(root, ".config")
+        staging = dict(
+            private, XDG_CONFIG_HOME=str(theme), GHOST_BASE="swayfx", GHOST_THEME="dracula"
+        )
+        cache = Path(os.environ.get("GHOST_CACHE_DIR", Path.home() / ".cache/ghost"))
+        if (cache / "desktop/dracula-gtk.tar.gz").is_file():
+            staging["DRACULA_ARCHIVE"] = str(cache / "desktop/dracula-gtk.tar.gz")
+        subprocess.run(
+            [HERE / "prepare"], env=staging, cwd=root, check=True, stdout=log, stderr=log
+        )
+        private.update(
+            GHOST_THEME="dracula",
+            GTK_THEME="Dracula",
+            XDG_CONFIG_HOME=str(theme),
+            XCURSOR_PATH=f"{theme}/dracula/share/icons:/usr/share/icons",
+            XCURSOR_THEME="Dracula-cursors",
+        )
+        private["XDG_DATA_DIRS"] += f":{theme}/dracula/share"
+        config.write_text(
+            config.read_text() + (REPO / "compositor/themes/dracula/sway").read_text()
+        )
+    # The fixture apps, and one by visible name for "open the calculator".
+    shutil.copy(FIXTURES / "desktop.py", Path(root, "ghost-demo"))
+    (catalog / "applications").mkdir()
+    (catalog / "applications/calculator.desktop").write_text(
+        "[Desktop Entry]\nName=Calculator\nType=Application\n"
+        f"Exec=/usr/bin/python3 -IB {root}/ghost-demo calculator\n"
+    )
+    control, frames, stop_fd, reader, peer, stream, pixels = endpoints()
+    ime, bridge = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    supervisor, broker = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    debug = ["-d"] if os.environ.get("GHOST_TRY_SWAY_DEBUG") else []
+    sway = start(
+        [prefix / "bin/sway", *debug, "-c", config],
+        (peer.fileno(), stream.fileno(), stop_fd, pixels, ime.fileno(), broker.fileno()),
+        env=dict(
+            private,
+            WLR_BACKENDS="wayland",
+            WLR_WL_OUTPUTS="1",
+            WAYLAND_DISPLAY=str(parent),
+            WLR_RENDERER="gles2" if fx else "pixman",
+            WLR_SCENE_DISABLE_DIRECT_SCANOUT="1",
+        ),
+        cwd=root,
+        out=log,
+    )
+    for end in (broker, ime, peer, stream, bridge):
+        end.close()
+    os.close(pixels)
+    control.settimeout(15)
+    wayland, display = control.recv(128).rstrip(b"\0").decode().split(" ")
+    control.setblocking(True)
+    if "/" in wayland or not Path(root, wayland).is_socket():
+        raise SystemExit("The compositor did not open its display.")
+    # Ghost in the person's own environment, as make dev runs it, on the seat.
+    mine = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
+    settings = Path(os.environ.get("ENV_FILE", Path.home() / ".config/ghost/settings.env"))
+    owner = start(
+        [
+            "/bin/bash",
+            "-c",
+            'set -a; [[ -r "$1" ]] && . "$1"; set +a; exec "$2" run',
+            "_",
+            str(settings),
+            str(ghostd),
+        ],
+        (control.fileno(), frames.fileno(), stop_fd, reader),
+        env=dict(
+            mine,
+            WAYLAND_DISPLAY=str(Path(root, wayland)),
+            DISPLAY=display,
+            GHOST_SEAT="1",
+            GHOST_LAUNCHER="desktop-try",
+            GHOST_SETTINGS_LOADED="1",
+            GHOST_SEAT_DEBUG="1",
+        ),
+        out=log,
+    )
+    control.close()
+    frames.close()
+    os.close(reader)
+    os.close(stop_fd)
+    # The supervisor end stays open for the session: Sway reads its closing
+    # as the launcher's end and stops (compositor/README.md, FD 85).
+    children = []
+    if fixtures:
+        apps = dict(private, WAYLAND_DISPLAY=wayland, DISPLAY=display)
+        for kind in ("drafts", "chat"):
+            children.append(
+                start(["/usr/bin/python3", "-IB", "ghost-demo", kind], env=apps, cwd=root, out=log)
+            )
+            time.sleep(0.8)
+        electron = prefix / "electron/electron"
+        if electron.is_file():
+            children.append(
+                start(
+                    [
+                        electron,
+                        "--no-sandbox",
+                        "--ozone-platform=wayland",
+                        "--enable-wayland-ime",
+                        "--wayland-text-input-version=3",
+                        REPO / "tools/desktop-access/electron/main.js",
+                    ],
+                    env=dict(
+                        apps,
+                        LAB_PAGE="threads.html",
+                        LAB_WIDTH="760",
+                        LAB_HEIGHT="540",
+                        LAB_LOG=str(Path(root, "threads.jsonl")),
+                    ),
+                    cwd=root,
+                    out=log,
+                )
+            )
+    return sway, owner, children, supervisor
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("prefix", type=Path)
+    parser.add_argument("ghostd", type=Path)
+    parser.add_argument(
+        "--stop-ghost", action="store_true", help="stop a running Ghost, restore it on exit"
+    )
+    parser.add_argument("--log", type=Path, help="Ghost's log file")
+    parser.add_argument("--for", dest="seconds", type=float, help="end after N seconds (tests)")
+    parser.add_argument("--no-fixtures", action="store_true")
+    parser.add_argument(
+        "--check", action="store_true", help="only say whether another Ghost is running"
+    )
+    parser.add_argument(
+        "--private-audio",
+        action="store_true",
+        help="this environment has its own PipeWire (try-check): no other Ghost can hold its "
+        "microphone, so the one-Ghost check is skipped",
+    )
+    args = parser.parse_args()
+    if args.check:
+        found = running()
+        if found and not args.stop_ghost:
+            raise SystemExit(
+                f"Ghost is already running here ({describe(found)}), and only one Ghost can "
+                "use the microphone. Run make ghost-desktop-try STOP_GHOST=1 to stop it for "
+                "this try and start it again afterwards."
+            )
+        if any(kind == "daemon" for kind, _, _ in found):
+            raise SystemExit(
+                "A Ghost daemon started by hand is running. Stop it with make stop "
+                "(or Ctrl+C where it runs), then try again."
+            )
+        return
+    prefix = args.prefix.resolve()
+    ghostd = args.ghostd.resolve()
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "ghost"
+    log_path = (args.log or state / "desktop-try.log").resolve()
+    if not (prefix / "bin/sway").is_file():
+        raise SystemExit(f"No compositor build at {prefix}.")
+    if not os.access(ghostd, os.X_OK):
+        raise SystemExit(f"No Ghost daemon at {ghostd}.")
+    if "WAYLAND_DISPLAY" not in os.environ or "XDG_RUNTIME_DIR" not in os.environ:
+        raise SystemExit("Run this from a Wayland desktop session: it opens a window there.")
+    parent = Path(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+    found = [] if args.private_audio else running()
+    restore = []
+    if found:
+        if not args.stop_ghost:
+            raise SystemExit(
+                f"Ghost is already running here ({describe(found)}), and only one Ghost can "
+                "use the microphone. Run make ghost-desktop-try STOP_GHOST=1 to stop it for "
+                "this try and start it again afterwards."
+            )
+        restore = stop_ghost(found)
+
+    def terminate(*_):
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, terminate)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = log_path.open("a", buffering=1)
+    log.write(f"\n=== ghost-desktop-try {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    children = []
+    sway = owner = supervisor = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
+            try:
+                sway, owner, children, supervisor = session(
+                    prefix, ghostd, root, parent, log, not args.no_fixtures
+                )
+                say()
+                say("Ghost Desktop is open in a window. Say these first:")
+                for n, (words, what) in enumerate(FIRST_WORDS, 1):
+                    say(f"  {n}. “{words}” ({what})")
+                say()
+                say("“Stop.” cancels what Ghost is doing. “Exit desktop mode.” gives the")
+                say("microphone back to ordinary Ghost. To end the try, close the window or")
+                say(f"press Ctrl+C here. Ghost's log: {log_path}")
+                end = time.monotonic() + args.seconds if args.seconds else None
+                while sway.poll() is None and owner.poll() is None:
+                    if end and time.monotonic() >= end:
+                        break
+                    time.sleep(0.25)
+                if owner.poll() is not None:
+                    say(f"Ghost stopped (status {owner.returncode}); see {log_path}.")
+                elif sway.poll() is not None:
+                    say(f"The compositor stopped (status {sway.returncode}); see {log_path}.")
+            finally:
+                for child in [*children, owner, sway]:
+                    stop(child)
+                if supervisor is not None:
+                    supervisor.close()
+                # The fixture apps' own logs, kept beside Ghost's for a report.
+                kept = log_path.parent / "desktop-try-fixtures"
+                shutil.rmtree(kept, ignore_errors=True)
+                kept.mkdir(parents=True, exist_ok=True)
+                for record in Path(root).glob("*.jsonl"):
+                    shutil.copy(record, kept / record.name)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        log.close()
+        restore_ghost(restore)
+        say("Ghost Desktop closed.")
+
+
+if __name__ == "__main__":
+    main()
