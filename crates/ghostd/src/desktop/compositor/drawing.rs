@@ -158,9 +158,13 @@ impl Client {
 
     /// Atomically replace the overlay on one output. No input permit is issued.
     pub fn draw(&mut self, image: &Image, list: &[Drawing<'_>]) -> Result<(), Failure> {
-        let bytes = encode(image.stamp.size, list).ok_or(Failure::Unavailable)?;
-        self.request(15, Some(image.stamp), [0, 0], &bytes)
-            .map(drop)
+        self.draw_at(image.stamp, list)
+    }
+
+    /// The same, on the output and mapping of an export's stamp.
+    pub fn draw_at(&mut self, stamp: super::Stamp, list: &[Drawing<'_>]) -> Result<(), Failure> {
+        let bytes = encode(stamp.size, list).ok_or(Failure::Unavailable)?;
+        self.request(15, Some(stamp), [0, 0], &bytes).map(drop)
     }
 }
 

@@ -1,0 +1,35 @@
+#!/bin/bash
+# A clean package database, read-only sources, render node only.
+set -euo pipefail
+root=$(realpath "$(dirname "$0")/../../..")
+exec docker run --rm -i --device /dev/dri/renderD128 -v "$root:/src:ro" ubuntu:26.04 bash -es <<'CONTAINER'
+    export DEBIAN_FRONTEND=noninteractive
+    /src/compositor/install/manage system --dry-run
+    /src/compositor/install/manage system
+    /src/compositor/install/manage system
+    cmp /src/compositor/install/ghost.desktop /usr/share/wayland-sessions/ghost.desktop
+    test -x /usr/local/bin/ghost-wayland-session
+    gid=$(stat -c %g /dev/dri/renderD128)
+    getent group "$gid" >/dev/null || groupadd -g "$gid" fixture-render
+    useradd -m -G "$gid" tester
+    su - tester -s /bin/bash <<'TESTER'
+        set -eu
+        export GHOST_SESSION_SYSTEM_ROOT=$HOME/root
+        cd /src
+        make ghost-session-install GHOST_SESSION_ARGS=--dry-run
+        test ! -e ~/.local/share/ghost-session
+        make ghost-session-system
+        make ghost-session-system
+        JOBS=4 make ghost-session-install
+        make ghost-session-check
+        before=$(readlink ~/.local/share/ghost-session/current)
+        make ghost-session-install
+        test "$before" = "$(readlink ~/.local/share/ghost-session/current)"
+        make ghost-session-uninstall GHOST_SESSION_ARGS=--dry-run
+        test -x ~/.local/share/ghost-session/current/bin/sway
+        make ghost-session-uninstall
+        make ghost-session-uninstall
+        test ! -e ~/root/usr/share/wayland-sessions/ghost.desktop
+        test ! -e ~/.local/share/ghost-session
+TESTER
+CONTAINER

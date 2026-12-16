@@ -1,0 +1,373 @@
+//! Frames from Ghost's own compositor session (compositor/README.md). The
+//! observer thread copies each clean export into a tightly packed Frame,
+//! so the evidence recorder, OCR and screen reading take them unchanged.
+//! No Shell, PipeWire or portal is involved; nothing here can send input.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use pipewire::spa::param::video::VideoFormat;
+
+use super::super::compositor::{Image as Export, Observer, Stamp, Update};
+use super::{Arrival, Capture, Cursor, Frame, Image, Place, Point, Shared, State, now};
+
+const XRGB: u32 = 0x3432_5258;
+
+#[derive(Clone, Copy)]
+pub(super) struct Output {
+    /// Compositor epoch and generation: a change is a new scene.
+    key: (u64, u64),
+    skipped: u64,
+    pub(super) stamp: Stamp,
+}
+
+/// Same output, mapping and authority: pixels may be compared directly.
+pub(super) fn same_mapping(a: &Stamp, b: &Stamp) -> bool {
+    a.output == b.output
+        && a.epoch == b.epoch
+        && a.generation == b.generation
+        && a.origin == b.origin
+        && a.size == b.size
+        && a.scale_milli == b.scale_milli
+        && a.transform == b.transform
+}
+
+/// The output's logical rectangle on the global layout.
+pub(super) fn logical(stamp: &Stamp) -> [i32; 4] {
+    let scale = stamp.scale_milli.max(1);
+    let side = |v: u32| (u64::from(v) * 1000 / u64::from(scale)) as i32;
+    let [w, h] = [side(stamp.size[0]), side(stamp.size[1])];
+    if stamp.transform & 1 == 1 {
+        [stamp.origin[0], stamp.origin[1], h, w]
+    } else {
+        [stamp.origin[0], stamp.origin[1], w, h]
+    }
+}
+
+/// An unrotated export only: buffer pixel to global logical coordinates.
+pub(super) fn project(stamp: &Stamp, image: Image, [x, y]: [u32; 2]) -> Option<Point> {
+    if stamp.transform != 0 || !image.valid() || stamp.scale_milli == 0 {
+        return None;
+    }
+    let [_, _, w, h] = image.crop;
+    if x >= w || y >= h {
+        return None;
+    }
+    let scale = f64::from(stamp.scale_milli) / 1000.;
+    let stage = [
+        f64::from(stamp.origin[0]) + f64::from(x) / scale,
+        f64::from(stamp.origin[1]) + f64::from(y) / scale,
+    ];
+    Some(Point {
+        node: stamp.output as u32,
+        stream: [f64::from(x), f64::from(y)],
+        stage,
+        // Window identity comes from INSPECT at the moment of input.
+        window: String::new(),
+        window_frame: stage,
+    })
+}
+
+fn format(code: u32) -> VideoFormat {
+    if code == XRGB {
+        VideoFormat::BGRx
+    } else {
+        VideoFormat::BGRA
+    }
+}
+
+/// Copy one export, retire older evidence on a new scene, and publish the
+/// frame, its arrival and the pointer as the compositor reported them.
+fn accept(state: &Shared, export: &Export) -> Option<()> {
+    let stamp = export.stamp;
+    let node = u32::try_from(stamp.output).ok().filter(|n| *n != 0)?;
+    let image = Image {
+        size: stamp.size,
+        crop: [0, 0, stamp.size[0], stamp.size[1]],
+        transform: stamp.transform,
+        format: format(export.format),
+    };
+    let pixels = image.copy(&export.pixels, export.stride)?;
+    let received = now();
+    let mut state = state.lock().unwrap();
+    if state.closed {
+        return None;
+    }
+    let key = (stamp.epoch, stamp.generation);
+    let previous = state.seat.get(&node).copied();
+    let new_scene = previous.is_none_or(|p| p.key != key);
+    if new_scene {
+        state.generation += 1;
+        state.sequences.remove(&node);
+        state.latest.remove(&node);
+        state.cursors.remove(&node);
+    }
+    let gap = previous.is_some_and(|p| p.skipped != export.skipped) || state.gaps.remove(&node);
+    let frame = match state.latest.get(&node) {
+        Some(old)
+            if old.image == image
+                && old.pixels == pixels
+                && old.stamp().is_some_and(|s| same_mapping(&s, &stamp)) =>
+        {
+            old.clone()
+        }
+        _ => Arc::new(Frame {
+            place: Place::Seat(stamp),
+            image,
+            pixels,
+        }),
+    };
+    let generation = state.generation;
+    let sequence = {
+        let s = state.sequences.entry(node).or_default();
+        *s += 1;
+        *s
+    };
+    state.seat.insert(
+        node,
+        Output {
+            key,
+            skipped: export.skipped,
+            stamp,
+        },
+    );
+    state.arrivals.insert(
+        node,
+        Arrival {
+            generation,
+            sequence,
+            pts: stamp.sample_ns as i64,
+            received,
+            gap,
+            damage: None,
+        },
+    );
+    state.latest.insert(node, frame);
+    let [left, top, w, h] = logical(&stamp);
+    let [px, py] = stamp.pointer;
+    let inside = px >= f64::from(left)
+        && py >= f64::from(top)
+        && px < f64::from(left + w)
+        && py < f64::from(top + h);
+    let scale = f64::from(stamp.scale_milli) / 1000.;
+    state.cursors.insert(
+        node,
+        Cursor {
+            generation,
+            position: inside.then(|| {
+                [
+                    ((px - f64::from(left)) * scale) as i32,
+                    ((py - f64::from(top)) * scale) as i32,
+                ]
+            }),
+            hotspot: export.hotspot,
+            pts: stamp.sample_ns as i64,
+            received,
+        },
+    );
+    state.changed();
+    Some(())
+}
+
+fn run(state: &Shared, observer: &Observer) {
+    loop {
+        if state.lock().unwrap().closed {
+            return;
+        }
+        match observer.receive() {
+            Ok(Update::Scene(export)) => {
+                let node = u32::try_from(export.stamp.output).unwrap_or(0);
+                if accept(state, &export).is_none() && node != 0 {
+                    state.lock().unwrap().lose(node);
+                }
+            }
+            Ok(Update::Presentation { .. }) => {}
+            Ok(Update::Removed(output)) => {
+                let mut s = state.lock().unwrap();
+                if let Ok(node) = u32::try_from(output) {
+                    s.lose(node);
+                }
+                s.changed();
+            }
+            Ok(Update::Superseded) => {
+                let mut s = state.lock().unwrap();
+                let nodes: Vec<u32> = s.latest.keys().copied().collect();
+                for node in nodes {
+                    s.lose(node);
+                }
+                s.generation += 1;
+                s.changed();
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            // A malformed record is a discontinuity, not the end.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let mut s = state.lock().unwrap();
+                let nodes: Vec<u32> = s.latest.keys().copied().collect();
+                for node in nodes {
+                    s.lose(node);
+                }
+                s.changed();
+            }
+            Err(_) => {
+                state.lock().unwrap().close();
+                return;
+            }
+        }
+    }
+}
+
+impl Capture {
+    /// The same capture over Ghost's own compositor: clean exports with
+    /// exact scene identity, no Shell or PipeWire. Dropping it stops the
+    /// observer thread within one receive timeout.
+    pub fn from_seat(observer: Observer) -> Option<Self> {
+        let state = Shared::default();
+        let producer = state.clone();
+        std::thread::Builder::new()
+            .name("desktop-seat-frames".into())
+            .spawn(move || {
+                run(&producer, &observer);
+                producer.lock().unwrap().close();
+            })
+            .ok()?;
+        Some(Self {
+            state,
+            _watch: None,
+        })
+    }
+
+    /// The newest export of one output, newer than the frame the evidence
+    /// map holds when pixels repeat. Only the input owner arms with it.
+    pub fn stamp(&self, node: u32) -> Option<Stamp> {
+        let state = self.state.lock().unwrap();
+        (!state.closed).then(|| state.seat.get(&node).map(|o| o.stamp))?
+    }
+
+    /// Block a worker thread until an export of `node` sampled after
+    /// `after_ns` satisfies `ready`, or the limit passes.
+    pub fn stamp_after(
+        &self,
+        node: u32,
+        after_ns: u64,
+        limit: Duration,
+        ready: impl Fn(&Stamp) -> bool,
+    ) -> Option<Stamp> {
+        let end = std::time::Instant::now() + limit;
+        let mut seen = 0;
+        loop {
+            if let Some(s) = self.stamp(node)
+                && s.sample_ns > after_ns
+                && ready(&s)
+            {
+                return Some(s);
+            }
+            let left = end.checked_duration_since(std::time::Instant::now())?;
+            if self.closed() {
+                return None;
+            }
+            seen = self.wait(seen, left.min(Duration::from_millis(20)));
+        }
+    }
+}
+
+impl State {
+    #[cfg(test)]
+    pub(super) fn seat_output(&self, node: u32) -> Option<Stamp> {
+        self.seat.get(&node).map(|o| o.stamp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn export(generation: u64, sequence: u64, shade: u8, pointer: [f64; 2]) -> Export {
+        Export {
+            stamp: Stamp {
+                output: 7,
+                sequence,
+                epoch: 3,
+                generation,
+                sample_ns: 1_000 + sequence,
+                commit: sequence,
+                origin: [800, 0],
+                size: [320, 240],
+                scale_milli: 2000,
+                transform: 0,
+                pointer,
+            },
+            stride: 320 * 4 + 64,
+            format: XRGB,
+            damage_extents: [0; 4],
+            skipped: 0,
+            pixels: vec![shade; (320 * 4 + 64) * 240],
+            hotspot: [1, 1],
+            sprite_size: [0, 0],
+            sprite: vec![],
+        }
+    }
+
+    #[test]
+    fn exports_become_frames_with_scene_identity_and_the_pointer() {
+        let state = Shared::default();
+        let node = 7;
+        accept(&state, &export(1, 1, 10, [900.0, 60.0])).unwrap();
+        let (first, arrival, cursor) = {
+            let s = state.lock().unwrap();
+            (
+                s.latest[&node].clone(),
+                s.arrivals[&node].clone(),
+                s.cursors[&node],
+            )
+        };
+        assert_eq!(first.node(), node);
+        assert_eq!(
+            first.stage(),
+            [800, 0, 160, 120],
+            "2x scale halves the logical size"
+        );
+        assert_eq!(first.size(), [320, 240], "stride padding is dropped");
+        assert_eq!(first.pixels().len(), 320 * 240 * 4);
+        assert_eq!(
+            cursor.position,
+            Some([200, 120]),
+            "logical (900, 60) at 2x from x=800"
+        );
+        let point = project(&first.stamp().unwrap(), first.image, [200, 120]).unwrap();
+        assert_eq!(point.stage, [900.0, 60.0]);
+        // The same pixels again: the same frame, a new arrival (renewal).
+        accept(&state, &export(1, 2, 10, [0.0, 0.0])).unwrap();
+        let s = state.lock().unwrap();
+        assert!(Arc::ptr_eq(&s.latest[&node], &first));
+        assert_eq!(s.arrivals[&node].sequence, arrival.sequence + 1);
+        assert_eq!(s.cursors[&node].position, None, "pointer on another output");
+        assert_eq!(s.seat_output(node).unwrap().sequence, 2);
+        drop(s);
+        // A new compositor generation is a new scene: a new frame and generation.
+        accept(&state, &export(2, 3, 10, [0.0, 0.0])).unwrap();
+        let s = state.lock().unwrap();
+        assert!(!Arc::ptr_eq(&s.latest[&node], &first));
+        assert!(s.arrivals[&node].generation > arrival.generation);
+        assert_eq!(s.arrivals[&node].sequence, 1);
+    }
+
+    #[test]
+    fn rotated_or_unscaled_exports_do_not_project() {
+        let mut e = export(1, 1, 0, [0.0; 2]);
+        e.stamp.transform = 1;
+        let state = Shared::default();
+        accept(&state, &e).unwrap();
+        let frame = state.lock().unwrap().latest[&7].clone();
+        assert!(project(&frame.stamp().unwrap(), frame.image, [1, 1]).is_none());
+        let mut e = export(1, 1, 0, [0.0; 2]);
+        e.stamp.output = 0;
+        assert!(
+            accept(&Shared::default(), &e).is_none(),
+            "output zero is not an output"
+        );
+    }
+}

@@ -204,6 +204,18 @@ jobs:
             "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" "$RUNNER_TEMP/notes.md" \
             > dist/bundle/latest.json
           cat dist/bundle/latest.json
+      # Ghost Desktop session packaging has not yet run in CI. The app's
+      # updater manifest above continues to reference only the signed Tauri bundle.
+      - name: build and install-test Ghost Desktop on Ubuntu 26.04
+        run: |
+          set -euo pipefail
+          docker run --rm -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" \
+            -v "$PWD":/src:ro -v "$PWD/dist/bundle":/out ubuntu:26.04 \
+            /src/compositor/debian/build /out "$VERSION"
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist/bundle":/bundle:ro ubuntu:26.04 \
+            /src/scripts/distro-check.sh --ghost-desktop-deb \
+            "/bundle/ghost-desktop_${VERSION}_amd64.deb" \
+            "/bundle/heka-ghost-desktop_${VERSION}_amd64.deb" /src
       # A tag only: the page source maps to PostHog's error tracking, so a page's frames resolve
       # to TypeScript (ADR 0067). The PERSONAL key (error tracking write, organization read) is
       # this step's alone: never the build's, never compiled in, never printed. A dry run

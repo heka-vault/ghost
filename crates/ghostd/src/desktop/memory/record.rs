@@ -163,3 +163,44 @@ pub fn note(outcome: Outcome, elapsed: Duration) -> Record {
 pub fn cancelled(family: Family, elapsed: Duration) -> Record {
     Record::new(family, Outcome::Cancelled, Verified::Unverified, elapsed)
 }
+
+/// One action in Ghost's own session, checked on a fresh export. Typed
+/// text is a kind only here; a label is the control's visible name.
+pub fn seat(
+    task: &crate::desktop::seat::Task,
+    outcome: crate::desktop::seat::Outcome,
+    effect_seen: bool,
+    elapsed: Duration,
+) -> Record {
+    use crate::desktop::seat::{Outcome as O, Task};
+    let (family, verb, route) = match task {
+        Task::Click(_) => (Family::Activate, "click", Route::Pointer),
+        Task::Type(_) => (Family::EditInsert, "type", Route::EditableText),
+        Task::Window(_) => (Family::Window, "place", Route::Shell),
+        Task::Launch(_) => (Family::OpenApp, "open", Route::Shell),
+        Task::Find(_) => (Family::Read, "find", Route::Pointer),
+        Task::Send => (Family::Activate, "send", Route::Pointer),
+    };
+    let (outcome, verified) = match outcome {
+        O::Verified if effect_seen => (Outcome::Done, Verified::Effect),
+        O::Verified => (Outcome::Done, Verified::Receipt),
+        O::Unverified => (Outcome::Unchanged, Verified::Unverified),
+        O::Changed => (Outcome::Moved, Verified::Unverified),
+        O::Refused => (Outcome::NotFound, Verified::Unverified),
+        O::Unavailable => (Outcome::Blocked, Verified::Unverified),
+        O::Uncertain => (Outcome::Uncertain, Verified::Unverified),
+    };
+    let mut r = Record::new(family, outcome, verified, elapsed).via(route);
+    r.verb = verb.to_owned();
+    r.target = match task {
+        Task::Click(label) => Target::new("button", label),
+        Task::Type(_) => Target::new("text", ""),
+        Task::Launch(name) => Target::new("application", name),
+        Task::Send => Target::new("button", "send"),
+        Task::Window(_) | Task::Find(_) => None,
+    };
+    if let Task::Click(label) = task {
+        r.cue = Cue::new(label);
+    }
+    r
+}

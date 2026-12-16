@@ -1,0 +1,10 @@
+.TH GHOST-DESKTOP-CHECK 1
+.SH NAME
+ghost-desktop-check \- verify the installed Ghost Desktop session
+.SH SYNOPSIS
+.B ghost-desktop-check
+.SH DESCRIPTION
+Checks the Wayland session entry, portal configuration, and private
+SceneFX and wlroots resolution. Starts an isolated headless compositor and verifies
+that a synthetic GTK window is visible to the private fixture client.
+Run as an ordinary user with access to a DRM render node. The fixture uses the recommended GTK packages.

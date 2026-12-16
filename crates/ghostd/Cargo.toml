@@ -65,6 +65,8 @@ unicode-normalization.workspace = true
 # process: `run` stops when the shell that started it is gone (ADR 0038).
 # time: compare captured GNOME frames with monotonic Shell observation times.
 rustix = { workspace = true, features = ["termios", "process", "time"] }
+# Fresh, metadata-free crops for Jev's effect question (already in the lockfile).
+png = "0.18"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -523,6 +523,20 @@ impl Stage for Commands {
             Frame::VadStarted { .. } => {
                 self.began = Some(now);
                 self.endpoint = None;
+                // An onset: an empty revision, so the desktop can refresh what
+                // it sees while the person is still speaking. No words.
+                if let Some(w) = &self.partials {
+                    w.send_replace(Some(PartialWords {
+                        utterance: 0,
+                        revision: 0,
+                        stable: Vec::new(),
+                        uncertain: Vec::new(),
+                        heard_secs: 0.0,
+                        is_final: false,
+                        retracted_from: None,
+                        read_secs: 0.0,
+                    }));
+                }
             }
             Frame::VadStopped { .. } => self.endpoint = Some(now),
             Frame::Transcript(words) => {
@@ -776,7 +790,6 @@ impl WakeListener {
     /// (`ghost_voice::partial`), on `config`'s cadence. Without a partial stage
     /// (`set_partial_stt`) the watch stays `None` and the utterances come as before.
     // Called by the desktop coordinator's listen loop (see docs/benchmarks/2026-12-15-partial-words.md).
-    #[allow(dead_code)]
     pub(crate) fn commands_with_partials(
         &self,
         config: PartialConfig,

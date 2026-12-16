@@ -27,6 +27,7 @@ pub mod pointer;
 pub mod portal;
 pub mod reader;
 mod screen;
+pub mod seat;
 pub mod shell;
 pub mod targets;
 pub mod terminal;

@@ -1,0 +1,12 @@
+@import "colors.css";
+* { font-family: Ubuntu, FontAwesome, sans-serif; font-size: 15px; font-weight: 500; }
+window#waybar { background-color: rgba(40,42,54,0.94); color: @foreground; }
+#custom-apps { padding: 0 16px; background: @purple; color: @background; border-radius: 8px; margin: 6px 8px 6px 10px; }
+#workspaces button { padding: 0 10px; margin: 6px 2px; border: 0; border-radius: 7px; box-shadow: none; color: @foreground; }
+#workspaces button.focused { background: @selection; color: @cyan; }
+#workspaces button:hover, #custom-files:hover, #custom-terminal:hover, #custom-display:hover, #custom-lock:hover { background: @selection; }
+#clock { padding: 0 14px; border-left: 1px solid @selection; color: @foreground; }
+#battery, #network, #pulseaudio, #tray, #custom-files, #custom-display, #custom-terminal, #custom-lock { padding: 0 10px; }
+#custom-lock { padding-right: 16px; color: @purple; }
+#taskbar button { padding: 0 8px; margin: 6px 1px; border: 0; border-radius: 7px; box-shadow: none; }
+#taskbar button.active, #taskbar button:hover { background: @selection; }

@@ -84,7 +84,8 @@ def fresh(width=800):
 
 def act(op, a=0, b=0, width=800):
     # Only setup may reacquire after an explicit zero-delivery refusal.
-    for _ in range(4):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
         f = fresh(width)
         result = request(op, a, b, f)
         if result[0] != 1:
@@ -165,18 +166,64 @@ def drawings():
 
 
 def stats(label, samples):
-    assert len(samples) == 30
-    print(label, *(round(sorted(samples)[i] / 1e6, 3) for i in (14, 28)), flush=True)
+    n = len(samples)
+    assert n in (30, 100)
+    print(
+        label,
+        *(
+            round(sorted(samples)[i] / 1e6, 3)
+            for i in (n // 2 - 1, (95 * n + 99) // 100 - 1, n - 1)
+        ),
+        flush=True,
+    )
+
+
+def terminal_frame():
+    # A PTY can exist before XWayland maps and focuses its window. Wait for
+    # that destination on the same committed frame we will submit against.
+    end = time.monotonic() + 3
+    raised = False
+    width = 800
+    while time.monotonic() < end:
+        frame = fresh(width)
+        reply = request(17, f=frame)
+        if reply[0]:
+            continue
+        data = struct.pack(f"{len(reply) - 12}q", *reply[12:])
+        for row in struct.iter_unpack("8q64s64s128s", data):
+            if not row[0] or row[3] or row[-1].rstrip(b"\0") != b"Ghost PTY":
+                continue
+            if row[1] != frame[1]:
+                width = next(w for w, sample in latest.items() if sample[1] == row[1])
+            elif row[0] == reply[5] and row[2]:
+                return frame
+            elif not raised:
+                # Focus the isolated fixture once if mapping left focus elsewhere.
+                status = request(18, 10, row[0], frame, struct.pack("Q", 0))[0]
+                assert status in (0, 1)
+                raised = status == 0
+    raise TimeoutError("XTerm did not own keyboard focus")
 
 
 def literals(name, read):
     expected = ""
+    destination = None
     for text in ["café😀中", " — e\u0301 Ελληνικά 你好 👩🏽‍💻 日本語 👍🏾"]:
-        for _ in range(6):
-            f = fresh()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            f = terminal_frame() if name == "xterm" else fresh()
+            evidence = request(14, f=f)
+            if evidence[0] == 1 or not evidence[5]:
+                continue
+            assert evidence[0] == 0
+            if destination is None:
+                destination = evidence[5]
+            assert destination == evidence[5], (name, "destination changed")
             reply = request(7, f=f, literal=text)
             if reply[0] != 1:
                 break
+        else:
+            raise AssertionError((name, "no stable keyboard destination", evidence[:12]))
         settle(0.25)
         expected += text
         assert read() == expected, (name, reply[:12])
@@ -208,6 +255,26 @@ GLib.MainLoop().run()
         settle()
 
 
+def delayed_xterm():
+    # Isolated negative control for the earlier zero-destination refusal.
+    # The PTY exists, but a hidden XTerm cannot receive a literal.
+    assert "--x-only" in sys.argv
+    f = terminal_frame()
+    wid = request(14, f=f)[5]
+    assert wid
+    assert request(18, 11, wid, f, struct.pack("Q", 0))[0] == 0
+    settle(0.2)
+    for _ in range(6):
+        f = fresh()
+        evidence = request(14, f=f)
+        assert evidence[0] == 0 and not evidence[5]
+        refused = request(7, f=f, literal="never")
+        assert refused[0] == 1 and refused[3] == evidence[3]
+    assert not Path("pty").read_bytes()
+    print("unfocused XTerm 6/6 refused, PTY empty")
+    assert request(18, 12, wid, fresh(), struct.pack("Q", 0))[0] == 0
+
+
 def terminal(app):
     # A fixed raw-mode PTY reader. No shell, key sequence or implicit newline.
     code = """
@@ -221,7 +288,17 @@ while True:
 """
     Path("pty").unlink(missing_ok=True)
     options = (
-        ["-u8", "-xrm", "*inputMethod: ibus", "-xrm", "*preeditType: Root"]
+        [
+            "-T",
+            "Ghost PTY",
+            "-geometry",
+            "72x20",
+            "-u8",
+            "-xrm",
+            "*inputMethod: ibus",
+            "-xrm",
+            "*preeditType: Root",
+        ]
         if app == "xterm"
         else []
     )
@@ -230,7 +307,10 @@ while True:
     proc = sp.Popen([app, *options, "-e", "/usr/bin/python3", "-I", "-c", code])
     try:
         wait(Path("pty").exists)
-        settle(0.5)
+        if app != "xterm":
+            settle(0.5)
+        elif "--delayed-xterm" in sys.argv:
+            delayed_xterm()
         literals(app, Path("pty").read_text)
     finally:
         proc.terminate()
@@ -246,7 +326,10 @@ if "--lab" in sys.argv:
         sys.exit(0)
 if "--x-only" in sys.argv:
     os.environ.update(GTK_IM_MODULE="ibus", GDK_BACKEND="x11", XMODIFIERS="@im=ibus")
-    gtk_x11()
+    if "--delayed-xterm" in sys.argv:
+        wait(lambda: b"@server=ibus" in sp.check_output(["xprop", "-root", "XIM_SERVERS"]))
+    else:
+        gtk_x11()
     terminal("xterm")
     sys.exit(0)
 window = Gtk.Window(title="Ghost fixture")
@@ -298,9 +381,35 @@ def matched(start, white):
 
 refusals = 0
 previews = 0
-for i in range(35):
+distribution = "--distribution" in sys.argv
+if distribution:
+    scheduler = Path("/proc/thread-self/schedstat")
+    queued = []
+    dispatch = []
+for i in range(200 if distribution else 35):
+    if distribution and i == 100:
+        for label, values in [
+            *parts.items(),
+            ("capture", captures),
+            ("motion", motions),
+            ("whole", times),
+        ]:
+            stats("cold " + label, values)
+            values.clear()
+        stats("cold GTK runqueue", queued)
+        print(
+            "cold delivery >10ms by frame (preview, committed)",
+            dispatch.count(False),
+            dispatch.count(True),
+        )
+        queued.clear()
+        dispatch.clear()
+        print("cold early frames", previews, "refusals", refusals)
+        previews = refusals = 0
     white = (i + 1) % 2
     positions.clear()
+    if distribution:
+        queued_before = int(scheduler.read_text().split()[1])
     start = time.monotonic_ns()
     marker.set_css_classes(["lit" if white else "dark"])
     for _ in range(5):
@@ -318,7 +427,11 @@ for i in range(35):
     assert result[0] == 0, (f, result)
     previews += f[3] == 0
     wait(lambda target=target: positions and positions[-1][:2] == (target, 300))
-    if i >= 5:
+    if distribution:
+        queued.append(int(scheduler.read_text().split()[1]) - queued_before)
+        if positions[-1][2] - ack > 10_000_000:
+            dispatch.append(bool(f[3]))
+    if distribution or i >= 5:
         stamps = [start, f[26], f[27], f[4], f[28], read, decision, ack, positions[-1][2]]
         assert stamps == sorted(stamps), stamps
         for values, a, b in zip(parts.values(), stamps, stamps[1:], strict=False):
@@ -326,6 +439,11 @@ for i in range(35):
         times.append(positions[-1][2] - start)
         captures.append(match - start)
         motions.append(positions[-1][2] - match)
+if distribution:
+    stats("GTK runqueue", queued)
+    print(
+        "delivery >10ms by frame (preview, committed)", dispatch.count(False), dispatch.count(True)
+    )
 print("early frames", previews, "refusals", refusals)
 for label, values in parts.items():
     stats(label, values)
@@ -368,8 +486,12 @@ second.destroy()
 settle()
 act(3, 400, 300)
 settle()
-receipt = request(14, f=fresh())
-assert receipt[0] == 0 and receipt[4] == receipt[5] == receipt[6] != 0
+# Re-observe if the post-destroy scene was superseded. Never replay the move.
+for _ in range(4):
+    receipt = request(14, f=fresh())
+    if receipt[0] != 1:
+        break
+assert receipt[0] == 0 and receipt[4] == receipt[5] == receipt[6] != 0, receipt[:12]
 assert receipt[7] > 0
 print("hit, keyboard and pointer agree")
 scrolls = []
@@ -490,7 +612,7 @@ def browser_test(app, platform):
                 "lab",
                 "/opt/google/chrome/chrome",
                 *flags,
-                "--start-fullscreen",
+                "--start-fullscreen" if platform == "wayland" else "--window-size=700,500",
                 "--remote-debugging-pipe",
                 "--user-data-dir=" + str(ROOT / ("profile" + platform)),
                 "about:blank",

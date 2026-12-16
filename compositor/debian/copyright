@@ -1,0 +1,24 @@
+Ghost, Sway (including SwayFX), SceneFX and wlroots are distributed under the MIT license. Their
+full copyright and permission notices are reproduced below.
+
+The upstream source archives also carry the following notices:
+ - Sway's assets and the wlroots tinywl example are CC0-1.0. They are
+   included as source and are not built or installed as runtime assets.
+ - Wayland protocol definitions include MIT/Expat and MIT/X11-style
+   notices embedded in the XML. The original XML is included in the
+   upstream source archive alongside a copy of the wayland-protocols
+   XML from the Ubuntu build archive.
+
+The wlroots DRM backend compiles a manufacturer table from Ubuntu's
+pnp.ids, available under either GPL-2.0-or-later or the XFree86 1.0
+license. This package redistributes those data under XFree86 1.0.
+Both the copyright notice and the XFree86 terms are reproduced below.
+The alternate GPL-2.0 text is available in
+/usr/share/common-licenses/GPL-2. The source data used to generate the
+table are in the upstream source archive.
+
+The upstream-source.tar.gz and ghost-source.tar.gz archives contain
+the pinned source archives, Ghost's complete patch series and hook
+source, build scripts, and desktop configuration. Apt installs the
+other desktop applications and shared libraries under their own
+packages with their own copyright notices.

@@ -1,0 +1,7 @@
+for_window [app_id="^chrome-"] resize set 50 ppt 100 ppt, move position 0 ppt 0 ppt
+for_window [app_id="org.gnome.TextEditor"] resize set 740 640, move position 1090 114
+for_window [app_id="org.gnome.Nautilus"] resize set 850 450, move position 820 540
+for_window [app_id="foot"] resize set 654 301, move position 92 685
+for_window [title="^Edge fixture$"] border none, resize set 800 490, move position 160 180
+for_window [title="^Glass fixture$"] border none, resize set 460 300, move position 390 280
+for_window [title="^Cover fixture$"] border normal 2, resize set 420 390, move position 750 230

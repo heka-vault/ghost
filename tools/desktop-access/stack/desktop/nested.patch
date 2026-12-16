@@ -1,0 +1,17 @@
+--- a/session
++++ b/session
+@@ -76,6 +76,14 @@
+         config.write_text(
+             config.read_text().replace("800x600", "1280x430").replace("pos 800", "pos 1280")
+         )
++    env.pop("GHOST_PANEL", None)
++    shell = Path(os.environ["SHELL_FILES"])
++    config.write_text("xwayland disable\nswaybg_command -\n" + (shell / "config").read_text())
++    env.update(GHOST_SHELL_PREFIX=os.environ["PREFIX"], XDG_CONFIG_HOME=root+"/.config",
++               XDG_CURRENT_DESKTOP="sway", XDG_SESSION_TYPE="wayland",
++               GSETTINGS_BACKEND="keyfile", QT_STYLE_OVERRIDE="kvantum",
++               SHELL_FILES=str(shell), FONTCONFIG_FILE=os.environ["HOME"]+"/fonts.conf")
++    subprocess.run([shell / "prepare"], env=env, check=True)
+     base = prefix / "bin/ghost-base"
+     fx = base.exists() and base.read_text().strip() == "swayfx"
+     if fx and not args.showcase and not os.environ.get("GHOST_NO_EFFECTS"):

@@ -78,6 +78,12 @@ static void place(struct sway_container *c, struct wlr_box b) {
 
 static struct wlr_box tile(struct sway_output *o, int mode) {
 	struct wlr_box b = {o->lx, o->ly + PANEL, o->width, o->height - PANEL};
+	// Only the synthetic lab panel lacks an exclusive layer.
+	if (!getenv("GHOST_PANEL")) {
+		b = o->usable_area;
+		b.x += o->lx;
+		b.y += o->ly;
+	}
 	if (mode == FILL) return b;
 	int dx = mode % 2 ? 0 : b.width / 2;
 	b.x += dx;
@@ -170,3 +176,28 @@ static int launch(struct request *r, size_t len) {
 	close(fd);
 	return ok ? SUBMITTED : UNAVAILABLE;
 }
+
+#ifdef GHOST_FX
+static size_t geometry(struct sway_output *o, struct window_geometry *records) {
+	size_t n = 0;
+	for (size_t i = 0; i < window_count; ++i) {
+		if (!windows[i].id || windows[i].output != o->node.id) continue;
+		struct sway_container *c = lookup(windows[i].id);
+		if (!c) continue;
+		struct window_geometry *g = &records[n++];
+		*g = (struct window_geometry){.id = windows[i].id,
+			.x = c->current.content_x, .y = c->current.content_y,
+			.width = c->current.content_width, .height = c->current.content_height};
+		if (c->current.fullscreen_mode) continue;
+		if (container_has_corner_radius(c)) g->radius = c->corner_radius;
+		struct wlr_scene_shadow *s = c->shadow;
+		if (s && s->node.enabled && container_has_shadow(c)) {
+			g->left = MAX(0, -s->node.x);
+			g->top = MAX(0, -s->node.y);
+			g->right = MAX(0, s->node.x + s->width - c->current.width);
+			g->bottom = MAX(0, s->node.y + s->height - c->current.height);
+		}
+	}
+	return n;
+}
+#endif

@@ -155,6 +155,8 @@ def child():
         assert (root / env["WAYLAND_DISPLAY"]).is_socket() and "/" not in env["WAYLAND_DISPLAY"]
     else:
         assert env["DISPLAY"].startswith(":") and env["XAUTHORITY"].startswith(str(root))
+    if kind == "nested":
+        assert env["DISPLAY"].startswith(":") and env["XAUTHORITY"].startswith(str(root))
     import gi
 
     gi.require_version("Gtk", "4.0")
@@ -179,6 +181,22 @@ def child():
 
     def call(*args):
         return sp.check_output(args, timeout=3)
+
+    ime = None
+    if env.get("CHOICE_IM"):
+        ime = ctypes.CDLL(env["PREFIX"] + "/im.so")
+        assert ime.setup()
+
+    def literals(name, read):
+        expected = ""
+        for chunk in ["café😀中", " — e\u0301 Ελληνικά 你好 👩🏽‍💻 日本語 👍🏾"]:
+            submitted = ime.literal(chunk.encode())
+            settle()
+            expected += chunk
+            exact = read() == expected
+            report(name, "IM", len(expected), submitted, exact)
+            if submitted != 1 or not exact:
+                break
 
     window = Gtk.Window(title="Ghost fixture")
     entry = Gtk.Entry()
@@ -221,7 +239,10 @@ def child():
             for m in outputs
         ]
     )
-    first = next(m for m in outputs if m.get_connector() in ("Meta-0", "HEADLESS-1", "screen"))
+    if kind == "nested":
+        (first,) = outputs
+    else:
+        first = next(m for m in outputs if m.get_geometry().x == 0 and m.get_scale_factor() == 1)
     marker.set_css_classes(["dark"])
     window.set_child(box)
     window.fullscreen_on_monitor(first)
@@ -234,11 +255,17 @@ def child():
     settle(0.6)
     report("window", window.get_width(), window.get_height(), window.is_active())
     pipeline = None
-    if kind == "x":
+    if kind in ("x", "nested"):
         xlib = ctypes.CDLL(env["PREFIX"] + "/x.so")
-        xlib.setup(window.get_surface().get_xid())
+        if kind == "nested":
+            xlib.nested_setup()
+            matches = xlib.nested_matches
+            xlib.move(360, 300)
+            settle()
+        else:
+            xlib.setup(window.get_surface().get_xid())
+            matches = xlib.matches
         move = xlib.move
-        matches = xlib.matches
 
         def chord(key):
             call("xdotool", "key", "ctrl+" + key)
@@ -249,13 +276,13 @@ def child():
         settle()
 
         def matches(white):
-            frame = call("grim", "-o", "HEADLESS-1", "-t", "ppm", "-").split(b"\n", 3)[3]
+            frame = call("grim", "-o", first.get_connector(), "-t", "ppm", "-").split(b"\n", 3)[3]
             return frame[(300 * 800 + 400) * 3] == 255 * white
 
         def chord(key):
             pointer.paste()
 
-        move(400, 300)
+        move(350, 300)
         call("wlrctl", "pointer", "move", "1", "0")
         settle()
         report("virtual", positions[-1:], call("wlrctl", "toplevel", "list"))
@@ -404,7 +431,7 @@ def child():
         settle()
         marker.set_css_classes(["lit"])
         settle()
-        frame = call("grim", "-o", "HEADLESS-1", "-t", "ppm", "-").split(b"\n", 3)[3]
+        frame = call("grim", "-o", first.get_connector(), "-t", "ppm", "-").split(b"\n", 3)[3]
         offset = (300 * 800 + 400) * 3
         report(
             "overlay",
@@ -423,7 +450,7 @@ def child():
             env=dict(env, GI_TYPELIB_PATH=env["LD_LIBRARY_PATH"] + "/girepository-1.0"),
         )
         settle(0.6)
-        frame = call("grim", "-o", "HEADLESS-1", "-t", "ppm", "-").split(b"\n", 3)[3]
+        frame = call("grim", "-o", first.get_connector(), "-t", "ppm", "-").split(b"\n", 3)[3]
         offset = (300 * 800 + 400) * 3
         report(
             "layer",
@@ -445,7 +472,7 @@ def child():
         settle()
     if pipeline:
         pipeline.set_state(Gst.State.NULL)
-    if kind == "x":
+    if kind in ("x", "nested"):
         button = xlib.button
     elif kind in ("sway", "hook"):
         button = pointer.button
@@ -512,7 +539,7 @@ def child():
         call("wlrctl", "pointer", "click", "left")
         settle()
         report("focus", window.is_active())
-    if kind == "x":
+    if kind in ("x", "nested"):
         call("xdotool", "mousemove", "120", "16", "click", "1")
     if kind in ("mutter", "shell", "spa"):
         move(120, 16)
@@ -520,18 +547,22 @@ def child():
         for down in [True, False]:
             session.NotifyPointerButton("(ib)", 272, down)
         settle()
-    clipboard.set(text)
-    settle()
-    chord("v")
-    settle()
-    report("GTK", entry.get_text())
-    assert entry.get_text() == text, (kind, entry.get_text())
-    if kind in ("sway", "hook"):
-        call("wtype", "-s", "200", text, "-s", "100")
+    if ime:
         settle()
-        report("wtype", entry.get_text())
-        pointer.restore()
+        literals("GTK", entry.get_text)
+    else:
+        clipboard.set(text)
         settle()
+        chord("v")
+        settle()
+        report("GTK", entry.get_text())
+        assert entry.get_text() == text, (kind, entry.get_text())
+        if kind in ("sway", "hook"):
+            call("wtype", "-s", "200", text, "-s", "100")
+            settle()
+            report("wtype", entry.get_text())
+            pointer.restore()
+            settle()
     window.set_visible(False)
     settle()
     flags = [
@@ -547,6 +578,8 @@ def child():
         "--host-resolver-rules=MAP * ~NOTFOUND",
         "--proxy-server=http://unreachable.invalid",
     ]
+    if ime:
+        flags.extend(["--enable-wayland-ime", "--wayland-text-input-version=3"])
     from chromium import Browser
 
     if kind == "x":
@@ -658,6 +691,12 @@ def child():
                     for down in [True, False]:
                         session.NotifyPointerButton("(ib)", 272, down)
                 settle()
+            if ime:
+                if kind == "nested":
+                    call("xdotool", "mousemove", "120", "16", "click", "1")
+                    settle()
+                literals(app, lambda read=state: read()[1])
+                continue
             report(app, "before", state())
             chord("v")
             settle(0.6)

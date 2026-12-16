@@ -6,6 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const SLOT: u64 = 36 * 1024 * 1024;
+const REPLY: Duration = Duration::from_millis(300);
+
+fn monotonic_ns() -> u64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
 const SPRITE: u64 = 4096 * 2160 * 4 + 8;
 const HEADER: usize = 12;
 const SURFACE: usize = 10;
@@ -214,6 +220,12 @@ fn decode(data: &[u8]) -> io::Result<Receipt> {
 #[derive(Clone)]
 pub struct Stop(Arc<File>);
 impl Stop {
+    /// The owner's own copy of the Stop eventfd (descriptor 82), so Stop
+    /// reaches the compositor without the worker or its channel.
+    pub fn from_fd(fd: std::os::fd::OwnedFd) -> Self {
+        Self(Arc::new(File::from(fd)))
+    }
+
     /// Independent of observer and request locks. Read heartbeat for the last serial.
     pub fn signal(&self) -> io::Result<()> {
         (&*self.0).write_all(&1u64.to_ne_bytes())
@@ -229,13 +241,18 @@ pub struct Channel {
 
 impl Channel {
     pub fn open(socket: UnixDatagram, event: File) -> io::Result<Self> {
-        let timeout = Some(Duration::from_millis(20));
-        socket.set_write_timeout(timeout)?;
-        socket.set_read_timeout(timeout)?;
+        socket.set_write_timeout(Some(Duration::from_millis(20)))?;
+        // A reply waits for the compositor's own loop, which may be painting
+        // two outputs on a loaded machine. A reply later than this retires
+        // the channel, so the bound is generous; Stop never waits on it.
+        socket.set_read_timeout(Some(REPLY))?;
         Ok(Self {
             socket,
             stop: Stop(Arc::new(event)),
-            permit: 0,
+            // The compositor keeps one last permit for the session. A
+            // replacement worker starts above every permit before it: the
+            // monotonic clock in nanoseconds only grows.
+            permit: monotonic_ns(),
             closed: false,
         })
     }

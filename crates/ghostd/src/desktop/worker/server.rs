@@ -185,6 +185,21 @@ impl Backend for Native {
     }
 }
 
+/// The seat worker's backend: Ghost's own session has no accessibility bus
+/// and no Shell. Everything it does goes through `Request::Seat`.
+#[derive(Default)]
+pub struct Pixels;
+
+impl Backend for Pixels {
+    async fn observe(&mut self) -> Result<(Context, Vec<Candidate>), ObservationError> {
+        Err(ObservationError::Unavailable)
+    }
+
+    async fn perform(&mut self, _target: &Candidate, _verb: &str) -> Evidence {
+        Evidence::Refused
+    }
+}
+
 /// Entry point for an explicitly launched child. The kernel also stops a
 /// blocked backend on owner death. Check for death before the signal was armed.
 pub fn serve(backend: impl Backend) -> io::Result<()> {
@@ -291,6 +306,13 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
     } else {
         drop((pictures, seat));
     }
+    // Ghost's own session: attach on the descriptors the owner placed at
+    // 80–83. A worker that cannot attach still answers, with no seat.
+    let mut desk = if std::env::args_os().any(|a| a == "--seat") {
+        crate::desktop::compositor::inherited().and_then(|fds| super::desk::Desk::start(fds).ok())
+    } else {
+        None
+    };
     send(&mut stream, &Reply::Ready(generation)).await?;
     let mut marks = overlay::Overlay::default();
     let mut view = View::new(Context::default());
@@ -387,6 +409,15 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
                 Reply::Pointed(hands.click_text(id, &label, &screen).await)
             }
             Request::Browser(command) => Reply::Browsed(backend.browser(command).await),
+            Request::Seat(request) => Reply::Seat(match desk.as_mut() {
+                Some(desk) => desk.handle(request).await,
+                None if matches!(request, crate::desktop::seat::Request::Look) => {
+                    crate::desktop::seat::Reply::Look(None)
+                }
+                None => crate::desktop::seat::Reply::Done(crate::desktop::seat::Done::refused(
+                    crate::desktop::seat::Outcome::Unavailable,
+                )),
+            }),
             Request::Present { id, command } => {
                 if let Some(Current::Controls(observed, selection)) = &current
                     && *observed == id

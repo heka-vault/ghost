@@ -1,0 +1,15 @@
+--- a/render/allocator/allocator.c
++++ b/render/allocator/allocator.c
+@@ -136,8 +136,10 @@
+ 		wlr_log(WLR_DEBUG, "Failed to create shm allocator");
+ 	}
+ 
+-	uint32_t drm_caps = WLR_BUFFER_CAP_DMABUF | WLR_BUFFER_CAP_DATA_PTR;
+-	if ((backend_caps & drm_caps) && (renderer_caps & drm_caps)
++	// Dumb buffers export a DMA-BUF for KMS and map to a CPU pointer for pixman.
++	// The backend and renderer each need the capability they consume.
++	if ((backend_caps & WLR_BUFFER_CAP_DMABUF) &&
++			(renderer_caps & WLR_BUFFER_CAP_DATA_PTR)
+ 			&& drm_fd >= 0 && drmIsMaster(drm_fd)) {
+ 		wlr_log(WLR_DEBUG, "Trying to create drm dumb allocator");
+ 		int dumb_fd = reopen_drm_node(drm_fd, false);

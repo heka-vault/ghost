@@ -13,6 +13,37 @@
 # away, as in #168) is said on the waiting list and reported with its part and kind, to a
 # stub on 127.0.0.1 (GHOST_REPORTS_URL), never to the real service.
 set -euo pipefail
+if [[ ${1:-} == --ghost-desktop-deb ]]; then
+  shift
+  session=${1:?provide an absolute path to the session deb}
+  app=${2:?provide an absolute path to the application deb}
+  checkout=${3:?provide the checkout path}
+  . /etc/os-release
+  [[ $ID == ubuntu && $VERSION_ID == 26.04 ]]
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq make sway "$session" "$app" >/dev/null
+  dpkg-query -S /usr/bin/sway | grep -Fx 'sway: /usr/bin/sway'
+  dpkg-query -S /usr/lib/ghost-desktop/bin/sway | grep -Fx 'ghost-desktop: /usr/lib/ghost-desktop/bin/sway'
+  useradd -m ghost-check
+  runuser -u ghost-check -- make -C "$checkout" ghost-session-check GHOST_SESSION_ARGS=--deb
+  # Check the exact interface the production launcher probes before handing over its FDs.
+  if [[ ${4:-} != --headless-only ]]; then
+    if ! abi=$(runuser -u ghost-check -- /usr/bin/ghostd desktop-session-abi) || [[ $abi != 1 ]]; then
+      echo 'The packaged Ghost daemon must advertise session descriptor ABI 1.' >&2
+      exit 1
+    fi
+  fi
+  runuser -u ghost-check -- sh -ec 'mkdir -p ~/.config/ghost-session; echo fixture > ~/.config/ghost-session/outputs.conf'
+  before=$(tar -C /home/ghost-check -cf - . | sha256sum)
+  apt-get install -y -qq --reinstall "$session" | tee /tmp/ghost-desktop-reinstall.log
+  grep -Fq 'Log out and choose Ghost Desktop again' /tmp/ghost-desktop-reinstall.log
+  apt-get purge -y -qq ghost-desktop heka-ghost-desktop >/dev/null
+  [[ ! -e /usr/share/wayland-sessions/ghost-desktop.desktop ]]
+  [[ ! -e /usr/lib/ghost-desktop/bin/sway && -x /usr/bin/sway ]]
+  [[ "$before" == "$(tar -C /home/ghost-check -cf - . | sha256sum)" ]]
+  exit
+fi
 COMMIT=${1:-}
 
 . /etc/os-release

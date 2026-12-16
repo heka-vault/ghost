@@ -10,6 +10,9 @@
 //! as it is until audio trials cover mid-phrase pauses
 //! (docs/benchmarks/2026-12-15-decisions-during-speech.md).
 
+mod desk;
+#[cfg(test)]
+mod e2e;
 mod modules;
 #[cfg(test)]
 mod native;
@@ -368,10 +371,25 @@ trait Controls: Send {
     async fn focused_app(&mut self) -> Option<ghost_core::desktop_memory::App> {
         None
     }
+    /// Ghost's own session is attached: the seat path, by pixels.
+    fn seat_mode(&self) -> bool {
+        false
+    }
+    /// One request to the seat worker. None without Ghost's session.
+    async fn seat(&mut self, _request: super::seat::Request) -> Option<super::seat::Reply> {
+        None
+    }
 }
+
+/// How the seat worker is started: `ghostd --desktop-worker --seat`, or a
+/// test's own build of it.
+type SeatCommand = Arc<dyn Fn() -> tokio::process::Command + Send + Sync>;
 
 #[derive(Default)]
 struct Local {
+    /// Ghost's own session: Stop goes straight to the compositor's eventfd.
+    seat_stop: Option<super::compositor::Stop>,
+    seat_command: Option<SeatCommand>,
     vault: Option<Arc<Passwords>>,
     worker: Option<Worker>,
     /// The last input request id. Strictly increasing across workers, so
@@ -393,6 +411,22 @@ impl Local {
                 .map_err(|_| Failure::Lost)?;
         }
         Ok(())
+    }
+
+    async fn seat_worker(&mut self) -> Result<&Worker, Failure> {
+        if self.worker.as_ref().is_some_and(Worker::stopped) {
+            self.worker = None;
+        }
+        if self.worker.is_none() {
+            self.reap().await?;
+            let fds = super::compositor::adopted().ok_or(Failure::Lost)?;
+            let worker = match &self.seat_command {
+                Some(command) => Worker::start_seat(command(), Default::default(), fds).await,
+                None => Worker::start_native_seat(fds, Default::default()).await,
+            };
+            self.worker = Some(worker.map_err(|_| Failure::Lost)?);
+        }
+        Ok(self.worker.as_ref().unwrap())
     }
 
     async fn connect(&mut self, mode: portal::Mode) -> Result<&Worker, Failure> {
@@ -496,6 +530,13 @@ impl Controls for Local {
     }
 
     fn cancel(&mut self) {
+        // Ghost's own session: Stop is the compositor's eventfd, written here
+        // before anything else. It releases held input and stops motion; the
+        // worker keeps its connection, since its permit serial can't restart.
+        if let Some(stop) = &self.seat_stop {
+            let _ = stop.signal();
+            return;
+        }
         // The worker owns the seat. Cancelling it ends the child before
         // anything else is awaited, and its EIS socket closing makes the
         // compositor drop every held button and key.
@@ -581,6 +622,30 @@ impl Controls for Local {
             Some(worker) => worker.choose_app(id, number).await,
             None => shell::Outcome::Refused,
         }
+    }
+
+    fn seat_mode(&self) -> bool {
+        self.seat_stop.is_some()
+    }
+
+    async fn seat(&mut self, request: super::seat::Request) -> Option<super::seat::Reply> {
+        self.seat_stop.as_ref()?;
+        let worker = self.seat_worker().await.ok()?;
+        let reply = worker.seat(request).await;
+        // A worker whose connection was retired is replaced on the next
+        // request; its replacement attaches afresh (never replaying).
+        if matches!(
+            reply,
+            super::seat::Reply::Done(super::seat::Done {
+                outcome: super::seat::Outcome::Unavailable,
+                ..
+            })
+        ) && let Some(worker) = self.worker.take()
+        {
+            worker.cancel();
+            self.retiring = Some(tokio::spawn(worker.shutdown()));
+        }
+        Some(reply)
     }
 
     async fn focused_app(&mut self) -> Option<ghost_core::desktop_memory::App> {
@@ -1080,14 +1145,32 @@ pub(crate) struct Coordinator {
     /// Off by default. Its aliases and scanning apply only when the
     /// operator's `adaptive.json` turns it on.
     adaptive: AdaptiveController,
+    /// Ghost's own session: Jev, anticipation and the seat loop.
+    desk: desk::Desk,
 }
 
 impl Coordinator {
     pub(crate) fn new(d: &Arc<Daemon>) -> Self {
+        // Jev decides by default. Its key is resolved like every provider
+        // key (ghost_core::environment, through the daemon's settings).
+        let cfg = d.cfg();
+        let jev = super::decide::client(
+            Some(cfg.typesafe_api_key.as_str()),
+            Some(cfg.openrouter_api_key.as_str()),
+        )
+        .ok()
+        .map(Arc::from);
+        // In Ghost's own session the owner holds the compositor's Stop.
+        let seat_stop = super::compositor::adopted().map(|seat| {
+            let [_, _, stop, _] = seat.0;
+            super::compositor::Stop::from_fd(stop)
+        });
         Self {
+            desk: desk::Desk::new(jev),
             mode: Mode::Off,
             opening: None,
             controls: Local {
+                seat_stop,
                 vault: d.passwords(),
                 memory: Some(memory::Memory::new(d.late.store.get().cloned())),
                 modules: modules::Modules::new(
@@ -1151,6 +1234,30 @@ impl Coordinator {
         let manual = lock(&d.manual).clone()?;
         if d.mic.is_off() || d.stop.is_cancelled() {
             return None;
+        }
+        if self.controls.seat_mode() {
+            // Ghost's own session: partial words and onsets prepare while
+            // the person speaks; the final words decide.
+            self.opening = None;
+            let Ok((mut rx, partials)) =
+                listener.commands_with_partials(crate::wake::PartialConfig::default())
+            else {
+                tracing::warn!("desktop: microphone unavailable");
+                return None;
+            };
+            return tokio::select! {
+                biased;
+                text = manual.wait() => Some(PassiveWake::Session(text)),
+                wake = desk::listen(
+                    d,
+                    &mut self.mode,
+                    &mut self.controls,
+                    &mut self.reader,
+                    &mut rx,
+                    Some(partials),
+                    &mut self.desk,
+                ) => wake,
+            };
         }
         let Ok(mut rx) = listener.commands() else {
             tracing::warn!("desktop: microphone unavailable");

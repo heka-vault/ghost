@@ -1,0 +1,97 @@
+#!/usr/bin/python3 -I
+"""Run only this entry point. Parent input and recording stay in a disposable Sway."""
+
+import subprocess as sp
+import sys
+import tempfile
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here.parents[1]))
+from smoke import lab_environment, stop_session  # noqa: E402
+
+p = Path(sys.argv[1]).resolve(strict=True)
+shell = here.parents[3] / "compositor/session.d"
+assert (p / "bin/sway").is_file() and (p / "usr/bin/sway").is_file()
+with tempfile.TemporaryDirectory(prefix="ghost-stack-") as r:
+    root = Path(r)
+    env = dict(
+        lab_environment(r),
+        TMPDIR=r,
+        LP_NUM_THREADS="2",
+        DBUS_SYSTEM_BUS_ADDRESS="unix:path=/nonexistent",
+        WLR_BACKENDS="headless",
+        WLR_RENDERER="pixman",
+        SHELL_FILES=str(shell),
+        PREFIX=str(p),
+        PATH=f"{p}/usr/bin:/usr/bin:/bin",
+        LD_LIBRARY_PATH=f"{p}/usr/lib/x86_64-linux-gnu",
+        XDG_DATA_DIRS=f"{p}/usr/share:/usr/share",
+    )
+    sp.run(
+        [
+            "patch",
+            "--batch",
+            "--fuzz=0",
+            "-o",
+            root / "session",
+            shell.parent / "session",
+            "-i",
+            here / "nested.patch",
+        ],
+        check=True,
+    )
+    for proto in ("pointer", "keyboard"):
+        for mode, suffix in (("client-header", "h"), ("private-code", "c")):
+            sp.run(
+                ["wayland-scanner", mode, p / f"{proto}.xml", root / f"{proto}.{suffix}"],
+                check=True,
+            )
+    sp.run(
+        [
+            "cc",
+            "-shared",
+            "-fPIC",
+            "-I",
+            here.parent,
+            "-I",
+            root,
+            here / "mouse.c",
+            root / "pointer.c",
+            root / "keyboard.c",
+            "-lwayland-client",
+            "-lxkbcommon",
+            "-o",
+            root / "mouse.so",
+        ],
+        check=True,
+    )
+    (root / "config").write_text(
+        "xwayland disable\noutput HEADLESS-1 mode 1280x720\n"
+        "default_border none\nfor_window [all] fullscreen enable\n"
+    )
+    (root / "fonts.conf").write_text(
+        f"<fontconfig><include>/etc/fonts/fonts.conf</include><dir>{p}/usr/share/fonts/truetype/font-awesome</dir></fontconfig>"
+    )
+    parent = sp.Popen(["sway", "-c", root / "config"], cwd=r, env=env, start_new_session=True)
+    try:
+        import time
+
+        for _ in range(100):
+            if (root / "wayland-1").is_socket():
+                break
+            time.sleep(0.05)
+        assert (root / "wayland-1").is_socket()
+        proc = sp.Popen(
+            ["/usr/bin/python3", "-IBu", here / "out.py", p],
+            env=dict(env, WAYLAND_DISPLAY="wayland-1"),
+            cwd=r,
+            start_new_session=True,
+        )
+        try:
+            if proc.wait(timeout=65):
+                raise RuntimeError("demo failed")
+        finally:
+            stop_session(proc)
+    finally:
+        stop_session(parent)

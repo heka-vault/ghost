@@ -20,3 +20,5 @@ void ghost_dirty(struct wlr_scene_output *);
 bool ghost_anchor(uint64_t, int, const char *, size_t, int, int);
 bool ghost_find(uint64_t, const char *, size_t, int64_t, int, int);
 void *ghost_list(uint64_t, size_t *, uint64_t *);
+struct wlr_texture;
+bool ghost_overlay(struct sway_output *, struct wlr_texture **);

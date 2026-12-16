@@ -14,8 +14,16 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--x-ime", action="store_true")
 parser.add_argument("--nested", action="store_true")
 parser.add_argument("--immediate", action="store_true", help="headless only, no simulated scanout")
+parser.add_argument("--showcase", action="store_true", help="private 1080p desktop recording")
 parser.add_argument("--demo", action="store_true", help="private application catalog")
 parser.add_argument("--fixtures", action="store_true", help="wide, short output for tiled fixtures")
+parser.add_argument(
+    "--keep-env",
+    action="append",
+    default=[],
+    metavar="NAME",
+    help="pass this variable through to the owner only (never to apps)",
+)
 parser.add_argument("prefix", type=Path)
 parser.add_argument("owner", nargs=argparse.REMAINDER)
 args = parser.parse_args()
@@ -47,7 +55,9 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
         GDK_BACKEND="wayland",
         GDK_DEBUG="no-portals",
     )
-    if args.demo:
+    if (prefix / "usr/bin/grim").is_file():
+        env["GHOST_SHELL_PREFIX"] = str(prefix)
+    if args.demo or args.showcase:
         catalog = Path(root, "catalog")
         catalog.mkdir()
         (catalog / "mime").symlink_to("/usr/share/mime")
@@ -75,6 +85,50 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
         config.write_text(
             config.read_text().replace("800x600", "1280x430").replace("pos 800", "pos 1280")
         )
+    base = prefix / "bin/ghost-base"
+    fx = base.exists() and base.read_text().strip() == "swayfx"
+    if fx and not args.fixtures and not args.demo:
+        env["GHOST_THEME"] = "dracula"
+    if fx and not args.showcase and not os.environ.get("GHOST_NO_EFFECTS"):
+        effects = prefix / "share/ghost/effects"
+        config.write_text(config.read_text() + effects.read_text())
+    if args.showcase:
+        if args.nested or args.fixtures or args.x_ime:
+            parser.error("the showcase requires an isolated headless output")
+        backend["WLR_HEADLESS_OUTPUTS"] = "1"
+        env.pop("GHOST_PANEL", None)
+        shell = Path(__file__).resolve().parent / "session.d"
+        theme = Path(root, ".config")
+        env.update(
+            GHOST_BASE="swayfx" if fx else "sway",
+            GHOST_THEME="dracula",
+            GHOST_SHELL_PREFIX=str(prefix),
+            XDG_CONFIG_HOME=str(theme),
+            XDG_CURRENT_DESKTOP="sway",
+            XDG_SESSION_TYPE="wayland",
+            GSETTINGS_BACKEND="keyfile",
+            GSETTINGS_SCHEMA_DIR="/usr/share/glib-2.0/schemas",
+            QT_STYLE_OVERRIDE="kvantum",
+            GTK_THEME="Dracula",
+            ADW_DEBUG_COLOR_SCHEME="prefer-dark",
+            XCURSOR_PATH=f"{theme}/dracula/share/icons:/usr/share/icons",
+            XCURSOR_THEME="Dracula-cursors",
+            SHELL_FILES=str(shell),
+        )
+        if "DRACULA_ARCHIVE" in os.environ:
+            env["DRACULA_ARCHIVE"] = str(Path(os.environ["DRACULA_ARCHIVE"]).resolve())
+        subprocess.run([shell / "prepare"], env=env, cwd=root, check=True)
+        (catalog / "icons").symlink_to("/usr/share/icons")
+        env["XDG_DATA_DIRS"] = f"{catalog}:{theme}/dracula/share"
+        env["FONTCONFIG_FILE"] = str(Path(root, "fonts.conf"))
+        Path(env["FONTCONFIG_FILE"]).write_text(
+            f"<fontconfig><include>/etc/fonts/fonts.conf</include><dir>{prefix}/usr/share/fonts</dir></fontconfig>"
+        )
+        config.write_text(
+            "xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode 1920x1080\n"
+            + (theme / "sway/config").read_text()
+            + (shell / "showcase").read_text()
+        )
     if args.immediate:
         backend["GHOST_IMMEDIATE"] = "1"
     if args.nested:
@@ -88,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
         frames, stream = socket.socketpair(type=socket.SOCK_SEQPACKET)
         stop = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)
         pixels = os.memfd_create("ghost-clean")
-        os.ftruncate(pixels, 4 * 36 * 1024 * 1024)
+        os.ftruncate(pixels, 8 * 36 * 1024 * 1024)
         reader = os.open(f"/proc/self/fd/{pixels}", os.O_RDONLY)
         return control, frames, stop, reader, peer, stream, pixels
 
@@ -111,7 +165,7 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
     sway = start(
         [prefix / "bin/sway", "-c", config],
         (peer.fileno(), stream.fileno(), stop, pixels, ime.fileno(), broker.fileno()),
-        WLR_RENDERER="pixman",
+        WLR_RENDERER="gles2" if fx else "pixman",
         WLR_SCENE_DISABLE_DIRECT_SCANOUT="1",
         **backend,
     )
@@ -170,6 +224,9 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
                 WAYLAND_DISPLAY=wayland,
                 DISPLAY=display,
                 GHOST_REPLACEMENT=str(attempt),
+                # The owner adopts 80-83 only when this marks it as the seat owner.
+                GHOST_SEAT="1",
+                **{k: os.environ[k] for k in args.keep_env if k in os.environ},
             )
             control.close()
             frames.close()

@@ -1,9 +1,9 @@
 ---
 /**
- * Every page's head: the title, the description, the cards a link unfurls into (the reach: the
- * lit Wisp, its beams, the name and the line), the icons from the mark (`marks.mjs site`). Fonts
- * are self-hosted (fontsource); nothing on the site is fetched from anyone else, there are no
- * cookies and no analytics.
+ * Every page's head: the title, the description, the card a link unfurls into (a still of the
+ * Ghost Desktop test session, `public/og-desktop.jpg`), the icons from the mark. Fonts are
+ * self-hosted (fontsource); nothing on the site is fetched from anyone else, there are no
+ * cookies, no analytics and no script.
  */
 import "@fontsource-variable/inter/opsz.css";
 import "@fontsource-variable/jetbrains-mono";
@@ -16,7 +16,9 @@ interface Props {
 }
 const { title, description } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
-const og = new URL("/og.jpg", Astro.site);
+const og = new URL("/og-desktop.jpg", Astro.site);
+const ogAlt =
+  "The Ghost Desktop in a test session: a browser, a terminal and the Files app, with Ghost's numbers 1 to 3 on three folders and an arrow pointing at a notes file.";
 ---
 
 <!doctype html>
@@ -24,8 +26,9 @@ const og = new URL("/og.jpg", Astro.site);
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#05060a" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#05060a" media="(prefers-color-scheme: dark)" />
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
@@ -36,7 +39,7 @@ const og = new URL("/og.jpg", Astro.site);
     <link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin />
 
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Ghost" />
+    <meta property="og:site_name" content="Ghost Desktop" />
     <meta property="og:url" content={canonical} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
@@ -44,12 +47,12 @@ const og = new URL("/og.jpg", Astro.site);
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:type" content="image/jpeg" />
-    <meta property="og:image:alt" content="Ghost, the lit ghost in its ring of light, a beam out to each place it is looking in: Linear, Calendar, Agents, Docs, Memory and GitHub. Floats over your work when you call it." />
+    <meta property="og:image:alt" content={ogAlt} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={og} />
-    <meta name="twitter:image:alt" content="Ghost, the lit ghost in its ring of light, a beam out to each place it is looking in" />
+    <meta name="twitter:image:alt" content={ogAlt} />
   </head>
   <body>
     <slot />

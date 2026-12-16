@@ -1,7 +1,9 @@
 # Ghost seat for disposable sessions
 
-This is a source build of Sway 1.11 and wlroots 0.19.2 for the pixman
-headless and Wayland backends. It has no DRM, logind or physical input
+The default is SwayFX 0.6.1 with SceneFX 0.5 and wlroots 0.20.2,
+using GLES2 on a Mesa render node. Dracula is the desktop theme.
+`GHOST_BASE=sway` builds Sway 1.11 with wlroots 0.19.2 and pixman.
+The following instructions build the disposable headless/Wayland lab. It has no DRM, logind or physical input
 backend. Keep it off the login screen. The patches and the local C
 files form one ABI. Never load a distribution wlroots into this Sway.
 
@@ -14,8 +16,8 @@ headers, Meson, Ninja, libdrm, libevdev, json-c and PCRE2. The native
 fixture driver needs system Python Pillow and Tesseract with English data. X11 verification also needs xprop. The following
 adds the missing tools to a temporary prefix on that host. It assumes a
 trusted, already cached Electron archive. All commands start at the repo
-root. The build downloads the two source archives, checks SHA-256 before
-unpacking, applies both patches without fuzz, then removes the source trees.
+root. The build downloads the pinned source archives, checks SHA-256 before
+unpacking, applies the patches without fuzz, then removes the source trees.
 
 ```bash
 set -eu
@@ -23,7 +25,7 @@ p=$(mktemp -d)
 trap 'rm -rf "$p"' EXIT
 (
     cd "$p"
-    apt download meson ninja-build libinput-dev python3-gi-cairo python3-cairo \
+    apt download libgbm-dev libgbm1 libegl-dev libgles-dev meson ninja-build libinput-dev python3-gi-cairo python3-cairo \
         libdrm-dev libjson-c-dev libpcre2-dev libevdev-dev \
         libxcb-icccm4-dev libxcb-ewmh-dev libxcb-ewmh2 libxcb-composite0-dev \
         libxcb-res0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
@@ -59,6 +61,7 @@ The field must be focused and actually enable text input. The IM has no
 application plugin, clipboard access, paste chord or hex fallback.
 
 To run a different owner, use `compositor/session PREFIX /absolute/owner args...`.
+`--keep-env NAME` (repeatable) passes one variable through to the owner only.
 Use `--nested` before PREFIX only from a disposable Wayland parent. The owner
 gets the new WAYLAND_DISPLAY and DISPLAY. Mark all four owner descriptors
 close-on-exec before launching any app. An ordinary owner exit ends the fixture.
@@ -90,7 +93,7 @@ to the owner. There is one outstanding request and one reply at a time.
 | 80 | Unix seqpacket | Eight 64-bit request words followed by up to 4,000 bytes for TEXT or DRAW. Reply has 12 words and up to 128 surface records in scene traversal order, bottom to top. |
 | 81 | Unix seqpacket | Nonblocking producer. FRAME, PRESENT and REMOVED are 32 words each. Join feedback by output and commit, including failed presentation. |
 | 82 | nonblocking eventfd | Write a native u64 one for Stop independently of control or frame queues. HEARTBEAT returns cancellation generation, last submitted serial and uncertain release status. |
-| 83 | read-only memfd | Four sparse 36 MiB slots. Each begins with an 8-byte sequence, then XRGB8888 or ARGB8888 rows, then a separate ARGB cursor at SPRITE. |
+| 83 | read-only memfd | Four sparse 36 MiB slots followed by four optional plain slots. Each begins with an 8-byte sequence, then XRGB8888 or ARGB8888 rows, then a separate ARGB cursor at SPRITE. |
 | 84 | compositor and optional X bridge only | Private seqpacket carrying XID, monotonic deadline and literal. Never passed to Ghost or apps. |
 | 85 | compositor and launcher only | Revocation acknowledgment and replacement descriptors. |
 
@@ -108,8 +111,7 @@ DRM format, buffer damage extents, pointer in thousandths of a logical unit,
 hotspot and sprite dimensions. Read the same nonzero sequence before and
 after copying pixels and sprite. Discard overwritten slots. Every successful
 export is a full baseline. Reset incremental evidence on sequence gaps,
-changed skip count, removal or generation change. Only pixman CPU access is
-synchronized here. No DMA-BUF fence semantics are implied.
+changed skip count, removal or generation change. FX reads back the composed texture before publishing. The client only reads CPU pixels.
 
 SAMPLE schedules new frames. INSPECT checks an exact frame and returns
 opaque surface identities, commit serials, logical bounds, visible region
@@ -157,6 +159,26 @@ on the capture thread. Inspect and verify a fresh image before giving
 implementations in this branch are concrete GNOME types. The private client
 exposes `Image`, `Client::draw`, `Client::mark` and `Client::hide` directly.
 Integrating them requires a worker backend selection and a shared frame/overlay interface.
+
+## Ghost on the seat (joined 15 December)
+
+The launcher marks its owner with `GHOST_SEAT=1`. `ghostd` adopts 80–83
+first thing in `main` (`compositor::adopt`, close-on-exec, the marker
+removed), keeps its own copy of the Stop eventfd for the coordinator, and
+starts `ghostd --desktop-worker --seat` with one copy of the four
+descriptors placed at 80–83 of the child and nothing else inherited
+(`Worker::start_seat`). The worker attaches (`worker/desk.rs`), feeds the
+clean exports into `Capture::from_seat` and the evidence recorder, and is
+the sole action owner. The coordinator's seat loop
+(`coordinator/desk.rs`) hears partial words, asks Jev, and sends one
+`seat::Request` at a time. Stop writes the eventfd from the coordinator
+before anything else. Each channel's permit counter starts at the
+monotonic clock, so a replacement worker is above every permit before it.
+A reply has 300 ms; a later one retires the connection and the next
+request starts a worker that attaches again. A refusal with nothing sent
+(`Changed`, as while a caret's damage is pending) is armed again on a
+newer export within 600 ms. The proof is
+`tools/desktop-access/e2e/run.sh` ([results](../docs/benchmarks/2026-12-15-end-to-end.md)).
 
 ## Worker integration contract
 
@@ -209,8 +231,8 @@ With the lab prefix above, run the five desktop scenarios together.
 ```
 
 The normal session starts floating. The panel shows the voice launcher,
-window counts and output name. Placement reserves the top 28 logical
-pixels. The older, short tiled test canvas is explicit with `--fixtures`.
+window counts and output name. Placement uses the output's exclusive area, including Waybar's
+42 logical pixels. The synthetic lab panel reserves its actual 28 pixels. The older, short tiled test canvas is explicit with `--fixtures`.
 The new driver uses `--demo` to restrict GIO to a disposable desktop
 catalog with a synthetic URL handler and text viewer. It requires the lab
 grim oracle. No browser profile or network service is used. The build
@@ -252,3 +274,78 @@ the heartbeat and verify the destination. The compositor tries to return
 the pointer to the source if the same surface still owns it. Release can
 still commit a drop. Never infer cancellation from button-up or retry an
 uncertain result.
+
+## SwayFX lab
+
+SwayFX requires a working Mesa render node. It has
+no physical input or KMS backend in this build. Use fresh prefixes.
+
+```bash
+compositor/build "$p" --lab
+```
+
+Run the same seat, recovery and native commands above, including the
+separate `desktop` trial. The launcher reads the build's `bin/ghost-base`
+file and enables effects for the FX lab. `GHOST_NO_EFFECTS=1` omits
+the effects file for a renderer control. The two scene libraries share
+symbol names, so always use the matching private libraries and check
+that SceneFX loads first. See the [study](../docs/research/swayfx.md)
+for results, the [theme](themes/dracula/README.md) for licensing and
+the desktop activation contract.
+
+For the dressed demo build with `compositor/session.d/build` instead.
+Unpack the shell programs and their missing libraries under the same
+prefix, including Waybar, Mako, Fuzzel, swaybg, Font Awesome, Foot and
+grim. The service allowlist checks actual executable paths. A symlink
+to a different prefix will fail. The demo also needs system Chrome,
+GNOME Text Editor, Nautilus and notify-send. The default Python is
+Ubuntu's system Python. From the checkout, supply a new output directory.
+
+```bash
+compositor/session.d/build "$p" --lab
+demo="$PWD/tools/desktop-access/stack/desktop/showcase.py"
+compositor/session --showcase "$p" /usr/bin/python3 -IBu "$demo" "$p/stills"
+compositor/session --showcase "$p" /usr/bin/python3 -IBu "$demo" "$p/film" --movie
+ffmpeg -framerate 8 -i "$p/film/frame%03d.png" -c:v libx264 -threads 3 \
+    -crf 16 -pix_fmt yuv420p -movflags +faststart -map_metadata -1 "$p/desktop.mp4"
+```
+
+The stills test compares a clean window corner to grim before adding a
+badge and checks that the clean crop stays unchanged. The movie contains 288 frames.
+Keep output private until every frame has been checked for identifying
+text. This is a separate harness from the older nested demonstration.
+
+## Same-frame inspection
+
+On FX, send PAIRED (25) with the output and current generation. This
+schedules a single pair. Keep consuming FRAME messages until a nonzero
+commit on that output has word 31 in 1…65. Use a bounded deadline and
+discard a superseded pair. Regular samples and early motion do not pay
+for the second render. It replays the current SceneFX list to a separate
+buffer, preserving application alpha, occlusion and source rectangles,
+without compositor rounding, blur, shadow, cursor, or Ghost marks.
+This cannot reconstruct pixels an application never drew or opaque
+occluded content. Treat text behind glass as a lead. Reveal the target
+and recheck both hit and focus with fresh evidence before any input.
+
+Read slot `frame[6]` and slot `frame[6] + 4` at the same stride. Check
+both sequence words against `frame[2]` before and after copying. The plain
+slot has `frame[31] - 1` records at byte offset `4096*2160*4 + 8 + 256*256*4`.
+Each is ten little-endian 64-bit words, unsigned surface ID then signed
+content x, y, width, height, outer radius, left, top, right and bottom
+shadow extents. Coordinates are global logical pixels for floating windows
+on the requested output. Join by the same ID as WINDOWS. A shadow is
+measured from the outer window, not the content. An unchanged 320-byte
+WINDOWS record gives the outer rectangle. See
+[paired.py](../tools/desktop-access/stack/desktop/paired.py).
+
+```bash
+compositor/session --showcase "$p" /usr/bin/python3 -IBu \
+    "$PWD/tools/desktop-access/stack/desktop/edges.py" "$p/edges"
+compositor/session --x-ime "$p" /usr/bin/python3 -IBu \
+    "$PWD/tools/desktop-access/stack/seat.py" "$p" --distribution --lab
+```
+
+The lab-only decoration probe (101) exercises the pointer handler on
+a server title without allowing a surface click. It returns uncertain.
+Verify the result through WINDOWS. The installed build excludes it.

@@ -7,14 +7,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use super::super::{browser, edit, hands, overlay, pointer, reader, shell, windows};
+use super::super::{browser, edit, hands, overlay, pointer, reader, seat, shell, windows};
 use super::{Observation, ObservationError, ObservationId, Outcome};
 
 // 2: browser navigation and the read-only icon explanation.
 // 3: real pointer input and a click by name from the screen.
 // 4: applications, workspaces and screenshots (issue #255).
-const VERSION: u16 = 4;
-const LIMIT: usize = 256 * 1024;
+// 5: Ghost's own session by pixels (`desktop::seat`), with two bounded crops.
+const VERSION: u16 = 5;
+const LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +63,8 @@ pub(super) enum Request {
         id: ObservationId,
         number: u64,
     },
+    /// Ghost's own session: see, act and verify through the compositor.
+    Seat(seat::Request),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +85,7 @@ pub(super) enum Reply {
     Pointed(hands::Seen),
     Focused(Option<String>),
     Shelled(shell::Outcome, ObservationId),
+    Seat(seat::Reply),
 }
 
 pub(crate) async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {

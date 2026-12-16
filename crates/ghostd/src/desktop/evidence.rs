@@ -191,11 +191,18 @@ fn record(shared: &Shared, stop: &AtomicBool, consumed: &watch::Sender<u64>) {
 /// have not changed since the frame it read.
 async fn read_text(shared: Arc<Shared>, mut consumed: watch::Receiver<u64>) {
     let mut indexes: Vec<(u32, Index)> = Vec::new();
+    // Start after the monitor read last, so a monitor that changes all the
+    // time (a blinking caret, a clock) cannot starve the others.
+    let mut last: Option<u32> = None;
     while consumed.changed().await.is_ok() {
         let Some(capture) = shared.capture.upgrade() else {
             return;
         };
-        for node in capture.nodes() {
+        let mut nodes = capture.nodes();
+        if let Some(at) = last.and_then(|l| nodes.iter().position(|n| *n == l)) {
+            nodes.rotate_left(at + 1);
+        }
+        for node in nodes {
             let Some(obs) = capture.observe(node) else {
                 continue;
             };
@@ -255,6 +262,7 @@ async fn read_text(shared: Arc<Shared>, mut consumed: watch::Receiver<u64>) {
                 .lock()
                 .unwrap()
                 .attach_text(node, mark, whole, lines);
+            last = Some(node);
             // One job per change notification: newer frames go first.
             break;
         }

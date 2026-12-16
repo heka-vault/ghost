@@ -1,6 +1,8 @@
 //! Private Sway backend. Attach only in the dedicated seat owner before spawning
 //! anything else. Capture and Stop never take the command channel's lock.
 mod drawing;
+mod inherit;
+pub use inherit::{ABI, ENV, Seat as Descriptors, adopt, adopted, inherited, install};
 mod operations;
 mod search;
 pub use operations::{Drag, Launch, Window, WindowOp};
@@ -24,7 +26,12 @@ pub struct Permit(Arc<Mutex<Option<Stamp>>>);
 
 impl Permit {
     pub fn arm(&self, image: &Image) {
-        *self.0.lock().unwrap() = Some(image.stamp);
+        self.arm_stamp(image.stamp);
+    }
+
+    /// The same, from the stamp of a checked export the capture thread copied.
+    pub fn arm_stamp(&self, stamp: Stamp) {
+        *self.0.lock().unwrap() = Some(stamp);
     }
 
     pub fn clear(&self) {
@@ -133,6 +140,11 @@ impl Client {
         }
     }
 
+    /// A lost reply retired this connection; a new worker must attach.
+    pub fn closed(&self) -> bool {
+        self.channel.closed
+    }
+
     pub fn sample(&mut self) -> Result<(), Failure> {
         self.call(1, None, [0, 0], "").map(drop)
     }
@@ -145,7 +157,32 @@ impl Client {
     }
 
     pub fn inspect(&mut self, image: &Image) -> Result<Receipt, Failure> {
-        self.call(14, Some(image.stamp), [0, 0], "")
+        self.inspect_stamp(image.stamp)
+    }
+
+    /// INSPECT an exact export: surfaces, hit, pointer and keyboard focus.
+    pub fn inspect_stamp(&mut self, stamp: Stamp) -> Result<Receipt, Failure> {
+        self.call(14, Some(stamp), [0, 0], "")
+    }
+
+    /// Absolute motion to buffer pixels of the armed export. Hover only:
+    /// an early sample (commit zero) may carry it, never a press.
+    pub fn move_to(&mut self, pixel: [u32; 2]) -> Result<Receipt, Failure> {
+        let frame = self.take()?;
+        if pixel[0] >= frame.size[0] || pixel[1] >= frame.size[1] {
+            return Err(Failure::Changed);
+        }
+        self.call(3, Some(frame), pixel.map(i64::from), "")
+    }
+
+    /// One press and release of the left button where the armed export
+    /// shows the pointer. The seat checks the hit again on its loop.
+    pub fn click(&mut self) -> Result<Receipt, Failure> {
+        let frame = self.take()?;
+        if frame.commit == 0 {
+            return Err(Failure::Changed);
+        }
+        self.call(10, Some(frame), [272, 0], "")
     }
 
     /// Keep the last serial even when a release may have committed a drag.

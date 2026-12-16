@@ -4,6 +4,7 @@
 #include <math.h>
 #include <pango/pangocairo.h>
 #include <string.h>
+#include <stdlib.h>
 #include <wlr/types/wlr_buffer.h>
 
 #include "sway/output.h"
@@ -24,6 +25,15 @@ void ghost_clear(void) {
 	memset(found, 0, sizeof(found));
 }
 
+static bool dracula(void) {
+	return g_strcmp0(getenv("GHOST_THEME"), "dracula") == 0;
+}
+
+static void color(cairo_t *cr, unsigned rgb, double alpha) {
+	cairo_set_source_rgba(cr, (rgb >> 16) / 255., ((rgb >> 8) & 255) / 255.,
+		(rgb & 255) / 255., alpha);
+}
+
 static void caption(cairo_t *cr, struct point p, const char *text, int len, bool badge) {
 	PangoLayout *layout = pango_cairo_create_layout(cr);
 	PangoFontDescription *font = pango_font_description_from_string("Sans Bold 16px");
@@ -37,21 +47,37 @@ static void caption(cairo_t *cr, struct point p, const char *text, int len, bool
 	double y = badge ? p.y - h / 2.0 : p.y;
 	if (badge) cairo_arc(cr, p.x, p.y, 20, 0, 2 * G_PI);
 	else cairo_rectangle(cr, x - 6, y - 4, w + 12, h + 8);
-	cairo_set_source_rgb(cr, 0.08, 0.12, 0.32);
+	if (dracula()) color(cr, 0x282a36, 1);
+	else cairo_set_source_rgb(cr, 0.08, 0.12, 0.32);
 	cairo_fill_preserve(cr);
-	cairo_set_source_rgb(cr, 0.3, 1, 0.85);
+	if (dracula()) color(cr, 0x8be9fd, 1);
+	else cairo_set_source_rgb(cr, 0.3, 1, 0.85);
 	cairo_set_line_width(cr, 2);
 	cairo_stroke(cr);
-	cairo_set_source_rgb(cr, 1, 1, 1);
+	if (dracula()) color(cr, 0xf8f8f2, 1);
+	else cairo_set_source_rgb(cr, 1, 1, 1);
 	cairo_move_to(cr, x, y);
 	pango_cairo_show_layout(cr, layout);
 	g_object_unref(layout);
 }
 
+static void contrast_stroke(cairo_t *cr) {
+	if (dracula()) {
+		cairo_save(cr);
+		color(cr, 0x282a36, 1);
+		cairo_set_line_width(cr, 8);
+		cairo_stroke_preserve(cr);
+		cairo_restore(cr);
+	}
+	cairo_stroke(cr);
+}
+
 static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *text, bool cool) {
+	cairo_new_path(cr);
 	double x = p[0].x, y = p[0].y;
 	double dx = p[1].x - x, dy = p[1].y - y;
-	if (cool) cairo_set_source_rgb(cr, .05, .75, 1);
+	if (dracula()) color(cr, cool ? 0x8be9fd : 0xff79c6, 1);
+	else if (cool) cairo_set_source_rgb(cr, .05, .75, 1);
 	else cairo_set_source_rgb(cr, 0.98, 0.22, 0.38);
 	cairo_set_line_width(cr, 4);
 	switch (s.brush) {
@@ -92,14 +118,16 @@ static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *tex
 		break;
 	case HIGHLIGHT:
 		cairo_rectangle(cr, x, y, dx, dy);
-		cairo_set_source_rgba(cr, 1, 0.8, 0.1, 0.35);
+		if (dracula()) color(cr, 0xf1fa8c, .28);
+		else cairo_set_source_rgba(cr, 1, 0.8, 0.1, 0.35);
 		cairo_fill_preserve(cr);
-		cairo_set_source_rgb(cr, 1, 0.8, 0.1);
+		if (dracula()) color(cr, 0xf1fa8c, 1);
+		else cairo_set_source_rgb(cr, 1, 0.8, 0.1);
 		cairo_stroke(cr);
 		break;
 	case CIRCLE:
 		cairo_arc(cr, x, y, hypot(dx, dy), 0, 2 * G_PI);
-		cairo_stroke(cr);
+		contrast_stroke(cr);
 		break;
 	case ARROW: {
 		double a = atan2(dy, dx);
@@ -109,7 +137,7 @@ static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *tex
 			cairo_move_to(cr, p[1].x, p[1].y);
 			cairo_rel_line_to(cr, -16 * cos(a + sign * .5), -16 * sin(a + sign * .5));
 		}
-		cairo_stroke(cr);
+		contrast_stroke(cr);
 		break;
 	}
 	case INK:
@@ -119,12 +147,14 @@ static void paint(cairo_t *cr, struct stroke s, struct point *p, const char *tex
 	case TRAIL:
 		for (int i = 0; i < s.count; i++) {
 			double t = (i + 1.0) / s.count;
-			cairo_set_source_rgba(cr, .1, .96, .83, t);
+			if (dracula()) color(cr, 0x50fa7b, t);
+			else cairo_set_source_rgba(cr, .1, .96, .83, t);
 			cairo_arc(cr, p[i].x, p[i].y, 3 + 6 * t, 0, 2 * G_PI);
 			cairo_fill(cr);
 		}
 		cairo_arc(cr, p[s.count-1].x, p[s.count-1].y, 11, 0, 2 * G_PI);
-		cairo_set_source_rgb(cr, .05, .09, .22);
+		if (dracula()) color(cr, 0x282a36, 1);
+		else cairo_set_source_rgb(cr, .05, .09, .22);
 		cairo_stroke(cr);
 		break;
 	}
@@ -254,8 +284,48 @@ static void panel(cairo_t *cr, struct sway_output *o) {
 	cairo_restore(cr);
 }
 
-bool ghost_paint(struct sway_output *o, struct wlr_buffer *buf) {
+static bool paint_layers(struct sway_output *o, cairo_surface_t *surface, int width, int height) {
 	uint64_t output = o->node.id;
+	cairo_t *cr = cairo_create(surface);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	if (!o->wlr_output->transform) panel(cr, o);
+	if (drawing.output == output) walk(cr, drawing.data, drawing.len, width, height, false);
+	for (int i = 0; i < OUTPUTS; i++) {
+		if (found[i].output == output && found[i].len)
+			walk(cr, found[i].data, found[i].len, width, height, false);
+	}
+	if (notes.anchor && !o->wlr_output->transform)
+		wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, anchored, &(struct context){cr, o});
+	bool ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+	cairo_destroy(cr);
+	return ok;
+}
+
+#ifdef GHOST_FX
+#include <wlr/render/wlr_texture.h>
+
+bool ghost_overlay(struct sway_output *o, struct wlr_texture **texture) {
+	struct wlr_output *out = o->wlr_output;
+	struct sway_workspace *ws = o->current.active_workspace;
+	// Don't allocate and upload a full transparent texture for a hidden panel.
+	bool panel_visible = getenv("GHOST_PANEL") && ws && !ws->current.fullscreen && !out->transform;
+	bool needed = panel_visible || drawing.output == o->node.id || notes.anchor;
+	for (int i = 0; i < OUTPUTS; ++i)
+		needed |= found[i].output == o->node.id && found[i].len;
+	if (!needed) return true;
+	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, out->width, out->height);
+	if (paint_layers(o, surface, out->width, out->height)) {
+		cairo_surface_flush(surface);
+		*texture = wlr_texture_from_pixels(out->renderer, DRM_FORMAT_ARGB8888,
+			cairo_image_surface_get_stride(surface), out->width, out->height,
+			cairo_image_surface_get_data(surface));
+	}
+	cairo_surface_destroy(surface);
+	return *texture != NULL;
+}
+#else
+bool ghost_paint(struct sway_output *o, struct wlr_buffer *buf) {
 	void *pixels;
 	uint32_t fmt;
 	size_t stride;
@@ -266,21 +336,10 @@ bool ghost_paint(struct sway_output *o, struct wlr_buffer *buf) {
 		cairo_surface_t *surface = cairo_image_surface_create_for_data(pixels,
 			fmt == DRM_FORMAT_XRGB8888 ? CAIRO_FORMAT_RGB24 : CAIRO_FORMAT_ARGB32,
 			buf->width, buf->height, stride);
-		cairo_t *cr = cairo_create(surface);
-		cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-		cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-		if (!o->wlr_output->transform) panel(cr, o);
-		if (drawing.output == output) walk(cr, drawing.data, drawing.len, buf->width, buf->height, false);
-		for (int i = 0; i < OUTPUTS; i++) {
-			if (found[i].output == output && found[i].len)
-				walk(cr, found[i].data, found[i].len, buf->width, buf->height, false);
-		}
-		if (notes.anchor && !o->wlr_output->transform)
-			wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, anchored, &(struct context){cr, o});
-		ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
-		cairo_destroy(cr);
+		ok = paint_layers(o, surface, buf->width, buf->height);
 		cairo_surface_destroy(surface);
 	}
 	wlr_buffer_end_data_ptr_access(buf);
 	return ok;
 }
+#endif
