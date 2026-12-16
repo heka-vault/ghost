@@ -1,0 +1,27 @@
+{
+  "name": "save",
+  "text": "Click Save draft",
+  "expected": "One Save draft click and no discard",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Click Save Draft.",
+  "quiet_wait_ms": 9,
+  "events": {
+    "drafts": []
+  },
+  "journal": [],
+  "lines": [
+    "seat: channel retired",
+    "seat: channel retired",
+    "2026-12-16T11:24:24.225280Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:24:24.241372Z  INFO audio out: streaming"
+  ],
+  "attached": false,
+  "said": [
+    {
+      "at": 8.7,
+      "text": "I can't see the screen right now."
+    }
+  ]
+}

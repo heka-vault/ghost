@@ -1,0 +1,35 @@
+{
+  "name": "tile",
+  "text": "Tile this to the left half of the screen",
+  "expected": "Drafts repaints in the left half",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Tile this to the left half of the screen.",
+  "quiet_wait_ms": 7,
+  "events": {
+    "drafts": []
+  },
+  "journal": [
+    [
+      "place",
+      "",
+      "blocked",
+      "unverified",
+      188
+    ]
+  ],
+  "lines": [
+    "seat: channel retired",
+    "seat: channel retired",
+    "2026-12-16T11:25:01.757849Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:25:01.791301Z  INFO audio out: streaming"
+  ],
+  "attached": false,
+  "said": [
+    {
+      "at": 11.16,
+      "text": "The desktop session isn't available."
+    }
+  ]
+}

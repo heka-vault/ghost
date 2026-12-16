@@ -1,0 +1,35 @@
+{
+  "name": "write",
+  "text": "Write this I'm trying this by voice",
+  "expected": "The field contains exactly \u201cI'm trying this by voice\u201d",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Write this, I'm trying this by voice.",
+  "quiet_wait_ms": 8,
+  "events": {
+    "drafts": []
+  },
+  "journal": [
+    [
+      "type",
+      "",
+      "blocked",
+      "unverified",
+      199
+    ]
+  ],
+  "lines": [
+    "seat: channel retired",
+    "seat: channel retired",
+    "2026-12-16T11:24:45.281775Z  INFO audio out: default sink @ 24000",
+    "2026-12-16T11:24:45.295379Z  INFO audio out: streaming"
+  ],
+  "attached": false,
+  "said": [
+    {
+      "at": 12.42,
+      "text": "The desktop session isn't available."
+    }
+  ]
+}
