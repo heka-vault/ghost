@@ -21,6 +21,7 @@ the record of how they were measured.
 | [2026-12-15-desktop-access.md](2026-12-15-desktop-access.md) | GNOME Wayland capabilities, GTK actions, Unicode editing and synthetic OCR |
 | [2026-12-15-hands-free-day.md](2026-12-15-hands-free-day.md) | The first hands-free day scorecard, from the fake driver (#254) |
 | [2026-12-15-evidence-recorder.md](2026-12-15-evidence-recorder.md) | Live map of visible evidence: replayed staleness, idle refusal, crop age, cost and audio deadlines |
+| [2026-12-16-seat-safety.md](2026-12-16-seat-safety.md) | The seat (issue #259): input bound to the window a request named, protected fields, 18 ms looks, no refused clicks in 200, small text read at 10 px |
 
 ## The scripts
 

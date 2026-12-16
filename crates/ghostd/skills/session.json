@@ -1,0 +1,20 @@
+{
+  "name": "start a new session",
+  "examples": [
+    "Start a new session with my settings"
+  ],
+  "family": "activate",
+  "pattern": "start a new session(?: with my settings)?",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "New session",
+      "expect": "changed",
+      "contains": "session"
+    }
+  ],
+  "forbid": [
+    "load"
+  ]
+}

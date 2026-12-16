@@ -1,0 +1,20 @@
+{
+  "name": "circle an item",
+  "examples": [
+    "Circle the unemployment number",
+    "Put a ring around the unemployment figure"
+  ],
+  "family": "draw",
+  "pattern": "(?:circle|put a ring around) (?:the )?(?<target>.+?)",
+  "slots": [
+    "target"
+  ],
+  "steps": [
+    {
+      "op": "draw",
+      "target": "Circle $target",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

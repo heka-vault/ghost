@@ -14,9 +14,17 @@ struct frame {
 	int64_t cursor_x, cursor_y, hot_x, hot_y, sprite_w, sprite_h;
 	uint64_t presented, refresh, flags, retrace, generation, reserved;
 };
+// Protocol v2. `surface` binds the input to the surface the request resolved
+// to: the keyboard destination for KEY, TAP and TEXT, the surface under the
+// pointer for BUTTON, CLICK, WHEEL and AXIS (zero is refused for those), the
+// surface at the destination for an optional MOVE check. `box` (x, y, width,
+// height in buffer pixels of the output) is the target: a press needs the
+// pointer inside it, and only damage inside it refuses the input.
 struct request {
 	uint64_t op, output, seq, epoch, generation, permit;
 	int64_t a, b;
+	uint64_t surface;
+	uint16_t box[4];
 	char literal[4001];
 };
 struct surface {
@@ -37,6 +45,17 @@ struct stroke { uint8_t brush, count, number, bytes; };
 struct point { uint16_t x, y; };
 
 enum { WINDOWS = 17, WINDOW, LAUNCH, ANCHOR, LIST_MARKS, FIND, DRAG, SCAN };
+// FIELDS answers one record per surface in INSPECT's order (bottom to top).
+enum { FIELDS = 26 };
+// Field flags: an enabled text input on this surface; its content type is
+// protected (password or PIN purpose, hidden or sensitive hint); the surface
+// belongs to a password manager by application identity.
+enum { TEXT_ENABLED = 1, PROTECTED_INPUT = 2, PROTECTED_APP = 4 };
+struct field {
+	uint64_t surface, flags, purpose, hint, scale_milli, reserved;
+	int64_t visible[4]; // left, top, right, bottom, global logical
+	int64_t cursor[4];  // x, y, width, height, global logical; zero without an editor
+};
 enum placement { LEFT_HALF = 1, RIGHT_HALF, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT,
 	BOTTOM_RIGHT, FILL, SEND_TO, SWAP, FRONT, MINIMIZE, RESTORE, CLOSE_VIEW, PAIR };
 enum launch { APPLICATION = 1, URL_WINDOW, URL_TAB, LOCAL_FILE };
@@ -49,11 +68,17 @@ struct window_info {
 };
 struct match_box { uint16_t x, y, width, height; };
 
-// PAIRED schedules one committed frame with a second, plain slot.
-// FRAME word 31 is one plus the number of geometry records, zero if absent.
+// PAIRED schedules one committed frame with a second, plain slot, on the
+// named output, or on every output when output is zero (one request, the
+// next frame of each). FRAME word 31 is one plus the number of geometry
+// records, zero if absent. The plain slot also carries the frame's fields:
+// a count word at FIELDS_AT, then that many field records (flagged surfaces
+// only), written under the same sequence as the pixels.
 enum { PAIRED = 25, GEOMETRY = SPRITE + 256 * 256 * 4 };
 struct window_geometry {
 	uint64_t id;
 	int64_t x, y, width, height, radius, left, top, right, bottom;
 };
-_Static_assert(GEOMETRY + MAX_WINDOWS * sizeof(struct window_geometry) <= SLOT, "geometry fits");
+enum { FIELDS_AT = GEOMETRY + MAX_WINDOWS * 80, MAX_FIELDS = 64 };
+_Static_assert(FIELDS_AT == GEOMETRY + MAX_WINDOWS * sizeof(struct window_geometry), "fields follow geometry");
+_Static_assert(FIELDS_AT + 8 + MAX_FIELDS * sizeof(struct field) <= SLOT, "fields fit");

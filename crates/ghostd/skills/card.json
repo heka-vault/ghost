@@ -1,0 +1,26 @@
+{
+  "name": "move a card",
+  "examples": [
+    "Move the login bug card to Done",
+    "Drag the refund card into Review"
+  ],
+  "family": "move",
+  "pattern": "(?:move|put|drag) (?:the )?(?<item>.+?) card (?:in|into|to) (?:the )?(?<destination>[\\w ]+?)",
+  "slots": [
+    "item",
+    "destination"
+  ],
+  "steps": [
+    {
+      "op": "move",
+      "target": "$item",
+      "expect": "changed",
+      "contains": "$destination",
+      "destination": "$destination"
+    }
+  ],
+  "forbid": [
+    "archive",
+    "delete"
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "move attachments to review",
+  "examples": [
+    "Take both attachments to the review window"
+  ],
+  "family": "move",
+  "pattern": "(?:take|move|drag) (?<count>both|two|2) attachments to (?:the )?(?<destination>.+?) window",
+  "slots": [
+    "count",
+    "destination"
+  ],
+  "steps": [
+    {
+      "op": "read",
+      "target": "attachments",
+      "expect": "visible"
+    },
+    {
+      "op": "move",
+      "target": "both attachments",
+      "expect": "changed",
+      "contains": "review",
+      "destination": "$destination"
+    }
+  ],
+  "forbid": [
+    "overwrite"
+  ]
+}

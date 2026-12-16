@@ -1,0 +1,19 @@
+{
+  "name": "record an explanation",
+  "examples": [
+    "Record my explanation"
+  ],
+  "family": "activate",
+  "pattern": "(?:record|capture) (?:my|the) (?:explanation|demo|screen)",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Record",
+      "expect": "changed"
+    }
+  ],
+  "forbid": [
+    "publish"
+  ]
+}

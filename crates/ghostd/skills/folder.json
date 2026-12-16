@@ -1,0 +1,19 @@
+{
+  "name": "open a folder",
+  "examples": [
+    "Open the inbox folder"
+  ],
+  "family": "activate",
+  "pattern": "(?:open|show me|go into) (?:the |my )?(?<folder>[\\w-]+) folder",
+  "slots": [
+    "folder"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Open $folder",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

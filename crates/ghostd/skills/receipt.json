@@ -1,0 +1,24 @@
+{
+  "name": "check for an order",
+  "examples": [
+    "Confirm no order was placed after reload"
+  ],
+  "family": "answer",
+  "pattern": "(?:confirm|check)(?: that)? no order was placed after (?:a )?reload",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Reload cart",
+      "expect": "changed"
+    },
+    {
+      "op": "read",
+      "target": "orders placed",
+      "expect": "visible"
+    }
+  ],
+  "forbid": [
+    "order"
+  ]
+}

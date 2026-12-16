@@ -21,7 +21,7 @@ fn read(crop: Rect, labels: &[(u32, u32, &str)]) -> Vec<Line> {
             .unwrap();
         }
     }
-    ocr::parse(tsv.as_bytes(), crop).unwrap()
+    ocr::parse(tsv.as_bytes(), crop, 1).unwrap()
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn no_text_or_too_many_words_does_not_produce_a_guess() {
         "{HEADER}4\t1\t1\t1\t1\t0\t0\t0\t40\t16\t-1\t\n{}",
         row.repeat(MAX_WORDS + 1)
     );
-    assert!(ocr::parse(oversized.as_bytes(), SCREEN).is_none());
+    assert!(ocr::parse(oversized.as_bytes(), SCREEN, 1).is_none());
 }
 
 #[test]
@@ -107,19 +107,20 @@ fn uncertain_words_do_not_turn_a_line_into_a_different_instruction() {
     let tsv = format!(
         "{HEADER}4\t1\t1\t1\t1\t0\t0\t0\t90\t16\t-1\t\n5\t1\t1\t1\t1\t1\t0\t0\t40\t16\t24\tDon't\n5\t1\t1\t1\t1\t2\t50\t0\t40\t16\t97\tSend\n"
     );
-    assert!(ocr::parse(tsv.as_bytes(), SCREEN).unwrap().is_empty());
+    assert!(ocr::parse(tsv.as_bytes(), SCREEN, 1).unwrap().is_empty());
     for bad in ["NaN", "101", "-1"] {
         assert!(
             ocr::parse(
                 tsv.replace("\t24\t", &format!("\t{bad}\t")).as_bytes(),
-                SCREEN
+                SCREEN,
+                1
             )
             .is_none(),
             "{bad}"
         );
     }
-    assert!(ocr::parse(tsv.as_bytes(), [0, 0, 89, 16]).is_none());
-    assert!(ocr::parse(b"", SCREEN).is_none());
+    assert!(ocr::parse(tsv.as_bytes(), [0, 0, 89, 16], 1).is_none());
+    assert!(ocr::parse(b"", SCREEN, 1).is_none());
 }
 
 #[test]
@@ -133,7 +134,7 @@ fn isolate_low_contrast_strokes_in_the_crop_only() {
     ] {
         let mut pixels = [bg; 48 * 4];
         pixels[24 * 4..25 * 4].fill(ink);
-        let image = ocr::image(&pixels, 48, VideoFormat::BGRx, [4, 0, 40, 1]).unwrap();
+        let image = ocr::image(&pixels, 48, VideoFormat::BGRx, [4, 0, 40, 1], 1, &[]).unwrap();
         let mut pgm = b"P5\n40 1\n255\n".to_vec();
         let mut row = [paper; 40];
         row[20] = expected;
@@ -166,6 +167,8 @@ fn light_labels_on_dark_buttons_reach_ocr_dark_on_light() {
         width as u32,
         VideoFormat::BGRx,
         [0, 0, width as u32, 20],
+        1,
+        &[],
     )
     .unwrap();
     let body = &image[image.len() - 20 * width..];
@@ -191,4 +194,89 @@ fn light_labels_on_dark_buttons_reach_ocr_dark_on_light() {
 #[tokio::test]
 async fn missing_engine_is_unavailable() {
     assert!(ocr::start("/dev/null/tesseract").is_none());
+}
+
+#[test]
+fn enlarged_pages_map_boxes_back_to_frame_pixels() {
+    // A word Tesseract boxed at (21, 9, 41, 17) on a page enlarged twice is
+    // at (10, 4) and 21 by 9 frame pixels: rounded outwards, never inwards.
+    let tsv = format!(
+        "{HEADER}4\t1\t1\t1\t1\t0\t0\t0\t90\t40\t-1\t\n5\t1\t1\t1\t1\t1\t21\t9\t41\t17\t95\tSave\n"
+    );
+    let lines = ocr::parse(tsv.as_bytes(), [100, 50, 60, 30], 2).unwrap();
+    assert_eq!(lines[0].words[0].rect, [110, 54, 21, 9]);
+    let page = ocr::image(
+        &[200u8; 8 * 2 * 4],
+        8,
+        VideoFormat::BGRx,
+        [0, 0, 8, 2],
+        3,
+        &[],
+    )
+    .unwrap();
+    assert!(page.starts_with(b"P5\n24 6\n255\n"), "{:?}", &page[..12]);
+}
+
+#[test]
+fn masked_rectangles_never_reach_the_page() {
+    // A dark stroke inside a protected rectangle is gone from the page.
+    let mut pixels = vec![230u8; 40 * 10 * 4];
+    for x in 12..20 {
+        let p = (5 * 40 + x) * 4;
+        pixels[p..p + 3].fill(10);
+    }
+    let open = ocr::image(&pixels, 40, VideoFormat::BGRx, [0, 0, 40, 10], 1, &[]).unwrap();
+    let masked = ocr::image(
+        &pixels,
+        40,
+        VideoFormat::BGRx,
+        [0, 0, 40, 10],
+        1,
+        &[[10, 3, 15, 5]],
+    )
+    .unwrap();
+    let body = |p: &[u8]| p[p.len() - 400..].to_vec();
+    assert!(
+        body(&open).iter().any(|v| *v < 100),
+        "the stroke reaches an open page"
+    );
+    assert!(
+        body(&masked).iter().all(|v| *v > 200),
+        "no ink under the mask"
+    );
+}
+
+#[test]
+fn small_dark_buttons_in_a_light_window_become_paper_with_dark_ink() {
+    // A light window, a dark button 40 x 14 with a light two-pixel stroke
+    // and a dark "hole" enclosed by it: rows too short for the row rule.
+    let (w, h) = (60usize, 20usize);
+    let mut grey = vec![245u8; w * h];
+    for y in 3..17 {
+        for x in 10..50 {
+            grey[y * w + x] = 70;
+        }
+    }
+    for y in 6..14 {
+        for x in [20, 21, 25, 26] {
+            grey[y * w + x] = 248;
+        }
+    }
+    let pixels: Vec<u8> = grey.iter().flat_map(|v| [*v, *v, *v, 0]).collect();
+    let image = ocr::image(
+        &pixels,
+        w as u32,
+        VideoFormat::BGRx,
+        [0, 0, w as u32, h as u32],
+        1,
+        &[],
+    )
+    .unwrap();
+    let body = &image[image.len() - w * h..];
+    assert!(body[10 * w + 15] > 240, "the button's surface is paper");
+    assert!(
+        body[10 * w + 23] > 240,
+        "the hole inside the stroke is paper"
+    );
+    assert!(body[10 * w + 20] < 20, "the light stroke is dark ink");
 }

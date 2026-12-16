@@ -3,6 +3,7 @@
 //! Revalidate with Capture::latest after OCR and before every read.
 
 mod ocr;
+pub mod protect;
 #[cfg(test)]
 mod tests;
 
@@ -54,6 +55,12 @@ impl Line {
 /// Same engine, the same single job and the same bounds as [Index::update].
 /// The lines are guesses: never infer absence or identity from them.
 pub async fn strip(frame: Arc<Frame>, rect: Rect) -> Option<Vec<Line>> {
+    let scale = scale_for(&frame);
+    strip_at(frame, rect, scale).await
+}
+
+/// [strip] with an explicit enlargement, for measuring it.
+pub async fn strip_at(frame: Arc<Frame>, rect: Rect, scale: u32) -> Option<Vec<Line>> {
     let [_, _, width, height] = frame.crop();
     let [x, y, w, h] = rect;
     if frame.transform() != 0
@@ -65,8 +72,10 @@ pub async fn strip(frame: Arc<Frame>, rect: Rect) -> Option<Vec<Line>> {
         return None;
     }
     let _permit = ENGINE.acquire().await.ok()?;
+    let full = frame.crop();
     let (child, image) = spawn_blocking(move || {
-        let image = ocr::image(frame.pixels(), width, frame.format(), rect)?;
+        let masks = masks(&frame, rect);
+        let image = ocr::image(frame.pixels(), width, frame.format(), rect, scale, &masks)?;
         Some((ocr::start("/usr/bin/tesseract")?, image))
     })
     .await
@@ -74,9 +83,42 @@ pub async fn strip(frame: Arc<Frame>, rect: Rect) -> Option<Vec<Line>> {
     let output = timeout(Duration::from_secs(3), ocr::collect(child, image))
         .await
         .ok()??;
-    spawn_blocking(move || ocr::parse(&output, rect))
-        .await
-        .ok()?
+    spawn_blocking(move || {
+        let mut lines = ocr::parse(&output, rect, scale)?;
+        protect::filter_lines(&mut lines, [0, 0, full[2], full[3]]);
+        Some(lines)
+    })
+    .await
+    .ok()?
+}
+
+/// How much to enlarge a frame's text before OCR. The compositor's output
+/// scale says how many buffer pixels a logical pixel has: at 1x a 14-pixel
+/// label's capitals are about 10 pixels high, under the 20 or so Tesseract
+/// reads reliably, so 1x is read at twice the size; 2x and more as is.
+/// Frames from other sessions carry no scale and are read as is.
+pub fn scale_for(frame: &Frame) -> u32 {
+    if std::env::var("GHOST_OCR_SCALE").is_ok_and(|v| v == "1") {
+        return 1;
+    }
+    match frame.stamp() {
+        Some(s) if s.scale_milli > 0 && s.scale_milli < 1500 => 2,
+        _ => 1,
+    }
+}
+
+/// Protected rectangles inside `crop`: what the compositor reported with
+/// this frame (a protected input, a password manager) and rows of bullets
+/// found in its pixels. Never read by OCR.
+pub fn masks(frame: &Frame, crop: Rect) -> Vec<Rect> {
+    let mut masks: Vec<Rect> = frame
+        .protected()
+        .iter()
+        .copied()
+        .filter(|m| overlaps(*m, crop))
+        .collect();
+    masks.extend(protect::bullet_rows(frame.pixels(), frame.crop()[2], crop));
+    masks
 }
 
 #[derive(Clone, Default)]
@@ -86,6 +128,9 @@ pub struct Index {
     frame: Option<Arc<Frame>>,
     lines: Vec<Line>,
     changes: Option<String>,
+    /// Field areas of protected labels found by OCR, whose words were
+    /// dropped, in this frame's pixels.
+    protected: Vec<Rect>,
 }
 
 impl Index {
@@ -115,8 +160,17 @@ impl Index {
                     next.lines.clear();
                 }
                 let region = Region::new(full, dirty, &next.lines);
-                let image = ocr::image(frame.pixels(), width, frame.format(), region.crop)?;
-                Some((region, ocr::start("/usr/bin/tesseract")?, image))
+                let masks = masks(&frame, region.crop);
+                let scale = scale_for(&frame);
+                let image = ocr::image(
+                    frame.pixels(),
+                    width,
+                    frame.format(),
+                    region.crop,
+                    scale,
+                    &masks,
+                )?;
+                Some((region, scale, ocr::start("/usr/bin/tesseract")?, image))
             } else {
                 None
             };
@@ -124,12 +178,16 @@ impl Index {
         })
         .await
         .ok()??;
-        if let Some((region, child, image)) = work {
+        if let Some((region, scale, child, image)) = work {
             let output = timeout(Duration::from_secs(3), ocr::collect(child, image))
                 .await
                 .ok()??;
             next = spawn_blocking(move || {
-                let lines = ocr::parse(&output, region.crop)?;
+                let mut lines = ocr::parse(&output, region.crop, scale)?;
+                let areas = protect::filter_lines(&mut lines, region.full);
+                next.protected
+                    .retain(|a| !overlaps(*a, region.core) && !region.reset);
+                next.protected.extend(areas);
                 next.replace(region, lines)?;
                 Some(next)
             })
@@ -144,6 +202,11 @@ impl Index {
     /// identity from a missing or unique reading.
     pub fn lines(&self, current: &Arc<Frame>) -> Option<&[Line]> {
         Arc::ptr_eq(self.frame.as_ref()?, current).then_some(self.lines.as_slice())
+    }
+
+    /// Field areas of protected labels read on `current`.
+    pub fn protected(&self, current: &Arc<Frame>) -> Option<&[Rect]> {
+        Arc::ptr_eq(self.frame.as_ref()?, current).then_some(self.protected.as_slice())
     }
 
     pub fn summary(&self, current: &Arc<Frame>) -> Option<String> {

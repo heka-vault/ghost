@@ -62,17 +62,44 @@ def settle(delay=0.2):
     wait(lambda: time.monotonic() > until, delay + 2)
 
 
-def request(op, a=0, b=0, f=None, literal="", replay=False):
-    global permit
-    if not replay:
-        permit += 1
-    f = f or latest[800]
+POINTER_OPS = {4, 6, 10, 13}  # BUTTON, WHEEL, CLICK, AXIS: bound to the hit
+KEYBOARD_OPS = {5, 7, 11}  # KEY, TEXT, TAP: bound to the keyboard destination
+
+
+def exchange(op, f, a, b, literal, surface, box, permit_value):
     control.send(
-        struct.pack("8q", op, f[1], f[2], f[5], f[30], permit, a, b)
+        struct.pack("8qQ4H", op, f[1], f[2], f[5], f[30], permit_value, a, b, surface, *box)
         + (literal if isinstance(literal, bytes) else literal.encode())
     )
-    data = control.recv(12000)
+    data = control.recv(16000)
     return struct.unpack(f"{len(data) // 8}q", data)
+
+
+def binding(op, f):
+    """Protocol v2: an input names the surface it resolved to. The lab
+    resolves on the same frame it sends with, as Ghost's worker does."""
+    if op not in POINTER_OPS | KEYBOARD_OPS:
+        return 0, (0, 0, 0, 0)
+    seen = exchange(14, f, 0, 0, b"", 0, (0, 0, 0, 0), 0)
+    if seen[0]:
+        return 0, (0, 0, 0, 0)
+    if op in KEYBOARD_OPS:
+        return seen[5], (0, 0, 0, 0)
+    scale = f[12] / 1000
+    x = max(0, int((seen[8] / 1000 - f[8]) * scale))
+    y = max(0, int((seen[9] / 1000 - f[9]) * scale))
+    return seen[4], (x, y, 1, 1)
+
+
+def request(op, a=0, b=0, f=None, literal="", replay=False, surface=None, box=None):
+    global permit
+    f = f or latest[800]
+    if surface is None:
+        surface, resolved = binding(op, f)
+        box = box or resolved
+    if not replay:
+        permit += 1
+    return exchange(op, f, a, b, literal, surface, box or (0, 0, 0, 0), permit)
 
 
 def fresh(width=800):
@@ -587,6 +614,116 @@ window.destroy()
 settle()
 
 
+FIELD = """
+import gi, pathlib, sys
+gi.require_version('Gtk','4.0')
+from gi.repository import Gtk, GLib
+name = sys.argv[1]
+window = Gtk.Window(title='Ghost field ' + name)
+window.set_default_size(300, 120)
+entry = Gtk.Entry()
+window.set_child(entry)
+window.present()
+entry.grab_focus()
+entry.connect('changed', lambda *_: pathlib.Path('field-' + name).write_text(entry.get_text()))
+pathlib.Path('field-' + name).touch()
+GLib.MainLoop().run()
+"""
+
+
+def window_ids():
+    for _ in range(40):
+        f = fresh()
+        reply = request(17, f=f)
+        if reply[0]:
+            continue
+        data = struct.pack(f"{len(reply) - 12}q", *reply[12:])
+        found = {}
+        for row in struct.iter_unpack("8q64s64s128s", data):
+            title = row[-1].rstrip(b"\0").decode()
+            if row[0] and title.startswith("Ghost field "):
+                found[title[-1]] = (row[0], bool(row[2]))
+        return found
+    raise TimeoutError("no window list")
+
+
+def focus(name):
+    for _ in range(20):
+        ids = window_ids()
+        if ids.get(name, (0, False))[1]:
+            return ids[name][0]
+        f = fresh()
+        request(18, 10, ids[name][0], f, struct.pack("Q", 0))
+        settle(0.15)
+    raise AssertionError(("focus", name))
+
+
+def keyboard():
+    for _ in range(20):
+        f = fresh()
+        seen = request(14, f=f)
+        if seen[0] == 0 and seen[5]:
+            return f, seen[5]
+    raise AssertionError("no keyboard destination")
+
+
+def wrong_window():
+    """Identical fields in two windows: text bound to one never reaches the
+    other, when focus moves between resolution and delivery, or when a
+    window opens on top mid-request. The compositor refuses; nothing moves."""
+    children = [sp.Popen(["/usr/bin/python3", "-I", "-c", FIELD, n]) for n in "AB"]
+    try:
+        wait(lambda: Path("field-A").exists() and Path("field-B").exists())
+        settle(0.6)
+        read = lambda n: Path("field-" + n).read_text()  # noqa: E731
+        # Resolved to A, delivered to A.
+        a = focus("A")
+        f, destination = keyboard()
+        assert destination == a, (destination, a)
+        assert request(7, f=f, literal="for A", surface=a)[0] == 0
+        settle(0.25)
+        assert (read("A"), read("B")) == ("for A", ""), (read("A"), read("B"))
+        # Resolved to A, focus moved to B before delivery: refused.
+        b = focus("B")
+        f, destination = keyboard()
+        assert destination == b
+        refused = request(7, f=f, literal="never", surface=a)
+        assert refused[0] == 1, refused[:12]
+        # A key bound to A is refused the same way.
+        assert request(11, 30, f=f, surface=a)[0] == 1
+        settle(0.25)
+        assert (read("A"), read("B")) == ("for A", ""), (read("A"), read("B"))
+        # Resolved to A, then a window opens on top and takes focus.
+        a = focus("A")
+        f, destination = keyboard()
+        assert destination == a
+        children.append(sp.Popen(["/usr/bin/python3", "-I", "-c", FIELD, "C"]))
+        wait(lambda: Path("field-C").exists())
+        wait(lambda: window_ids().get("C", (0, False))[1], 5)
+        f = fresh()
+        refused = request(7, f=f, literal="never", surface=a)
+        assert refused[0] == 1, refused[:12]
+        settle(0.25)
+        fields = (read("A"), read("B"), read("C"))
+        assert fields == ("for A", "", ""), fields
+        # A press bound to A where the pointer rests on another window.
+        f = fresh()
+        seen = request(14, f=f)
+        if seen[4] and seen[4] != a:
+            assert request(10, 272, f=f, surface=a, box=(0, 0, 800, 600))[0] == 1
+        print("wrong window: bound text, key and press refused 3/3, identical fields exact")
+    finally:
+        for child in children:
+            child.terminate()
+            child.wait(timeout=3)
+        for n in "ABC":
+            Path("field-" + n).unlink(missing_ok=True)
+        settle()
+
+
+wrong_window()
+
+
 def browser_test(app, platform):
     flags = [
         "--ozone-platform=" + platform,
@@ -698,7 +835,7 @@ code = """
 import socket,struct,time
 s=socket.socket(fileno=80)
 s.settimeout(1)
-s.send(struct.pack("8Q",8,0,0,0,0,0,0,0))
+s.send(struct.pack("10Q",8,0,0,0,0,0,0,0,0,0))
 reply=s.recv(12000)
 assert len(reply)>=96
 print("ready",flush=True)

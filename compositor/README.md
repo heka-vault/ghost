@@ -79,7 +79,7 @@ That mode omits simulated scanout waits and can consume a full core during
 animation. Normal runs keep output pacing. Use --x-only with --x-ime for
 just the X11 GTK and xterm clients. No speed or X11 trial needs lab globals.
 
-## Private protocol v1
+## Private protocol v2
 
 [protocol.h](protocol.h) defines the little-endian Linux records. The owner
 inherits four private FDs per process. There is no listening socket or
@@ -90,7 +90,7 @@ to the owner. There is one outstanding request and one reply at a time.
 
 | FD | Owner endpoint | Semantics |
 |---|---|---|
-| 80 | Unix seqpacket | Eight 64-bit request words followed by up to 4,000 bytes for TEXT or DRAW. Reply has 12 words and up to 128 surface records in scene traversal order, bottom to top. |
+| 80 | Unix seqpacket | Nine 64-bit request words and four 16-bit box words (80 bytes) followed by up to 4,000 bytes for TEXT or DRAW. Reply has 12 words and up to 128 surface records in scene traversal order, bottom to top. |
 | 81 | Unix seqpacket | Nonblocking producer. FRAME, PRESENT and REMOVED are 32 words each. Join feedback by output and commit, including failed presentation. |
 | 82 | nonblocking eventfd | Write a native u64 one for Stop independently of control or frame queues. HEARTBEAT returns cancellation generation, last submitted serial and uncertain release status. |
 | 83 | read-only memfd | Four sparse 36 MiB slots followed by four optional plain slots. Each begins with an 8-byte sequence, then XRGB8888 or ARGB8888 rows, then a separate ARGB cursor at SPRITE. |
@@ -135,7 +135,9 @@ therefore be observed even when no client repaints.
 
 For input, echo the observed output, sequence, epoch and generation. Send
 a strictly increasing permit, consumed even on refusal. The age limit is
-100 ms. MOVE takes buffer pixels, RELATIVE logical deltas, BUTTON and KEY
+100 ms. Word 8 binds the input to the surface the request resolved to,
+and the box words give its target in buffer pixels of the output (v2,
+"Bound input" below). MOVE takes buffer pixels, RELATIVE logical deltas, BUTTON and KEY
 Linux codes and a down bit, CLICK and TAP a single code, WHEEL and AXIS
 an orientation (0 vertical, 1 horizontal) and signed steps or continuous
 delta. Zero ends a continuous axis. TEXT appends literal bytes to the header.
@@ -148,7 +150,9 @@ Never replay on timeout, on uncertain release or after reconnect. A release
 can finish a drop. Already queued events cannot be withdrawn. The X bridge
 checks X focus and a 50 ms deadline, but cannot prove IM context ownership.
 All accepted X submissions return uncertain. Restrict them to synthetic
-fields. No protected-content policy or production confinement is claimed.
+fields. Protected inputs are reported, never typed into, and their pixels
+are never read or sent ("Bound input"); production confinement is not
+claimed.
 
 The Rust client consumes the four FDs with `desktop::compositor::attach`.
 Run its synchronous channel on the dedicated supervisor thread. Keep
@@ -159,6 +163,51 @@ on the capture thread. Inspect and verify a fresh image before giving
 implementations in this branch are concrete GNOME types. The private client
 exposes `Image`, `Client::draw`, `Client::mark` and `Client::hide` directly.
 Integrating them requires a worker backend selection and a shared frame/overlay interface.
+
+## Bound input (protocol v2, 16 December)
+
+Every input names the surface it resolved to, and the compositor checks
+it in the same permit as the input, on its own event loop, and refuses
+(status 1, nothing delivered) rather than redirect:
+
+- TEXT, KEY and TAP need `surface` equal to the keyboard destination
+  (INSPECT word 5). Zero is refused. In the first real scenario run
+  "Write a launch note in the Typefully draft" typed into the Gmail reply
+  that had focus; now the worker resolves the named window, brings it to
+  the front, and the text can reach only its surface.
+- BUTTON, CLICK, WHEEL and AXIS need `surface` equal to the hit and the
+  pointer focus. A press (CLICK, BUTTON down) also needs the pointer
+  inside `box`.
+- MOVE with a nonzero `surface` moves only when that surface is at the
+  destination. DRAG and SCAN bind to their own surface word.
+
+The epoch is the scene's structure: which surfaces, where, stacked how,
+keyboard and pointer focus, grabs and the outputs, and the window list
+without titles. A client's commit (a caret blink, a repaint answering a
+plain view) and the pointer's own motion no longer move it; the binding,
+the hit and the target's damage are checked with every input instead.
+Pending damage refuses a pointer input only where it overlaps `box` (any
+damage when the box is empty), and never refuses TEXT, KEY or TAP, which
+go to the keyboard destination by identity.
+
+PAIRED with output zero pairs every output in one request: the next
+committed frame of each carries its plain twin (one pending pair per
+output slot).
+
+FIELDS (26) checks an exact export like INSPECT and answers one 112-byte
+record per surface in INSPECT's order: surface, flags (1 an enabled text
+input, 2 a protected input: purpose password or PIN, hint hidden text or
+sensitive data, 4 a password manager by application identity), purpose,
+hint, buffer scale in thousandths, a reserved word, visible extents
+(global logical left, top, right, bottom) and the editor's cursor
+rectangle (global logical x, y, width, height). The plain slot of every
+paired frame carries the flagged records of that frame at `FIELDS_AT`
+(`GEOMETRY + 64 * 80`): a count word, then the records, under the same
+sequence as the pixels. Ghost masks those rectangles before OCR and never
+sends them to a decision engine
+([perception/protect.rs](../crates/ghostd/src/desktop/perception/protect.rs)
+adds what the protocol cannot say: rows of bullets and fields of labels
+naming a secret).
 
 ## Ghost on the seat (joined 15 December)
 
@@ -318,7 +367,8 @@ text. This is a separate harness from the older nested demonstration.
 ## Same-frame inspection
 
 On FX, send PAIRED (25) with the output and current generation. This
-schedules a single pair. Keep consuming FRAME messages until a nonzero
+schedules a single pair on that output; output zero schedules one on every
+output. Keep consuming FRAME messages until a nonzero
 commit on that output has word 31 in 1…65. Use a bounded deadline and
 discard a superseded pair. Regular samples and early motion do not pay
 for the second render. It replays the current SceneFX list to a separate

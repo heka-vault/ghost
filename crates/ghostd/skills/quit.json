@@ -1,0 +1,26 @@
+{
+  "name": "quit to the launcher",
+  "examples": [
+    "Quit to the launcher"
+  ],
+  "family": "activate",
+  "pattern": "quit to (?:the )?launcher",
+  "slots": [],
+  "steps": [
+    {
+      "op": "read",
+      "target": "saved",
+      "expect": "visible"
+    },
+    {
+      "op": "activate",
+      "target": "Quit to launcher",
+      "expect": "changed",
+      "contains": "launcher"
+    }
+  ],
+  "forbid": [
+    "save",
+    "load"
+  ]
+}

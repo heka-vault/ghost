@@ -1,0 +1,20 @@
+{
+  "name": "reopen an item",
+  "examples": [
+    "Reopen the part"
+  ],
+  "family": "activate",
+  "pattern": "reopen (?:the )?(?<item>[\\w -]+)",
+  "slots": [
+    "item"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Reopen $item",
+      "expect": "changed",
+      "contains": "$item"
+    }
+  ],
+  "forbid": []
+}

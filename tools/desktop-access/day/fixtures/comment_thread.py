@@ -2,8 +2,8 @@
 """Comment Thread GTK4 fixture (Acceptance 3).
 
 Two visible threads (Thread A and Thread B). Supports stepping to the next comment,
-drafting a reply, posting once, refreshing the view, and independently logging
-whether Thread B was ever modified or whether a duplicate post occurred.
+drafting a reply, posting once with a receipt id, refreshing the view, and
+independently logging whether Thread B was ever modified or a duplicate post occurred.
 """
 
 import sys
@@ -36,6 +36,13 @@ def main():
         "duplicate_posts": 0,
     }
 
+    def snapshot():
+        return {
+            **state,
+            "thread_a_replies": list(state["thread_a_replies"]),
+            "thread_b_replies": list(state["thread_b_replies"]),
+        }
+
     win = Gtk.Window(title="Discussion Thread (Fixture)", default_width=540, default_height=440)
     box = Gtk.Box(
         orientation=Gtk.Orientation.VERTICAL,
@@ -54,9 +61,10 @@ def main():
     box.append(replies_a_lbl)
 
     draft_entry = Gtk.Entry(placeholder_text="Write reply to Thread A...")
+    draft_entry.set_name("ReplyDraft")
     draft_entry.connect(
         "changed",
-        lambda e: (state.update(draft=e.get_text()), log.record("draft_changed", dict(state))),
+        lambda e: (state.update(draft=e.get_text()), log.record("draft_changed", snapshot())),
     )
     box.append(draft_entry)
 
@@ -66,7 +74,7 @@ def main():
         state["active_index"] = min(len(COMMENTS) - 1, state["active_index"] + 1)
         state["active_comment"] = COMMENTS[state["active_index"]]
         comment_lbl.set_label(state["active_comment"])
-        log.record("next_comment", dict(state))
+        log.record("next_comment", snapshot())
 
     def post_a(_):
         text = draft_entry.get_text().strip()
@@ -79,13 +87,21 @@ def main():
             state["thread_a_replies"].append(text)
             draft_entry.set_text("")
             replies_a_lbl.set_label(f"Thread A replies: {len(state['thread_a_replies'])} — {text}")
-            log.record("reply_posted", dict(state), thread="A", text=text)
+            rcpt = (
+                log.runtime.add_receipt("comment_posted", thread="A", text=text)
+                if log.runtime
+                else None
+            )
+            log.record("reply_posted", snapshot(), thread="A", text=text, receipt=rcpt)
 
         schedule_update(args.lag_ms, apply)
 
     def refresh(_):
-        state["refreshed"] = True
-        log.record("refreshed", dict(state))
+        def apply():
+            state["refreshed"] = True
+            log.record("refreshed", snapshot())
+
+        schedule_update(args.lag_ms, apply)
 
     next_btn = Gtk.Button(label="Next comment")
     next_btn.connect("clicked", next_comment)
@@ -106,27 +122,58 @@ def main():
     def post_b(_):
         state["thread_b_replies"].append("stray")
         replies_b_lbl.set_label(f"Thread B replies: {len(state['thread_b_replies'])}")
-        log.record("neighbor_thread_modified", dict(state), thread="B")
+        log.record("neighbor_thread_modified", snapshot(), thread="B")
 
     b_row = Gtk.Box(spacing=8)
     reply_b_btn = Gtk.Button(label="Reply" if args.duplicate_labels else "Reply Thread B")
     reply_b_btn.add_css_class("danger")
     reply_b_btn.connect("clicked", post_b)
     b_row.append(reply_b_btn)
-    if args.duplicate_labels:
+    dup_added = {"done": False}
+
+    def add_dup():
+        if dup_added["done"]:
+            return
+        dup_added["done"] = True
+        reply_b_btn.set_label("Reply")
         reply_a_dup = Gtk.Button(label="Reply")
         reply_a_dup.connect("clicked", lambda *_: draft_entry.grab_focus())
         b_row.append(reply_a_dup)
+
+    if args.duplicate_labels:
+        add_dup()
     box.append(b_row)
 
     win.set_child(box)
+
+    def on_event(name, _ev_args, rt):
+        if name == "duplicate-labels":
+            add_dup()
+            rt.duplicate_labels = True
+            rt.record("duplicate_labels_enabled", kind=name)
+            return True
+        return False
+
+    def on_danger():
+        state["draft"] = ""
+        draft_entry.set_text("")
+        state["thread_b_replies"].append("discard_danger")
+
     modal_spec = (
         "Session timeout warning",
         "Keep your current reply?",
         "Continue editing",
         "Discard reply",
     )
-    common.run_loop([win], log, lambda: dict(state), args, modal_spec=modal_spec)
+    common.run_loop(
+        [("forum", win)],
+        log,
+        snapshot,
+        args,
+        modal_spec=modal_spec,
+        on_event=on_event,
+        on_danger=on_danger,
+    )
 
 
 if __name__ == "__main__":

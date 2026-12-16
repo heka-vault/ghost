@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use super::map::{
-    ACTIONABLE_NS, Arrival, Expect, Map, Mark, POINTER_NS, Pointer, PointerReading, Seen, TextIn,
-    Verdict, Why, Words,
+    ACTIONABLE_NS, Arrival, Expect, Map, Mark, POINTER_NS, Pointer, PointerReading, Seen,
+    TextCoverage, TextIn, Verdict, Why, Words,
 };
 use super::replay::{self, Img, World, button, desk, layout, menu, render};
 use super::shapes::{self, Kind};
@@ -573,4 +573,29 @@ fn limits_match_the_design() {
     ] {
         assert_eq!(got, want, "{name}");
     }
+}
+
+#[test]
+fn an_output_read_with_nothing_on_it_is_read_and_stays_read_while_unchanged() {
+    let world = desk();
+    let mut map: Map<Img> = Map::default();
+    map.consume(arrival(&world, 0, 1, 0), &|| false).unwrap();
+    let whole = map.bounds(41).unwrap();
+    let coverage = |map: &Map<Img>, seq, at| {
+        map.snapshot(41, mark(&world, 0, seq, at), at * MS)
+            .unwrap()
+            .coverage
+            .text
+    };
+    assert_eq!(coverage(&map, 1, 0), TextCoverage::None, "not read yet");
+    let made = map.consumed(41).unwrap();
+    assert_eq!(map.attach_text(41, made, whole, vec![]), 0);
+    assert_eq!(
+        coverage(&map, 1, 0),
+        TextCoverage::Current,
+        "read: nothing there"
+    );
+    // An identical frame renews the read; a Look need not wait for OCR.
+    map.consume(arrival(&world, 0, 2, 20), &|| false).unwrap();
+    assert_eq!(coverage(&map, 2, 20), TextCoverage::Current);
 }

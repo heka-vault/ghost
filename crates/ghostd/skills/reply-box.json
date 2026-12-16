@@ -1,0 +1,20 @@
+{
+  "name": "open the reply box",
+  "examples": [
+    "Open the reply box on this thread"
+  ],
+  "family": "activate",
+  "pattern": "(?:open|focus|select) (?:the )?reply (?:field|box)(?: on this thread)?",
+  "slots": [],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Write reply",
+      "expect": "changed"
+    }
+  ],
+  "forbid": [
+    "post",
+    "send"
+  ]
+}

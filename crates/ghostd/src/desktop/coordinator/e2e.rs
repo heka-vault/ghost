@@ -10,6 +10,7 @@
 //! Without a key, or with `GHOST_E2E_JEV=fake`, a fixture Jev answers.
 //! No microphone, speaker, accessibility bus or operator session is used.
 
+mod facts;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Std;
@@ -451,7 +452,19 @@ async fn inside() {
             serde_json::from_str(&std::fs::read_to_string(&plan).unwrap()).unwrap();
         let record = out.join("steps.jsonl");
         let heard_by = spoken.clone();
-        let driver = scenarios(&plan, &speaker, &mouth, &mut traced, &heard_by, &record);
+        // The driver starts its first response deadline at playback.
+        // Do not charge the initial connection and OCR warmup to it.
+        let probe = facts::Probe::install();
+        desk.warm(&mut controls).await;
+        let driver = scenarios(
+            &plan,
+            &speaker,
+            &mouth,
+            &mut traced,
+            &heard_by,
+            &record,
+            probe,
+        );
         tokio::select! {
             biased;
             () = driver => {}
@@ -775,7 +788,8 @@ async fn inside() {
 
 /// One utterance, played as the proof plays requests, and what followed it:
 /// the traces of seat work and every line Ghost said, until Ghost has been
-/// quiet for 1.5 s (or said nothing for 8 s). The operator's words are the
+/// quiet for two seconds. Allow an open utterance to finish before
+/// advancing the fixture. The operator's words are the
 /// fixture speech the plan names.
 async fn utter(
     said: &str,
@@ -811,7 +825,7 @@ async fn utter(
         }
         let anything = !traces.is_empty() || !quiet(lines_before);
         if (anything && since.elapsed() > Duration::from_millis(2000))
-            || (!anything && start.elapsed() > Duration::from_secs(8))
+            || (!anything && now == lines_before && start.elapsed() > Duration::from_secs(8))
             || start.elapsed() > Duration::from_secs(30)
         {
             break;
@@ -835,6 +849,8 @@ async fn utter(
             "said": t.said,
             "endpoint_ns": t.endpoint_ns,
             "final_ns": t.final_ns,
+            "understand_ns":t.understand_ns,
+            "questions":t.questions,
             "evidence_ns": t.view_ns.max(t.evidence_ns),
             "permit_ns": t.permit_ns,
             "motion_ns": t.motion_ns,
@@ -882,8 +898,8 @@ fn state(path: &Path) -> Value {
 /// a state file, each step spoken, and one record per step appended to
 /// `record` for tools/desktop-access/e2e/score.py, which judges it. A step's
 /// `recover` is spoken only when score.py says the outcome did not hold.
-/// Disturbance events are not reproduced in the real fixtures; the record
-/// says so.
+/// A disturbance belongs to the starting state only after the fixture
+/// acknowledges the command. Neither state nor probe reaches the coordinator.
 async fn scenarios(
     plan: &[Value],
     speaker: &ghost_voice::perf::audio::Voice,
@@ -891,6 +907,7 @@ async fn scenarios(
     traced: &mut mpsc::UnboundedReceiver<Trace>,
     spoken: &Spoken,
     record: &Path,
+    mut probe: facts::Probe,
 ) {
     use std::io::Write as _;
     let here = std::env::current_dir().unwrap();
@@ -899,6 +916,9 @@ async fn scenarios(
         let name = scenario["name"].as_str().unwrap_or_default().to_owned();
         let log = here.join(format!("{name}.jsonl"));
         let state_file = here.join(format!("{name}.state.json"));
+        let ctrl = here.join(format!("{name}.ctrl.jsonl"));
+        let baseline = here.join(format!("{name}.before.json"));
+        let mut ping = 0;
         let mut app = None;
         if let Some(fixture) = scenario["fixture_app"].as_str() {
             let args: Vec<String> = scenario["fixture_args"]
@@ -915,6 +935,8 @@ async fn scenarios(
                 .arg(&log)
                 .arg("--state-out")
                 .arg(&state_file)
+                .arg("--control")
+                .arg(&ctrl)
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .ok();
@@ -928,7 +950,23 @@ async fn scenarios(
         }
         eprintln!("e2e scenario {name}");
         for step in scenario["steps"].as_array().into_iter().flatten() {
-            let before = state(&state_file);
+            let mut applied = false;
+            if let Some(event) = step["event"].as_str() {
+                ping += 1;
+                applied = facts::event(&ctrl, &log, ping, event, &step["event_args"]).await;
+                if event == "lagging-frame" {
+                    let wait = state(&state_file)["lag_ms"].as_u64().unwrap_or(120);
+                    let end = Instant::now() + Duration::from_millis(wait);
+                    while Instant::now() < end && state(&state_file)["frame_lag"] != "fresh" {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                }
+                sleep(Duration::from_millis(150)).await;
+            }
+            let starting = state(&state_file);
+            std::fs::write(&baseline, starting.to_string()).unwrap();
+            let mut before = probe.snapshot(&starting);
+            before["state"] = starting;
             let says: Vec<&str> = step["say"]
                 .as_array()
                 .into_iter()
@@ -966,6 +1004,8 @@ async fn scenarios(
                         .arg(step["index"].to_string())
                         .arg(&state_file)
                         .arg(spoken_so_far)
+                        .arg("--before")
+                        .arg(&baseline)
                         .status()
                         .is_ok_and(|s| s.success());
                     if held {
@@ -990,6 +1030,19 @@ async fn scenarios(
                 let lost = lines
                     .iter()
                     .any(|l| l.as_str() == Some("The desktop session isn't available."));
+                let mut observed = probe.snapshot(&state(&state_file));
+                let stopped = heard
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|s| matches!(super::route(s, None), super::Action::Stop(_)));
+                if stopped
+                    && observed["idle"] == true
+                    && observed["generation"].as_u64() > before["generation"].as_u64()
+                {
+                    ping += 1;
+                    observed["stop_released"] =
+                        json!(facts::event(&ctrl, &log, ping, "stop-released", &json!({})).await);
+                }
                 attempts.push(json!({
                     "say": said,
                     "heard": heard,
@@ -998,7 +1051,11 @@ async fn scenarios(
                     "last_syllable_ns": last,
                     "state": state(&state_file),
                     "worker_alive": !lost,
-                    "idle": true,
+                    "idle": observed["idle"],
+                    "generation": observed["generation"],
+                    "scene":observed["scene"],
+                    "marks":observed["marks"],
+                    "stop_released":observed["stop_released"],
                     "screenshots": newest_frames(),
                 }));
             }
@@ -1006,8 +1063,8 @@ async fn scenarios(
                 "scenario": name,
                 "index": step["index"],
                 "event": step["event"],
-                "event_applied": false,
-                "before": {"state": before},
+                "event_applied": applied,
+                "before": before,
                 "attempts": attempts,
             });
             eprintln!(
@@ -1029,15 +1086,8 @@ async fn scenarios(
             let _ = app.kill();
             let _ = app.wait();
         }
-        if let Some(fixture) = scenario["fixture_app"].as_str() {
-            // Windows the fixture left behind (dialogs it opened) go with it.
-            let _ = Std::new("/usr/bin/pkill")
-                .args([
-                    "-f",
-                    &format!("^/usr/bin/python3 -IB {}", repo().join(fixture).display()),
-                ])
-                .status();
-        }
+        // Fixture dialogs are owned by this GTK process. Killing it
+        // leaves other isolated sessions using the same script alone.
         let _ = std::fs::copy(&log, record.with_file_name(format!("{name}.fixture.jsonl")));
         sleep(Duration::from_millis(600)).await;
     }

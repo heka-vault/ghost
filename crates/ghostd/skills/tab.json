@@ -1,0 +1,19 @@
+{
+  "name": "open a page in a new tab",
+  "examples": [
+    "Open release notes in a separate tab after it loads"
+  ],
+  "family": "activate",
+  "pattern": "open (?<page>.+?) in a (?:new|separate) tab(?: after it loads)?",
+  "slots": [
+    "page"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "$page (New Tab)",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

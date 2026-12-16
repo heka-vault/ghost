@@ -1,0 +1,24 @@
+{
+  "name": "dismiss a notice",
+  "examples": [
+    "Dismiss the notice",
+    "Close the reminder"
+  ],
+  "family": "activate",
+  "pattern": "(?:dismiss|close|cancel) (?:the |this )?(?<notice>[\\w ]+?)",
+  "slots": [
+    "notice"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Dismiss",
+      "expect": "changed"
+    }
+  ],
+  "forbid": [
+    "delete",
+    "send",
+    "order"
+  ]
+}

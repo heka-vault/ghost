@@ -1,0 +1,19 @@
+{
+  "name": "count visible matches",
+  "examples": [
+    "How many comments are there"
+  ],
+  "family": "answer",
+  "pattern": "(?:count|how many) (?:the |my )?(?<topic>.+?)(?: are there)?",
+  "slots": [
+    "topic"
+  ],
+  "steps": [
+    {
+      "op": "answer",
+      "target": "$topic",
+      "expect": "count"
+    }
+  ],
+  "forbid": []
+}

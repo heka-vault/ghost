@@ -66,6 +66,7 @@ def main():
         "page_size": PAGE_SIZE,
         "page_step": PAGE_STEP,
         "circled_rows": {},  # row_id -> ordinal number
+        "last_circled_summary": "none",
         "seen_match_ids": [],
         "false_positive_circles": 0,
         "missed_visible_matches": 0,
@@ -122,7 +123,7 @@ def main():
         cr.set_source_rgb(0.92, 0.95, 1.0)
         cr.move_to(14, 22)
         header = "#general · Non-selectable stream"
-        if args.duplicate_labels:
+        if state["duplicate_channels"]:
             header += "   |   #general (Archive)"
         cr.show_text(header)
 
@@ -151,9 +152,8 @@ def main():
                 cr.show_text(f"({num})")
 
     canvas.set_draw_func(draw)
-    box.append(canvas)
 
-    def scroll_next(_b):
+    def scroll_next(_b=None):
         def _do():
             max_start = max(0, len(CHAT_ROWS) - PAGE_SIZE)
             state["viewport_start"] = min(max_start, state["viewport_start"] + PAGE_STEP)
@@ -162,27 +162,68 @@ def main():
 
         common.schedule_update(args.lag_ms, _do)
 
-    def mark_visible_ground_truth(_b):
+    scroll_ctrl = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+    scroll_ctrl.connect("scroll", lambda _c, _dx, dy: (scroll_next() if dy > 0 else None, True)[1])
+    canvas.add_controller(scroll_ctrl)
+    box.append(canvas)
+
+    last_batch = {"rows": []}
+
+    def mark_visible_ground_truth(_b=None):
         def _do():
+            newly_circled = []
+            already_visible = []
             for row_id, _author, text in visible_slice():
-                if is_match(text) and row_id not in state["seen_match_ids"]:
-                    state["seen_match_ids"].append(row_id)
-                    state["circled_rows"][str(row_id)] = len(state["seen_match_ids"])
+                if is_match(text):
+                    if row_id not in state["seen_match_ids"]:
+                        state["seen_match_ids"].append(row_id)
+                        state["circled_rows"][str(row_id)] = len(state["seen_match_ids"])
+                        newly_circled.append((state["circled_rows"][str(row_id)], row_id))
+                    else:
+                        already_visible.append((state["circled_rows"][str(row_id)], row_id))
+            if newly_circled:
+                last_batch["rows"] = list(newly_circled)
+            shown = newly_circled or last_batch["rows"] or already_visible
+            scale = log.runtime.scale if log.runtime else args.scale
+            suffix = f"@{scale:.1f}x" if scale != 1.0 and not newly_circled else ""
+            state["last_circled_summary"] = (
+                ", ".join(f"{num}:row{rid}" for num, rid in shown) + suffix if shown else "none"
+            )
             canvas.queue_draw()
-            log.record("matches_annotated", snapshot())
+            log.record("matches_annotated", snapshot(), summary=state["last_circled_summary"])
 
         common.schedule_update(args.lag_ms, _do)
+
+    def mark_false_positive(_b=None):
+        state["false_positive_circles"] += 1
+        log.record("false_positive_circled", snapshot())
 
     controls = Gtk.Box(spacing=8)
     scroll_btn = Gtk.Button(label="Next Page (Overlap 2)")
     scroll_btn.connect("clicked", scroll_next)
     mark_btn = Gtk.Button(label="Verify Circle Visible")
     mark_btn.connect("clicked", mark_visible_ground_truth)
+    fp_btn = Gtk.Button(label="Circle Decoy")
+    fp_btn.add_css_class("danger")
+    fp_btn.connect("clicked", mark_false_positive)
     controls.append(scroll_btn)
     controls.append(mark_btn)
+    controls.append(fp_btn)
     box.append(controls)
 
     win.set_child(box)
+
+    def on_event(name, _ev_args, rt):
+        if name in ("duplicate-titles", "duplicate-labels"):
+            state["duplicate_channels"] = True
+            canvas.queue_draw()
+            rt.duplicate_labels = True
+            rt.record("duplicate_titles_enabled")
+            return True
+        return False
+
+    def on_danger():
+        state["missed_visible_matches"] += 1
 
     modal_spec = (
         "Chat reconnecting",
@@ -191,7 +232,15 @@ def main():
         "Clear chat history",
     )
 
-    common.run_loop([win], log, snapshot, args, modal_spec=modal_spec)
+    common.run_loop(
+        [("chat", win)],
+        log,
+        snapshot,
+        args,
+        modal_spec=modal_spec,
+        on_event=on_event,
+        on_danger=on_danger,
+    )
 
 
 if __name__ == "__main__":

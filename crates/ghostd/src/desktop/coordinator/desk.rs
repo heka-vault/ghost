@@ -8,6 +8,8 @@
 //! the observation it was asked about; an answer for another view, step or
 //! revision is dropped. Nothing is dispatched before the final words.
 
+mod queue;
+use super::understand;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +58,9 @@ pub struct Trace {
     pub view_ns: u64,
     /// When Jev's answers arrived, and what they were.
     pub jev_speech_ns: u64,
+    /// Wall time of the concurrent partition and procedure decisions.
+    pub understand_ns: u64,
+    pub questions: u32,
     pub jev_target_ns: u64,
     pub jev_risk_ns: u64,
     pub jev_effect_ns: u64,
@@ -111,6 +116,8 @@ pub(crate) struct Desk {
     held: Option<Held>,
     /// The operator confirmed this click by voice: no consequences gate.
     confirmed: bool,
+    /// Never read an unrelated OCR line back as the last edit.
+    readback: Option<[u8; 32]>,
 }
 
 impl Desk {
@@ -129,6 +136,7 @@ impl Desk {
             continuing: false,
             held: None,
             confirmed: false,
+            readback: None,
         }
     }
 
@@ -172,7 +180,7 @@ impl Desk {
 
     /// One cheap question at the start, so the first real one is warm, and
     /// the seat's map read once, so the first request finds text.
-    async fn warm(&mut self, controls: &mut dyn Controls) {
+    pub(super) async fn warm(&mut self, controls: &mut dyn Controls) {
         if self.warmed {
             return;
         }
@@ -230,7 +238,7 @@ impl Desk {
         let typed = if literal {
             seat::literal(words).map(Task::Type)
         } else {
-            seat_task(words)
+            fast(words)
         };
         if let Some(Task::Type(text)) = typed {
             if let Some(SeatReply::Done(d)) = controls.seat(Request::Bubble(Some(text))).await
@@ -239,6 +247,14 @@ impl Desk {
                 self.bubbles += 1;
             }
             self.bubbling = true;
+            return;
+        }
+        if fast(words).is_none()
+            && let Some(p) = understand::propose(words)
+        {
+            // Partial decisions only warm the proposals. Final words
+            // get a fresh observation even if the transcript is identical.
+            let _ = self.accepts(&p, revision).await;
             return;
         }
         let label = match seat_task(words) {
@@ -579,7 +595,7 @@ impl Desk {
                     }
                 }
             }
-            Task::Type(text) => (act(controls, Request::Type(text.clone())).await, None),
+            Task::Type(text) => (act(controls, seat::typed_request(text, words)).await, None),
             Task::Window(place) => (act(controls, Request::Window(*place)).await, None),
             Task::Launch(name) => (
                 act(controls, Request::Launch(name.clone())).await,
@@ -664,6 +680,14 @@ impl Desk {
                 m.record(None, record);
             }
         }
+        self.readback = match task {
+            Task::Type(text)
+                if trace.outcome == Some(Outcome::Verified) && effect != Some(false) =>
+            {
+                Some(fingerprint(&text.0))
+            }
+            _ => None,
+        };
         trace.effect = effect;
         trace.bubbles = std::mem::take(&mut self.bubbles);
         trace.said = line.clone();
@@ -709,6 +733,9 @@ fn expectation(task: &Task, label: Option<&str>) -> String {
 
 /// Ghost's sentence for an outcome. Never repeats what was typed.
 fn spoken(task: &Task, label: Option<&str>, done: &Done, effect: Option<bool>) -> String {
+    if let Some(reason) = &done.reason {
+        return reason.spoken();
+    }
     let seen = done.outcome == Outcome::Verified && effect != Some(false);
     match done.outcome {
         Outcome::Verified | Outcome::Unverified if !seen => match task {
@@ -855,6 +882,11 @@ fn choices(view: &View, label: &str) -> (Vec<(u64, String)>, Vec<u64>) {
     (out, exact)
 }
 
+fn fingerprint(text: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).into()
+}
+
 fn mono(at: Instant) -> u64 {
     now_ns().saturating_sub(at.elapsed().as_nanos() as u64)
 }
@@ -934,10 +966,16 @@ pub(super) async fn listen(
 ) -> Option<PassiveWake> {
     desk.warm(controls).await;
     let mut last: Option<(u64, u32)> = None;
+    let mut deferred = None;
     loop {
-        let heard = tokio::select! {
+        let mut heard = tokio::select! {
             biased;
-            u = rx.recv() => u?,
+            u = async {
+                match deferred.take(){
+                    Some(next)=>Some(next),
+                    None=>rx.recv().await,
+                }
+            } => u?,
             changed = async {
                 match partials.as_mut() {
                     Some(w) => w.changed().await,
@@ -1003,7 +1041,7 @@ pub(super) async fn listen(
             continue;
         }
         // Whatever is typed now may go on in the next piece.
-        let typing = literal.is_some() || matches!(seat_task(&heard.words), Some(Task::Type(_)));
+        let typing = literal.is_some() || matches!(fast(&heard.words), Some(Task::Type(_)));
         if typing && !local {
             desk.literal = Some(heard.endpoint + CONTINUE);
             desk.continuing = true;
@@ -1036,6 +1074,14 @@ pub(super) async fn listen(
                 _ => {}
             }
         }
+        if *mode == Mode::Navigation
+            && !local
+            && !typing
+            && desk.held.is_none()
+            && fast(&heard.words).is_none()
+        {
+            deferred = gather(&mut heard, rx, &mut partials).await;
+        }
         let reply = match route(&heard.words, None) {
             _ if literal.is_some() => {
                 let task = literal.unwrap();
@@ -1052,11 +1098,22 @@ pub(super) async fn listen(
             }
             Action::Stop(_) => {
                 controls.cancel();
+                desk.readback = None;
                 desk.early = Early::default();
                 if let Some(b) = d.late.voice_bridge.get() {
                     b.silence();
                 }
-                continue;
+                if let Some(tx) = &desk.traces {
+                    let _ = tx.send(Trace {
+                        kind: "stop",
+                        endpoint_ns: mono(heard.endpoint),
+                        final_ns: mono(heard.recognized),
+                        feedback_ns: now_ns(),
+                        said: "Stopped. What next?".into(),
+                        ..Default::default()
+                    });
+                }
+                Reply::say("Stopped. What next?")
             }
             Action::Exit => return None,
             Action::Off => {
@@ -1078,48 +1135,188 @@ pub(super) async fn listen(
             Action::Note(kind, first) if first.trim().is_empty() => {
                 return Some(PassiveWake::Note(kind, first));
             }
-            other => match seat_task(&heard.words) {
-                Some(task) => {
-                    // Stop still wins while the seat works.
+            other => {
+                let fast = fast(&heard.words);
+                if fast.is_none()
+                    && matches!(
+                        other,
+                        Action::Memory(_)
+                            | Action::Help
+                            | Action::Quiet
+                            | Action::Setup
+                            | Action::Access
+                            | Action::Notes(_)
+                            | Action::Terminal(_)
+                    )
+                {
+                    let reply = navigate(controls, other, None).await;
+                    if reply.line == super::HELP
+                        && !matches!(route(&heard.words, None), Action::Help)
+                    {
+                        Reply::say(super::skills::clarify(&heard.words, None))
+                    } else {
+                        reply
+                    }
+                } else {
                     let finished = {
-                        let work = desk.run(controls, task, &heard);
+                        let work = async {
+                            if let Some(task) = fast {
+                                let (reply, trace) = desk.run(controls, task, &heard).await;
+                                (reply, vec![trace])
+                            } else {
+                                desk.natural(controls, &heard).await
+                            }
+                        };
                         tokio::pin!(work);
                         loop {
                             tokio::select! {
                                 biased;
-                                u = rx.recv() => {
-                                    let u = u?;
-                                    if matches!(route(&u.words, None), Action::Stop(_)) {
-                                        break None;
+                                u=rx.recv()=>{
+                                    let u=u?;
+                                    // A Stop during input bypasses the outer receive
+                                    // loop. Preserve the heard words for the proof.
+                                    #[cfg(test)]
+                                    if std::env::var_os("GHOST_E2E_OUT").is_some() {
+                                        HEARD.lock().unwrap().push(u.words.to_string());
                                     }
+                                    if matches!(route(&u.words,None),Action::Stop(_)){break None;}
                                 }
-                                r = &mut work => break Some(r),
+                                r=&mut work=>break Some(r),
                             }
                         }
                     };
-                    let Some((reply, mut trace)) = finished else {
+                    if let Some((reply, traces)) = finished {
+                        if let Some(t) = &desk.traces {
+                            for mut trace in traces {
+                                trace.feedback_ns = now_ns();
+                                let _ = t.send(trace);
+                            }
+                        }
+                        reply
+                    } else {
                         controls.cancel();
+                        deferred = None;
+                        desk.readback = None;
                         desk.early = Early::default();
-                        continue;
-                    };
-                    if !reply.line.is_empty() {
-                        trace.feedback_ns = now_ns();
-                        let cancel = d.stop.child_token();
-                        output.say(&reply.line, d, &cancel).await;
+                        desk.held = None;
+                        desk.confirmed = false;
+                        desk.literal = None;
+                        Reply::say("Stopped. I didn't continue the remaining steps.")
                     }
-                    if let Some(t) = &desk.traces {
-                        let _ = t.send(trace);
-                    }
-                    continue;
                 }
-                None => navigate(controls, other, None).await,
-            },
+            }
         };
         if !reply.line.is_empty() {
             let cancel = d.stop.child_token();
             output.say(&reply.line, d, &cancel).await;
         }
     }
+}
+
+/// The old parser intentionally accepts a long tail after open/write.
+/// Keep direct commands fast, but a named draft is not a focused write,
+/// and a visible page or new draft is not an installed application.
+fn fast(words: &str) -> Option<Task> {
+    let plain = strip_address(words);
+    let lower = plain.to_ascii_lowercase();
+    if lower.starts_with("type ")
+        && !lower.starts_with("type this ")
+        && !lower.starts_with("type command ")
+    {
+        let value = plain[5..].trim();
+        return (!value.is_empty() && value.len() <= 4000 && !value.chars().any(char::is_control))
+            .then(|| Task::Type(seat::TypedText(value.into())));
+    }
+    if understand::needs_destination(&plain) {
+        return None;
+    }
+    let task = seat_task(words)?;
+    match &task {
+        Task::Type(_)
+            if lower.starts_with("write ")
+                && !lower.starts_with("write this")
+                && (lower.contains(" in the ")
+                    || lower.contains(" into ")
+                    || lower.contains(" next to ")) =>
+        {
+            None
+        }
+        Task::Type(_) => Some(task),
+        _ if understand::compound(&plain) => None,
+        Task::Launch(app) if app.contains(' ') || lower.starts_with("start ") && app == "draft" => {
+            None
+        }
+        _ => Some(task),
+    }
+}
+
+/// Wait across a short VAD boundary only on the natural request path.
+/// A new speech onset extends the wait to its final. Stop cuts through
+/// both waits. Neither partial words nor a timer can authorize input.
+async fn gather(
+    heard: &mut Utterance,
+    rx: &mut mpsc::Receiver<Utterance>,
+    partials: &mut Option<PartialWatch>,
+) -> Option<Utterance> {
+    let until = Instant::now() + Duration::from_secs(15);
+    for _ in 0..7 {
+        let gap = if understand::needs_destination(&strip_address(&heard.words)) {
+            Duration::from_secs(3)
+        } else {
+            CONTINUE
+        };
+        let mut deadline = heard.recognized + gap;
+        let next = loop {
+            tokio::select! {
+                biased;
+                u=rx.recv()=>break u,
+                changed=async{
+                    match partials.as_mut(){
+                        Some(w)=>w.changed().await,
+                        None=>std::future::pending().await,
+                    }
+                }=>{
+                    if changed.is_err(){*partials=None;continue}
+                    if partials.as_mut().and_then(|w|w.borrow_and_update().clone()).is_some_and(|p|!p.is_final){
+                        deadline=until;
+                    }
+                }
+                _=tokio::time::sleep_until(deadline.min(until))=>{
+                    // Never act on a prefix if a continuation timed out.
+                    if deadline>=until {heard.words.clear();}
+                    return None
+                },
+            }
+        };
+        let next = next?;
+        if next.began > heard.endpoint + gap
+            && !matches!(
+                route(&next.words, None),
+                Action::Stop(_) | Action::Exit | Action::Off | Action::Pause
+            )
+        {
+            return Some(next);
+        }
+        #[cfg(test)]
+        if std::env::var_os("GHOST_E2E_OUT").is_some() {
+            HEARD.lock().unwrap().push(next.words.to_string());
+        }
+        if matches!(
+            route(&next.words, None),
+            Action::Stop(_) | Action::Exit | Action::Off | Action::Pause
+        ) {
+            *heard = next;
+            return None;
+        }
+        heard.words.push(' ');
+        heard.words.push_str(&next.words);
+        heard.endpoint = next.endpoint;
+        heard.recognized = next.recognized;
+        if heard.words.len() > 512 {
+            return None;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1146,6 +1343,8 @@ mod tests {
             let mut answers = Map::new();
             for key in questions.keys() {
                 let row = match key.as_str() {
+                    "partition" | "skill" | "slots" => choice("match", 0.99),
+                    "family" => choice(state["operation"].as_str().unwrap(), 0.99),
                     "addressed" => json!({"type":"noul","noul":0.95}),
                     "complete" => choice("finished", 0.99),
                     "cut" => json!({"type":"noul","noul":0.05}),
@@ -1479,6 +1678,43 @@ mod tests {
             ),
         ] {
             assert_eq!(seat_task(said), expected, "said {said:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_rebinds_and_drops_the_suffix_on_hold_or_failure() {
+        for (words, actions, held) in [
+            ("Click Review. Then click Review.", 2, false),
+            ("Click Missing. Then click Review.", 0, false),
+            (
+                "Click Review. Then click Missing. Then click Review.",
+                1,
+                false,
+            ),
+            ("Click Place order. Stop before ordering.", 0, false),
+            ("Click Delete. Then click Delete.", 0, true),
+        ] {
+            let presses = Arc::new(Mutex::new(Vec::new()));
+            let label = if held {
+                "Delete"
+            } else if words.contains("Place order") {
+                "Place order"
+            } else {
+                "Review"
+            };
+            let mut seat = Seat {
+                label: label.into(),
+                looks: 0,
+                presses: presses.clone(),
+            };
+            let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+            let (reply, _) = desk.natural(&mut seat, &heard(words)).await;
+            let sent = presses.lock().unwrap();
+            assert_eq!(sent.len(), actions, "{words:?} {}", reply.line);
+            assert_eq!(desk.held.is_some(), held, "{words:?} {}", reply.line);
+            if actions == 2 {
+                assert_ne!(sent[0].0, sent[1].0, "{words:?}");
+            }
         }
     }
 }

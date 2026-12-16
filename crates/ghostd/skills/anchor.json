@@ -1,0 +1,19 @@
+{
+  "name": "attach drawings to a window",
+  "examples": [
+    "Keep the drawings attached to the debate window"
+  ],
+  "family": "draw",
+  "pattern": "keep (?:the )?drawings attached to (?:the )?(?<app>.+?) window",
+  "slots": [
+    "app"
+  ],
+  "steps": [
+    {
+      "op": "draw",
+      "target": "Attach drawings to $app",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

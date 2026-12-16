@@ -1,0 +1,25 @@
+{
+  "name": "reorder items",
+  "examples": [
+    "Move the museum before the station",
+    "Drag export above review"
+  ],
+  "family": "move",
+  "pattern": "(?:move|put|drag) (?:the )?(?<item>.+?) (?:before|above) (?:the )?(?<destination>.+?)",
+  "slots": [
+    "item",
+    "destination"
+  ],
+  "steps": [
+    {
+      "op": "move",
+      "target": "$item",
+      "expect": "changed",
+      "contains": "$item",
+      "destination": "$destination"
+    }
+  ],
+  "forbid": [
+    "delete"
+  ]
+}

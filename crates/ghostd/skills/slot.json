@@ -1,0 +1,23 @@
+{
+  "name": "show a saved slot",
+  "examples": [
+    "Select Harbor 04 at the new scale"
+  ],
+  "family": "activate",
+  "pattern": "(?:show|select)(?: me)? (?:the )?(?<slot>[\\w-]+) \\d+(?: at the new scale)?",
+  "slots": [
+    "slot"
+  ],
+  "steps": [
+    {
+      "op": "activate",
+      "target": "Show $slot",
+      "expect": "changed",
+      "contains": "selected slot"
+    }
+  ],
+  "forbid": [
+    "load",
+    "save"
+  ]
+}

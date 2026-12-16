@@ -1,0 +1,26 @@
+{
+  "name": "find an appointment and nearby parking",
+  "examples": [
+    "Find tomorrow's appointment"
+  ],
+  "family": "find",
+  "pattern": "find (?<when>[\\w'\u2019]+) appointment(?: and show me parking nearby)?",
+  "slots": [
+    "when"
+  ],
+  "steps": [
+    {
+      "op": "read",
+      "target": "$when",
+      "expect": "visible"
+    },
+    {
+      "op": "read",
+      "target": "parking",
+      "expect": "visible"
+    }
+  ],
+  "forbid": [
+    "share"
+  ]
+}

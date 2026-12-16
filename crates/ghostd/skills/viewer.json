@@ -1,0 +1,21 @@
+{
+  "name": "read a viewer question",
+  "examples": [
+    "Watch for questions about the demo"
+  ],
+  "family": "read",
+  "pattern": "(?:watch|look) for questions about (?:the )?(?<topic>.+?)",
+  "slots": [
+    "topic"
+  ],
+  "steps": [
+    {
+      "op": "read",
+      "target": "viewer",
+      "expect": "visible"
+    }
+  ],
+  "forbid": [
+    "send"
+  ]
+}

@@ -409,3 +409,42 @@ fn strong_number_can_resolve_uncertain_support_only_with_identity() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn natural_choices_require_matching_spans_and_all_three_answers() {
+    let words = "Move the red card to Done";
+    for (item, family, confidence, ms, want) in [
+        ("red", "move", 0.95, 80, true),
+        ("blue", "move", 0.95, 80, false),
+        ("red", "send", 0.95, 80, false),
+        ("red", "none", 1.0, 80, false),
+        ("red", "move", 0.2, 80, false),
+        ("red", "move", 0.95, 500, false),
+    ] {
+        let slots = std::collections::BTreeMap::from([("item".into(), item.into())]);
+        let q = Question::Procedure {
+            words,
+            operation: "move",
+            skill: "move a card",
+            slots: &slots,
+        };
+        let row = |s: &str| json!({"type":"choice","choice":s,"confidence":confidence,"probabilities":{s:confidence}});
+        let jev = Fake(
+            ms,
+            json!({"family":row(family),"skill":row("match"),"slots":row("match")}),
+        );
+        let accepted = pending(q, CancellationToken::new())
+            .ask(&jev)
+            .await
+            .and_then(|r| r.take(NOW));
+        assert_eq!(
+            accepted.is_some(),
+            want,
+            "{item} {family} {confidence} {ms}"
+        );
+    }
+    for parts in [&["Move", "Done"], &["Done", "Move"], &["Move", "other"]] {
+        let q = Question::Partition { words, parts };
+        assert_eq!(q.encode(NOW).is_some(), parts[1] == "Done", "{parts:?}");
+    }
+}

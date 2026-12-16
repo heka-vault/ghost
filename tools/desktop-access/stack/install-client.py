@@ -38,7 +38,7 @@ def attach():
             try:
                 deadline = time.monotonic() + 6
                 while time.monotonic() < deadline:
-                    control.send(struct.pack("=8Q", 1, 0, 0, 0, 0, 0, 0, 0))
+                    control.send(struct.pack("=10Q", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0))
                     control.recv(21000)
                     frame = struct.unpack("=32Q", frames.recv(256))
                     kind, output, sequence, commit, _, epoch, slot = frame[:7]
@@ -49,7 +49,7 @@ def attach():
                     if os.pread(83, 8, offset) != stamp:
                         continue
                     control.send(
-                        struct.pack("=8Q", 17, output, sequence, epoch, frame[30], 0, 0, 0)
+                        struct.pack("=10Q", 17, output, sequence, epoch, frame[30], 0, 0, 0, 0, 0)
                     )
                     catalog = control.recv(21000)[96:]
                     for record in struct.iter_unpack("=8q64s64s128s", catalog):

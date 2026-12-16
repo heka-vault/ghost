@@ -1,0 +1,17 @@
+{
+  "name": "read the screen",
+  "examples": [
+    "Read screen",
+    "What does it say"
+  ],
+  "family": "read",
+  "pattern": "(?:read (?:out |aloud )?(?:the |my )?screen(?: aloud)?|what (?:does (?:it|this|that) say|is on (?:my |the )?screen)|where am i)",
+  "slots": [],
+  "steps": [
+    {
+      "op": "read",
+      "expect": "visible"
+    }
+  ],
+  "forbid": []
+}

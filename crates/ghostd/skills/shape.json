@@ -1,0 +1,23 @@
+{
+  "name": "build a shape from measurements",
+  "examples": [
+    "Watch these measurements and build the shape"
+  ],
+  "family": "edit",
+  "pattern": "(?:watch|read) (?:the|these) measurements and build (?:the|a) shape",
+  "slots": [],
+  "steps": [
+    {
+      "op": "read",
+      "target": "measurements",
+      "expect": "visible"
+    },
+    {
+      "op": "edit",
+      "target": "Build from measurements",
+      "expect": "changed",
+      "contains": "dimensions"
+    }
+  ],
+  "forbid": []
+}

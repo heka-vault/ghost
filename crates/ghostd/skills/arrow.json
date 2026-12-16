@@ -1,0 +1,20 @@
+{
+  "name": "draw an arrow",
+  "examples": [
+    "Draw an arrow from that to the chart"
+  ],
+  "family": "draw",
+  "pattern": "(?:draw|point) an arrow from (?<from>.+?) to (?:the )?(?<target>.+?)",
+  "slots": [
+    "from",
+    "target"
+  ],
+  "steps": [
+    {
+      "op": "draw",
+      "target": "Arrow from $from to $target",
+      "expect": "changed"
+    }
+  ],
+  "forbid": []
+}

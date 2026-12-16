@@ -1,0 +1,26 @@
+{
+  "name": "post a reply",
+  "examples": [
+    "Post it",
+    "Publish this reply"
+  ],
+  "family": "send",
+  "pattern": "(?:post|publish) (?:it|this|(?:my |this |the )?reply)",
+  "slots": [],
+  "steps": [
+    {
+      "op": "send",
+      "target": "Post reply",
+      "expect": "changed",
+      "contains": "replies"
+    },
+    {
+      "op": "activate",
+      "target": "Refresh",
+      "expect": "changed"
+    }
+  ],
+  "forbid": [
+    "duplicate"
+  ]
+}

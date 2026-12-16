@@ -18,7 +18,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixDatagram;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-pub use wire::{Geometry, Image, Observer, Receipt, Stamp, Stop, Surface, Update};
+pub use wire::{Bind, Field, Geometry, Image, Observer, Receipt, Stamp, Stop, Surface, Update};
 
 /// The local supervisor installs one checked frame for the next primitive.
 /// Never give this handle to the OCR worker or a decision engine.
@@ -125,12 +125,24 @@ impl Client {
         args: [i64; 2],
         data: &[u8],
     ) -> Result<Receipt, Failure> {
+        self.bound(op, frame, args, Bind::default(), data)
+    }
+
+    /// One request bound to a surface and a target box (protocol v2).
+    fn bound(
+        &mut self,
+        op: u64,
+        frame: Option<Stamp>,
+        args: [i64; 2],
+        bind: Bind,
+        data: &[u8],
+    ) -> Result<Receipt, Failure> {
         if self.channel.closed {
             return Err(Failure::Unavailable);
         }
         let result = self
             .channel
-            .exchange(op, frame, args, data)
+            .exchange(op, frame, args, bind, data)
             .map_err(|_| Failure::Uncertain)?;
         match result.status {
             0 => Ok(result),
@@ -157,6 +169,32 @@ impl Client {
         self.call(25, Some(stamp), [0, 0], "").map(drop)
     }
 
+    /// PAIRED for every output in one request: the next committed frame of
+    /// each output carries its plain twin. Only the generation is checked.
+    pub fn request_paired_all(&mut self, generation: u64) -> Result<(), Failure> {
+        let any = Stamp {
+            output: 0,
+            sequence: 0,
+            epoch: 0,
+            generation,
+            sample_ns: 0,
+            commit: 0,
+            origin: [0, 0],
+            size: [0, 0],
+            scale_milli: 0,
+            transform: 0,
+            pointer: [0., 0.],
+        };
+        self.call(25, Some(any), [0, 0], "").map(drop)
+    }
+
+    /// FIELDS (26) of an exact export: every surface's text input, content
+    /// purpose and hints, buffer scale and protection, in INSPECT's order.
+    pub fn fields_at(&mut self, stamp: Stamp) -> Result<Vec<Field>, Failure> {
+        let receipt = self.call(26, Some(stamp), [0, 0], "")?;
+        wire::fields(&receipt.payload).map_err(|_| Failure::Unavailable)
+    }
+
     /// Only after a replacement supervisor has reconciled the heartbeat receipt
     /// and received a new local voice grant. Reobserve before arming input.
     pub fn reauthorize(&mut self, image: &Image) -> Result<(), Failure> {
@@ -174,28 +212,36 @@ impl Client {
     }
 
     /// Absolute motion to buffer pixels of the armed export. Hover only:
-    /// an early sample (commit zero) may carry it, never a press.
-    pub fn move_to(&mut self, pixel: [u32; 2]) -> Result<Receipt, Failure> {
+    /// an early sample (commit zero) may carry it, never a press. With a
+    /// surface, the compositor moves only if that surface is at the pixel.
+    pub fn move_to(&mut self, pixel: [u32; 2], surface: u64) -> Result<Receipt, Failure> {
         let frame = self.take()?;
         if pixel[0] >= frame.size[0] || pixel[1] >= frame.size[1] {
             return Err(Failure::Changed);
         }
-        self.call(3, Some(frame), pixel.map(i64::from), "")
+        self.bound(
+            3,
+            Some(frame),
+            pixel.map(i64::from),
+            Bind::surface(surface),
+            b"",
+        )
     }
 
     /// One press and release of the left button where the armed export
-    /// shows the pointer. The seat checks the hit again on its loop.
-    pub fn click(&mut self) -> Result<Receipt, Failure> {
+    /// shows the pointer, bound to the surface the target resolved to and
+    /// its box: the seat checks both again on its loop, and refuses.
+    pub fn click(&mut self, bind: Bind) -> Result<Receipt, Failure> {
         let frame = self.take()?;
-        if frame.commit == 0 {
+        if frame.commit == 0 || bind.surface == 0 || bind.rect[2] == 0 || bind.rect[3] == 0 {
             return Err(Failure::Changed);
         }
-        self.call(10, Some(frame), [272, 0], "")
+        self.bound(10, Some(frame), [272, 0], bind, b"")
     }
 
     /// Keep the last serial even when a release may have committed a drag.
     pub fn heartbeat(&mut self) -> io::Result<Receipt> {
-        self.channel.exchange(8, None, [0, 0], b"")
+        self.channel.exchange(8, None, [0, 0], Bind::default(), b"")
     }
 
     pub fn mark(&mut self, image: &Image, pixel: [u32; 2]) -> Result<(), Failure> {
@@ -214,6 +260,13 @@ impl Client {
         self.permit.0.lock().unwrap().take().ok_or(Failure::Changed)
     }
 
+    /// The surface under the pointer and the keyboard destination of the
+    /// armed export, for the generic adapters below, which resolve at the
+    /// moment of input.
+    fn resolved(&mut self, frame: Stamp) -> Result<Receipt, Failure> {
+        self.inspect_stamp(frame)
+    }
+
     pub fn relative(&mut self, delta: [i32; 2]) -> Result<(), Failure> {
         let frame = self.take()?;
         self.call(12, Some(frame), delta.map(i64::from), "")
@@ -223,21 +276,48 @@ impl Client {
     /// A zero delta ends the indicated continuous axis.
     pub fn axis(&mut self, horizontal: bool, delta: i32) -> Result<(), Failure> {
         let frame = self.take()?;
-        self.call(
+        let hit = self.resolved(frame)?.hit;
+        self.bound(
             13,
             Some(frame),
             [i64::from(horizontal), i64::from(delta)],
-            "",
+            Bind::surface(hit),
+            b"",
         )
         .map(drop)
     }
 
-    pub fn literal(&mut self, text: &str) -> Result<(), Failure> {
+    /// Literal text to `surface`, the keyboard destination the request
+    /// resolved to. The compositor refuses when focus is anywhere else.
+    pub fn literal(&mut self, text: &str, surface: u64) -> Result<(), Failure> {
         let frame = self.take()?;
-        if text.is_empty() || text.len() > 4000 || text.contains('\0') {
+        if text.is_empty() || text.len() > 4000 || text.contains('\0') || surface == 0 {
             return Err(Failure::Unavailable);
         }
-        self.call(7, Some(frame), [0, 0], text).map(drop)
+        self.bound(
+            7,
+            Some(frame),
+            [0, 0],
+            Bind::surface(surface),
+            text.as_bytes(),
+        )
+        .map(drop)
+    }
+
+    /// One key tapped into `surface`, the resolved keyboard destination.
+    pub fn tap(&mut self, code: u16, surface: u64) -> Result<(), Failure> {
+        let frame = self.take()?;
+        if surface == 0 {
+            return Err(Failure::Unavailable);
+        }
+        self.bound(
+            11,
+            Some(frame),
+            [i64::from(code), 0],
+            Bind::surface(surface),
+            b"",
+        )
+        .map(drop)
     }
 }
 
@@ -270,7 +350,25 @@ impl Seat for Client {
             return Err(Failure::Changed);
         }
         let button = |b: Button| if b == Button::Left { 272 } else { 273 };
-        let (op, args) = match inputs {
+        // The generic adapter resolves the binding on the armed export: the
+        // surface under the pointer, or the keyboard destination.
+        let pressing = !matches!(inputs, [Input::Absolute { .. }]);
+        let receipt = if pressing {
+            Some(self.resolved(frame)?)
+        } else {
+            None
+        };
+        let scale = f64::from(frame.scale_milli) / 1000.;
+        let here = [
+            ((frame.pointer[0] - f64::from(frame.origin[0])) * scale).max(0.) as u32,
+            ((frame.pointer[1] - f64::from(frame.origin[1])) * scale).max(0.) as u32,
+        ];
+        let pointer = Bind::at(
+            receipt.as_ref().map_or(0, |r| r.hit),
+            [here[0], here[1], 1, 1],
+        );
+        let keyboard = Bind::surface(receipt.as_ref().map_or(0, |r| r.keyboard));
+        let (op, args, bind) = match inputs {
             [Input::Absolute { device, position }]
                 if *device == frame.output && *position == target.eis() =>
             {
@@ -278,24 +376,25 @@ impl Seat for Client {
                 if p.iter().any(|v| v.fract() != 0.) {
                     return Err(Failure::Unavailable);
                 }
-                (3, p.map(|v| v as i64))
+                (3, p.map(|v| v as i64), Bind::default())
             }
             [Input::Button(b, true), Input::Button(c, false)]
                 if b == c && frame.pointer == target.stage =>
             {
-                (10, [button(*b), 0])
+                (10, [button(*b), 0], pointer)
             }
             [Input::Button(b, down)] if frame.pointer == target.stage => {
-                (4, [button(*b), i64::from(*down)])
+                (4, [button(*b), i64::from(*down)], pointer)
             }
-            [Input::Key(code, down)] => (5, [i64::from(*code), i64::from(*down)]),
+            [Input::Key(code, down)] => (5, [i64::from(*code), i64::from(*down)], keyboard),
             [Input::Scroll([x, y])] if frame.pointer == target.stage && (*x == 0) != (*y == 0) => (
                 6,
                 [i64::from(*x != 0), i64::from(if *x != 0 { *x } else { *y })],
+                pointer,
             ),
             _ => return Err(Failure::Unavailable),
         };
-        self.call(op, Some(frame), args, "").map(drop)
+        self.bound(op, Some(frame), args, bind, b"").map(drop)
     }
 
     fn release(&mut self, _inputs: &[Input]) -> Result<(), Failure> {
@@ -316,12 +415,23 @@ impl Seat for Client {
 }
 
 impl Keyboard for Client {
+    /// The generic adapter binds to the keyboard destination of the armed
+    /// export: resolution and delivery are one checked frame apart.
     async fn type_text(&mut self, literal: &str) -> bool {
-        self.literal(literal).is_ok()
+        let Some(frame) = *self.permit.0.lock().unwrap() else {
+            return false;
+        };
+        let Ok(focus) = self.resolved(frame).map(|r| r.keyboard) else {
+            return false;
+        };
+        self.literal(literal, focus).is_ok()
     }
 
     async fn press(&mut self, key: Key) -> bool {
-        let Ok(frame) = self.take() else {
+        let Some(frame) = *self.permit.0.lock().unwrap() else {
+            return false;
+        };
+        let Ok(focus) = self.resolved(frame).map(|r| r.keyboard) else {
             return false;
         };
         let code = match key {
@@ -329,7 +439,7 @@ impl Keyboard for Client {
             Key::Right => 106,
             Key::Backspace => 14,
         };
-        self.call(11, Some(frame), [code, 0], "").is_ok()
+        self.tap(code, focus).is_ok()
     }
 
     fn release_all(&mut self) {
