@@ -1,5 +1,29 @@
 # Ghost Desktop on KVM
 
+From the repository root run `tools/desktop-access/vm/run` for fixture
+Jev or `tools/desktop-access/vm/run --live` for TypeSafe. The live option
+needs the host vault configuration. Both paths create the clean VM and
+build missing packages on first use. They always replace the previous run
+disk. They reuse matching package filenames thereafter. After source
+changes run `tools/desktop-access/vm/build` first, even when the version
+is unchanged. The report records the artifact hashes separately from the
+revision of the checkout driving the test.
+
+Each run stops the guest and creates a new directory in
+`docs/benchmarks/vm/`. A nonzero exit means setup or a scored request
+failed. Look for the first failure in the ledger and open the linked
+fixture log and QEMU image. Inspect the report before committing it.
+Complete raw logs and speaker WAV stay in the matching directory under
+`~/vm/ghost/runs/`. The initial clean image took 2 GiB plus the 808 MiB
+download. A run added about 5 GiB to the overlay, 2.8 GiB for cached
+models, 118 MiB for Electron and around 30 MiB per recording. The cold
+build used about 14 GiB plus Docker storage. Allow extra room for updates.
+
+The complete command also uses Docker, uv, taskset and flock. Run
+`python3 -m unittest discover -s tools/desktop-access/vm` for scorer tests.
+
+## VM lifecycle
+
 Run from the checkout root on Ubuntu 26.04 amd64 with KVM, QEMU system
 x86 and its GL and PulseAudio modules, qemu-img, OpenSSH, curl, xorriso,
 Python 3 with Pillow and apt. No host service is required for sound. The script extracts
@@ -93,5 +117,5 @@ the network. Live mode always starts on a new overlay and rejects these
 fixture overrides. It reads only TYPESAFE_API_KEY from the named project
 through the host vault, piping it over SSH to `ghostd passwords set`.
 The guest has no swap and both its keyring and Ghost data directories
-are tmpfs. The rig generates an ephemeral keyring password before GDM,
+are tmpfs. The rig selects the in-memory Secret Service session collection before GDM,
 so this does not verify password login. Never snapshot a running guest.

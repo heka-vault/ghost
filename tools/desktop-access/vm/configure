@@ -17,7 +17,10 @@ for dir in ghost keyrings; do
     test "$(findmnt -n -o FSTYPE -T "$HOME/.local/share/$dir")" = tmpfs
 done
 systemctl --user start gnome-keyring-daemon.service
-openssl rand -hex 32 | gnome-keyring-daemon --unlock >/dev/null
+gdbus wait --session --timeout 15 org.freedesktop.secrets
+busctl --user call org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.Secret.Service SetAlias so default /org/freedesktop/secrets/collection/session
+echo fixture-only | timeout 15 ghostd passwords set VM_PROBE >/dev/null
+timeout 15 ghostd passwords delete VM_PROBE >/dev/null
 printf 'GHOST_WAKE_MODE=transcript\nGHOST_WAKE_PHRASES=Ghost,Hey Ghost\nGHOST_SEAT_DEBUG=1\n' >~/.config/ghost/settings.env
 GUEST
 credential() {
