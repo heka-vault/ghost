@@ -6,8 +6,6 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import Image
-
 HERE = Path(__file__).resolve().parent
 ROOT = Path.home() / "vm/ghost"
 PLAN = json.loads((HERE / "requests.json").read_text())
@@ -130,6 +128,9 @@ def step(out, name, text, width):
 
 
 def main(out):
+    # Only the run needs Pillow; the scoring is tested without it.
+    from PIL import Image
+
     width = Image.open(out / "login.png").width
     recorder = subprocess.Popen([HERE / "vm", "record", out / "speaker.wav"])
     try:
