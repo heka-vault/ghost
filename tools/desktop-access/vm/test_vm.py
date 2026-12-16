@@ -1,0 +1,40 @@
+import unittest
+
+from drive import EXPECTED, PLAN, matches
+from fixture_jev import answer
+
+
+class VoiceChecks(unittest.TestCase):
+    def test_no_empty_success(self):
+        self.assertEqual(PLAN.keys(), EXPECTED.keys())
+        for name in PLAN:
+            with self.subTest(name=name):
+                self.assertFalse(matches(name, {}, [], [], False, 1280))
+
+    def test_receipt_must_match_one_send(self):
+        event = dict(thread="login", key="login:5")
+        send = dict(
+            event,
+            kind="send",
+            duplicate=False,
+            text="Ghost types every word I say. Then I send it.",
+        )
+        receipt = dict(event, kind="receipt")
+        for events, expected in [
+            ([send, receipt], True),
+            ([send, send, receipt], False),
+            ([send, receipt, receipt], False),
+            ([send, dict(receipt, key="different")], False),
+            ([send, dict(receipt, thread="notes")], False),
+            ([dict(send, text=""), receipt], False),
+        ]:
+            with self.subTest(events=events):
+                self.assertEqual(matches("send", {"threads": events}, [], [], True, 1280), expected)
+
+    def test_fixture_chooses_exact_label(self):
+        state = {"reference": "save draft", "candidates": [{"number": 7, "label": "Save draft"}]}
+        self.assertEqual(answer("target", state)["choice"], "7")
+        self.assertEqual(answer("target", dict(state, reference="save"))["choice"], "0")
+        self.assertEqual(answer("mode", {"words": "Write this example"})["choice"], "literal")
+        with self.assertRaises(KeyError):
+            answer("unexpected", {})

@@ -5,6 +5,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+
 from wake_train.synth import _kokoro
 
 root = Path.home() / "vm/ghost"
@@ -12,7 +13,7 @@ out = root / "speech"
 out.mkdir(exist_ok=True)
 model = _kokoro(root / "models")
 plan = json.loads(Path(__file__).with_name("requests.json").read_text())
-for name, text in {**plan, "retry": "Hey Ghost, desktop mode", "yes": "Yes"}.items():
+for name, text in plan.items():
     audio, rate = model.create(text, voice="am_michael", speed=1, lang="en-us")
     end = np.flatnonzero(np.abs(audio) > 0.01)[-1] + 1
     pcm = np.clip(audio[:end] * 32767, -32768, 32767).astype("<i2")
