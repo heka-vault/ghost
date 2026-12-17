@@ -376,8 +376,12 @@ def build_payload(cfg: Config, rev: str) -> dict:
     pay = payload_dir(cfg, commit)
     ghostd, test = build_binaries(cfg, src)
     (pay / "bin").mkdir(parents=True, exist_ok=True)
-    subprocess.run(["cp", str(ghostd), str(pay / "bin/ghostd")], check=True)
-    subprocess.run(["cp", str(test), str(pay / "bin/ghostd-test")], check=True)
+    # Debug sections only are dropped (a tenth of the size to ship); the code
+    # that runs is the native build's, byte for byte.
+    for built, name in ((ghostd, "ghostd"), (test, "ghostd-test")):
+        subprocess.run(
+            ["objcopy", "--strip-debug", str(built), str(pay / "bin" / name)], check=True
+        )
     # The repository's tools at that commit, never the held-out scenarios.
     tree = pay / "src"
     subprocess.run(["rm", "-rf", str(tree)], check=True)
