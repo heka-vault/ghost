@@ -134,16 +134,28 @@ if [[ ! -x $prefix/electron/electron ]]; then
 fi
 [[ -x $prefix/electron/electron ]] && export GHOST_E2E_ELECTRON=$prefix/electron/electron
 cd "$here"
-cargo build -p ghostd --bin ghostd "${profile[@]}"
-test=$(cargo test -p ghostd --lib "${profile[@]}" --no-run --message-format=json 2>/dev/null |
-    python3 -c 'import json,sys
+if [[ -n ${GHOST_E2E_TEST_BIN:-} ]]; then
+    # Prebuilt (the fleet's container, tools/desktop-access/e2e/fleet): the
+    # test binary and ghostd come with the payload; nothing is compiled.
+    test=$GHOST_E2E_TEST_BIN
+    : "${GHOST_E2E_GHOSTD:?GHOST_E2E_TEST_BIN needs GHOST_E2E_GHOSTD}"
+    [[ -x $test && -x $GHOST_E2E_GHOSTD ]] || { echo "prebuilt binaries missing" >&2; exit 2; }
+else
+    cargo build -p ghostd --bin ghostd "${profile[@]}"
+    test=$(cargo test -p ghostd --lib "${profile[@]}" --no-run --message-format=json 2>/dev/null |
+        python3 -c 'import json,sys
 for line in sys.stdin:
     m = json.loads(line)
     if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "ghostd" and m["profile"]["test"] and m.get("executable"):
         print(m["executable"])')
-target=$(dirname "$(dirname "$test")")
-export GHOST_E2E_GHOSTD=$target/ghostd
-if ((live)); then
+    target=$(dirname "$(dirname "$test")")
+    export GHOST_E2E_GHOSTD=$target/ghostd
+fi
+if ((live)) && [[ -n ${TYPESAFE_API_KEY:-} ]]; then
+    # Handed in for this run only (the fleet passes it on the container's
+    # standard input); never fetched, printed or written here.
+    export GHOST_E2E_JEV=live TYPESAFE_API_KEY
+elif ((live)); then
     export GHOST_E2E_JEV=live
     set -a
     # shellcheck disable=SC1090
@@ -168,12 +180,14 @@ export GHOST_SEAT_DEBUG_FRAMES=$GHOST_E2E_OUT/frames
 mkdir -p "$GHOST_SEAT_DEBUG_FRAMES"
 python3 -B tools/desktop-access/e2e/score.py plan "$GHOST_E2E_OUT/plan.json" "${include_heldout[@]}" "${scenarios[@]}"
 export GHOST_E2E_PLAN=$GHOST_E2E_OUT/plan.json
-commit=$(git rev-parse HEAD)
+commit=${GHOST_E2E_COMMIT:-$(git rev-parse HEAD)}
 python3 -c 'import json,sys; json.dump(dict(date=sys.argv[1], commit=sys.argv[2], jev=sys.argv[3],
     accessibility=sys.argv[4], accessibility_env="GHOST_DESKTOP_ACCESSIBILITY",
     driver="real loop: Kokoro speech, Parakeet, the coordinator seat loop, the seat worker on SwayFX"), open(sys.argv[5], "w"))' \
     "$(date -u +%F)" "$commit" "$([[ $live == 1 ]] && echo "live (TypeSafe direct)" || echo fixture)" "$accessibility" "$GHOST_E2E_OUT/run.json"
 "$test" "$name" --exact --ignored --nocapture --test-threads=1 || echo "the run ended with status $?" >&2
+# A fleet shard leaves its records for the workstation to score together.
+[[ ${GHOST_E2E_SCORE:-1} == 0 ]] && exit 0
 python3 -B tools/desktop-access/e2e/score.py build "$GHOST_E2E_OUT" --commit "$commit" \
     "${include_heldout[@]}" --ledger "$ledger" --card "$GHOST_E2E_OUT/scorecard.md"
 if (("${#scenarios[@]}" == 0)); then
