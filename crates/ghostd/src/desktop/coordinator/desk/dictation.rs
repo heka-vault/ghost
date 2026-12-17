@@ -444,6 +444,8 @@ impl Desk {
             }
         };
         if let Some(end) = decided {
+            // The decision is not carried into the next request's trace.
+            self.decided = None;
             let recording = recording.take()?;
             self.bubbling = false;
             let _ = controls.seat(Request::Bubble(None)).await;
@@ -483,8 +485,8 @@ impl Desk {
             };
             self.bubble(controls, shown).await;
         }
+        let decided = self.decided.take();
         if let Some(tx) = &self.traces {
-            let decided = self.decided.take();
             let _ = tx.send(Trace {
                 kind: "dictating",
                 endpoint_ns: mono(heard.endpoint),
