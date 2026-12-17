@@ -50,59 +50,131 @@ def choice(name):
     return {"type": "choice", "choice": name, "confidence": 0.99, "probabilities": {name: 0.99}}
 
 
-def _item_names(item):
-    if isinstance(item, str):
-        return [item]
-    if isinstance(item, dict):
-        return [
-            str(item[k])
-            for k in ("name", "title", "label", "app", "app_id", "id")
-            if isinstance(item.get(k), str) and item[k].strip()
-        ]
-    return []
+# Cycle 4 asks its intent questions together; answer them as the in-tree
+# stand-in does (coordinator/desk/intent/fixture.rs), never from scenario data.
+INTENT_KEYS = {"intent", "then", "limit", "window", "app", "secondary"}
+NOT_ADDRESSED = (
+    "do not ", "don t ", "dont ", "never ", "no ", "if ", "he said ", "she said ",
+    "i heard ", "i never ", "the words are ", "the phrase is ", "you said ", "someone said ",
+)  # fmt: skip
 
 
-def _one_based_match(items, words, reference="", *, fallback_focused=False, skip_number=None):
-    if not isinstance(items, list) or not items:
-        return "none"
-    words_low = (words or "").lower()
-    ref_low = (reference or "").strip().lower()
-    hits = []
-    for idx, item in enumerate(items, 1):
-        if skip_number is not None and isinstance(item, dict) and item.get("number") == skip_number:
+def normal(text):
+    """world::rank::normal: lower case, words of letters and digits, one space apart."""
+    return " ".join(re.findall(r"[^\W_]+", (text or "").lower()))
+
+
+def named(state, words, items, field):
+    """The `number` of the first item whose name is heard whole in the words."""
+    for item in state.get(items) or []:
+        if not isinstance(item, dict) or not isinstance(item.get(field), str):
             continue
-        names = [n.strip().lower() for n in _item_names(item) if n.strip()]
-        if ref_low and any(n == ref_low for n in names):
-            hits.append(idx)
-            continue
-        if words_low and any(n in words_low for n in names):
-            hits.append(idx)
-    if len(hits) == 1:
-        return str(hits[0])
-    if len(hits) > 1:
-        return str(hits[0])
-    if fallback_focused:
-        for idx, item in enumerate(items, 1):
-            if isinstance(item, dict) and item.get("focused"):
-                return str(idx)
+        name = normal(item[field])
+        if name and f" {name} " in f" {words} " and item.get("number") is not None:
+            return str(item["number"])
     return "none"
 
 
-def _plan_choice(state):
-    plans = state.get("plans")
-    if not isinstance(plans, list) or not plans:
-        return None
-    words = state.get("words", "")
-    for idx, plan in enumerate(plans, 1):
-        if not isinstance(plan, dict):
-            return idx
-        slots = plan.get("slots")
-        if isinstance(slots, dict) and slots:
-            if all(v and str(v) in words for v in slots.values()):
-                return idx
+def addressed(raw):
+    words = normal(raw)
+    words = words.removeprefix("please ")
+    if words.startswith("what does ") and words.endswith(" mean"):
+        return False
+    return not words.startswith(NOT_ADDRESSED) and not raw.lstrip().startswith(
+        ('"', "\u201c", "\u2018", "'")
+    )
+
+
+def intent_answers(state, keys):
+    raw = state.get("words", "")
+    words = normal(raw)
+    plans = state.get("plans") if isinstance(state.get("plans"), list) else []
+    if not addressed(raw):
+        kind = "none"
+    elif plans and isinstance(plans[0], dict):
+        kind = "plan"
+    elif named(state, words, "candidates", "label") != "none":
+        kind = "activate"
+    elif words.startswith("close "):
+        kind = "close"
+    else:
+        kind = "none"
+    answers = {}
+    for key in keys:
+        if key in ("cut", "supported"):
+            answers[key] = {"type": "noul", "noul": 0.05 if key == "cut" else 0.95}
+            continue
+        if key == "intent":
+            name = kind
+        elif key == "skill" and state.get("catalog") is True:
+            purpose = (
+                "read"
+                if words.startswith(("what ", "read "))
+                else "show"
+                if "applications" in words or "apps" in words
+                else "open"
+            )
+            name = next(
+                (
+                    str(p["number"])
+                    for p in plans
+                    if isinstance(p, dict)
+                    and str(p.get("skill", "")).startswith(purpose)
+                    and p.get("number") is not None
+                ),
+                "1",
+            )
+        elif key == "skill":
+            name = "1" if plans and isinstance(plans[0], dict) else "none"
+        elif key == "target":
+            name = named(state, words, "candidates", "label")
+            if name == "none":
+                name = named(state, words, "candidates", "colour")
+        elif key == "window":
+            name = named(state, words, "windows", "title")
+        elif key == "app":
+            name = named(state, words, "apps", "name")
+        elif key == "then" and "and close" in words:
+            name = "close"
+        elif key in ("secondary", "limit", "then"):
+            name = "none"
+        elif key == "risk":
+            name = "ordinary"
+        elif key == "complete":
+            name = "finished"
         else:
-            return idx
-    return None
+            answers[key] = answer(key, state)
+            continue
+        answers[key] = choice(name)
+    return answers
+
+
+def target_number(state):
+    """coordinator/e2e.rs fixture_target_number: one candidate the reference names."""
+    reference = (state.get("reference") or "").strip()
+    pointed, highlighted = state.get("pointed"), state.get("highlighted")
+    hits = []
+    for c in state.get("candidates") or []:
+        number = c.get("number")
+        label = (c.get("label") or "").strip()
+        if reference == "this":
+            hit = pointed == number
+        elif reference == "that":
+            hit = highlighted == number
+        elif reference == "the other one":
+            hit = highlighted is not None and highlighted != number
+        else:
+            hit = bool(reference) and label.lower() == reference.lower()
+        if hit and number is not None:
+            hits.append(number)
+    return hits[0] if len(hits) == 1 else None
+
+
+def answers(state, keys):
+    """One request's answers: the intent batch as a whole, or each question alone."""
+    if INTENT_KEYS & set(keys):
+        return intent_answers(state, keys)
+    return {k: answer(k, state) for k in keys}
 
 
 def _normal(words):
@@ -229,38 +301,8 @@ def answer(key, state):
         return choice(writing(state))
     if key == "passage":
         return choice("intro" if any(p in _normal(words) for p in INTRO) else "request")
-    if key == "intent":
-        return choice("plan" if _plan_choice(state) is not None else "none")
-    if key == "then":
-        return choice("none")
-    if key == "limit":
-        return choice("none")
-    if key == "window":
-        return choice(
-            _one_based_match(
-                state.get("windows"),
-                words,
-                state.get("reference", ""),
-                fallback_focused=True,
-            )
-        )
-    if key == "app":
-        return choice(_one_based_match(state.get("apps"), words, state.get("reference", "")))
-    if key == "secondary":
-        primary = None
-        ref_low = state.get("reference", "").strip().lower()
-        for c in state.get("candidates") or []:
-            if isinstance(c, dict) and str(c.get("label", "")).strip().lower() == ref_low:
-                primary = c.get("number")
-                break
-        return choice(
-            _one_based_match(
-                state.get("candidates"),
-                words,
-                state.get("secondary_reference", ""),
-                skip_number=primary,
-            )
-        )
+    if key in INTENT_KEYS:
+        return intent_answers(state, [key])[key]
     if key == "partition":
         if isinstance(state.get("options"), list):
             for idx, parts in enumerate(state["options"], 1):
@@ -272,9 +314,6 @@ def answer(key, state):
         values = state.get("slots", {}).values()
         return choice("match" if all(v and v in words for v in values) else "none")
     if key == "skill":
-        if isinstance(state.get("plans"), list):
-            picked = _plan_choice(state)
-            return choice(str(picked) if picked is not None else "none")
         if isinstance(state.get("options"), list):
             picked = procedure_choice(state)
             return choice(str(picked[0]) if picked else "none")
@@ -294,12 +333,8 @@ def answer(key, state):
             "box": {"left": 0.1, "top": 0.1, "right": 0.5, "bottom": 0.5},
         }
     if key == "target":
-        reference = state.get("reference", "").strip().lower()
-        number = next(
-            (c["number"] for c in state.get("candidates", []) if c["label"].lower() == reference),
-            0,
-        )
-        name = str(number)
+        number = target_number(state)
+        name = "none" if number is None else str(number)
     else:
         literal = state.get("mode") == "literal" or words.lower().startswith("write this")
         name = {
@@ -320,16 +355,16 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         state = json.loads(payload["state"][0])
         try:
-            answers = {k: answer(k, state) for k in payload["questions"]}
+            replies = answers(state, list(payload["questions"]))
         except KeyError:
             return self.send_error(400)
         time.sleep(0.09)
         print(
             "fixture Jev",
-            *(f"{k}:{v.get('choice', v.get('noul'))}" for k, v in answers.items()),
+            *(f"{k}:{v.get('choice', v.get('noul'))}" for k, v in replies.items()),
             flush=True,
         )
-        body = json.dumps({"answers": answers}).encode()
+        body = json.dumps({"answers": replies}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

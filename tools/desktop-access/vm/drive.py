@@ -154,8 +154,15 @@ def vm(*args):
     return subprocess.check_output([HERE / "vm", *args], text=True, timeout=25)
 
 
-def observe():
-    return json.loads(vm("ssh", "python3 observe.py"))
+def observe(tries=4):
+    """The guest's state. A guest busy starting an application can drop one SSH call."""
+    for attempt in range(tries):
+        try:
+            return json.loads(vm("ssh", "python3 observe.py"))
+        except subprocess.SubprocessError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(2)
 
 
 def matches(name, events, journal, lines, attached, width, world=None, start=None, shown=None):
@@ -164,7 +171,8 @@ def matches(name, events, journal, lines, attached, width, world=None, start=Non
     drafts = events.get("drafts", [])
     lab = events.get("threads", [])
     if name == "wake":
-        return attached and any("seat: look:" in s for s in lines)
+        # Cycle 4 looks at the screen at the first request, not at the wake.
+        return attached and any(s.startswith(("seat: desktop", "seat: look:")) for s in lines)
     if name == "save":
         return [e for e in drafts if e[0] in ("save", "discard")] == [["save", 1, ""]]
     if name == "write":

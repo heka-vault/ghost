@@ -1,6 +1,7 @@
 """Read only disposable fixture events and the daemon's desktop outcomes."""
 
 import json
+import os
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -35,11 +36,17 @@ lines = [
 # The real applications the package depends on, by process, and what the
 # real-install checks leave behind: saved text files, the terminal's file and
 # the pages the stand-in sites served. Fixture content only.
+# By executable, not by name: the kernel cuts a process name to 15 characters
+# ("gnome-text-edit"), so `pgrep -x gnome-text-editor` never matches.
 apps = ("gnome-calculator", "gnome-text-editor", "foot", "nautilus", "firefox")
-procs = {
-    name: len(subprocess.run(["pgrep", "-x", name], capture_output=True, text=True).stdout.split())
-    for name in apps
-}
+procs = dict.fromkeys(apps, 0)
+for proc in Path("/proc").iterdir():
+    try:
+        exe = Path(os.readlink(proc / "exe")).name
+    except OSError:
+        continue
+    if exe in procs:
+        procs[exe] += 1
 # Where an editor saves by default: the home folder and its usual folders.
 saved = [
     p

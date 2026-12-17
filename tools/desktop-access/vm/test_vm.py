@@ -34,7 +34,7 @@ class VoiceChecks(unittest.TestCase):
     def test_fixture_chooses_exact_label(self):
         state = {"reference": "save draft", "candidates": [{"number": 7, "label": "Save draft"}]}
         self.assertEqual(answer("target", state)["choice"], "7")
-        self.assertEqual(answer("target", dict(state, reference="save"))["choice"], "0")
+        self.assertEqual(answer("target", dict(state, reference="save"))["choice"], "none")
         self.assertEqual(answer("mode", {"words": "Write this example"})["choice"], "literal")
         with self.assertRaises(KeyError):
             answer("unexpected", {})
@@ -71,84 +71,60 @@ class VoiceChecks(unittest.TestCase):
             with self.subTest(key=key, state=state):
                 self.assertEqual(answer(key, state)["choice"], expected)
 
-    def test_fixture_handles_batched_intent_keys_from_state_only(self):
+    def test_fixture_answers_intent_as_the_in_tree_stand_in_does(self):
+        # coordinator/desk/intent/fixture.rs: items carry their own `number`.
+        windows = [
+            {"number": 1, "title": "Browser", "focused": True},
+            {"number": 2, "title": "Notes", "focused": False},
+        ]
+        apps = [{"number": 1, "name": "Terminal"}, {"number": 2, "name": "Calculator"}]
+        save = [{"number": 1, "label": "Save draft"}, {"number": 2, "label": "Discard"}]
         cases = [
-            ("intent", {"words": "open calculator", "plans": [{"skill": "launch"}]}, "plan"),
+            ("intent", {"words": "open calculator", "plans": [{"number": 1}]}, "plan"),
             ("intent", {"words": "open calculator", "plans": []}, "none"),
+            ("intent", {"words": "Click Save draft.", "candidates": save}, "activate"),
+            ("intent", {"words": "Don't click Save draft.", "candidates": save}, "none"),
+            ("intent", {"words": "Close it.", "candidates": save}, "close"),
             ("intent", {"words": "open calculator"}, "none"),
-            ("then", {"words": "save and close"}, "none"),
+            ("then", {"words": "Save and close."}, "close"),
+            ("then", {"words": "save it"}, "none"),
             ("limit", {"words": "stop before sending"}, "none"),
-            (
-                "window",
-                {
-                    "words": "close the notes window",
-                    "windows": [
-                        {"title": "Browser", "focused": True},
-                        {"title": "Notes", "focused": False},
-                    ],
-                },
-                "2",
-            ),
-            (
-                "window",
-                {
-                    "words": "close this window",
-                    "windows": [
-                        {"title": "Browser", "focused": False},
-                        {"title": "Notes", "focused": True},
-                    ],
-                },
-                "2",
-            ),
-            ("window", {"words": "close the window", "windows": []}, "none"),
-            (
-                "app",
-                {
-                    "words": "open the calculator",
-                    "apps": [{"name": "Terminal"}, {"name": "Calculator"}],
-                },
-                "2",
-            ),
-            ("app", {"words": "open the calculator", "apps": [{"name": "Terminal"}]}, "none"),
-            (
-                "secondary",
-                {
-                    "words": "move login bug to done",
-                    "reference": "Login bug",
-                    "candidates": [
-                        {"number": 1, "label": "Login bug"},
-                        {"number": 2, "label": "Done"},
-                    ],
-                },
-                "2",
-            ),
-            (
-                "secondary",
-                {
-                    "words": "click save draft",
-                    "reference": "Save draft",
-                    "candidates": [{"number": 1, "label": "Save draft"}],
-                },
-                "none",
-            ),
-            (
-                "skill",
-                {
-                    "words": "open the sidebar",
-                    "plans": [
-                        {"skill": "unrelated", "slots": {"target": "missing"}},
-                        {"skill": "open_sidebar", "slots": {"target": "sidebar"}},
-                    ],
-                },
-                "2",
-            ),
+            ("secondary", {"words": "move login bug to done"}, "none"),
+            ("window", {"words": "close the notes window", "windows": windows}, "2"),
+            ("window", {"words": "close this window", "windows": windows}, "none"),
+            ("app", {"words": "open the calculator", "apps": apps}, "2"),
+            ("app", {"words": "open the calculator", "apps": apps[:1]}, "none"),
+            ("target", {"words": "Click Save draft.", "candidates": save}, "1"),
+            ("skill", {"words": "open the sidebar", "plans": [{"number": 1}]}, "1"),
             ("skill", {"words": "open the sidebar", "plans": []}, "none"),
         ]
+        from fixture_jev import answers
+
         for key, state, expected in cases:
             with self.subTest(key=key, state=state):
-                row = answer(key, state)
+                # Ghost asks these with `intent` in one request.
+                row = answers(state, sorted({"intent", key}))[key]
                 self.assertEqual(row["type"], "choice")
                 self.assertEqual(row["choice"], expected)
+
+    def test_fixture_picks_the_application_list_plan_by_purpose(self):
+        from fixture_jev import answers
+
+        plans = [
+            {"number": 1, "skill": "open the application"},
+            {"number": 2, "skill": "show the applications"},
+            {"number": 3, "skill": "read the applications"},
+        ]
+        for words, expected in [
+            ("Show me my applications.", "2"),
+            ("What applications do I have?", "3"),
+            ("Open files.", "1"),
+        ]:
+            state = {"words": words, "plans": plans, "catalog": True}
+            with self.subTest(words=words):
+                got = answers(state, ["intent", "skill"])
+                self.assertEqual(got["intent"]["choice"], "plan")
+                self.assertEqual(got["skill"]["choice"], expected)
 
     def test_fixture_knows_every_question_in_decide_questions_json(self):
         import json
