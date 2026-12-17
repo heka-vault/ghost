@@ -121,6 +121,9 @@ pub struct Desk {
     sending: Option<seat::Typed>,
     /// Typed receipts a `ClickIf` already tried: each authorises one press.
     spent: Spent,
+    /// The field FocusField itself focused, last: its output, its surface
+    /// and the outlined box pressed (buffer pixels).
+    focused_box: Option<FocusedBox>,
     /// A live-text passage in progress (`seat::Request::Compose`).
     passage: Option<compose_actions::Passage>,
     search: Option<find_actions::Scan>,
@@ -235,6 +238,7 @@ impl Desk {
             reply_ns,
             sending: None,
             spent: Spent::default(),
+            focused_box: None,
             passage: None,
             search: None,
         };
@@ -1592,12 +1596,13 @@ impl Desk {
         // the window's surface, not the field): the field itself is the
         // outlined box in the window's pixels that holds its caret.
         let field_box = field.and_then(|f| {
-            let caret = f.caret?;
             let [fw, _] = before.0.size();
-            field_around(
-                &super::super::vision::field::outlined(before.0.pixels(), fw, f.visible),
-                caret,
-            )
+            let outlined = super::super::vision::field::outlined(before.0.pixels(), fw, f.visible);
+            // The field Ghost itself focused, while that surface still holds
+            // the keyboard and the box is still outlined where it was; else
+            // the outlined box holding the reported caret.
+            known_field(self.focused_box, node, f.surface, &outlined)
+                .or_else(|| field_around(&outlined, f.caret?))
         });
         if field.is_some_and(|f| f.caret.is_some()) && field_box.is_none() {
             debug(format_args!(
@@ -2474,8 +2479,32 @@ pub(super) struct PressTarget {
 /// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FocusedRects {
+    surface: u64,
     visible: [u32; 4],
     caret: Option<[u32; 4]>,
+}
+
+/// A field FocusField focused: where, by its outlined box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FocusedBox {
+    pub(super) node: u32,
+    pub(super) surface: u64,
+    pub(super) rect: [u32; 4],
+}
+
+/// The remembered field, when it is still the keyboard's (same output and
+/// surface) and still outlined where it was (a few pixels allowed).
+fn known_field(
+    remembered: Option<FocusedBox>,
+    node: u32,
+    surface: u64,
+    outlined: &[[u32; 4]],
+) -> Option<[u32; 4]> {
+    let r = remembered.filter(|r| r.node == node && r.surface == surface)?;
+    outlined
+        .iter()
+        .find(|o| o.iter().zip(r.rect).all(|(a, b)| a.abs_diff(b) <= 4))
+        .copied()
 }
 
 fn focused_field(stamp: &Stamp, keyboard: u64, fields: &[Field]) -> Option<FocusedRects> {
@@ -2488,7 +2517,11 @@ fn focused_field(stamp: &Stamp, keyboard: u64, fields: &[Field]) -> Option<Focus
     let caret = (cw > 0 || ch > 0)
         .then(|| buffer_rect(stamp, [cx - 2, cy - 2, cw.max(1) + 4, ch.max(1) + 4]))
         .flatten();
-    Some(FocusedRects { visible, caret })
+    Some(FocusedRects {
+        surface: f.surface,
+        visible,
+        caret,
+    })
 }
 
 /// The focused field's own box: the smallest outlined box that holds the
@@ -2756,6 +2789,13 @@ mod tests {
                 [v[0], v[1], v[2], v[3]]
             })
             .collect();
+        if std::env::var_os("GHOST_LAB_OUTLINE").is_some() {
+            for r in &rects {
+                let found = crate::desktop::vision::field::outlined(frame.pixels(), w, *r);
+                println!("lab outline in {r:?}: {found:?}");
+            }
+            return;
+        }
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let read = crate::desktop::perception::controls(frame.clone(), rects.clone(), vec![])
@@ -3147,6 +3187,61 @@ mod tests {
             ),
         ] {
             assert_eq!(field_around(&boxes, caret), want, "{name}");
+        }
+    }
+
+    /// ns-m1 in the rig: Chrome's caret, reported behind the real one in a
+    /// long wrapped reply, fell outside the textarea's box; the field
+    /// FocusField itself focused is known without it.
+    #[test]
+    fn the_field_ghost_focused_is_known_while_it_holds_the_keyboard() {
+        let textarea = [35, 291, 180, 36];
+        let button = [217, 312, 83, 21];
+        let remembered = Some(FocusedBox {
+            node: 3,
+            surface: 9,
+            rect: textarea,
+        });
+        for (name, remembered, node, surface, outlined, want) in [
+            (
+                "same output, surface and box",
+                remembered,
+                3,
+                9,
+                vec![[35, 291, 180, 37], button],
+                Some([35, 291, 180, 37]),
+            ),
+            (
+                "another surface has the keyboard",
+                remembered,
+                3,
+                8,
+                vec![textarea, button],
+                None,
+            ),
+            ("the box is gone", remembered, 3, 9, vec![button], None),
+            (
+                "another output",
+                remembered,
+                4,
+                9,
+                vec![textarea, button],
+                None,
+            ),
+            (
+                "nothing remembered",
+                None,
+                3,
+                9,
+                vec![textarea, button],
+                None,
+            ),
+        ] {
+            assert_eq!(
+                known_field(remembered, node, surface, &outlined),
+                want,
+                "{name}"
+            );
         }
     }
 

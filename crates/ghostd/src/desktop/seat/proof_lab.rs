@@ -996,6 +996,7 @@ fn fields_lab() {
             .args(["--keep-env", "GHOST_SEAT_DEBUG"])
             .args(["--keep-env", "GHOST_SEAT_DEBUG_FRAMES"])
             .args(["--keep-env", "GHOST_E2E_ELECTRON"])
+            .args(["--keep-env", "GHOST_LAB_ONLY"])
             .arg(prefix)
             .arg(std::env::current_exe().unwrap())
             .args([FIELDS_TEST, "--exact", "--ignored", "--nocapture"])
@@ -1108,7 +1109,126 @@ async fn dump_fields(desk: &mut Desk, case: &str) {
     desk.debug_frames(&format!("fields-{}", case.replace(' ', "-")));
 }
 
+/// ns-m1 in the lab: the rig's mail page, FocusField, a long reply typed,
+/// then the reported caret beside the outlined boxes of the window.
+async fn mail_caret(desk: &mut Desk, dir: &Path) {
+    std::fs::write(dir.join("mail.html"), MAIL).unwrap();
+    let mut c = App::new("/usr/bin/google-chrome");
+    c.arg(format!("--user-data-dir={}", dir.join("mail-p").display()))
+        .args([
+            "--no-sandbox",
+            "--ozone-platform=wayland",
+            "--disable-sync",
+            "--disable-background-networking",
+        ])
+        .args(SWITCHES)
+        .arg("--new-window")
+        .arg(format!("file://{}", dir.join("mail.html").display()))
+        .kill_on_drop(true);
+    let mut child = c.spawn().unwrap();
+    let wid = window_titled(desk, "Mail — Sam Review Thread").await;
+    let focused = desk
+        .dispatch(Request::FocusField {
+            window: WindowTarget::Id(wid),
+            near: None,
+            exclude: Vec::new(),
+        })
+        .await;
+    println!(
+        "lab mail focus -> {:?}",
+        matches!(focused, Reply::Done(ref d) if d.outcome == Outcome::Verified)
+    );
+    let _ = desk
+        .dispatch(Request::Type(
+            TypedText("Approved. The review result: totals match, $14,200 approved.".into()),
+            None,
+        ))
+        .await;
+    for when in ["right after typing", "a second later"] {
+        if when == "a second later" {
+            sleep(Duration::from_secs(1)).await;
+        }
+        let Some(d) = desk.model_now() else { return };
+        let Some(node) = d
+            .focused_window()
+            .and_then(|w| w.output)
+            .and_then(|o| u32::try_from(o).ok())
+        else {
+            return;
+        };
+        desk.sample_on(Some(node));
+        sleep(Duration::from_millis(200)).await;
+        let Some((stamp, fields)) = desk.fields(node).await else {
+            return;
+        };
+        let keyboard = d.keyboard.unwrap_or(0);
+        let f = fields.iter().find(|f| f.surface == keyboard);
+        let frame = desk.capture.observe(node).map(|o| o.frame);
+        let outlined = match (f, frame) {
+            (Some(f), Some(frame)) => {
+                let [l, t, r, b] = f.visible;
+                super::buffer_rect(&stamp, [l, t, r - l, b - t]).map(|v| {
+                    crate::desktop::vision::field::outlined(frame.pixels(), frame.size()[0], v)
+                })
+            }
+            _ => None,
+        };
+        println!(
+            "lab mail {when}: caret (global logical) {:?} visible {:?}; outlined (buffer) {:?}",
+            f.map(|f| f.cursor),
+            f.map(|f| f.visible),
+            outlined
+        );
+    }
+    // Press "Send Reply" the way a spoken send does: the numbered control
+    // from a Look of the window, then the worker's press.
+    let mut press = None;
+    for _ in 0..5 {
+        let _ = desk.look(LookScope::Window(wid)).await;
+        let tickets = desk.view.take().map(|(_, t)| t).unwrap_or_default();
+        println!(
+            "lab mail look read {:?}",
+            tickets
+                .iter()
+                .map(|(_, _, w)| w.as_str())
+                .collect::<Vec<_>>()
+        );
+        press = tickets
+            .into_iter()
+            .find(|(_, _, w)| w.to_lowercase().contains("send reply"));
+        if press.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+    match press {
+        Some((_, ticket, words)) => {
+            let done = desk.click(ticket, &words).await;
+            sleep(Duration::from_millis(500)).await;
+            let sent = desk
+                .model_now()
+                .and_then(|d| d.window(wid).map(|w| w.title.contains("SENT")))
+                .unwrap_or(false);
+            println!(
+                "lab mail Send Reply -> {:?}; the page saw the press: {sent}",
+                done.outcome
+            );
+        }
+        None => println!("lab mail: no Send Reply control read"),
+    }
+    desk.debug_frames("mail-caret");
+    let _ = child.kill().await;
+}
+
 async fn fields(desk: &mut Desk) {
+    if std::env::var("GHOST_LAB_ONLY").is_ok_and(|v| v == "mail") {
+        let dir = std::env::temp_dir().join(format!("ghost-proof-mail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        mail_caret(desk, &dir).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("ghost-proof-fields-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

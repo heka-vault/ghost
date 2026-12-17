@@ -296,6 +296,13 @@ impl Desk {
                     done.proof = Some(crate::desktop::evidence::model::ModelProof::FieldFocused);
                     done.count = 1;
                     done.field_source = Some(source);
+                    if let Some(surface) = now.field.map(|f| f.surface) {
+                        self.focused_box = Some(super::FocusedBox {
+                            node,
+                            surface,
+                            rect,
+                        });
+                    }
                     done.crops = None;
                     return done;
                 }
