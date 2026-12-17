@@ -931,3 +931,181 @@ fn the_workers_trace_hooks_are_in_place() {
     let moment = between("worker", worker, "Request::TraceMoment => {", "}\n");
     assert!(moment.contains("fields_now"));
 }
+
+/// A trace started for this test's session, on.
+fn started(root: &Path) -> Trial {
+    on(root);
+    let mut t = Trial::new(root.to_path_buf(), session(Utc::now()));
+    assert_eq!(t.poll(), Change::TurnedOn);
+    t
+}
+
+#[test]
+fn the_pointer_names_one_folder_inside_the_trace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    private_dir(&root).unwrap();
+    for (dir, followed) in [
+        ("2026-12-17T100000Z-1", true),
+        ("../ghost-session", false),
+        ("/tmp/elsewhere", false),
+        ("a/b", false),
+        ("", false),
+        (".", false),
+        ("..", false),
+    ] {
+        let current = Current {
+            dir: dir.into(),
+            session: key(),
+        };
+        private_file(
+            &root.join(CURRENT),
+            serde_json::to_string(&current).unwrap().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(read_current(&root).is_some(), followed, "{dir:?}");
+    }
+}
+
+#[test]
+fn no_file_of_the_trace_is_read_or_written_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside.txt");
+    std::fs::write(&outside, b"keep me").unwrap();
+    // The records file is a link out of the trace: nothing is appended there.
+    let root = tmp.path().join("trace");
+    let mut t = started(&root);
+    symlink(&outside, t.session_dir().join(RECORDS)).unwrap();
+    t.write(draft("not through the link", 1, 2));
+    t.sync();
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep me");
+    // A file written over a link replaces the link, never its target.
+    let link = root.join("over.json");
+    symlink(&outside, &link).unwrap();
+    private_file(&link, b"new").unwrap();
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep me");
+    assert!(
+        !std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // A switch that is a link is not read.
+    let real = tmp.path().join("switch.json");
+    std::fs::write(&real, std::fs::read(root.join(SWITCH)).unwrap()).unwrap();
+    std::fs::remove_file(root.join(SWITCH)).unwrap();
+    symlink(&real, root.join(SWITCH)).unwrap();
+    assert!(read_switch(&root).is_none());
+    // A trace folder that is a link is not started.
+    let elsewhere = tmp.path().join("elsewhere");
+    private_dir(&elsewhere).unwrap();
+    let linked = tmp.path().join("linked");
+    symlink(&elsewhere, &linked).unwrap();
+    on(&elsewhere);
+    let mut t = Trial::new(linked.clone(), session(Utc::now()));
+    assert_eq!(t.poll(), Change::Same);
+    assert!(!elsewhere.join(CURRENT).exists());
+}
+
+#[test]
+fn cleared_and_turned_on_again_starts_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let mut t = started(&root);
+    t.write(draft("before the clear", 1, 2));
+    t.sync();
+    // Between two polls: cleared, then on again.
+    clear(&root).unwrap();
+    on(&root);
+    assert_eq!(t.poll(), Change::Restarted);
+    assert!(t.flag_last().is_none(), "nothing from before the clear");
+    assert_eq!(t.write(draft("after the clear", 3, 4)), Some(1));
+    t.sync();
+    let kept = show::records(&t.session_dir());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["heard"]["words"], "after the clear");
+}
+
+#[test]
+fn a_line_cut_short_does_not_spoil_the_next_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let mut t = started(&root);
+    std::fs::write(t.session_dir().join(RECORDS), b"{\"id\": 9, \"heard").unwrap();
+    t.write(draft("whole", 1, 2));
+    t.sync();
+    let kept = show::records(&t.session_dir());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["heard"]["words"], "whole");
+}
+
+#[test]
+fn pruning_keeps_the_newest_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    write_switch(
+        &root,
+        &Switch {
+            on_at: Utc::now(),
+            max_mb: 1,
+            session: Some(key()),
+        },
+    )
+    .unwrap();
+    let mut t = Trial::new(root.clone(), session(Utc::now()));
+    t.poll();
+    let frames = t.session_dir().join(FRAMES);
+    // One request whose own pictures weigh more than the whole bound.
+    std::fs::write(
+        frames.join(format!("after-click-1-15.{PENDING}")),
+        vec![0u8; 1_500_000],
+    )
+    .unwrap();
+    t.write(draft("heavy", 10, 20));
+    t.sync();
+    let kept = show::records(&t.session_dir());
+    assert_eq!(kept.len(), 1, "the newest record stays");
+    assert_eq!(kept[0]["heard"]["words"], "heavy");
+}
+
+#[test]
+fn a_full_queue_drops_and_says_how_many() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut t = Trial {
+        root,
+        session: session(Utc::now()),
+        on: Some(Switch {
+            on_at: Utc::now(),
+            max_mb: DEFAULT_MAX_MB,
+            session: Some(key()),
+        }),
+        writer: Some(tx),
+        next_id: 1,
+        last: None,
+        dropped: 0,
+    };
+    assert_eq!(t.write(draft("one", 1, 2)), Some(1));
+    assert_eq!(t.write(draft("two", 3, 4)), None, "the queue is full");
+    assert_eq!(t.write(draft("three", 5, 6)), None);
+    let Ok(Job::Record(first)) = rx.try_recv() else {
+        panic!("the first record")
+    };
+    assert_eq!(first.heard.words, "one");
+    assert_eq!(t.write(draft("four", 7, 8)), Some(2));
+    let Ok(Job::Record(next)) = rx.try_recv() else {
+        panic!("the next record")
+    };
+    assert_eq!(
+        (next.heard.words.as_str(), next.dropped_before),
+        ("four", 2)
+    );
+}
+
+#[test]
+fn a_relative_home_names_no_folder() {
+    let got = root_from(|k| (k == "HOME").then(|| "relative/home".to_owned()));
+    assert_eq!(got, None);
+}

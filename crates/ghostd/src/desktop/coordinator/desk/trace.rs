@@ -1468,4 +1468,58 @@ mod tests {
         let ready = traced.ready(std::time::Duration::from_secs(1)).await;
         assert_eq!(ready.map(|d| d.serial), Some(42));
     }
+
+    /// Leaving desktop mode keeps nothing half-said: on coming back, "that
+    /// was wrong" marks the last real request, not the words that left.
+    #[tokio::test(start_paused = true)]
+    async fn leaving_desktop_mode_keeps_no_half_said_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
+        let root = tmp.path().join("state").join(trial::DIR);
+        let id = trial::SessionId::of(std::process::id()).unwrap();
+        trial::write_switch(
+            &root,
+            &trial::Switch {
+                on_at: chrono::Utc::now(),
+                max_mb: trial::DEFAULT_MAX_MB,
+                session: Some(id.key()),
+            },
+        )
+        .unwrap();
+        let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+        desk.warmed = true;
+        desk.trial = Recorder::with(Trial::new(root.clone(), id));
+        let rec = desk.trial.clone();
+        for said in [["Type one."], ["Ghost, that was wrong."]] {
+            let mut seat = Seat::default();
+            seat.label = "Review".into();
+            let (tx, mut rx) = mpsc::channel(1);
+            let mut mode = Mode::Navigation;
+            let mut voice = Voice::default();
+            let script = async move {
+                for words in said.into_iter().chain(["Exit desktop mode."]) {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    tx.send(heard(words)).await.unwrap();
+                }
+            };
+            tokio::join!(
+                listen(
+                    &d, &mut mode, &mut seat, &mut voice, &mut rx, None, &mut desk
+                ),
+                script
+            );
+        }
+        rec.sync();
+        let dir = trial::show::sessions(&root).pop().unwrap();
+        let records: Vec<(String, bool)> = trial::show::records(&dir)
+            .iter()
+            .map(|r| {
+                (
+                    r["heard"]["words"].as_str().unwrap().to_owned(),
+                    r["flagged"] == true,
+                )
+            })
+            .collect();
+        assert_eq!(records, [("Type one.".to_string(), true)]);
+    }
 }
