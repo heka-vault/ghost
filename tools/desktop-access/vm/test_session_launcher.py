@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-APPLICATION, URL_WINDOW, URL_TAB, APP_URI = 1, 2, 3, 5
+APPLICATION, URL_WINDOW, URL_TAB, LOCAL_FILE, APP_URI = 1, 2, 3, 4, 5
 ADDRESS = "https://example.test/page"
 WAYLAND = ["--ozone-platform=wayland", "--enable-wayland-ime", "--wayland-text-input-version=3"]
 FIRST_RUN = [
@@ -190,6 +190,131 @@ class InstalledSession(unittest.TestCase):
         ):
             with self.subTest(kind=kind):
                 self.assertEqual(self.launch(env, kind, value), expected)
+
+
+# An application started over the session bus, as Text Editor and Files are.
+# It takes a moment to come up, then records the request it was given.
+BUS_APP = r"""
+#include <gio/gio.h>
+#include <stdio.h>
+static void note(const char *what) {
+	FILE *f = fopen(g_getenv("GHOST_LAUNCH_OUT"), "a");
+	if (!f) return;
+	fprintf(f, "%s\n", what);
+	fclose(f);
+}
+static void activate(GApplication *app, gpointer data) { note("activate"); }
+static void open(GApplication *app, GFile **files, int n, char *hint, gpointer data) {
+	for (int i = 0; i < n; ++i) {
+		char *uri = g_file_get_uri(files[i]);
+		note(uri);
+		g_free(uri);
+	}
+}
+int main(int argc, char **argv) {
+	g_usleep(400000);
+	GApplication *app = g_application_new("org.example.GhostLaunch",
+		G_APPLICATION_IS_SERVICE | G_APPLICATION_HANDLES_OPEN);
+	g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
+	g_signal_connect(app, "open", G_CALLBACK(open), NULL);
+	g_application_set_inactivity_timeout(app, 300);
+	return g_application_run(app, argc, argv);
+}
+"""
+
+
+class OverTheBus(unittest.TestCase):
+    """An entry started over the session bus gets its request.
+
+    The launcher used to exit as soon as the launch call returned. The bus
+    then started the application and dropped the request, because its sender
+    was gone: Text Editor and Files started and opened no window in the
+    installed session.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        gio = (
+            shutil.which("pkg-config")
+            and not subprocess.run(
+                ["pkg-config", "--exists", "gio-unix-2.0"], check=False
+            ).returncode
+        )
+        if not shutil.which("cc") or not gio or not shutil.which("dbus-run-session"):
+            raise unittest.SkipTest("needs cc, pkg-config with gio and dbus-run-session")
+        cls.tmp = Path(tempfile.mkdtemp(prefix="ghost-launcher-bus-"))
+        flags = subprocess.run(
+            ["pkg-config", "--cflags", "--libs", "gio-unix-2.0"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        cls.open = cls.tmp / "ghost-open"
+        subprocess.run(
+            ["cc", "-O2", str(REPO / "compositor/open.c"), *flags, "-o", str(cls.open)], check=True
+        )
+        (cls.tmp / "app.c").write_text(BUS_APP)
+        subprocess.run(
+            ["cc", "-O2", str(cls.tmp / "app.c"), *flags, "-o", str(cls.tmp / "app")], check=True
+        )
+        data = cls.tmp / "data"
+        (data / "applications").mkdir(parents=True)
+        (data / "dbus-1/services").mkdir(parents=True)
+        (data / "applications/org.example.GhostLaunch.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Example\nExec=/bin/false %U\n"
+            "DBusActivatable=true\nMimeType=inode/directory;\n"
+        )
+        (data / "dbus-1/services/org.example.GhostLaunch.service").write_text(
+            f"[D-BUS Service]\nName=org.example.GhostLaunch\nExec={cls.tmp / 'app'}\n"
+        )
+        (cls.tmp / "config").mkdir()
+        (cls.tmp / "config/mimeapps.list").write_text(
+            "[Default Applications]\ninode/directory=org.example.GhostLaunch.desktop\n"
+        )
+        (cls.tmp / "run").mkdir(mode=0o700)
+        (cls.tmp / "folder").mkdir()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def launch(self, kind, value):
+        out = self.tmp / "requests"
+        out.unlink(missing_ok=True)
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(self.tmp),
+            "XDG_RUNTIME_DIR": str(self.tmp / "run"),
+            "XDG_DATA_HOME": str(self.tmp / "data"),
+            "XDG_DATA_DIRS": str(self.tmp / "data"),
+            "XDG_CONFIG_HOME": str(self.tmp / "config"),
+            "XDG_CONFIG_DIRS": str(self.tmp / "config"),
+            "GHOST_LAUNCH_OUT": str(out),
+        }
+        # The bus outlives the launcher by a second, as a session does, so a
+        # request the launcher left behind would still have time to arrive.
+        subprocess.run(
+            [
+                "dbus-run-session",
+                "--",
+                "sh",
+                "-c",
+                f'"{self.open}" {kind}; code=$?; sleep 1; exit $code',
+            ],
+            input=value.encode(),
+            env=env,
+            timeout=40,
+            capture_output=True,
+            check=False,
+        )
+        return out.read_text().splitlines() if out.exists() else []
+
+    def test_a_named_application_gets_its_request(self):
+        self.assertEqual(self.launch(APPLICATION, "org.example.GhostLaunch.desktop"), ["activate"])
+
+    def test_a_folder_reaches_its_default_application(self):
+        folder = self.tmp / "folder"
+        self.assertEqual(self.launch(LOCAL_FILE, str(folder)), [folder.as_uri()])
 
 
 if __name__ == "__main__":
