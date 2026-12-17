@@ -127,7 +127,9 @@ its own store (0600 under `~/.local/state/ghost-desktop/trace/`, bounded, cleare
 command) and never sent anywhere. The mark is a wordless one in the session’s top bar, so
 Ghost’s own reading of the screen does not tell a model the trace exists. It is not the
 log, the journal, the audit, shared events, a report, a diagnostic report, memory or a
-transcript. It holds no audio, nothing heard on hold and nothing of a protected field. A
+transcript. It holds no audio, nothing heard on hold and nothing of a protected field. When
+the protection of a moment is unknown, no picture is kept and the request’s words are
+withheld; a request that touched a protected field keeps none of its pictures. A
 one-time-code field is caught only when it asks for digits or a number: Chrome and Electron
 mark none, so a code typed into a plain text field can be in a picture. No
 tool, model, run, outside client, app’s text or the phone turns it on, reads it or learns
