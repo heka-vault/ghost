@@ -1842,7 +1842,8 @@ pub(super) async fn listen(
             }
             Action::Exit => return None,
             Action::Off => {
-                controls.cancel();
+                // Between requests nothing is in flight at the seat, and the
+                // compositor's Stop would wipe the note drawn below.
                 if d.mic.off(None).is_ok() {
                     // Said where the person looks, not only by the mark: with
                     // the microphone off nothing they say reaches Ghost.
