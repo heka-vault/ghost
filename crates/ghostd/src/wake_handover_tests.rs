@@ -156,6 +156,33 @@ impl Room {
     }
 }
 
+/// The wake's reading, slowed as on a slower computer: each read starts
+/// `by` after speech ended, audio queuing meanwhile as it does behind a
+/// slow read (the clean-install VM took about two seconds).
+struct Slow {
+    stt: Box<dyn Stage>,
+    by: Duration,
+}
+
+#[async_trait]
+impl Stage for Slow {
+    fn name(&self) -> &'static str {
+        "stt"
+    }
+    async fn started(&mut self, out: &Out) {
+        self.stt.started(out).await;
+    }
+    async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+        if matches!(frame, Frame::VadStopped { .. }) && direction == Direction::Down {
+            tokio::time::sleep(self.by).await;
+        }
+        self.stt.process(frame, direction, out).await;
+    }
+    async fn stopped(&mut self) {
+        self.stt.stopped().await;
+    }
+}
+
 fn silence(secs: f64) -> Vec<i16> {
     vec![0; (secs * 16_000.0) as usize]
 }
@@ -181,9 +208,17 @@ async fn first_words_after_entering_desktop_mode() {
     let speaker = ghost_voice::perf::audio::Voice::new(synth, std::path::Path::new(&cache));
     let wake = speaker.render("Hey Ghost, desktop mode.").unwrap().pcm;
     let request = speaker.render("Open the calculator.").unwrap().pcm;
+    // A first read is slow while the model warms; do it before measuring.
+    let _ = model
+        .lock()
+        .unwrap()
+        .transcribe(&ghost_infer::audio::to_f32(&request));
     let mut rows = vec![];
-    for delay in [0.3, 1.0, 2.0, 4.0] {
-        let mut row = vec![format!("{delay} s")];
+    for (slow, delay) in [0.0, 1.5]
+        .into_iter()
+        .flat_map(|slow| [0.3, 1.0, 2.0, 4.0].map(|d| (slow, d)))
+    {
+        let mut row = vec![format!("{slow} s"), format!("{delay} s")];
         for handover in [false, true] {
             let (tx, _) = tokio::sync::broadcast::channel(64);
             let room = Room(tx);
@@ -191,15 +226,25 @@ async fn first_words_after_entering_desktop_mode() {
                 let tx = room.0.clone();
                 Arc::new(move || Ok(Box::new(RoomMic(tx.subscribe())) as Box<dyn MediaIn>))
             };
+            // Only the wake's read is slowed; the desktop's own reads are not.
+            let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let stt: SttFactory = {
                 let model = model.clone();
                 Arc::new(move |params| {
-                    Box::new(ghost_voice::stt::ParakeetStt::new(
+                    let stt = Box::new(ghost_voice::stt::ParakeetStt::new(
                         model.clone(),
                         None,
                         params,
                         0.0,
-                    )) as Box<dyn Stage>
+                    )) as Box<dyn Stage>;
+                    if builds.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Box::new(Slow {
+                            stt,
+                            by: Duration::from_secs_f64(slow),
+                        })
+                    } else {
+                        stt
+                    }
                 })
             };
             let l = Arc::new(WakeListener::new(
@@ -259,13 +304,13 @@ async fn first_words_after_entering_desktop_mode() {
         }
         rows.push(row);
     }
-    println!("| said after | before | after |\n|---|---|---|");
+    println!("| wake read slowed by | request said after | before | after |\n|---|---|---|---|");
     for r in &rows {
         println!("| {} |", r.join(" | "));
     }
     for r in &rows {
         assert!(
-            r[2].starts_with("heard") || r[2].starts_with("same breath"),
+            r[3].starts_with("heard") || r[3].starts_with("same breath"),
             "{r:?}"
         );
     }
