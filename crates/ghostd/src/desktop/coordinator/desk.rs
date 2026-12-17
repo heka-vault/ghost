@@ -1505,6 +1505,12 @@ pub(super) async fn listen(
     // Only speech that began after Ghost came back from a pause is eligible.
     let mut resumed_at: Option<Instant> = None;
     ghost_voice::debug::withhold(*mode == Mode::Paused);
+    // Words said while Ghost gets ready are held, not lost: not Listening yet.
+    mark.set(if *mode == Mode::Paused {
+        State::Paused
+    } else {
+        State::Starting
+    });
     desk.warm(controls).await;
     // The first request needs the desktop model (focus, a text field). In
     // Ghost's session the seat worker starts now, not on that request.

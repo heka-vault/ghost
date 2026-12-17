@@ -196,6 +196,7 @@ async fn a_pause_holds_until_the_person_comes_back_and_keeps_nothing_heard() {
     assert_eq!(
         shown,
         [
+            State::Starting,
             State::Listening,
             State::Working,
             State::Paused,

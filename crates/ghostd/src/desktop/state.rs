@@ -27,6 +27,9 @@ use std::time::Duration;
 /// What the person sees. Every variant is a fixed word: no field for text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    /// The microphone is open and Ghost is getting ready (the first view of
+    /// the desktop): words said now are held, not lost.
+    Starting,
     /// Waiting for the next request on an open microphone.
     Listening,
     /// Speech is in progress.
@@ -47,7 +50,8 @@ pub enum State {
 }
 
 impl State {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::Starting,
         Self::Listening,
         Self::Hearing,
         Self::Working,
@@ -60,6 +64,7 @@ impl State {
 
     fn word(self) -> &'static str {
         match self {
+            Self::Starting => "starting",
             Self::Listening => "listening",
             Self::Hearing => "hearing",
             Self::Working => "working",
@@ -78,6 +83,7 @@ impl State {
     /// What the mark shows. No hover text: the bar draws only this.
     pub fn text(self) -> &'static str {
         match self {
+            Self::Starting => "\u{25cc} Starting",
             Self::Listening => "\u{25cf} Listening",
             Self::Hearing => "\u{25cf} Hearing",
             Self::Working => "\u{25cc} Working",

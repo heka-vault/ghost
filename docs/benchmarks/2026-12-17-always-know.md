@@ -37,6 +37,7 @@ The mark is one pill at the top centre of every output, drawn by a second Waybar
 
 | State | Shown when |
 |---|---|
+| ◌ Starting | The capture stream is open and Ghost waits for its first view of the desktop (up to 5 s); words said now are held |
 | ● Listening | The seat's listen loop waits on an open capture stream |
 | ● Hearing | Speech has begun (the onset or partial words) |
 | ◌ Working | A request is being decided or acted on |
