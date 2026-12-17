@@ -405,6 +405,8 @@ fn the_trace_is_reached_by_no_tool_route_or_client() {
         "ghostd/src/desktop/coordinator/desk.rs",
         "ghostd/src/desktop/coordinator/desk/trace.rs",
         "ghostd/src/desktop/worker/desk.rs",
+        // The lab rig (a test build only): GHOST_E2E_DESKTOP_TRACE.
+        "ghostd/src/desktop/coordinator/e2e.rs",
         // The uninstall list names the folder (`ghostd uninstall`).
         "ghost-core/src/leftovers.rs",
         "ghost-core/src/leftovers_tests.rs",
