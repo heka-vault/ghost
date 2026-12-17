@@ -15,7 +15,6 @@ cp -r "$here/../themes" "$work/"
 base=${GHOST_BASE:-swayfx}
 [[ $base == sway || $base == swayfx ]]
 # Keep the source pins, verification, and patch order shared with the lab.
-patch --batch --fuzz=0 -d "$work" -p1 <"$here/ozone.patch"
 if [[ $base == sway ]]; then cat "$here/pixman-drm.patch" >>"$work/01-wlroots.patch"; fi
 pieces=$here/../session.d
 cat "$pieces/03-desktop.patch" >>"$work/02-$base.patch"
