@@ -15,10 +15,19 @@ sleep 3
 "$vm" shot "$out/clean.png"
 (cd "$root/packages" && sha256sum "${files[@]}")
 tar -C "$root/packages" -cf - "${files[@]}" |
-    "$vm" ssh 'mkdir packages && tar -C packages -xf - &&
-        sudo apt-get -o DPkg::Lock::Timeout=600 update -qq &&
-        sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y ./packages/*.deb &&
-        dpkg-query -W ghost-desktop heka-ghost-desktop'
+    "$vm" ssh 'set -e
+        mkdir packages
+        tar -C packages -xf -
+        sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+        # What the dependencies pull in on this image, the browser above all.
+        apt-get -o DPkg::Lock::Timeout=600 install -s ./packages/*.deb 2>/dev/null | sed -n "s/^Inst \([^ ]*\) .*/pulls: \1/p" |
+            grep -E "fire|chrom|snap|foot|editor|nautilus|calculator" || true
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y ./packages/*.deb
+        dpkg-query -W ghost-desktop heka-ghost-desktop
+        for p in foot gnome-text-editor nautilus gnome-calculator firefox firefox-esr chromium chromium-browser; do
+            dpkg-query -W -f="dep: \${Package} \${Version} \${db:Status-Abbrev}\n" "$p" 2>/dev/null || true
+        done
+        snap list 2>/dev/null | sed -n "s/^\(firefox\|chromium\) *\([^ ]*\).*/snap: \1 \2/p"'
 "$vm" shot "$out/install.png"
 export GHOST_CACHE_DIR=$root/models
 scripts/models.sh parakeet

@@ -1,0 +1,20 @@
+{
+  "real_editor": "Open my editor.",
+  "real_line": "Write this Ghost was here.",
+  "real_line_done": "Ghost, stop dictating.",
+  "real_save_as": "Save it as notes.",
+  "real_close_it": "Close it.",
+  "real_terminal": "Start the terminal.",
+  "real_run": "Type touch hello and press enter.",
+  "real_close_window": "Close the window.",
+  "real_editor_again": "Open my editor.",
+  "real_line_again": "Write this A second note.",
+  "real_line_again_done": "Ghost, stop dictating.",
+  "real_save_close": "Save and close.",
+  "real_files": "Open files.",
+  "real_browser": "Open my browser.",
+  "real_search": "Search for new shoes.",
+  "real_site": "Go to the shoe shop.",
+  "real_apps_show": "Show me my applications.",
+  "real_apps_ask": "What applications do I have?"
+}

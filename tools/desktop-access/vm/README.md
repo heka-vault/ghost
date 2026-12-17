@@ -103,7 +103,7 @@ buffering makes these estimates. A separate recorder captures HDA playback.
 
 The lab installs GTK Cairo bindings and Electron dependencies separately
 from the product. GTK runs inside a private fixture directory with the
-session's actual Wayland socket. Calculator has a system desktop entry.
+session's actual Wayland socket. The calculator is GNOME Calculator.
 The existing Electron 44.4.2 lab runs only generated local files with
 network access blocked by its main process and Chromium sandbox disabled.
 Each score uses new events only. Tiling additionally requires the worker's
@@ -139,3 +139,26 @@ through the host vault, piping it over SSH to `ghostd passwords set`.
 The guest has no swap and both its keyring and Ghost data directories
 are tmpfs. The rig selects the in-memory Secret Service session collection before GDM,
 so this does not verify password login. Never snapshot a running guest.
+
+## Real-install checks
+
+After the ten requests the same session uses the applications the
+`ghost-desktop` package depends on, by voice ([real.json](real.json)): the
+editor (dictate a line, “save it as notes”, “close it”, then again with
+“save and close”), the terminal (“type touch hello and press enter”,
+“close the window”), Files, the browser apt installed with its fresh
+profile (“search for new shoes”, “go to the shoe shop”) and the
+application list. They are scored apart from the ten, and each effect is
+read in the VM rather than from Ghost: a process appearing or ending, a
+saved file's words, `~/hello`, QEMU's frame for the list.
+
+The browser never reaches the network for these. [sites](sites) serves
+`search.test` and `shoeshop.test` on 127.0.0.2 with a CA that only
+Firefox's enterprise policy trusts (`/etc/firefox/policies`), maps both
+names in `/etc/hosts`, and points Ghost's search address and its site
+list at them (`~/.config/ghost/desktop-roles.json`,
+`desktop-sites.json`). The served host and path are logged, and that log
+is the evidence. The install step records what apt pulled in for the
+browser dependency (`pulls:`, `dep:` and `snap:` lines in the report).
+The calculator in the ten requests is the package's own GNOME
+Calculator; the rig no longer installs a stand-in under that name.

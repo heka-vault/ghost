@@ -113,6 +113,44 @@ def checks(raw, results):
     ]
 
 
+def real_section(raw, target, heard):
+    """The applications the package depends on, as apt installed them and as used by voice."""
+    install = [
+        line.strip()
+        for line in read(raw / "install.log").splitlines()
+        if re.match(r"(pulls|dep|snap): ", line.strip())
+    ]
+    rows = [json.loads(s) for s in read(raw / "real.jsonl").splitlines()]
+    if not install and not rows:
+        return []
+    out = ["", "## Real install", ""]
+    out += [f"- {line}" for line in install] or ["- No dependency record in install.log"]
+    if not rows:
+        return out
+    passed = sum(r["passed"] for r in rows)
+    out += [
+        "",
+        f"**{passed}/{len(rows)}** real-install checks passed. Each effect is read in the VM "
+        "(a process, a saved file, the stand-in sites' log, QEMU's frame), not from Ghost.",
+        "",
+        "| Request | Result | ms | Ghost said | Expected | QEMU | Evidence |",
+        "|---|---|---:|---|---|---|---|",
+    ]
+    for row in rows:
+        name = row["name"]
+        row["said"] = heard.get("said", {}).get(name, [])
+        row["played"] = heard.get("played", {}).get(name)
+        (target / f"{name}.json").write_text(clean(json.dumps(row, indent=2) + "\n"))
+        shot = f"[image]({name}.png)" if (target / f"{name}.png").exists() else "—"
+        said = spoken(row).replace("|", "/") or "—"
+        status = "pass" if row["passed"] else ("blocked" if row.get("error") else "fail")
+        out.append(
+            f"| {row['text']} | {status} | {row.get('ms') or '—'} | {said} | {row['expected']} "
+            f"| {shot} | [log]({name}.json) |"
+        )
+    return out
+
+
 def request_of(step):
     """A request's later steps, such as `write_done`, belong to the request `write`."""
     return step.split("_")[0]
@@ -167,7 +205,7 @@ def publish(raw, mode, reports=None):
                     r"(?:heka-)?ghost-desktop\s+\d)|models ready|audio in: streaming|"
                     r"confirmation classifier:|\bERROR\b|CRITICAL|\bWARNING\b"
                     r"|Session never registered|gkr-pam:|^seat: channel retired"
-                    r"|^ghostd desktop-session-abi=",
+                    r"|^ghostd desktop-session-abi=|^pulls: |^dep: |^snap: ",
                     line,
                 )
             )
@@ -226,7 +264,9 @@ def publish(raw, mode, reports=None):
     lines += [
         "",
         " ".join(
-            f"[{p.stem}]({p.name})" for p in sorted(target.glob("*.png")) if p.stem not in PLAN
+            f"[{p.stem}]({p.name})"
+            for p in sorted(target.glob("*.png"))
+            if p.stem not in PLAN and not p.stem.startswith("real_")
         ),
         "",
         "## Requests",
@@ -287,6 +327,7 @@ def publish(raw, mode, reports=None):
         said = spoken(row).replace("|", "/") or "—"
         lines.append(f"| {words} | {status} | {was} | {duration} | {said} | {shot} | {evidence} |")
     lines += ["", "## Checks", "", *checks(raw, results)]
+    lines += real_section(raw, target, heard)
     still = [json.loads(s) for s in read(raw / "stillness.jsonl").splitlines()]
     if still:
         lines += ["", "## Stillness", ""]

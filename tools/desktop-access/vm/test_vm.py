@@ -348,3 +348,48 @@ class VoiceChecks(unittest.TestCase):
         self.assertEqual(requests_passed({**everything, "write_done": False}), (9, 10))
         # An earlier round recorded `write` alone; it is judged on that.
         self.assertEqual(requests_passed({"write": True, "save": False}), (1, 10))
+
+    def test_real_install_checks_read_the_effect_in_the_vm(self):
+        from drive import REAL, REAL_EXPECTED, real_matches
+
+        self.assertEqual(set(REAL), set(REAL_EXPECTED))
+        procs = dict.fromkeys(
+            ("gnome-calculator", "gnome-text-editor", "foot", "nautilus", "firefox"), 0
+        )
+
+        def world(**kw):
+            return dict(dict(procs=procs, texts={}, hello=False, files=[], sites=[]), **kw)
+
+        start = world()
+        editor = world(procs=dict(procs, **{"gnome-text-editor": 1}))
+        done = [["type", "", "done", "receipt", 5]]
+        for name, journal, now, before, shown, expected in [
+            ("real_editor", [], editor, start, None, True),
+            ("real_editor", [], start, start, None, False),
+            ("real_line", [], editor, editor, None, True),
+            ("real_line", [], world(texts={"notes": "x"}), editor, None, False),
+            ("real_line_done", done, editor, editor, None, True),
+            ("real_line_done", [], editor, editor, None, False),
+            ("real_save_as", [], world(texts={"notes": "Ghost was here."}), start, None, True),
+            ("real_save_as", [], world(texts={"other": "Ghost was here."}), start, None, False),
+            ("real_close_it", [], start, editor, None, True),
+            ("real_run", [], world(hello=True), start, None, True),
+            ("real_run", [], world(hello=True), world(hello=True), None, False),
+            ("real_save_close", [], world(texts={"x.txt": "A second note."}), editor, None, True),
+            ("real_save_close", [], world(texts={"x.txt": "A second note."}), start, None, False),
+            ("real_search", [], world(sites=["search.test /?q=new+shoes"]), start, None, True),
+            ("real_search", [], world(sites=["shoeshop.test /"]), start, None, False),
+            ("real_site", [], world(sites=["shoeshop.test /"]), start, None, True),
+            ("real_apps_show", [], start, start, (0, 0, 640, 480), True),
+            ("real_apps_show", [], start, start, (1200, 0, 1230, 30), False),
+            ("real_apps_ask", [], start, start, None, False),
+        ]:
+            with self.subTest(name=name, now=now, shown=shown):
+                self.assertEqual(real_matches(name, journal, True, now, before, shown), expected)
+
+    def test_the_calculator_is_the_packages_own(self):
+        procs = dict.fromkeys(("gnome-calculator",), 0)
+        start = dict(procs=procs)
+        now = dict(procs={"gnome-calculator": 1})
+        self.assertTrue(matches("calculator", {}, [], [], True, 1280, world=now, start=start))
+        self.assertFalse(matches("calculator", {}, [], [], True, 1280, world=start, start=start))

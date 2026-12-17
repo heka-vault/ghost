@@ -32,4 +32,33 @@ lines = [
     for s in log.read_text(errors="replace").splitlines()
     if s.startswith("seat:") or "audio out:" in s or "wake phrase:" in s or "ERROR" in s
 ]
-print(json.dumps(dict(events=events, journal=journal, attached=attached, lines=lines)))
+# The real applications the package depends on, by process, and what the
+# real-install checks leave behind: saved text files, the terminal's file and
+# the pages the stand-in sites served. Fixture content only.
+apps = ("gnome-calculator", "gnome-text-editor", "foot", "nautilus", "firefox")
+procs = {
+    name: len(subprocess.run(["pgrep", "-x", name], capture_output=True, text=True).stdout.split())
+    for name in apps
+}
+# Where an editor saves by default: the home folder and its usual folders.
+saved = [
+    p
+    for d in (home, home / "Documents", home / "Desktop")
+    if d.is_dir()
+    for p in d.iterdir()
+    if p.is_file() and p.suffix in ("", ".txt", ".md") and not p.name.startswith(".")
+]
+texts = {
+    str(p.relative_to(home)): p.read_text(errors="replace")[:400]
+    for p in saved
+    if p.stat().st_size <= 4096
+}
+sites = home / "sites.log"
+world = dict(
+    procs=procs,
+    texts=texts,
+    hello=(home / "hello").exists(),
+    files=sorted(str(p.relative_to(home)) for p in saved),
+    sites=sites.read_text().splitlines() if sites.exists() else [],
+)
+print(json.dumps(dict(events=events, journal=journal, attached=attached, lines=lines, world=world)))

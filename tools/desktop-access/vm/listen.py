@@ -88,7 +88,12 @@ def main(run, speech, model_dir):
     options.intra_op_num_threads = 3
     model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", model_dir, sess_options=options)
     read = lambda a: (model.recognize(a, sample_rate=RATE) or "").strip()  # noqa: E731
-    rows = [json.loads(s) for s in (run / "results.jsonl").read_text().splitlines()]
+    rows = [
+        json.loads(s)
+        for f in ("results.jsonl", "real.jsonl")
+        if (run / f).exists()
+        for s in (run / f).read_text().splitlines()
+    ]
     speaker = pcm(run / "speaker.wav")
     requests = {r["name"]: pcm(speech / f"{r['name']}.wav") for r in rows}
     lengths = {name: len(audio) / RATE for name, audio in requests.items()}

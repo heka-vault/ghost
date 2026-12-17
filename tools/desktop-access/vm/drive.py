@@ -25,7 +25,7 @@ EXPECTED = {
     ),
     "tile": "Drafts repaints in the left half",
     "find": "Two visible matching lines marked in Chat",
-    "calculator": "The Calculator fixture opens and paints",
+    "calculator": "A new GNOME Calculator process (the package's own calculator)",
     "dictate": "No input yet while dictation is still open",
     "dictate_more": "Still no input; the second sentence is dictated text, never a command",
     "dictate_done": (
@@ -36,6 +36,91 @@ EXPECTED = {
     "sidebar": "Sidebar becomes visible",
     "switch": "The selected thread changes to Release notes",
 }
+
+# Real-install checks: the applications the package depends on, opened and
+# used by voice after the ten requests. Scored apart from them.
+REAL = json.loads((HERE / "real.json").read_text())
+REAL_EXPECTED = {
+    "real_editor": "A new GNOME Text Editor process",
+    "real_line": "Nothing saved while dictation is still open",
+    "real_line_done": "Ghost reports the dictated line typed (seen in the saved file next)",
+    "real_save_as": "A file named notes holding “Ghost was here”",
+    "real_close_it": "The editor's process ends",
+    "real_terminal": "A new foot process",
+    "real_run": "The command ran: ~/hello exists",
+    "real_close_window": "The terminal's process ends",
+    "real_editor_again": "A new GNOME Text Editor process",
+    "real_line_again": "Nothing saved while dictation is still open",
+    "real_line_again_done": "Ghost reports the dictated line typed (seen in the saved file next)",
+    "real_save_close": "A new saved file holding “A second note” and the editor closed",
+    "real_files": "A new Files (nautilus) process",
+    "real_browser": "A new Firefox process",
+    "real_search": "The stand-in search page served the words new shoes",
+    "real_site": "The stand-in shoe shop page served",
+    "real_apps_show": "The application list drawn on screen",
+    "real_apps_ask": "The application list drawn on screen (silent unless asked for words)",
+}
+# Requests whose only external effect is what the compositor draws.
+SHOWN = ("real_apps_show", "real_apps_ask")
+SHOWN_AREA = 200 * 200
+
+
+def up(world, start, app):
+    return world["procs"].get(app, 0) > start["procs"].get(app, 0)
+
+
+def down(world, start, app):
+    return world["procs"].get(app, 0) < start["procs"].get(app, 0)
+
+
+def holding(world, words, start=None):
+    """A saved text file (new since `start`, when given) holding these words, any case."""
+    old = start["texts"] if start else {}
+    return any(
+        words.lower() in text.lower()
+        for path, text in world["texts"].items()
+        if old.get(path) != text
+    )
+
+
+def real_matches(name, journal, attached, world, start, shown=None):
+    if name in ("real_editor", "real_editor_again"):
+        return up(world, start, "gnome-text-editor")
+    if name in ("real_line", "real_line_again"):
+        return attached and world["texts"] == start["texts"]
+    if name in ("real_line_done", "real_line_again_done"):
+        return attached and any(r[2] == "done" for r in journal)
+    if name == "real_save_as":
+        return any(
+            p.split("/")[-1].startswith("notes") and "ghost was here" in t.lower()
+            for p, t in world["texts"].items()
+        )
+    if name == "real_close_it":
+        return down(world, start, "gnome-text-editor")
+    if name == "real_terminal":
+        return up(world, start, "foot")
+    if name == "real_run":
+        return world["hello"] and not start["hello"]
+    if name == "real_close_window":
+        return down(world, start, "foot")
+    if name == "real_save_close":
+        return holding(world, "a second note", start) and down(world, start, "gnome-text-editor")
+    if name == "real_files":
+        return up(world, start, "nautilus")
+    if name == "real_browser":
+        return up(world, start, "firefox")
+    if name == "real_search":
+        new = world["sites"][len(start["sites"]) :]
+        return any(
+            line.startswith("search.test ") and "new" in line and "shoes" in line for line in new
+        )
+    if name == "real_site":
+        return any(
+            line.startswith("shoeshop.test ") for line in world["sites"][len(start["sites"]) :]
+        )
+    if name in SHOWN:
+        return bool(shown) and (shown[2] - shown[0]) * (shown[3] - shown[1]) >= SHOWN_AREA
+    raise ValueError(name)
 
 
 # The recorder's format (`parec`'s default): 44.1 kHz, 16-bit, stereo.
@@ -73,7 +158,9 @@ def observe():
     return json.loads(vm("ssh", "python3 observe.py"))
 
 
-def matches(name, events, journal, lines, attached, width):
+def matches(name, events, journal, lines, attached, width, world=None, start=None, shown=None):
+    if name in REAL:
+        return real_matches(name, journal, attached, world, start, shown)
     drafts = events.get("drafts", [])
     lab = events.get("threads", [])
     if name == "wake":
@@ -93,7 +180,7 @@ def matches(name, events, journal, lines, attached, width):
             r[0] == "find" and r[2] == "done" for r in journal
         )
     if name == "calculator":
-        return {"open", "paint"} <= {e[0] for e in events.get("calculator", [])}
+        return bool(world) and up(world, start, "gnome-calculator")
     if name in ("dictate", "dictate_more"):
         return attached and not any(e["kind"] in ("text", "send", "sidebar", "switch") for e in lab)
     if name == "dictate_done":
@@ -128,6 +215,8 @@ def delta(before, now):
         journal=now["journal"][len(before["journal"]) :],
         lines=now["lines"][len(before["lines"]) :],
         attached=now["attached"],
+        world=now.get("world"),
+        start=before.get("world"),
     )
 
 
@@ -147,13 +236,15 @@ def step(out, name, text, width, began):
             raise RuntimeError(f"{app} did not paint or report ready")
         vm("shot", out / f"{app}.png")
     before = observe()
+    if name in SHOWN:
+        vm("shot", out / f".{name}-before.png")
     # Seconds into speaker.wav at which this request was played; listen.py
     # transcribes Ghost's speech between one request and the next.
     played = round(time.monotonic() - began, 2)
     vm("play", ROOT / "speech" / f"{name}.wav")
     start = time.monotonic()
     elapsed = first_event = None
-    while time.monotonic() - start < 11:
+    while time.monotonic() - start < 11 and name not in SHOWN:
         time.sleep(0.65)
         change = delta(before, observe())
         if first_event is None and any(change["events"].values()):
@@ -166,6 +257,8 @@ def step(out, name, text, width, began):
     time.sleep(3)
     quiet = wait_quiet(out / "speaker.wav")
     change = delta(before, observe())
+    if name in SHOWN:
+        change["shown"] = shown_region(out, name)
     passed = matches(name, width=width, **change)
     if name == "wake":
         change["events"] = before["events"]
@@ -174,7 +267,7 @@ def step(out, name, text, width, began):
     return dict(
         name=name,
         text=text,
-        expected=EXPECTED[name],
+        expected={**EXPECTED, **REAL_EXPECTED}[name],
         passed=passed,
         ms=elapsed,
         first_event_ms=first_event,
@@ -182,6 +275,22 @@ def step(out, name, text, width, began):
         quiet_wait_ms=quiet,
         **change,
     )
+
+
+def shown_region(out, name):
+    """What QEMU's frame shows changed since the request was played, or None."""
+    from PIL import Image, ImageChops
+
+    before = out / f".{name}-before.png"
+    after = out / f".{name}-after.png"
+    vm("shot", after)
+    try:
+        return ImageChops.difference(
+            Image.open(before).convert("RGB"), Image.open(after).convert("RGB")
+        ).getbbox()
+    finally:
+        before.unlink(missing_ok=True)
+        after.unlink(missing_ok=True)
 
 
 def changed(boxes):
@@ -225,23 +334,29 @@ def main(out):
     width = Image.open(out / "login.png").width
     recorder = subprocess.Popen([HERE / "vm", "record", out / "speaker.wav"])
     began = time.monotonic()
+    expected = {**EXPECTED, **REAL_EXPECTED}
     try:
-        for name, text in PLAN.items():
-            try:
-                row = step(out, name, text, width, began)
-            except (subprocess.SubprocessError, RuntimeError, ValueError) as error:
-                row = dict(
-                    name=name, text=text, expected=EXPECTED[name], passed=False, error=str(error)
-                )
-            vm("shot", out / f"{name}.png")
-            if name in ("wake", "find"):
+        for plan, results in ((PLAN, "results.jsonl"), (REAL, "real.jsonl")):
+            for name, text in plan.items():
                 try:
-                    stillness(out, f"after-{name}")
-                except (subprocess.SubprocessError, OSError) as error:
-                    print("stillness", error, flush=True)
-            with (out / "results.jsonl").open("a") as file:
-                print(json.dumps(row), file=file)
-            print(name, row["passed"], row.get("ms"), flush=True)
+                    row = step(out, name, text, width, began)
+                except (subprocess.SubprocessError, RuntimeError, ValueError) as error:
+                    row = dict(
+                        name=name,
+                        text=text,
+                        expected=expected[name],
+                        passed=False,
+                        error=str(error),
+                    )
+                vm("shot", out / f"{name}.png")
+                if name in ("wake", "find"):
+                    try:
+                        stillness(out, f"after-{name}")
+                    except (subprocess.SubprocessError, OSError) as error:
+                        print("stillness", error, flush=True)
+                with (out / results).open("a") as file:
+                    print(json.dumps(row), file=file)
+                print(name, row["passed"], row.get("ms"), flush=True)
         if recorder.poll() is not None:
             raise RuntimeError("Speaker recorder exited early")
     finally:
