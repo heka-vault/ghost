@@ -275,7 +275,16 @@ fn the_reader_names_the_failing_stage_first() {
         "heard": {"words": "save"},
         "traces": [trace("click", "Unverified", "I clicked Save once.", 5)],
         "shown": {"line": "I clicked Save once.", "kind": "note"}, "flagged": true});
+    // The installed session's ununderstood sentence: looks, a drawing and the
+    // trace's own question, nothing done, nothing shown.
+    let ununderstood = json!({"id": 5, "at": "2026-12-17T12:00:15Z", "route": "natural",
+        "heard": {"words": "make the purple elephant dance on the ceiling"},
+        "done": [{"request": "look focused"}, {"request": "answer", "detail": "Begin"},
+                 {"request": "trace moment", "outcome": "Verified"}],
+        "traces": [],
+        "shown": {"line": "", "kind": "visible success"}});
     for (r, stage, kind) in [
+        (&ununderstood, "understood", "ended in silence"),
         (&worked, "none", "worked"),
         (&silent, "understood", "ended in silence"),
         (&refused, "done", "could not find or do it"),

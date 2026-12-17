@@ -2388,11 +2388,29 @@ impl Desk {
             return;
         }
         for node in nodes {
-            let Some(frame) = self.frame(node) else {
+            let Some(mut frame) = self.frame(node) else {
                 continue;
             };
-            let current =
+            let mut current =
                 frame.fields().is_some() && same_export(frame.stamp(), self.capture.stamp(node));
+            // Not the moment's own frame yet: ask for a plain pair of this
+            // output and wait briefly for it (the reply is already sent).
+            if !current {
+                let after = self.capture.stamp(node).map_or(0, |s| s.sample_ns);
+                self.sample_on(Some(node));
+                let end = Instant::now() + Duration::from_millis(300);
+                while Instant::now() < end {
+                    sleep(Duration::from_millis(15)).await;
+                    if let Some(f) = self.frame(node)
+                        && f.fields().is_some()
+                        && f.stamp().is_some_and(|s| s.sample_ns > after)
+                    {
+                        frame = f;
+                        current = true;
+                        break;
+                    }
+                }
+            }
             let own = frame.fields().map(<[Field]>::to_vec);
             let fields = if current {
                 own.as_deref()

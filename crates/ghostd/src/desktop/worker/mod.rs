@@ -4,7 +4,7 @@
 //! a new instruction.
 mod desk;
 #[cfg(test)]
-pub(crate) use desk::{trial_encoder_sync, trial_hook_for_test};
+pub(crate) use desk::trial_hook_for_test;
 mod server;
 pub(crate) mod wire;
 

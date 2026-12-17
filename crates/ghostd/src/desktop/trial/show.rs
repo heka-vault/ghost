@@ -105,9 +105,11 @@ pub fn verdict(r: &Value) -> Verdict {
                 why,
             };
         }
-        if s(r, "route") == "natural"
+        // Nothing done and nothing shown for a request is silence, whatever
+        // looks, drawings or questions to the worker came with it.
+        if matches!(s(r, "route"), "natural" | "literal")
             && shown.trim().is_empty()
-            && r["done"].as_array().is_none_or(|d| d.is_empty())
+            && !did_something(r)
         {
             return Verdict {
                 stage: "understood",
@@ -166,6 +168,36 @@ pub fn verdict(r: &Value) -> Verdict {
         kind: "worked",
         why: String::new(),
     }
+}
+
+/// Requests to the seat that act on the desktop (not looks, drawings, the
+/// desktop model or the trace's own question).
+const ACTIONS: &[&str] = &[
+    "click",
+    "click if",
+    "type",
+    "window",
+    "manage window",
+    "launch",
+    "find",
+    "find next",
+    "open",
+    "apps",
+    "keys",
+    "focus field",
+    "drag",
+    "scroll",
+    "annotate",
+    "compose",
+];
+
+/// The request did something on the desktop.
+fn did_something(r: &Value) -> bool {
+    r["done"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|d| ACTIONS.contains(&s(d, "request")))
 }
 
 fn ms(a: u64, b: u64) -> Option<String> {
