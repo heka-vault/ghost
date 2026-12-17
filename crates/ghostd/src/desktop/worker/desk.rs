@@ -2727,6 +2727,74 @@ mod tests {
         }
     }
 
+    /// What the reader returns for rectangles of a saved plain frame: the
+    /// crop read of each and the strip read of the whole. For diagnosing a
+    /// recorded run offline; no session.
+    /// GHOST_LAB_PNG=frame.png GHOST_LAB_SCALE=2000 GHOST_LAB_RECTS='x,y,w,h;x,y,w,h' \
+    ///   cargo test -p ghostd --lib ocr_png_lab -- --ignored --nocapture
+    #[test]
+    #[ignore = "offline: set GHOST_LAB_PNG and GHOST_LAB_RECTS"]
+    fn ocr_png_lab() {
+        let path = std::env::var("GHOST_LAB_PNG").expect("GHOST_LAB_PNG");
+        let (w, h, raw) = decode(&std::fs::read(path).unwrap());
+        let n = raw.len() / (w * h) as usize;
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for p in raw.chunks(n) {
+            px.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+        let mut st = stamp([w, h]);
+        st.scale_milli = std::env::var("GHOST_LAB_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1000);
+        let frame = Frame::for_test(st, px, vec![]);
+        let rects: Vec<[u32; 4]> = std::env::var("GHOST_LAB_RECTS")
+            .unwrap()
+            .split(';')
+            .map(|r| {
+                let v: Vec<u32> = r.split(',').map(|n| n.trim().parse().unwrap()).collect();
+                [v[0], v[1], v[2], v[3]]
+            })
+            .collect();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let read = crate::desktop::perception::controls(frame.clone(), rects.clone(), vec![])
+                .await
+                .unwrap_or_default();
+            for (rect, lines) in read {
+                let words: Vec<String> = lines
+                    .iter()
+                    .map(|l| {
+                        l.words
+                            .iter()
+                            .map(|w| w.text.clone())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect();
+                println!("lab ocr crop {rect:?}: {words:?}");
+            }
+            let all = rects.iter().copied().reduce(|a, b| {
+                let x = a[0].min(b[0]);
+                let y = a[1].min(b[1]);
+                [
+                    x,
+                    y,
+                    (a[0] + a[2]).max(b[0] + b[2]) - x,
+                    (a[1] + a[3]).max(b[1] + b[3]) - y,
+                ]
+            });
+            if let Some(area) = all
+                && let Some(lines) = crate::desktop::perception::strip(frame.clone(), area).await
+            {
+                for l in lines {
+                    let words: Vec<&str> = l.words.iter().map(|w| w.text.as_str()).collect();
+                    println!("lab ocr strip {:?}: {words:?}", l.rect);
+                }
+            }
+        });
+    }
+
     fn decode(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
         let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
         let mut reader = decoder.read_info().unwrap();
