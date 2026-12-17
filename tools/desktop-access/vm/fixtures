@@ -17,5 +17,7 @@ mv main.js threads.html threads.js electron-lab/
 unzip -qo electron-v44.4.2-linux-x64.zip -d electron
 GUEST
 # The calculator is the real one the package depends on; the stand-in sites
-# serve the browser checks.
+# serve the browser checks, in Google Chrome as the default browser with a
+# fresh profile (installed before the session starts, as a person's would be).
 ./vm ssh bash -se <sites
+./vm ssh bash -se <chrome

@@ -148,6 +148,51 @@ def real_section(raw, target, heard):
             f"| {row['text']} | {status} | {row.get('ms') or '—'} | {said} | {row['expected']} "
             f"| {shot} | [log]({name}.json) |"
         )
+    return out + seen_section(rows, heard)
+
+
+def flat(text, limit=160):
+    """OCR'd words on one line, cut short: what the frame showed, as data."""
+    one = " ".join((text or "").split()).replace("|", "/")
+    return one[:limit] + ("…" if len(one) > limit else "")
+
+
+def seen_section(rows, heard):
+    """What the person saw and heard: drawn answers, live text, Chrome's start."""
+    by = {r["name"]: r for r in rows}
+    spoke = sorted(n for n, said in heard.get("said", {}).items() if any(u["text"] for u in said))
+    out = [
+        "",
+        "### What was shown and said",
+        "",
+        f"- Steps after which Ghost's speaker said anything: {len(spoke)} "
+        f"{', '.join(spoke)}".rstrip(),
+    ]
+    search = by.get("real_search", {})
+    if search:
+        switches = search.get("chrome_switches")
+        world = search.get("world") or {}
+        out.append(
+            "- Chrome's browser process after the search: "
+            + (
+                "not running"
+                if not switches
+                else f"has {', '.join(switches[0]) or 'none'};"
+                f" missing {', '.join(switches[1]) or 'none'}"
+            )
+            + f"; profile existed before: {bool((search.get('start') or {}).get('chrome_profile'))}"
+            + f"; Chrome processes: {world.get('procs', {}).get('chrome', 0)}"
+        )
+        out.append(f"- Frame after the search (OCR): {flat(search.get('seen'))}")
+    live = by.get("real_draft_words", {})
+    if live:
+        out.append(f"- Frame while the sentence was being said (OCR): {flat(live.get('while'))}")
+        out.append(f"- Frame after it settled (OCR): {flat(live.get('seen'))}")
+    for name in ("real_unknown", "real_stop", "real_apps_ask"):
+        row = by.get(name)
+        if row:
+            drawn = " ⟶ ".join(flat(t, 120) for t in row.get("drawn", [])) or "nothing new"
+            out.append(f"- Drawn after “{row['text']}” (OCR): {drawn}")
     return out
 
 

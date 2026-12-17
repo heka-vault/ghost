@@ -12,10 +12,20 @@
   "real_line_again_done": "Ghost, stop dictating.",
   "real_save_close": "Save and close.",
   "real_files": "Open files.",
-  "real_browser": "Open my browser.",
   "real_search": "Search for new shoes.",
   "real_site": "Go to the shoe shop.",
   "real_site_domain": "Go to shoeshop dot test.",
+  "real_browser": "Open my browser.",
   "real_apps_show": "Show me my applications.",
-  "real_apps_ask": "What applications do I have?"
+  "real_apps_ask": "What applications do I have?",
+  "real_editor_live": "Open my editor.",
+  "real_draft_intro": "I'm going to write a short note about the heating.",
+  "real_draft_words": "The heating works again and the plumber came on Tuesday.",
+  "real_draft_save": "Save it as heating.",
+  "real_unknown": "Make the purple elephant dance on the ceiling.",
+  "real_stop": "Stop.",
+  "real_hey": "Hey Ghost.",
+  "real_calculator_again": "Open the calculator.",
+  "real_terminal_open": "Open the terminal.",
+  "real_apps_my": "Show my applications."
 }

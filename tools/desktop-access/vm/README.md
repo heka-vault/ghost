@@ -152,9 +152,25 @@ application list. They are scored apart from the ten, and each effect is
 read in the VM rather than from Ghost: a process appearing or ending, a
 saved file's words, `~/hello`, QEMU's frame for the list.
 
+From cycle 5 they also cover live text (a natural draft into the editor,
+read off QEMU's frames by OCR while it is said and after), a request
+Ghost cannot understand (what is drawn), “Stop” (“Stopped” drawn) and
+“Hey Ghost” followed by the calculator, the terminal and the list. The
+rig closes the calculator and terminal before “Hey Ghost”, by `pkill`.
+Spoken replies are off by default from cycle 5, so the report lists the
+steps after which the speaker said anything at all.
+
+[chrome](chrome) installs Google Chrome in the guest from Google's own
+package and makes it the default browser before the session starts, with
+no profile, so the first search is in a fresh profile. The report gives
+the switches its browser process was started with and the OCR'd frame
+after the search (any first-run screen fails the check). Firefox stays
+installed, as apt pulled it.
+
 The browser never reaches the network for these. [sites](sites) serves
 `search.test` and `shoeshop.test` on 127.0.0.2 with a CA that only
-Firefox's enterprise policy trusts (`/etc/firefox/policies`), maps both
+Firefox's enterprise policy (`/etc/firefox/policies`) and the user's NSS
+store (`~/.pki/nssdb`, read by Chrome; not its profile) trust, maps both
 names in `/etc/hosts`, and points Ghost's search address and its site
 list at them (`~/.config/ghost/desktop-roles.json`,
 `desktop-sites.json`). The served host and path are logged, and that log

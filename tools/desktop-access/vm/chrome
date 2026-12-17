@@ -1,0 +1,19 @@
+#!/bin/bash
+# Disposable guest only: Google Chrome as the person's default browser, with a
+# profile it has never opened, for the fresh-profile search check. The stand-in
+# sites' CA goes into the user's NSS store (~/.pki), which is not the profile.
+set -euo pipefail
+test "$(id -un)" = tester
+deb=$(mktemp -d)
+curl -fsSL --retry 3 -o "$deb/chrome.deb" \
+    https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q \
+    "$deb/chrome.deb" libnss3-tools >/dev/null
+rm -r "$deb"
+echo "chrome: $(google-chrome-stable --version)"
+mkdir -p "$HOME/.pki/nssdb"
+certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password 2>/dev/null || true
+certutil -d "sql:$HOME/.pki/nssdb" -A -t C,, -n SiteCA -i "$HOME/sites/ca.crt"
+xdg-mime default google-chrome.desktop x-scheme-handler/https x-scheme-handler/http text/html
+echo "default browser: $(xdg-mime query default x-scheme-handler/https)"
+test ! -e "$HOME/.config/google-chrome"

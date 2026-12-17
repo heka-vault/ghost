@@ -2,9 +2,12 @@
 
 import array
 import json
+import re
 import subprocess
 import sys
+import threading
 import time
+import wave
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -54,16 +57,51 @@ REAL_EXPECTED = {
     "real_line_again_done": "Ghost reports the dictated line typed (seen in the saved file next)",
     "real_save_close": "A new saved file holding “A second note” and the editor closed",
     "real_files": "A new Files window",
-    "real_browser": "A new Firefox process",
-    "real_search": "The stand-in search page served the words new shoes",
+    "real_search": (
+        "The stand-in search page served the words new shoes, in Chrome started"
+        " from a fresh profile with no first-run window"
+    ),
     "real_site": "The stand-in shoe shop page served (a site named in Ghost's site list)",
     "real_site_domain": "The stand-in shoe shop page served (the domain spelled out)",
+    "real_browser": "A new Chrome window (more Chrome processes)",
     "real_apps_show": "The application list drawn on screen",
     "real_apps_ask": "The application list drawn on screen (silent unless asked for words)",
+    "real_editor_live": "A Text Editor window open",
+    "real_draft_intro": "Nothing typed: the introduction supplies no content",
+    "real_draft_words": (
+        "The words appear while being said and are in the editor once (QEMU's frames, read by OCR)"
+    ),
+    "real_draft_save": "A file named heating holding the sentence once",
+    "real_unknown": "Something drawn for the person (an answer, a question or a note)",
+    "real_stop": "“Stopped” drawn",
+    "real_hey": "Desktop mode stays: no ordinary voice session starts",
+    "real_calculator_again": "A new GNOME Calculator process",
+    "real_terminal_open": "A new foot process",
+    "real_apps_my": "The application list drawn on screen",
 }
 # Requests whose only external effect is what the compositor draws.
-SHOWN = ("real_apps_show", "real_apps_ask")
+SHOWN = ("real_apps_show", "real_apps_ask", "real_apps_my", "real_unknown", "real_stop")
 SHOWN_AREA = 200 * 200
+# Before "Hey Ghost": the rig closes the calculator and terminal earlier steps
+# left open, so opening them again is a new process. Not by voice.
+PREPARE = {"real_hey": "pkill -x gnome-calculator; pkill -x foot; true"}
+# Chrome's first-run screens and questions, as words they show.
+FIRST_RUN = (
+    "welcome to chrome",
+    "make chrome your own",
+    "sign in to chrome",
+    "choose your search engine",
+    "set as default",
+    "turn on sync",
+    "enhanced ad privacy",
+)
+CHROME_SWITCHES = (
+    "--ozone-platform=wayland",
+    "--enable-wayland-ime",
+    "--wayland-text-input-version=3",
+    "--no-first-run",
+)
+LIVE_WORDS = "the plumber came on tuesday"
 
 
 def up(world, start, app):
@@ -92,7 +130,57 @@ def holding(world, words, start=None):
     )
 
 
-def real_matches(name, journal, attached, world, start, shown=None):
+def ocr(path):
+    """Words QEMU's frame shows, read by tesseract on the host; empty without it."""
+    try:
+        return subprocess.run(
+            ["tesseract", str(path), "stdout"], capture_output=True, text=True, timeout=30
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def words(text):
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def chrome_started(world):
+    """(the browser process's switches present, missing) for Chrome, or None."""
+    for args in world.get("chrome", []):
+        return [a for a in CHROME_SWITCHES if a in args], [
+            a for a in CHROME_SWITCHES if a not in args
+        ]
+    return None
+
+
+def real_matches(name, journal, attached, world, start, shown=None, lines=(), seen=None):
+    if name in ("real_editor_live",):
+        return world.get("windows", {}).get("TextEditor", 0) >= 1
+    if name == "real_draft_intro":
+        return attached and world["texts"] == start["texts"]
+    if name == "real_draft_words":
+        # Typed once and in the editor, read off QEMU's frame after it settled.
+        return bool(seen) and words(seen).count(LIVE_WORDS) == 1
+    if name == "real_draft_save":
+        return any(
+            p.split("/")[-1].startswith("heating") and words(t).count(LIVE_WORDS) == 1
+            for p, t in world["texts"].items()
+        )
+    if name == "real_hey":
+        return not any(" start (" in s for s in lines)
+    if name == "real_calculator_again":
+        return up(world, start, "gnome-calculator")
+    if name == "real_terminal_open":
+        return up(world, start, "foot")
+    if name == "real_stop":
+        return bool(seen) and "stopped" in words(seen).split()
+    if name == "real_unknown":
+        # A note is smaller than a list; the panel's clock is smaller still.
+        return (
+            bool(shown)
+            and (shown[2] - shown[0]) * (shown[3] - shown[1]) >= 80 * 30
+            and bool(seen and seen.strip())
+        )
     if name == "real_editor":
         return opened(world, start, "TextEditor")
     if name == "real_editor_again":
@@ -120,11 +208,19 @@ def real_matches(name, journal, attached, world, start, shown=None):
     if name == "real_files":
         return opened(world, start, "Nautilus")
     if name == "real_browser":
-        return up(world, start, "firefox")
+        return up(world, start, "chrome")
     if name == "real_search":
         new = world["sites"][len(start["sites"]) :]
-        return any(
+        served = any(
             line.startswith("search.test ") and "new" in line and "shoes" in line for line in new
+        )
+        switches = chrome_started(world)
+        first_run = seen is not None and any(w in words(seen) for w in FIRST_RUN)
+        return (
+            served
+            and not start.get("chrome_profile")
+            and bool(switches)
+            and not (switches[1] or first_run)
         )
     if name in ("real_site", "real_site_domain"):
         new = world["sites"][len(start["sites"]) :]
@@ -176,9 +272,11 @@ def observe(tries=4):
             time.sleep(2)
 
 
-def matches(name, events, journal, lines, attached, width, world=None, start=None, shown=None):
+def matches(
+    name, events, journal, lines, attached, width, world=None, start=None, shown=None, seen=None
+):
     if name in REAL:
-        return real_matches(name, journal, attached, world, start, shown)
+        return real_matches(name, journal, attached, world, start, shown, lines, seen)
     drafts = events.get("drafts", [])
     lab = events.get("threads", [])
     if name == "wake":
@@ -256,20 +354,34 @@ def step(out, name, text, width, began):
         else:
             raise RuntimeError(f"{app} did not paint or report ready")
         vm("shot", out / f"{app}.png")
+    if name in PREPARE:
+        vm("ssh", PREPARE[name])
+        time.sleep(2)
     before = observe()
     if name in SHOWN:
         vm("shot", out / f".{name}-before.png")
+    mid = None
+    if name == "real_draft_words":
+        # Live text: a frame while the sentence is still being said.
+        with wave.open(str(ROOT / "speech" / f"{name}.wav")) as w:
+            length = w.getnframes() / w.getframerate()
+        mid = threading.Timer(length * 0.8, vm, ("shot", out / f"{name}-while.png"))
+        mid.start()
     # Seconds into speaker.wav at which this request was played; listen.py
     # transcribes Ghost's speech between one request and the next.
     played = round(time.monotonic() - began, 2)
     vm("play", ROOT / "speech" / f"{name}.wav")
     start = time.monotonic()
     elapsed = first_event = None
+    drawn = []
     while time.monotonic() - start < 11:
         if name in SHOWN:
-            # What the compositor draws: QEMU's frame, polled as the others are.
-            region = shown_region(out, name, keep=True)
-            if matches(name, width=width, shown=region, **delta(before, observe())):
+            # What the compositor draws: QEMU's frame, polled as the others are,
+            # and the words on it while it differs from before the request.
+            region, text = shown_region(out, name, keep=True, read=True)
+            if region and text.strip() and text not in drawn:
+                drawn.append(text)
+            if matches(name, width=width, shown=region, seen=text, **delta(before, observe())):
                 elapsed = round((time.monotonic() - start) * 1000)
                 break
             continue
@@ -287,9 +399,22 @@ def step(out, name, text, width, began):
     # A visible success is silent, so quiet alone does not say Ghost is done.
     # The real-install checks also wait for the seat's activity to settle.
     settle = wait_settled() if name in REAL else None
+    if mid:
+        mid.join()
     change = delta(before, observe())
     if name in SHOWN:
-        change["shown"] = shown_region(out, name)
+        change["shown"] = shown_region(out, name)[0]
+        change["drawn"] = drawn
+    seen = None
+    if name in ("real_draft_words", "real_search"):
+        vm("shot", out / f".{name}-settled.png")
+        seen = ocr(out / f".{name}-settled.png")
+        (out / f".{name}-settled.png").unlink()
+        change["seen"] = seen
+    if name == "real_draft_words" and (out / f"{name}-while.png").exists():
+        change["while"] = ocr(out / f"{name}-while.png")
+    if name in ("real_search", "real_browser"):
+        change["chrome_switches"] = chrome_started(change["world"] or {})
     passed = matches(name, width=width, **change)
     if name in SHOWN and elapsed is not None:
         # Drawn while polled: a list hidden again since still showed.
@@ -312,17 +437,20 @@ def step(out, name, text, width, began):
     )
 
 
-def shown_region(out, name, keep=False):
-    """What QEMU's frame shows changed since the request was played, or None."""
+def shown_region(out, name, keep=False, read=False):
+    """(what QEMU's frame shows changed since the request was played or None, its words)."""
     from PIL import Image, ImageChops
 
     before = out / f".{name}-before.png"
     after = out / f".{name}-after.png"
     vm("shot", after)
     try:
-        return ImageChops.difference(
+        region = ImageChops.difference(
             Image.open(before).convert("RGB"), Image.open(after).convert("RGB")
         ).getbbox()
+        if not (read and region):
+            return region, ""
+        return region, ocr(after)
     finally:
         if not keep:
             before.unlink(missing_ok=True)

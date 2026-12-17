@@ -42,8 +42,10 @@ lines = [
 # the pages the stand-in sites served. Fixture content only.
 # By executable, not by name: the kernel cuts a process name to 15 characters
 # ("gnome-text-edit"), so `pgrep -x gnome-text-editor` never matches.
-apps = ("gnome-calculator", "gnome-text-editor", "foot", "nautilus", "firefox")
+apps = ("gnome-calculator", "gnome-text-editor", "foot", "nautilus", "firefox", "chrome")
 procs = dict.fromkeys(apps, 0)
+# Chrome's browser process (not its helpers): how the session started it.
+chrome = []
 for proc in Path("/proc").iterdir():
     try:
         exe = Path(os.readlink(proc / "exe")).name
@@ -51,6 +53,14 @@ for proc in Path("/proc").iterdir():
         continue
     if exe in procs:
         procs[exe] += 1
+    if exe == "chrome":
+        try:
+            args = (proc / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        args = [a.decode(errors="replace") for a in args if a]
+        if not any(a.startswith("--type=") for a in args):
+            chrome.append(args)
 # Where an editor saves by default: the home folder and its usual folders.
 saved = [
     p
@@ -82,6 +92,8 @@ world = dict(
     windows=windows,
     texts=texts,
     hello=(home / "hello").exists(),
+    chrome=chrome,
+    chrome_profile=(home / ".config/google-chrome").exists(),
     files=sorted(str(p.relative_to(home)) for p in saved),
     sites=sites.read_text().splitlines() if sites.exists() else [],
 )

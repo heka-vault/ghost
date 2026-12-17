@@ -339,6 +339,14 @@ class VoiceChecks(unittest.TestCase):
             )
 
         start = world()
+        ozone = [
+            "/opt/google/chrome/chrome",
+            "--ozone-platform=wayland",
+            "--enable-wayland-ime",
+            "--wayland-text-input-version=3",
+            "--no-first-run",
+            "https://search.test/?q=new+shoes",
+        ]
         editor = world(windows={"TextEditor": 1})
         done = [["type", "", "done", "receipt", 5]]
         for name, journal, now, before, shown, expected in [
@@ -365,8 +373,40 @@ class VoiceChecks(unittest.TestCase):
             ("real_run", [], world(hello=True), world(hello=True), None, False),
             ("real_save_close", [], world(texts={"x.txt": "A second note."}), editor, None, True),
             ("real_save_close", [], world(texts={"x.txt": "A second note."}), start, None, False),
-            ("real_search", [], world(sites=["search.test /?q=new+shoes"]), start, None, True),
-            ("real_search", [], world(sites=["shoeshop.test /"]), start, None, False),
+            (
+                "real_search",
+                [],
+                world(sites=["search.test /?q=new+shoes"], chrome=[ozone]),
+                start,
+                None,
+                True,
+            ),
+            # Served, but by a browser started without the session's switches.
+            (
+                "real_search",
+                [],
+                world(sites=["search.test /?q=new+shoes"], chrome=[["chrome", "--no-first-run"]]),
+                start,
+                None,
+                False,
+            ),
+            ("real_search", [], world(sites=["search.test /?q=new+shoes"]), start, None, False),
+            (
+                "real_search",
+                [],
+                world(sites=["shoeshop.test /"], chrome=[ozone]),
+                start,
+                None,
+                False,
+            ),
+            (
+                "real_search",
+                [],
+                world(sites=["search.test /?q=new+shoes"], chrome=[ozone]),
+                world(chrome_profile=True),
+                None,
+                False,
+            ),
             ("real_site", [], world(sites=["shoeshop.test /"]), start, None, True),
             ("real_site_domain", [], world(sites=["shoeshop.test /"]), start, None, True),
             ("real_editor_again", [], editor, editor, None, True),
@@ -377,6 +417,39 @@ class VoiceChecks(unittest.TestCase):
         ]:
             with self.subTest(name=name, now=now, shown=shown):
                 self.assertEqual(real_matches(name, journal, True, now, before, shown), expected)
+
+    def test_cycle_5_checks_read_frames_and_the_session(self):
+        from drive import real_matches
+
+        def world(**kw):
+            return dict(dict(procs={"gnome-calculator": 0, "foot": 0}, texts={}, windows={}), **kw)
+
+        start = world()
+        typed = "Notes\nThe heating works again and the plumber came on Tuesday.\n"
+        twice = typed + "the plumber came on Tuesday"
+        ordinary = "INFO session 0f start (desk)"
+        for name, now, shown, lines, seen, expected in [
+            ("real_draft_words", start, None, (), typed, True),
+            ("real_draft_words", start, None, (), twice, False),
+            ("real_draft_words", start, None, (), "Notes", False),
+            ("real_draft_save", world(texts={"heating": typed}), None, (), None, True),
+            ("real_draft_save", world(texts={"heating": twice}), None, (), None, False),
+            ("real_stop", start, (0, 0, 90, 30), (), "Stopped", True),
+            ("real_stop", start, (0, 0, 90, 30), (), "Stop", False),
+            ("real_unknown", start, (0, 0, 300, 80), (), "I didn't understand", True),
+            # The panel's clock ticking over is not something shown.
+            ("real_unknown", start, (1200, 0, 1240, 20), (), "10:42", False),
+            ("real_unknown", start, None, (), None, False),
+            ("real_hey", start, None, ['INFO wake phrase: "hey ghost"'], None, True),
+            ("real_hey", start, None, [ordinary], None, False),
+            ("real_calculator_again", world(procs={"gnome-calculator": 1}), None, (), None, True),
+            ("real_terminal_open", world(procs={"foot": 1}), None, (), None, True),
+            ("real_terminal_open", start, None, (), None, False),
+        ]:
+            with self.subTest(name=name, seen=seen, lines=lines):
+                self.assertEqual(
+                    real_matches(name, [], True, now, start, shown, lines, seen), expected
+                )
 
     def test_the_calculator_is_the_packages_own(self):
         procs = dict.fromkeys(("gnome-calculator",), 0)

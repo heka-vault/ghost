@@ -30,11 +30,11 @@ finish() {
         "$dir/vm" ssh 'sudo journalctl -b -u gdm -o cat; journalctl --user -b -u drafts -u chat -u threads -o cat' >"$out/guest.log" 2>&1
         # The real applications: how each was started and whether it failed.
         "$dir/vm" ssh 'journalctl --user -b -o cat --no-pager |
-            grep -iE "text-?editor|firefox|nautilus|calculator|foot|dbus-.*activat|app-" | tail -150;
-            ps -eo pid,etimes,comm,args | grep -E "text-editor|firefox|nautilus|calculator|foot" | grep -v grep
+            grep -iE "text-?editor|firefox|chrome|nautilus|calculator|foot|dbus-.*activat|app-" | tail -150;
+            ps -eo pid,etimes,comm,args | grep -E "text-editor|firefox|chrome|nautilus|calculator|foot" | grep -v -- "--type=" | grep -v grep
             for m in text/plain x-scheme-handler/https inode/directory; do echo "default $m: $(xdg-mime query default $m)"; done
             ls /usr/share/applications /usr/local/share/applications ~/.local/share/applications 2>/dev/null |
-                grep -iE "edit|vim|nano|emacs|term|foot|firefox|calc|nautilus"' \
+                grep -iE "edit|vim|nano|emacs|term|foot|firefox|chrome|calc|nautilus"' \
             >"$out/apps.log" 2>&1
         if [[ $mode == offline ]]; then
             "$dir/vm" ssh 'sudo journalctl -u fixture-jev -o cat | grep "^fixture Jev"' >"$out/jev.txt"
