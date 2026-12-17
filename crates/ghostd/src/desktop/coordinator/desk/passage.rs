@@ -401,9 +401,13 @@ impl Desk {
             if dictation::opening(words).is_some() || !intent::addressed(words) {
                 return Ok(Endpoint::Route);
             }
-            let Some(d) = controls
-                .world()
-                .filter(|d| d.focused.is_some() && !d.field.is_some_and(|f| f.protected))
+            // A worker started again has no model yet: wait for it, briefly.
+            let desktop = match controls.world() {
+                Some(d) => Some(d),
+                None => controls.ready(Duration::from_secs(3)).await,
+            };
+            let Some(d) =
+                desktop.filter(|d| d.focused.is_some() && !d.field.is_some_and(|f| f.protected))
             else {
                 return Ok(Endpoint::Route);
             };

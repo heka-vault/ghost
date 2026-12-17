@@ -388,6 +388,13 @@ trait Controls: Send {
     fn seat_mode(&self) -> bool {
         false
     }
+    /// The desktop model, waiting at most `within` for the first one. In
+    /// Ghost's session the seat worker is started for it, so the first
+    /// request after login does not find the model missing. None when
+    /// there is no session or it is not ready in time.
+    async fn ready(&mut self, _within: Duration) -> Option<Arc<super::world::Desktop>> {
+        self.world()
+    }
     /// One request to the seat worker. None without Ghost's session.
     async fn seat(&mut self, _request: super::seat::Request) -> Option<super::seat::Reply> {
         None
@@ -665,6 +672,35 @@ impl Controls for Local {
 
     fn seat_mode(&self) -> bool {
         self.seat_stop.is_some()
+    }
+
+    async fn ready(&mut self, within: Duration) -> Option<Arc<super::world::Desktop>> {
+        if !self.seat_mode() {
+            return self.world();
+        }
+        let started = Instant::now();
+        // The worker's own start is bounded by its deadlines; never drop
+        // it half started.
+        let mut changes = self.seat_worker().await.ok()?.world_changes();
+        let left = within.saturating_sub(started.elapsed());
+        let ready = tokio::time::timeout(left, changes.wait_for(Option::is_some))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|d| d.clone());
+        if std::env::var_os("GHOST_SEAT_DEBUG").is_some() {
+            // Numbers only.
+            eprintln!(
+                "seat: desktop model {} after {} ms",
+                if ready.is_some() {
+                    "ready"
+                } else {
+                    "not ready"
+                },
+                started.elapsed().as_millis()
+            );
+        }
+        ready
     }
 
     async fn seat(&mut self, request: super::seat::Request) -> Option<super::seat::Reply> {

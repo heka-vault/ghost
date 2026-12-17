@@ -199,8 +199,12 @@ impl Live {
         let mut pushed_apps = 0;
         let mut fingerprint = catalog_fingerprint();
         let mut scanned = Instant::now();
+        let mut first = true;
         while self.running.load(Ordering::Relaxed) {
-            seen = self.signal.wait(seen, IDLE).max(seen);
+            // Read at once on start: the first request may be waiting.
+            if !std::mem::take(&mut first) {
+                seen = self.signal.wait(seen, IDLE).max(seen);
+            }
             if !self.running.load(Ordering::Relaxed) {
                 break;
             }

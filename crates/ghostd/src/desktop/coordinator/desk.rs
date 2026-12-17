@@ -1393,6 +1393,9 @@ pub(super) fn strip_address(words: &str) -> String {
     ADDRESS.replace(words, "").into_owned()
 }
 
+/// The most the session waits for the desktop model at its start.
+const READY: Duration = Duration::from_secs(5);
+
 /// What the end-to-end proof's recognizer heard, for its failure ledger:
 /// fixture speech in a test build only.
 #[cfg(test)]
@@ -1410,6 +1413,9 @@ pub(super) async fn listen(
     desk: &mut Desk,
 ) -> Option<PassiveWake> {
     desk.warm(controls).await;
+    // The first request needs the desktop model (focus, a text field). In
+    // Ghost's session the seat worker starts now, not on that request.
+    let _ = controls.ready(READY).await;
     let mut last: Option<(u64, u32)> = None;
     let mut deferred = std::collections::VecDeque::from_iter(desk.opening_answer.take());
     let mut recording = None;
