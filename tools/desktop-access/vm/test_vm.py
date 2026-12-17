@@ -432,6 +432,8 @@ class VoiceChecks(unittest.TestCase):
             ("real_draft_words", start, None, (), typed, True),
             ("real_draft_words", start, None, (), twice, False),
             ("real_draft_words", start, None, (), "Notes", False),
+            ("real_replace", start, None, (), "Meet Alex at noon to review the checklist.", True),
+            ("real_replace", start, None, (), "Meet Alex at noon", False),
             ("real_draft_save", world(texts={"heating": typed}), None, (), None, True),
             ("real_draft_save", world(texts={"heating": twice}), None, (), None, False),
             ("real_stop", start, (0, 0, 90, 30), (), "Stopped", True),

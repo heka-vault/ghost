@@ -127,10 +127,11 @@ def real_section(raw, target, heard):
     out += [f"- {line}" for line in install] or ["- No dependency record in install.log"]
     if not rows:
         return out
-    passed = sum(r["passed"] for r in rows)
+    scored = [r for r in rows if not r.get("unscored")]
+    passed = sum(r["passed"] for r in scored)
     out += [
         "",
-        f"**{passed}/{len(rows)}** real-install checks passed. Each effect is read in the VM "
+        f"**{passed}/{len(scored)}** real-install checks passed. Each effect is read in the VM "
         "(a process, a saved file, the stand-in sites' log, QEMU's frame), not from Ghost.",
         "",
         "| Request | Result | ms | Ghost said | Expected | QEMU | Evidence |",
@@ -144,6 +145,8 @@ def real_section(raw, target, heard):
         shot = f"[image]({name}.png)" if (target / f"{name}.png").exists() else "—"
         said = spoken(row).replace("|", "/") or "—"
         status = "pass" if row["passed"] else ("blocked" if row.get("error") else "fail")
+        if row.get("unscored"):
+            status = "not scored"
         out.append(
             f"| {row['text']} | {status} | {row.get('ms') or '—'} | {said} | {row['expected']} "
             f"| {shot} | [log]({name}.json) |"
@@ -187,10 +190,11 @@ def seen_section(rows, heard):
     for row in rows:
         if row.get("prepared"):
             out.append(f"- Before “{row['text']}” the rig did this, not Ghost: {row['prepared']}")
-    live = by.get("real_draft_words", {})
-    if live:
-        out.append(f"- Frame while the sentence was being said (OCR): {flat(live.get('while'))}")
-        out.append(f"- Frame after it settled (OCR): {flat(live.get('seen'))}")
+    for name in ("real_draft_words", "real_replace"):
+        live = by.get(name)
+        if live:
+            out.append(f"- “{live['text']}” while being said (OCR): {flat(live.get('while'))}")
+            out.append(f"- … after it settled (OCR): {flat(live.get('seen'))}")
     for name in ("real_unknown", "real_stop", "real_apps_ask"):
         row = by.get(name)
         if row:

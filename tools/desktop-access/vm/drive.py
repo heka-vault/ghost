@@ -71,8 +71,13 @@ REAL_EXPECTED = {
     "real_draft_words": (
         "The words appear while being said and are in the editor once (QEMU's frames, read by OCR)"
     ),
-    "real_draft_save": "A file named heating holding the sentence once",
+    "real_replace": (
+        "The editor holds “Meet Alex at noon to review the checklist.” once"
+        " (QEMU's frames, read by OCR)"
+    ),
+    "real_draft_save": "A file named heating holding the dictated words once",
     "real_unknown": "Something drawn for the person (an answer, a question or a note)",
+    "real_stop_files": "(Played so that Stop has something to stop; not scored on its own)",
     "real_stop": "“Stopped” drawn",
     "real_hey": "Desktop mode stays: no ordinary voice session starts",
     "real_calculator_again": "A new GNOME Calculator process",
@@ -82,6 +87,9 @@ REAL_EXPECTED = {
 # Requests whose only external effect is what the compositor draws.
 SHOWN = ("real_apps_show", "real_apps_ask", "real_apps_my", "real_unknown", "real_stop")
 SHOWN_AREA = 200 * 200
+# Played and left running: the next request follows at once, as a person
+# saying Stop while Ghost is still working would.
+NO_WAIT = ("real_stop_files",)
 # Before "Hey Ghost": the rig closes the calculator and terminal earlier steps
 # left open, so opening them again is a new process. Not by voice.
 # (The kernel cuts a process name to 15 characters.) Before live text, an editor
@@ -110,6 +118,9 @@ CHROME_SWITCHES = (
     "--no-first-run",
 )
 LIVE_WORDS = "the plumber came on tuesday"
+# The cycle 5 acceptance wording (ns-l1): the text follows a fixed opening.
+REPLACE_WORDS = "meet alex at noon to review the checklist"
+LIVE = {"real_draft_words": LIVE_WORDS, "real_replace": REPLACE_WORDS}
 
 
 def up(world, start, app):
@@ -166,12 +177,13 @@ def real_matches(name, journal, attached, world, start, shown=None, lines=(), se
         return world.get("windows", {}).get("TextEditor", 0) >= 1
     if name == "real_draft_intro":
         return attached and world["texts"] == start["texts"]
-    if name == "real_draft_words":
+    if name in LIVE:
         # Typed once and in the editor, read off QEMU's frame after it settled.
-        return bool(seen) and words(seen).count(LIVE_WORDS) == 1
+        return bool(seen) and words(seen).count(LIVE[name]) == 1
     if name == "real_draft_save":
         return any(
-            p.split("/")[-1].startswith("heating") and words(t).count(LIVE_WORDS) == 1
+            p.split("/")[-1].startswith("heating")
+            and any(words(t).count(w) == 1 for w in LIVE.values())
             for p, t in world["texts"].items()
         )
     if name == "real_hey":
@@ -371,7 +383,7 @@ def step(out, name, text, width, began):
     if name in SHOWN:
         vm("shot", out / f".{name}-before.png")
     mid = None
-    if name == "real_draft_words":
+    if name in LIVE:
         # Live text: a frame while the sentence is still being said.
         with wave.open(str(ROOT / "speech" / f"{name}.wav")) as w:
             length = w.getnframes() / w.getframerate()
@@ -384,14 +396,48 @@ def step(out, name, text, width, began):
     start = time.monotonic()
     elapsed = first_event = None
     drawn = []
-    while time.monotonic() - start < 11:
+    if name in NO_WAIT:
+        time.sleep(1)
+        return dict(
+            name=name,
+            text=text,
+            expected=REAL_EXPECTED[name],
+            passed=True,
+            unscored=True,
+            played=played,
+        )
+    if name == "real_stop":
+        # A receipt can be brief: frames as fast as QEMU gives them, read after.
+        frames = []
+        while time.monotonic() - start < 6:
+            frame = out / f".{name}-{len(frames)}.png"
+            vm("shot", frame)
+            frames.append((round((time.monotonic() - start) * 1000), frame))
+        from PIL import Image, ImageChops
+
+        first = Image.open(out / f".{name}-before.png").convert("RGB")
+        for ms, frame in frames:
+            box = ImageChops.difference(first, Image.open(frame).convert("RGB")).getbbox()
+            if box and (box[2] - box[0]) * (box[3] - box[1]) >= 80 * 30:
+                x0, y0, x1, y1 = box
+                crop = out / f".{name}-crop.png"
+                Image.open(frame).crop((max(x0 - 8, 0), max(y0 - 8, 0), x1 + 8, y1 + 8)).save(crop)
+                read = ocr(crop)
+                crop.unlink()
+                if read.strip() and read not in drawn:
+                    drawn.append(read)
+                if elapsed is None and "stopped" in words(read).split():
+                    elapsed = ms
+                    frame.rename(out / f"{name}-stopped.png")
+            frame.unlink(missing_ok=True)
+    while time.monotonic() - start < 11 and name != "real_stop":
         if name in SHOWN:
             # What the compositor draws: QEMU's frame, polled as the others are,
             # and the words on it while it differs from before the request.
-            region, text = shown_region(out, name, keep=True, read=True)
-            if region and text.strip() and text not in drawn:
-                drawn.append(text)
-            if matches(name, width=width, shown=region, seen=text, **delta(before, observe())):
+            region, read = shown_region(out, name, keep=True, read=True)
+            if region and read.strip() and read not in drawn:
+                drawn.append(read)
+            if matches(name, width=width, shown=region, seen=read, **delta(before, observe())):
                 elapsed = round((time.monotonic() - start) * 1000)
                 break
             continue
@@ -418,12 +464,12 @@ def step(out, name, text, width, began):
         change["shown"] = shown_region(out, name)[0]
         extra["drawn"] = drawn
     seen = None
-    if name in ("real_draft_words", "real_search"):
+    if name in (*LIVE, "real_search"):
         vm("shot", out / f".{name}-settled.png")
         seen = ocr(out / f".{name}-settled.png")
         (out / f".{name}-settled.png").unlink()
         change["seen"] = seen
-    if name == "real_draft_words" and (out / f"{name}-while.png").exists():
+    if name in LIVE and (out / f"{name}-while.png").exists():
         extra["while"] = ocr(out / f"{name}-while.png")
     if name in ("real_search", "real_browser"):
         extra["chrome_switches"] = chrome_started(change["world"] or {})
