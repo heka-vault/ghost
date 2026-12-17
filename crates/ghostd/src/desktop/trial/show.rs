@@ -173,27 +173,38 @@ fn ms(a: u64, b: u64) -> Option<String> {
 }
 
 fn frames_for(dir: &Path, r: &Value) -> Vec<String> {
-    let views: Vec<u64> = r["seen"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.get("view")?.as_u64())
-        .collect();
+    let seen: Vec<Value> = r["seen"].as_array().cloned().unwrap_or_default();
+    let views = super::look_views(&seen);
     let (start, end) = (n(r, "start_ns"), n(r, "end_ns"));
-    let mut out: Vec<String> = std::fs::read_dir(dir.join(FRAMES))
+    // Per look and output the newest picture: the one the view was read from.
+    let mut newest: std::collections::BTreeMap<(String, String), (u64, String)> =
+        std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(dir.join(FRAMES))
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let ns = frame_ns(&name)?;
-            let look = super::frame_view(&name);
-            let mine = look.map_or((start..=end).contains(&ns), |v| views.contains(&v));
-            mine.then(|| format!("{FRAMES}/{name}"))
-        })
-        .collect();
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !super::belongs(&name, start, end, &views) {
+            continue;
+        }
+        let ns = frame_ns(&name).unwrap_or(0);
+        let stem = name
+            .rsplit_once('-')
+            .map_or(name.as_str(), |(a, _)| a)
+            .to_owned();
+        let key = if name.starts_with("look-") {
+            (stem, String::new())
+        } else {
+            (stem, ns.to_string())
+        };
+        if newest.get(&key).is_none_or(|(at, _)| *at < ns) {
+            newest.insert(key, (ns, format!("{FRAMES}/{name}")));
+        }
+    }
+    let mut out: Vec<(u64, String)> = newest.into_values().collect();
     out.sort();
-    out
+    out.into_iter().map(|(_, f)| f).collect()
 }
 
 fn line(out: &mut String, label: &str, text: &str) {

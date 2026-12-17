@@ -518,11 +518,7 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
 /// (the worker's markers say so too), then redacted against the vault.
 fn finish(dir: &Path, mut draft: Draft) -> Value {
     if draft.withheld.is_none() {
-        let views: Vec<u64> = draft
-            .seen
-            .iter()
-            .filter_map(|s| s.get("view")?.as_u64())
-            .collect();
+        let views = look_views(&draft.seen);
         draft.withheld = withheld_marker(&dir.join(FRAMES), draft.start_ns, draft.end_ns, &views);
     }
     let mut value = serde_json::to_value(&draft).unwrap_or(Value::Null);
@@ -538,24 +534,46 @@ pub fn frame_ns(name: &str) -> Option<u64> {
     stem.rsplit('-').next()?.parse().ok()
 }
 
+/// The seat views a record's looks read (not the desktop model's).
+pub fn look_views(seen: &[Value]) -> Vec<u64> {
+    seen.iter()
+        .filter(|s| s.get("source").and_then(Value::as_str) == Some("look"))
+        .filter_map(|s| s.get("view")?.as_u64())
+        .collect()
+}
+
 /// The view a look's frame was read for (`look-<view>-<node>-<ns>`).
 pub fn frame_view(name: &str) -> Option<u64> {
     name.strip_prefix("look-")?.split('-').next()?.parse().ok()
 }
 
+/// How long before the final words a look the request used may have been
+/// taken (while the person was still speaking).
+pub const EARLY_LOOK_NS: u64 = 20_000_000_000;
+
+/// Whether a frame file belongs to a request: an action's frame taken during
+/// it, or a look it used, taken during it or while the person was speaking.
+/// View numbers start again with a new seat worker, so a look is matched by
+/// its number and its time together.
+pub fn belongs(name: &str, start: u64, end: u64, views: &[u64]) -> bool {
+    let Some(ns) = frame_ns(name) else {
+        return false;
+    };
+    match frame_view(name) {
+        Some(v) => views.contains(&v) && ns <= end && ns + EARLY_LOOK_NS >= start,
+        None => (start..=end).contains(&ns),
+    }
+}
+
 /// A worker's marker for a frame withheld during the request, or for a look
-/// the request used (one taken while the person was still speaking).
+/// the request used.
 fn withheld_marker(frames: &Path, start: u64, end: u64, views: &[u64]) -> Option<String> {
     std::fs::read_dir(frames)
         .ok()?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let mine = frame_view(&name).map_or_else(
-                || frame_ns(&name).is_some_and(|ns| (start..=end).contains(&ns)),
-                |v| views.contains(&v),
-            );
-            (name.ends_with(WITHHELD) && mine)
+            (name.ends_with(WITHHELD) && belongs(&name, start, end, views))
                 .then(|| std::fs::read_to_string(e.path()).ok())
                 .flatten()
         })

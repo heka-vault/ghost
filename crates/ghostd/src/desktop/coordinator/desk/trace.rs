@@ -228,6 +228,13 @@ impl Recorder {
         if let Some(SeatReply::Look(Some(view))) = reply {
             let entry = look(view, "look");
             match inner.draft.as_mut() {
+                // The same view again (a cached answer): once is enough.
+                Some(d)
+                    if d.seen.iter().any(|s| {
+                        s["source"] == "look"
+                            && s["view"] == entry["view"]
+                            && s["frame_ns"] == entry["frame_ns"]
+                    }) => {}
                 Some(d) => d.seen.push(entry),
                 None => {
                     inner.early.push_back(entry);

@@ -155,7 +155,7 @@ fn a_protected_field_withholds_words_and_frames_and_passwords_are_redacted() {
     std::fs::write(
         t.session_dir()
             .join(FRAMES)
-            .join(format!("look-4-1-5.{WITHHELD}")),
+            .join(format!("look-4-1-110.{WITHHELD}")),
         "a password or PIN field had the keyboard",
     )
     .unwrap();
@@ -449,5 +449,25 @@ fn a_name_like_word_is_evidence_with_its_place() {
     ] {
         let got = name_heard(words).map(|n| (n.word, n.position, n.exact));
         assert_eq!(got, want.map(|(w, p, e)| (w.to_owned(), p, e)), "{words}");
+    }
+}
+
+#[test]
+fn a_look_frame_belongs_by_its_view_and_its_time() {
+    let s = 100 * EARLY_LOOK_NS;
+    let e = s + 5_000_000_000;
+    for (name, want) in [
+        // An action's frame during the request.
+        (format!("after-click-3-{}.png", s + 1), true),
+        (format!("after-click-3-{}.png", e + 1), false),
+        // A look the request used, taken while the person spoke.
+        (format!("look-7-3-{}.png", s - 1_000_000_000), true),
+        // The same view number from an earlier worker, long before.
+        (format!("look-7-3-{}.png", s - 2 * EARLY_LOOK_NS), false),
+        // A look the request did not use.
+        (format!("look-8-3-{}.png", s + 1), false),
+        (format!("look-7-3-{}.{WITHHELD}", s + 1), true),
+    ] {
+        assert_eq!(belongs(&name, s, e, &[7]), want, "{name}");
     }
 }
