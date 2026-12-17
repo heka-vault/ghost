@@ -134,14 +134,18 @@ pub struct Desk {
     trace_work: Vec<TraceWork>,
 }
 
-/// What the trial trace still has to do for the request just answered.
+/// One output of a look for the trace: its node, frame, areas to paint
+/// over, and whether it is stale (partial, or behind the newest export).
+type LookFrame = (u32, Arc<Frame>, Vec<[u32; 4]>, bool);
+
+/// What the trial trace still has to do for the requests answered so far.
+#[derive(Clone)]
 enum TraceWork {
-    /// A look's pictures under the view number it returned; `stale` when the
-    /// look was partial or its frame was behind the newest export.
+    /// A look's pictures under the view number it returned.
     Look {
         dir: std::path::PathBuf,
         view: u64,
-        frames: Vec<(u32, Arc<Frame>, Vec<[u32; 4]>, bool)>,
+        frames: Vec<LookFrame>,
     },
     /// An action's moment.
     Action {
@@ -398,31 +402,39 @@ impl Desk {
         reply
     }
 
-    /// The trial trace's work for the request just answered, after its reply
-    /// was sent and before the next request is read.
+    /// The trial trace's work for the requests answered so far, after their
+    /// replies were sent. The server stops waiting on it when the next
+    /// request arrives: an item leaves the queue only once it is done, so
+    /// one cut short is done again later, and `TraceMoment` finishes it all
+    /// before it answers.
     pub async fn after_reply(&mut self) {
-        for work in std::mem::take(&mut self.trace_work) {
+        while let Some(work) = self.trace_work.first().cloned() {
             match work {
                 TraceWork::Action { dir, kind } => self.trial_after(&dir, kind).await,
                 TraceWork::Look { dir, view, frames } => {
                     let what = format!("look-{view}");
-                    let mut fresh: Option<Option<Vec<Field>>> = None;
+                    let mut fresh = None;
                     for (node, frame, masks, stale) in frames {
-                        if !stale {
-                            let own = frame.fields().map(<[Field]>::to_vec);
-                            trial_frame(&dir, &what, node, frame, masks, own.as_deref(), true);
-                            continue;
+                        let own = frame.fields().map(<[Field]>::to_vec);
+                        if stale {
+                            // A partial or behind look: the moment's own
+                            // records decide first (unknown withholds).
+                            if fresh.is_none() {
+                                fresh = Some(self.fields_now().await);
+                            }
+                            let now = fresh.as_ref().and_then(Option::as_deref);
+                            if crate::desktop::trial::fields_withhold(now).is_some() {
+                                trial_frame(&dir, &what, node, frame, masks, now, false);
+                                continue;
+                            }
                         }
-                        // A partial or behind look: its frame is not of the
-                        // moment, so the moment's own records decide.
-                        if fresh.is_none() {
-                            fresh = Some(self.fields_now().await);
-                        }
-                        let now = fresh.as_ref().and_then(Option::as_deref);
-                        trial_frame(&dir, &what, node, frame, masks, now, false);
+                        // The frame the view was read from, judged by its
+                        // own records too.
+                        trial_frame(&dir, &what, node, frame, masks, own.as_deref(), true);
                     }
                 }
             }
+            self.trace_work.remove(0);
         }
     }
 
@@ -445,6 +457,9 @@ impl Desk {
         use super::super::seat::Reply;
         match request {
             Request::TraceMoment => {
+                // Everything before it first: its markers are on disk once
+                // this is answered.
+                self.after_reply().await;
                 let now = self.fields_now().await;
                 Reply::Done(
                     match crate::desktop::trial::fields_withhold(now.as_deref()) {

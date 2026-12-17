@@ -894,7 +894,7 @@ fn the_workers_trace_hooks_are_in_place() {
         "send(&mut stream, &reply).await?;",
         "\n    }\n}",
     );
-    assert!(sent.contains("desk.after_reply().await"), "{sent}");
+    assert!(sent.contains("desk.after_reply()"), "{sent}");
     let moment = between("worker", worker, "Request::TraceMoment => {", "}\n");
     assert!(moment.contains("fields_now"));
 }
