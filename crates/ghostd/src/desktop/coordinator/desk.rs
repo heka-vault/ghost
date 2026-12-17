@@ -1500,7 +1500,11 @@ pub(super) async fn listen(
                     desk.passage_progress(&heard, None);
                     continue;
                 }
-                Ok(passage::Endpoint::Route) => desk.passage_progress(&heard, None),
+                // Only a draft that a request ended has a trace of its own.
+                Ok(passage::Endpoint::Route) if desk.decided.is_some() => {
+                    desk.passage_progress(&heard, None)
+                }
+                Ok(passage::Endpoint::Route) => (),
                 Ok(passage::Endpoint::Stop) => {
                     desk.passage_progress(&heard, None);
                     literal_end = Some(desk.stopped(controls, &heard, false));
