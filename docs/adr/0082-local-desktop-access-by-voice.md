@@ -117,7 +117,7 @@ shown, sent, sampled, logged or kept, and the name or a plain request to resume 
 Ghost back. A request to close the microphone releases capture. Agree a return time by
 voice for a recoverable closure and return to local hold at that time. Never reopen
 indefinite off. The pause, private recording and microphone rules also apply during
-debugging and recovery. Ghost draws its state: Listening, Writing, Paused, Mic off.
+debugging and recovery. Ghost draws its state: Starting, Listening, Hearing, Working, Writing, Paused, Mic off.
 
 **The trial trace, the one local record of words.** So that real use shows where Ghost
 fails, the operator may turn on a trace: one record per request with the words heard while
@@ -159,9 +159,10 @@ and has to.
 - Detection of protected fields is fallible: Chrome and Electron present one-time-code
   fields as ordinary text, and pixel detection alone missed 44 of 438 synthetic protected
   examples ([seat safety](../benchmarks/2026-12-16-seat-safety.md)).
-- Not built as of this amendment: listening from login without the spoken entry; the pause
-  with local resume; the drawn states; the choice of decision route at setup; the comparison
+- Not built as of this amendment: listening from login without the spoken entry; a timed
+  return from a closed microphone; the choice of decision route at setup; the comparison
   against playback; the room gate on this path; the single decision in place of the separate
   pieces of code that each decide what a sentence means (93 fixed patterns in the skill
-  matcher among them). Ending writing by intent is being built first. The trial trace was
-  built the same day (`ghostd desktop-trace`).
+  matcher among them). Built the same day: ending writing and opening a draft by intent, the
+  trial trace (`ghostd desktop-trace`), the pause with local resume, the drawn state (not yet
+  seen in a real session) and a drawn note for a request Ghost did not understand.
