@@ -76,9 +76,24 @@ texts = {
 }
 # A GTK application publishes each open window on the session bus
 # (/org/gnome/<App>/window/<n>). A process alone is not a window: a service
-# started over D-Bus may never show one. Never start a service to ask.
+# started over D-Bus may never show one. Never start a service to ask:
+# `busctl tree` activates an activatable name even with --auto-start=no, so
+# only a name with an owner process (a PID in `busctl list`) is asked.
+running = {
+    row.split()[0]
+    for row in subprocess.run(
+        ["busctl", "--user", "list", "--no-legend", "--acquired"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    ).stdout.splitlines()
+    if len(row.split()) > 1 and row.split()[1].isdigit()
+}
 windows = {}
 for app in ("TextEditor", "Nautilus"):
+    if f"org.gnome.{app}" not in running:
+        windows[app] = 0
+        continue
     tree = subprocess.run(
         ["busctl", "--user", "--auto-start=no", "--list", "tree", f"org.gnome.{app}"],
         capture_output=True,

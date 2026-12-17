@@ -402,9 +402,11 @@ def step(out, name, text, width, began):
     if mid:
         mid.join()
     change = delta(before, observe())
+    # Recorded with the step; not inputs to the check.
+    extra = {}
     if name in SHOWN:
         change["shown"] = shown_region(out, name)[0]
-        change["drawn"] = drawn
+        extra["drawn"] = drawn
     seen = None
     if name in ("real_draft_words", "real_search"):
         vm("shot", out / f".{name}-settled.png")
@@ -412,9 +414,9 @@ def step(out, name, text, width, began):
         (out / f".{name}-settled.png").unlink()
         change["seen"] = seen
     if name == "real_draft_words" and (out / f"{name}-while.png").exists():
-        change["while"] = ocr(out / f"{name}-while.png")
+        extra["while"] = ocr(out / f"{name}-while.png")
     if name in ("real_search", "real_browser"):
-        change["chrome_switches"] = chrome_started(change["world"] or {})
+        extra["chrome_switches"] = chrome_started(change["world"] or {})
     passed = matches(name, width=width, **change)
     if name in SHOWN and elapsed is not None:
         # Drawn while polled: a list hidden again since still showed.
@@ -434,6 +436,7 @@ def step(out, name, text, width, began):
         quiet_wait_ms=quiet,
         settle_ms=settle,
         **change,
+        **extra,
     )
 
 
