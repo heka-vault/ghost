@@ -1109,3 +1109,78 @@ fn a_relative_home_names_no_folder() {
     let got = root_from(|k| (k == "HOME").then(|| "relative/home".to_owned()));
     assert_eq!(got, None);
 }
+
+/// What the trace's file work costs, per call (run by hand:
+/// `cargo nextest run -p ghostd --run-ignored only -E 'test(/measure_the_trace/)' --no-capture`).
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_the_trace_on_a_request_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let time = |name: &str, n: u32, mut f: Box<dyn FnMut()>| {
+        let start = std::time::Instant::now();
+        for _ in 0..n {
+            f();
+        }
+        println!(
+            "{name}: {:.1} us",
+            start.elapsed().as_nanos() as f64 / f64::from(n) / 1000.0
+        );
+    };
+    // Off: what the worker's once-a-second lookup and the tick do.
+    let r = root.clone();
+    time(
+        "off: frames folder lookup (one stat)",
+        10_000,
+        Box::new(move || {
+            assert!(frames_dir(&r).is_none());
+        }),
+    );
+    let mut t = Trial::new(root.clone(), session(Utc::now()));
+    time(
+        "off: poll (the 2 s tick)",
+        10_000,
+        Box::new(move || {
+            assert_eq!(t.poll(), Change::Same);
+        }),
+    );
+    // On.
+    let mut t = started(&root);
+    let r = root.clone();
+    time(
+        "on: frames folder lookup",
+        10_000,
+        Box::new(move || {
+            assert!(frames_dir(&r).is_some());
+        }),
+    );
+    let r = root.clone();
+    time(
+        "on: read the switch",
+        10_000,
+        Box::new(move || {
+            assert!(read_switch(&r).is_some());
+        }),
+    );
+    let frames = t.session_dir().join(FRAMES);
+    let mut i = 0u64;
+    time(
+        "on: write a marker",
+        2_000,
+        Box::new(move || {
+            i += 1;
+            private_file(
+                &frames.join(format!("after-click-0-{i}.{WITHHELD}")),
+                b"why",
+            )
+            .unwrap();
+        }),
+    );
+    time(
+        "on: hand a record to the writer",
+        2_000,
+        Box::new(move || {
+            t.write(draft("measured", 1, 2));
+        }),
+    );
+}
