@@ -632,6 +632,7 @@ class Runner:
         self.failed_jobs: list[Job] = []
         self.outstanding = 0
         self.seq = seq
+        self.on_shard = lambda: None
 
     def event(self, host: str, kind: str, detail: str = ""):
         with self.lock:
@@ -743,6 +744,7 @@ class Runner:
         shard.memory_gb = memory_peak(tail)
         with self.lock:
             self.shards.append(shard)
+        self.on_shard()
         missing = [j for j in chunk if j.scenario not in recorded]
         self.event(
             host.name,
@@ -803,40 +805,51 @@ def cmd_run(cfg: Config, args):
         for c in chunks_of(jobs, args.chunk):
             r.submit(c)
         runners = [(r, h) for h in hosts]
+    unique = list({id(r): r for r, _ in runners}.values())
     t0 = time.monotonic()
+    save_lock = threading.Lock()
+
+    def save(done: bool):
+        """fleet.json after every shard, so a run cut short can still be scored."""
+        with save_lock:
+            record = dict(
+                run=run,
+                commit=commit,
+                mode="each" if args.each_host else "split",
+                base=args.base,
+                render={h.name: render_mode(h) for h in hosts},
+                live=bool(args.live),
+                repeat=args.repeat,
+                chunk=args.chunk,
+                wall_seconds=round(time.monotonic() - t0, 1),
+                finished=done,
+                hosts=[h.name for h in hosts],
+                shards=[
+                    dict(
+                        id=s.id,
+                        host=s.host,
+                        seconds=s.seconds,
+                        status=s.status,
+                        memory_gb=s.memory_gb,
+                        jobs=[[j.rep, j.scenario] for j in s.jobs],
+                        recorded=s.recorded,
+                    )
+                    for r in unique
+                    for s in list(r.shards)
+                ],
+                events=[e for r in unique for e in list(r.events)],
+                failed=[[j.rep, j.scenario, j.attempts] for r in unique for j in r.failed_jobs],
+            )
+            tmp = run_dir / "fleet.json.part"
+            tmp.write_text(json.dumps(record, indent=1) + "\n")
+            tmp.replace(run_dir / "fleet.json")
+
+    for r in unique:
+        r.on_shard = lambda: save(False)
     with concurrent.futures.ThreadPoolExecutor(len(runners)) as pool:
         for f in [pool.submit(r.worker, h) for r, h in runners]:
             f.result()
-    wall = time.monotonic() - t0
-    unique = list({id(r): r for r, _ in runners}.values())
-    record = dict(
-        run=run,
-        commit=commit,
-        mode="each" if args.each_host else "split",
-        base=args.base,
-        render={h.name: render_mode(h) for h in hosts},
-        live=bool(args.live),
-        repeat=args.repeat,
-        chunk=args.chunk,
-        wall_seconds=round(wall, 1),
-        hosts=[h.name for h in hosts],
-        shards=[
-            dict(
-                id=s.id,
-                host=s.host,
-                seconds=s.seconds,
-                status=s.status,
-                memory_gb=s.memory_gb,
-                jobs=[[j.rep, j.scenario] for j in s.jobs],
-                recorded=s.recorded,
-            )
-            for r in unique
-            for s in r.shards
-        ],
-        events=[e for r in unique for e in r.events],
-        failed=[[j.rep, j.scenario, j.attempts] for r in unique for j in r.failed_jobs],
-    )
-    (run_dir / "fleet.json").write_text(json.dumps(record, indent=1) + "\n")
+    save(True)
     for r in unique:
         for h in r.hosts or hosts:
             sh(h, f'rm -rf "{root_of(h)}/out/{run}"', check=False, timeout=60)
