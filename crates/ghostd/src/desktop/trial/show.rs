@@ -50,8 +50,8 @@ pub fn sessions(root: &Path) -> Vec<PathBuf> {
 pub struct Verdict {
     /// heard, understood, seen, done, verified, or none.
     pub stage: &'static str,
-    /// worked, ended in silence, refused, could not find or do it, did it
-    /// but could not verify, stopped, no request.
+    /// worked, ended in silence, did not understand, refused, could not find
+    /// or do it, did it but could not verify, stopped, no request.
     pub kind: &'static str,
     pub why: String,
 }
@@ -63,6 +63,11 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 fn n(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
+
+/// The reason Ghost records when it drew the words it heard and said it did
+/// not understand them (a longer reason starts with it): not silence, not a
+/// refusal.
+pub const DID_NOT_UNDERSTAND: &str = "Ghost did not understand the words and drew what it heard";
 
 pub fn verdict(r: &Value) -> Verdict {
     let traces: Vec<&Value> = r["traces"].as_array().into_iter().flatten().collect();
@@ -99,6 +104,8 @@ pub fn verdict(r: &Value) -> Verdict {
                 stage: "understood",
                 kind: if shown.trim().is_empty() {
                     "ended in silence"
+                } else if why.starts_with(DID_NOT_UNDERSTAND) {
+                    "did not understand"
                 } else {
                     "refused"
                 },

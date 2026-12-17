@@ -12,6 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{info, warn};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Ghost Desktop's pause (ADR 0082 as amended 2026-12-17): nothing heard on hold
+/// is logged, debug mode included, so every audio line is dropped while it holds.
+static WITHHELD: AtomicBool = AtomicBool::new(false);
+
+/// Hold every audio debug line back (true) or let them through again (false).
+pub fn withhold(on: bool) {
+    WITHHELD.store(on, Ordering::SeqCst);
+}
 
 pub fn enable(on: bool) {
     ENABLED.store(on, Ordering::SeqCst);
@@ -26,7 +34,7 @@ pub fn enabled() -> bool {
 
 /// Log an audio-path event when debugging is on. `msg` runs only then.
 pub fn audio(msg: impl FnOnce() -> String) {
-    if enabled() {
+    if enabled() && !WITHHELD.load(Ordering::SeqCst) {
         info!("[audio] {}", msg());
     }
 }
