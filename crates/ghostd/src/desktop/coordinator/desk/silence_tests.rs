@@ -63,6 +63,7 @@ async fn with_gaps(
         tmp.path().join("run").join("ghost-desktop").join("state"),
     )));
     desk.state = mark.clone();
+    let records = super::tests::record_requests(&mut desk, tmp.path());
     let (tx, mut rx) = mpsc::channel(1);
     let mut mode = Mode::Navigation;
     let mut voice = Voice;
@@ -79,7 +80,17 @@ async fn with_gaps(
         ),
         script
     );
+    RECORDS.with(|r| *r.borrow_mut() = records());
     (seat, mark, tmp)
+}
+
+thread_local! {
+    /// The trial trace's records of the last session on this thread.
+    static RECORDS: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn records() -> Vec<serde_json::Value> {
+    RECORDS.with(|r| r.borrow().clone())
 }
 
 const ELEPHANT: &str = "Ghost, make the purple elephant dance on the ceiling.";
@@ -106,6 +117,22 @@ async fn a_request_ghost_did_not_understand_draws_the_words_it_heard() {
         1,
         "the next request ran: {:?}",
         seat.drawn
+    );
+    // The trial trace tells the drawn note apart: not silence, not a
+    // refusal, and `show --failed` lists it (its stage is not "none").
+    let records = records();
+    assert_eq!(
+        super::tests::verdict(&records[0]),
+        ("understood", "did not understand"),
+        "{}",
+        records[0]
+    );
+    assert_eq!(records[0]["shown"]["line"], NOTE, "{}", records[0]);
+    assert_eq!(
+        super::tests::verdict(&records[1]).1,
+        "worked",
+        "{}",
+        records[1]
     );
 }
 
@@ -192,6 +219,13 @@ async fn a_pause_holds_until_the_person_comes_back_and_keeps_nothing_heard() {
     assert!(drawn.contains(&super::PAUSED), "{drawn:?}");
     assert!(drawn.contains(&super::RESUMED), "{drawn:?}");
     assert!(!drawn.iter().any(|t| t.contains(CANARY)), "{drawn:?}");
+    // The trial trace kept the pause and the request after it, nothing heard
+    // while paused (the canary scan above covers its folder too).
+    let heard: Vec<String> = records()
+        .iter()
+        .map(|r| r["heard"]["words"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(heard, ["Stop listening.", "Click Review."]);
     assert_eq!(
         seat.presses.lock().unwrap().len(),
         1,
@@ -227,8 +261,13 @@ async fn turning_the_microphone_off_is_not_the_pause() {
     let (seat, mark, _tmp) =
         with_mark(&["Turn the microphone off."], world::Desktop::default()).await;
     assert_eq!(mark.current(), Some(State::MicOff));
-    let drawn: Vec<&str> = seat.drawn.iter().map(|(_, t)| t.as_str()).collect();
-    assert_eq!(drawn, [super::MIC_OFF], "{drawn:?}");
+    let notes: Vec<&str> = seat
+        .drawn
+        .iter()
+        .filter(|(k, _)| *k == DrawnKind::Note)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(notes, [super::MIC_OFF], "{notes:?}");
 }
 
 /// The recogniser splits "Ghost, read me the letter" after the name. A bare

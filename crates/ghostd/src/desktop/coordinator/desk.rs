@@ -2460,6 +2460,41 @@ mod tests {
         }
     }
 
+    /// Turn the trial trace on for `desk` under `home`; the closure reads the
+    /// records back once the session is over.
+    pub(super) fn record_requests(
+        desk: &mut Desk,
+        home: &std::path::Path,
+    ) -> impl FnOnce() -> Vec<Value> + use<> {
+        use crate::desktop::trial::{self, Trial};
+        let root = home.join("state").join(trial::DIR);
+        trial::write_switch(
+            &root,
+            &trial::Switch {
+                on_at: chrono::Utc::now(),
+                max_mb: trial::DEFAULT_MAX_MB,
+            },
+        )
+        .unwrap();
+        let mut id = trial::SessionId::of(std::process::id()).unwrap();
+        id.started = chrono::Utc::now() - chrono::Duration::minutes(1);
+        desk.trial = trace::Recorder::with(Trial::new(root.clone(), id));
+        let rec = desk.trial.clone();
+        move || {
+            rec.sync();
+            trial::show::sessions(&root)
+                .pop()
+                .map(|dir| trial::show::records(&dir))
+                .unwrap_or_default()
+        }
+    }
+
+    /// The trial trace's verdict on a record: its stage and kind.
+    pub(super) fn verdict(record: &Value) -> (&'static str, &'static str) {
+        let v = crate::desktop::trial::show::verdict(record);
+        (v.stage, v.kind)
+    }
+
     pub(super) fn heard(words: &str) -> Utterance {
         let now = Instant::now();
         Utterance {
