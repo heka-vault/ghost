@@ -1,7 +1,7 @@
 {
   "name": "heka-ghost",
   "private": true,
-  "version": "2026.12.6",
+  "version": "2026.12.7",
   "description": "Ghost: voice assistant daemon with TypeScript desktop app",
   "packageManager": "pnpm@11.10.0",
   "engines": {
