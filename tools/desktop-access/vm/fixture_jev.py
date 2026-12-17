@@ -113,20 +113,78 @@ def _normal(words):
 # `fixture_answer`): what a confident engine says for the rig's fixture speech.
 # Only an ordinary draft is ever asked; literal dictation is decided locally.
 FINISH = {
-    "stop dictating", "stop dictation", "done dictating", "end dictation", "end dictating",
-    "finish dictation", "finish dictating", "stop writing", "done writing", "finish writing",
-    "that s all", "thats all", "that is all", "i m done", "im done", "i am done", "i m finished",
+    "stop dictating",
+    "stop dictation",
+    "done dictating",
+    "end dictation",
+    "end dictating",
+    "finish dictation",
+    "finish dictating",
+    "stop writing",
+    "done writing",
+    "finish writing",
+    "that s all",
+    "thats all",
+    "that is all",
+    "i m done",
+    "im done",
+    "i am done",
+    "i m finished",
+    "i am finished",
+    "finished",
+    "done",
+    "that s it",
+    "we re done",
 }
-CANCEL = {"cancel dictation", "cancel dictating", "cancel the dictation", "cancel writing",
-          "discard dictation"}
+CANCEL = {
+    "cancel dictation",
+    "cancel dictating",
+    "cancel the dictation",
+    "cancel writing",
+    "discard dictation",
+    "canceled dictation",
+    "cancelled dictation",
+}
 STOP = {"stop", "stop stop", "stop now", "cancel"}
-VERBS = {"open", "save", "close", "send", "switch", "read", "undo", "scratch", "start", "show",
-         "make", "quit", "delete", "select", "copy", "paste", "submit"}
-INTRO = ("going to write", "going to dictate", "want to write", "jot down for me",
-         "words i say next", "what i want you to put", "let me dictate")
+VERBS = {
+    "open",
+    "save",
+    "close",
+    "send",
+    "switch",
+    "read",
+    "undo",
+    "scratch",
+    "start",
+    "show",
+    "make",
+    "quit",
+    "delete",
+    "select",
+    "copy",
+    "paste",
+    "submit",
+}
+INTRO = (
+    "going to write",
+    "going to dictate",
+    "want to write",
+    "jot down for me",
+    "words i say next",
+    "what i want you to put",
+    "let me dictate",
+)
+
+
+AFTER = ("now", "thanks", "thank you", "please", "here", "for now")
 
 
 def _table(rest):
+    for word in AFTER:
+        cut = rest[: -len(word)].rstrip() if rest.endswith(word) else ""
+        if cut and cut not in STOP:
+            rest = cut
+            break
     if rest in FINISH:
         return "finish"
     if rest in CANCEL:
@@ -151,8 +209,14 @@ def writing(state):
     if found:
         return found
     one = plain.split()
-    if paused and len(one) == 1 and one[0].startswith("st") and len(one[0]) <= 7 \
-            and any(c in one[0] for c in "oa") and one[0][-1] in "pn":
+    if (
+        paused
+        and len(one) == 1
+        and one[0].startswith("st")
+        and len(one[0]) <= 7
+        and any(c in one[0] for c in "oa")
+        and one[0][-1] in "pn"
+    ):
         return "stop"
     if paused and 0 < len(one) <= 8 and one[0] in VERBS:
         return "request"
