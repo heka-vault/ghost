@@ -1,0 +1,19 @@
+# Held-out phrasing variety scenarios (Cycle 4 — run only by the coordinator).
+
+[[activity]]
+key = "paraphrase-heldout"
+name = "Held-out phrasing variety across all 11 request families (coordinator only)"
+share = 10
+scenarios = [
+  "heldout/heldout-01-drafts-and-send",
+  "heldout/heldout-02-windows",
+  "heldout/heldout-03-launch-and-browse",
+  "heldout/heldout-04-board-drag",
+  "heldout/heldout-05-chat-scroll-find",
+  "heldout/heldout-06-debate-draw",
+]
+
+[capability.heldout-paraphrase]
+exists = false
+issue = 259
+what = "Generalize to held-out natural English paraphrases unseen during development"

@@ -228,6 +228,9 @@ impl Jev for FixtureJev {
         sleep(Duration::from_millis(90)).await;
         let text = state[0].as_str().unwrap_or_default();
         let state: Value = serde_json::from_str(text).unwrap_or_default();
+        if questions.keys().any(|key| super::desk::intent_key(key)) {
+            return super::desk::fixture_intent(&state, &questions);
+        }
         let choice = |name: &str| json!({"type":"choice","choice":name,"confidence":0.99,"probabilities":{name:0.99}});
         let noul = |p: f64| json!({"type":"noul","noul":p});
         let words = state["words"].as_str().unwrap_or_default();
@@ -894,6 +897,7 @@ async fn inside() {
             // A quiet lead-in, as a person draws breath; then the request.
             let mut audio = vec![0i16; 16_000 / 2];
             audio.extend_from_slice(&pcm);
+            let step_started_ns = now_ns();
             let played = mouth.say(&audio);
             played.await.ok();
             let last_syllable = now_ns();
@@ -902,10 +906,18 @@ async fn inside() {
             } else {
                 Duration::from_millis(2500)
             };
-            let mut trace = match timeout(wait, traced.recv()).await {
-                Ok(Some(t)) => t,
-                _ if !request.expect_trace => Trace::default(),
-                _ => {
+            let (collected, late) = collect_step_trace(
+                &mut traced,
+                step_started_ns,
+                wait,
+                Duration::from_millis(1500),
+            )
+            .await;
+            attribute_late_traces(&mut results, &late);
+            let mut trace = match collected {
+                Some(t) => t,
+                None if !request.expect_trace => Trace::default(),
+                None => {
                     results.push((
                         request.said.into(),
                         Trace::default(),
@@ -915,21 +927,26 @@ async fn inside() {
                     continue;
                 }
             };
-            // A dictation is typed in pieces, one per sentence the recognizer
-            // closes; the request is done when no piece follows.
-            while let Ok(Some(more)) = timeout(Duration::from_millis(1500), traced.recv()).await {
-                let bubbles = trace.bubbles + more.bubbles;
-                trace = Trace { bubbles, ..more };
-            }
             // A held click is settled by voice: the operator says yes.
             let mut last_syllable = last_syllable;
             if trace.said.contains("Say yes") {
                 let yes = speaker.render("Yes.").expect("Kokoro");
                 let mut audio = vec![0i16; 16_000 / 2];
                 audio.extend_from_slice(&trim(&yes.pcm));
+                let yes_started_ns = now_ns();
                 mouth.say(&audio).await.ok();
                 last_syllable = now_ns();
-                if let Ok(Some(t)) = timeout(Duration::from_secs(10), traced.recv()).await {
+                let (yes_trace, yes_late) = collect_step_trace(
+                    &mut traced,
+                    yes_started_ns,
+                    Duration::from_secs(10),
+                    Duration::from_millis(350),
+                )
+                .await;
+                if !yes_late.is_empty() {
+                    trace.bubbles += yes_late.iter().map(|t| t.bubbles).sum::<u32>();
+                }
+                if let Some(t) = yes_trace {
                     trace = Trace {
                         said: format!("{} (after yes)", t.said),
                         ..t
@@ -1019,44 +1036,152 @@ async fn inside() {
     assert!(failed.is_empty(), "failed requests:\n{}", failed.join("\n"));
 }
 
+/// True when `trace` belongs to an utterance that started at or after
+/// `step_started_ns`. Coordinator traces record `endpoint_ns` (VAD stop) and
+/// `final_ns` (recognizer final) on the same monotonic clock as `now_ns()`, so
+/// any trace whose timestamps precede `step_started_ns` is a late trace from an
+/// earlier step and must never be attributed to the current step.
+fn trace_belongs_to_step(trace: &Trace, step_started_ns: u64) -> bool {
+    if step_started_ns == 0 {
+        return true;
+    }
+    if trace.endpoint_ns != 0 {
+        return trace.endpoint_ns >= step_started_ns;
+    }
+    if trace.final_ns != 0 {
+        return trace.final_ns >= step_started_ns;
+    }
+    true
+}
+
+/// Attribute any late traces from the preceding utterance back to that step's
+/// entry in `results`, never to the current step.
+fn attribute_late_traces(results: &mut [(String, Trace, u64, Result<(), String>)], late: &[Trace]) {
+    if late.is_empty() {
+        return;
+    }
+    for t in late {
+        eprintln!(
+            "e2e late trace attributed back to previous step: kind={} outcome={:?} endpoint_ns={}",
+            t.kind, t.outcome, t.endpoint_ns
+        );
+    }
+    if let Some((_, prev, _, _)) = results.last_mut() {
+        for t in late {
+            prev.bubbles += t.bubbles;
+            if prev.outcome.is_none() && t.outcome.is_some() {
+                let bubbles = prev.bubbles;
+                *prev = Trace {
+                    bubbles,
+                    ..t.clone()
+                };
+            }
+        }
+    }
+}
+
+/// Collect the trace(s) belonging to one fixed-request step (bound to
+/// `step_started_ns`), keeping any late traces from the previous utterance
+/// separate so they are attributed back and never scored on this step.
+async fn collect_step_trace(
+    traced: &mut mpsc::UnboundedReceiver<Trace>,
+    step_started_ns: u64,
+    wait: Duration,
+    drain: Duration,
+) -> (Option<Trace>, Vec<Trace>) {
+    let deadline = Instant::now() + wait;
+    let mut late = Vec::new();
+    let mut trace = loop {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return (None, late);
+        };
+        if rem.is_zero() {
+            return (None, late);
+        }
+        match timeout(rem, traced.recv()).await {
+            Ok(Some(t)) if trace_belongs_to_step(&t, step_started_ns) => break t,
+            Ok(Some(stale)) => late.push(stale),
+            _ => return (None, late),
+        }
+    };
+    // A dictation is typed in pieces, one per sentence the recognizer closes;
+    // drain follow-up pieces belonging to this step until quiet for `drain`.
+    while let Ok(Some(more)) = timeout(drain, traced.recv()).await {
+        if !trace_belongs_to_step(&more, step_started_ns) {
+            late.push(more);
+            continue;
+        }
+        let bubbles = trace.bubbles + more.bubbles;
+        trace = Trace { bubbles, ..more };
+    }
+    (Some(trace), late)
+}
+
+/// Count sentence-like segments in a spoken prompt so multi-sentence utterances
+/// (e.g. a dictation trigger followed by a dictated sentence) wait for all
+/// recognizer endpoints rather than returning after the first wordless trace.
+fn expected_sentence_endpoints(said: &str) -> usize {
+    said.split(['.', '?', '!'])
+        .filter(|seg| seg.chars().any(|c| c.is_alphanumeric()))
+        .count()
+        .max(1)
+}
+
 /// Wait for one utterance's traces and/or spoken reply after playback.
 ///
-/// A visible, successful action is silent (FLOW puts the line in `Trace.said`
-/// and speaks nothing) and buffered dictation emits a wordless dictation trace.
-/// Any trace therefore completes the step promptly after a short settle window
-/// rather than waiting the full 30 s heard-only ceiling.
+/// Traces whose recognizer timestamps precede `step_started_ns` belong to the
+/// previous utterance and are kept separate (returned in the third tuple item)
+/// so they never trigger early completion or score on this step.
+/// Once every expected recognizer endpoint has arrived, any trace belonging to
+/// this step completes promptly after `TRACE_SETTLE`; while more endpoints from
+/// the step's audio are still expected, wait up to `ENDPOINT_SETTLE` of quiet
+/// after the last audio/event so trailing endpoints are captured in `HEARD`.
 async fn wait_for_utterance<F: Fn() -> usize>(
     traced: &mut mpsc::UnboundedReceiver<Trace>,
     spoken: &Spoken,
     lines_before: usize,
+    step_started_ns: u64,
+    expected_endpoints: usize,
     heard_count: F,
-) -> (Vec<Trace>, Vec<String>) {
+) -> (Vec<Trace>, Vec<String>, Vec<Trace>) {
     const TRACE_SETTLE: Duration = Duration::from_millis(350);
+    const ENDPOINT_SETTLE: Duration = Duration::from_millis(2000);
     const SPOKEN_SETTLE: Duration = Duration::from_millis(2000);
     const QUIET_TIMEOUT: Duration = Duration::from_secs(8);
     const MAX_WAIT: Duration = Duration::from_secs(30);
 
     let mut traces = Vec::new();
+    let mut late = Vec::new();
     let quiet = |n: usize| spoken.0.lock().unwrap().len() == n;
     let start = Instant::now();
     let mut seen = lines_before + heard_count();
     let mut since = Instant::now();
     loop {
         if let Ok(t) = traced.try_recv() {
-            traces.push(t);
-            since = Instant::now();
+            if trace_belongs_to_step(&t, step_started_ns) {
+                traces.push(t);
+                since = Instant::now();
+            } else {
+                late.push(t);
+            }
             continue;
         }
         // Ghost speaking, or the recognizer closing another segment of the
         // same request (a pause splits it), keeps the step open.
-        let now = spoken.0.lock().unwrap().len() + heard_count();
+        let heard_now = heard_count();
+        let now = spoken.0.lock().unwrap().len() + heard_now;
         if now != seen {
             seen = now;
             since = Instant::now();
         }
         let has_trace = !traces.is_empty();
         let has_speech = !quiet(lines_before);
-        if (has_trace && since.elapsed() >= TRACE_SETTLE)
+        let trace_settle = if heard_now < expected_endpoints {
+            ENDPOINT_SETTLE
+        } else {
+            TRACE_SETTLE
+        };
+        if (has_trace && since.elapsed() >= trace_settle)
             || (!has_trace && has_speech && since.elapsed() >= SPOKEN_SETTLE)
             || (!has_trace && !has_speech && now == lines_before && start.elapsed() > QUIET_TIMEOUT)
             || start.elapsed() > MAX_WAIT
@@ -1069,7 +1194,7 @@ async fn wait_for_utterance<F: Fn() -> usize>(
         .iter()
         .map(|(_, l)| l.clone())
         .collect();
-    (traces, lines)
+    (traces, lines, late)
 }
 
 /// One utterance, played as the proof plays requests, and what followed it:
@@ -1087,12 +1212,30 @@ async fn utter(
     audio.extend_from_slice(&trim(&pcm.pcm));
     let lines_before = spoken.0.lock().unwrap().len();
     super::desk::HEARD.lock().unwrap().clear();
+    let step_started_ns = now_ns();
     mouth.say(&audio).await.ok();
     let last = now_ns();
-    let (traces, lines) = wait_for_utterance(traced, spoken, lines_before, || {
-        super::desk::HEARD.lock().unwrap().len()
-    })
+    // Trailing silence is trimmed from `audio`, so any endpoint already present
+    // in `HEARD` when playback ends came from an earlier mid-utterance pause;
+    // at least one more endpoint is still due for the audio that just finished.
+    let heard_during_playback = super::desk::HEARD.lock().unwrap().len();
+    let expected_endpoints = expected_sentence_endpoints(said)
+        .max(heard_during_playback + usize::from(heard_during_playback > 0));
+    let (traces, lines, late) = wait_for_utterance(
+        traced,
+        spoken,
+        lines_before,
+        step_started_ns,
+        expected_endpoints,
+        || super::desk::HEARD.lock().unwrap().len(),
+    )
     .await;
+    for t in &late {
+        eprintln!(
+            "e2e late trace from previous step ignored on {said:?}: kind={} outcome={:?} endpoint_ns={}",
+            t.kind, t.outcome, t.endpoint_ns
+        );
+    }
     let trace_said: Vec<String> = traces
         .iter()
         .filter(|t| !t.said.is_empty())
@@ -1182,16 +1325,81 @@ async fn scenarios(
     use std::io::Write as _;
     let here = std::env::current_dir().unwrap();
     let score = repo().join("tools/desktop-access/e2e/score.py");
+    let real_apps = repo().join("tools/desktop-access/e2e/real_apps.py");
+    let prefix_arg = std::env::var("GHOST_E2E_PREFIX").ok();
     for scenario in plan {
         let name = scenario["name"].as_str().unwrap_or_default().to_owned();
+        let is_real_app = scenario["real_app"].as_bool().unwrap_or(false);
         let log = here.join(format!("{name}.jsonl"));
         let state_file = here.join(format!("{name}.state.json"));
         let ctrl = here.join(format!("{name}.ctrl.jsonl"));
         let baseline = here.join(format!("{name}.before.json"));
+        let real_work = here.join(format!("real-home-{name}"));
         let mut ping = 0;
         let mut app = None;
         let launch_on_demand = scenario["launch_on_demand"].as_bool().unwrap_or(false);
-        if let Some(fixture) = scenario["fixture_app"].as_str() {
+        if is_real_app {
+            let scen_file = repo().join(scenario["file"].as_str().unwrap_or_default());
+            let mut chk = Std::new("/usr/bin/python3");
+            chk.arg("-IB").arg(&real_apps).arg("check").arg(&scen_file);
+            if let Some(p) = &prefix_arg {
+                chk.arg("--prefix").arg(p);
+            }
+            let avail: Value = chk
+                .output()
+                .ok()
+                .and_then(|o| serde_json::from_slice(&o.stdout).ok())
+                .unwrap_or_else(|| json!({"available": false, "missing": ["check failed"]}));
+            if !avail["available"].as_bool().unwrap_or(false) {
+                eprintln!(
+                    "e2e scenario {name}: SKIPPED (missing {:?}; package: {})",
+                    avail["missing"],
+                    avail["requires_packages"].as_str().unwrap_or_default()
+                );
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(record)
+                    .unwrap();
+                writeln!(
+                    f,
+                    "{}",
+                    json!({
+                        "scenario": name,
+                        "skipped": true,
+                        "missing": avail["missing"],
+                        "requires_packages": avail["requires_packages"],
+                    })
+                )
+                .unwrap();
+                continue;
+            }
+            let catalog_dir = PathBuf::from(
+                std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| here.display().to_string()),
+            )
+            .join("applications");
+            let mut prep = Std::new("/usr/bin/python3");
+            prep.arg("-IB")
+                .arg(&real_apps)
+                .arg("prepare")
+                .arg(&scen_file)
+                .arg(&real_work)
+                .arg("--catalog")
+                .arg(&catalog_dir);
+            if let Some(p) = &prefix_arg {
+                prep.arg("--prefix").arg(p);
+            }
+            let status = prep.status().expect("real_apps prepare");
+            assert!(status.success(), "real_apps prepare failed for {name}");
+            let _ = Std::new("/usr/bin/python3")
+                .args(["-IB"])
+                .arg(&real_apps)
+                .arg("observe")
+                .arg(&real_work)
+                .arg("--out")
+                .arg(&state_file)
+                .status();
+        } else if let Some(fixture) = scenario["fixture_app"].as_str() {
             let args: Vec<String> = scenario["fixture_args"]
                 .as_array()
                 .into_iter()
@@ -1257,6 +1465,16 @@ async fn scenarios(
                 ping += 1;
                 applied = facts::event(&ctrl, &log, ping, event, &step["event_args"]).await;
                 sleep(Duration::from_millis(150)).await;
+            }
+            if is_real_app {
+                let _ = Std::new("/usr/bin/python3")
+                    .args(["-IB"])
+                    .arg(&real_apps)
+                    .arg("observe")
+                    .arg(&real_work)
+                    .arg("--out")
+                    .arg(&state_file)
+                    .status();
             }
             let starting = state(&state_file);
             std::fs::write(&baseline, starting.to_string()).unwrap();
@@ -1345,6 +1563,16 @@ async fn scenarios(
                     .chain(trace_said.iter())
                     .any(|l| l.as_str() == Some("The desktop session isn't available."));
                 let actually_spoken = !lines.is_empty();
+                if is_real_app {
+                    let _ = Std::new("/usr/bin/python3")
+                        .args(["-IB"])
+                        .arg(&real_apps)
+                        .arg("observe")
+                        .arg(&real_work)
+                        .arg("--out")
+                        .arg(&state_file)
+                        .status();
+                }
                 let mut observed = probe.snapshot(&state(&state_file));
                 let stopped = heard
                     .iter()
@@ -1399,6 +1627,14 @@ async fn scenarios(
                 .open(record)
                 .unwrap();
             writeln!(f, "{line}").unwrap();
+        }
+        if is_real_app {
+            let _ = Std::new("/usr/bin/python3")
+                .args(["-IB"])
+                .arg(&real_apps)
+                .arg("cleanup")
+                .arg(&real_work)
+                .status();
         }
         if launch_on_demand
             && let Ok(mut f) = std::fs::OpenOptions::new()

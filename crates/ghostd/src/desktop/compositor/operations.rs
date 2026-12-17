@@ -3,6 +3,8 @@ use super::{Bind, Client, Failure, Image, Stamp};
 
 /// Bottom to top within each output. An id of zero describes the output
 /// itself, including an empty one. Hidden windows have output zero.
+/// No Debug: names and titles are never logged.
+#[derive(Clone)]
 pub struct Window {
     pub id: u64,
     pub output: u64,
@@ -15,7 +17,7 @@ pub struct Window {
 }
 
 impl Window {
-    fn decode(bytes: &[u8]) -> Result<Self, Failure> {
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self, Failure> {
         let word = |i: usize| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
         let string = |s: &[u8]| {
             let end = s.iter().position(|&v| v == 0).ok_or(Failure::Unavailable)?;
@@ -34,7 +36,7 @@ impl Window {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowOp {
     Left,
     Right,
@@ -61,11 +63,14 @@ pub struct WorkArea {
     pub fullscreen: u64,
 }
 
+#[derive(Clone, Copy)]
 pub enum Launch<'a> {
     Desktop(&'a str),
     BrowserWindow(&'a str),
     BrowserTab(&'a str),
     File(&'a str),
+    /// An http(s) address in a named desktop entry (the browser role).
+    AppUri(&'a str, &'a str),
 }
 
 pub enum Drag {
@@ -74,6 +79,24 @@ pub enum Drag {
     Move([u16; 2]),
     Release,
     ReleaseAt([u16; 2]),
+}
+
+/// A request header that names no export, only the scene a WORLD answer
+/// described (compositor/README.md, "Live desktop model").
+fn modelled(epoch: u64, generation: u64) -> Stamp {
+    Stamp {
+        output: 0,
+        sequence: 0,
+        epoch,
+        generation,
+        sample_ns: 0,
+        commit: 0,
+        origin: [0, 0],
+        size: [0, 0],
+        scale_milli: 0,
+        transform: 0,
+        pointer: [0., 0.],
+    }
 }
 
 impl Client {
@@ -109,8 +132,69 @@ impl Client {
 
     /// None resolves current keyboard focus on the permitted frame.
     pub fn window(&mut self, id: Option<u64>, op: WindowOp) -> Result<(), Failure> {
-        use WindowOp::*;
         let frame = self.take()?;
+        self.window_with(frame, id, op)
+    }
+
+    /// The same, bound to the epoch and generation of a WORLD answer instead
+    /// of an export: the window was resolved on the live model, and any
+    /// change to the scene's structure since that answer refuses it. Never
+    /// for focus (`id` is required): the model named the window.
+    pub fn window_on(
+        &mut self,
+        epoch: u64,
+        generation: u64,
+        id: u64,
+        op: WindowOp,
+    ) -> Result<(), Failure> {
+        if id == 0 {
+            return Err(Failure::Unavailable);
+        }
+        self.window_with(modelled(epoch, generation), Some(id), op)
+    }
+
+    /// LAUNCH bound to a WORLD answer's epoch and generation, no export.
+    pub fn launch_on(
+        &mut self,
+        epoch: u64,
+        generation: u64,
+        target: Launch<'_>,
+    ) -> Result<(), Failure> {
+        self.launch_with(modelled(epoch, generation), target)
+    }
+
+    /// CHORD (33): `mods` (1 Ctrl, 2 Shift, 4 Alt, 8 Super) held around one
+    /// tap of `key`, in one compositor turn, to the keyboard destination
+    /// `surface` on `output`, bound to a WORLD answer's epoch. Refused,
+    /// nothing sent, unless that surface is still the destination.
+    pub fn chord_on(
+        &mut self,
+        epoch: u64,
+        generation: u64,
+        output: u64,
+        surface: u64,
+        key: u16,
+        mods: u8,
+    ) -> Result<(), Failure> {
+        if output == 0 || surface == 0 || key == 0 || key >= 248 || mods >= 16 {
+            return Err(Failure::Unavailable);
+        }
+        let frame = Stamp {
+            output,
+            ..modelled(epoch, generation)
+        };
+        self.bound(
+            33,
+            Some(frame),
+            [i64::from(key), i64::from(mods)],
+            super::Bind::surface(surface),
+            b"",
+        )
+        .map(drop)
+    }
+
+    fn window_with(&mut self, frame: Stamp, id: Option<u64>, op: WindowOp) -> Result<(), Failure> {
+        use WindowOp::*;
         let (code, other) = match op {
             Left => (1, 0),
             Right => (2, 0),
@@ -146,11 +230,23 @@ impl Client {
     /// Submission only. Require a matching new surface before announcing success.
     pub fn launch(&mut self, target: Launch<'_>) -> Result<(), Failure> {
         let frame = self.take()?;
+        self.launch_with(frame, target)
+    }
+
+    fn launch_with(&mut self, frame: Stamp, target: Launch<'_>) -> Result<(), Failure> {
+        let joined;
         let (mode, value) = match target {
             Launch::Desktop(v) => (1, v),
             Launch::BrowserWindow(v) => (2, v),
             Launch::BrowserTab(v) => (3, v),
             Launch::File(v) => (4, v),
+            Launch::AppUri(app, uri) => {
+                if app.contains('\n') || uri.contains('\n') {
+                    return Err(Failure::Unavailable);
+                }
+                joined = format!("{app}\n{uri}");
+                (5, joined.as_str())
+            }
         };
         if value.is_empty() || value.len() > 4000 || value.contains('\0') {
             return Err(Failure::Unavailable);

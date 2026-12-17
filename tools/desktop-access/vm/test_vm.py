@@ -55,6 +55,85 @@ class VoiceChecks(unittest.TestCase):
             with self.subTest(key=key, state=state):
                 self.assertEqual(answer(key, state)["choice"], expected)
 
+    def test_fixture_handles_batched_intent_keys_from_state_only(self):
+        cases = [
+            ("intent", {"words": "open calculator", "plans": [{"skill": "launch"}]}, "plan"),
+            ("intent", {"words": "open calculator", "plans": []}, "none"),
+            ("intent", {"words": "open calculator"}, "none"),
+            ("then", {"words": "save and close"}, "none"),
+            ("limit", {"words": "stop before sending"}, "none"),
+            (
+                "window",
+                {
+                    "words": "close the notes window",
+                    "windows": [
+                        {"title": "Browser", "focused": True},
+                        {"title": "Notes", "focused": False},
+                    ],
+                },
+                "2",
+            ),
+            (
+                "window",
+                {
+                    "words": "close this window",
+                    "windows": [
+                        {"title": "Browser", "focused": False},
+                        {"title": "Notes", "focused": True},
+                    ],
+                },
+                "2",
+            ),
+            ("window", {"words": "close the window", "windows": []}, "none"),
+            (
+                "app",
+                {
+                    "words": "open the calculator",
+                    "apps": [{"name": "Terminal"}, {"name": "Calculator"}],
+                },
+                "2",
+            ),
+            ("app", {"words": "open the calculator", "apps": [{"name": "Terminal"}]}, "none"),
+            (
+                "secondary",
+                {
+                    "words": "move login bug to done",
+                    "reference": "Login bug",
+                    "candidates": [
+                        {"number": 1, "label": "Login bug"},
+                        {"number": 2, "label": "Done"},
+                    ],
+                },
+                "2",
+            ),
+            (
+                "secondary",
+                {
+                    "words": "click save draft",
+                    "reference": "Save draft",
+                    "candidates": [{"number": 1, "label": "Save draft"}],
+                },
+                "none",
+            ),
+            (
+                "skill",
+                {
+                    "words": "open the sidebar",
+                    "plans": [
+                        {"skill": "unrelated", "slots": {"target": "missing"}},
+                        {"skill": "open_sidebar", "slots": {"target": "sidebar"}},
+                    ],
+                },
+                "2",
+            ),
+            ("skill", {"words": "open the sidebar", "plans": []}, "none"),
+        ]
+        for key, state, expected in cases:
+            with self.subTest(key=key, state=state):
+                row = answer(key, state)
+                self.assertEqual(row["type"], "choice")
+                self.assertEqual(row["choice"], expected)
+
     def test_fixture_knows_every_question_in_decide_questions_json(self):
         import json
         from pathlib import Path
@@ -68,7 +147,13 @@ class VoiceChecks(unittest.TestCase):
             state = {
                 "words": words,
                 "reference": "Save draft",
-                "candidates": [{"number": 7, "label": "Save draft"}],
+                "candidates": [
+                    {"number": 7, "label": "Save draft"},
+                    {"number": 8, "label": "Release notes"},
+                ],
+                "windows": [{"title": "Notes", "focused": True}],
+                "apps": [{"name": "Calculator"}],
+                "plans": [{"skill": "open_sidebar", "slots": {"t": "sidebar"}}],
                 "options": (
                     [["open the sidebar", "switch to release notes"]]
                     if key == "partition"

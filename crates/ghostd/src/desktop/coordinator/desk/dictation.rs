@@ -1,11 +1,12 @@
 //! A speech endpoint finishes a piece of text, never a command. Own the
-//! literal until a separate, addressed finish or cancel. No clock or model
+//! literal until a local finish or cancel at a speech boundary. No clock or model
 //! can turn a continuation into a request.
 use super::*;
 
 pub(super) struct Dictation {
     window: Option<(u64, seat::FieldRef)>,
     text: Option<seat::TypedText>,
+    last: usize,
 }
 
 fn focused(view: &View) -> Option<(u64, seat::FieldRef)> {
@@ -21,6 +22,7 @@ fn focused(view: &View) -> Option<(u64, seat::FieldRef)> {
 /// the editor. Match the draft locally too. No text in the receipt or log.
 pub(super) struct Draft {
     pub typed: seat::Typed,
+    pub window: Option<u64>,
     words: Vec<[u8; 32]>,
     pub before: std::collections::HashSet<[u8; 32]>,
 }
@@ -29,9 +31,19 @@ impl Draft {
     pub(super) fn new(typed: seat::Typed, text: &str) -> Self {
         Self {
             typed,
+            window: None,
             words: normal(text).split_whitespace().map(fingerprint).collect(),
             before: Default::default(),
         }
+    }
+
+    pub(super) fn owner(&self, desktop: Option<&world::Desktop>) -> Option<u64> {
+        self.window.or_else(|| {
+            let d = desktop?;
+            let field = d.field?;
+            (field.surface == self.typed.field.surface && !field.protected)
+                .then_some(field.window.or(d.focused))?
+        })
     }
 
     /// Only contradict a verified receipt on positive evidence. An unreadable
@@ -80,16 +92,36 @@ impl Draft {
 
     /// ClickIf checks the keyboard destination and generation again at
     /// the seat, including on a renewed ticket after a caret blink.
-    pub(super) fn bound(&self, view: &View, number: u64) -> bool {
-        let Some((window, field)) = focused(view) else {
+    pub(super) fn bound(&self, view: &View, number: u64, desktop: Option<&world::Desktop>) -> bool {
+        // A client which supplies surrounding text can positively report
+        // an empty draft. Unknown contents keep the receipt valid. The
+        // worker still checks the generation and field at delivery.
+        let destination = match desktop {
+            Some(d) => d.field.and_then(|f| {
+                if f.protected || f.surface == 0 || f.nonempty == Some(false) {
+                    return None;
+                }
+                let id = f.window.or(d.focused)?;
+                (Some(id) == d.focused).then_some((
+                    id,
+                    seat::FieldRef {
+                        surface: f.surface,
+                        protected: false,
+                    },
+                ))
+            }),
+            None => focused(view),
+        };
+        let Some((window, field)) = destination else {
             return false;
         };
         let mut controls = view.controls.iter().filter(|c| c.number == number);
         self.typed.nonempty
             && self.typed.field == field
+            && self.window.is_none_or(|id| id == window)
             && controls.next().is_some_and(|c| c.window == Some(window))
             && controls.next().is_none()
-            && self.consistent(view, window, number)
+            && (desktop.is_some() || self.consistent(view, window, number))
     }
 }
 
@@ -115,17 +147,179 @@ pub(super) fn opening(words: &str) -> Option<&str> {
     Some(&words[SHORT.find(words)?.end()..])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    Finish,
+    Cancel,
+}
+
+const FINISH: &[&str] = &[
+    "stop dictating",
+    "done dictating",
+    "end dictation",
+    "that s all",
+    "thats all",
+];
+
+/// The same matcher and tolerance Ghost Voice uses to split a wake from
+/// its request. A loose name shape counts only immediately before an
+/// actual dictation control, never as a replacement inside the text.
+fn addressed_request(words: &str) -> Option<String> {
+    use ghost_infer::wake::{
+        detector::{ADDRESS_PHRASE, REMAINDER_FUZZY},
+        match_opening,
+    };
+    if let Some(found) = match_opening(words, ADDRESS_PHRASE, REMAINDER_FUZZY, &[] as &[&str]) {
+        return Some(found.remainder);
+    }
+    // Unlike wake detection, dictation has no acoustic hit to support a
+    // loose name shape. Require its final consonants too, so a last word
+    // like “Good” or “Go” doesn't disappear when the person finishes.
+    let found = match_opening(words, ADDRESS_PHRASE, REMAINDER_FUZZY, FINISH)?;
+    let address = words.strip_suffix(&found.remainder)?.trim_end();
+    address.ends_with("st").then_some(found.remainder)
+}
+
+fn command(words: &str) -> Option<Ending> {
+    if words.len() > 96
+        || words.trim().starts_with(['"', '“', '‘', '\''])
+        || words.trim().ends_with(['"', '”', '’', '\''])
+    {
+        return None;
+    }
+    let plain = normal(words);
+    if FINISH.contains(&plain.as_str()) {
+        return Some(Ending::Finish);
+    }
+    if plain == "cancel dictation" {
+        return Some(Ending::Cancel);
+    }
+    if plain.split_whitespace().count() > 5 {
+        return None;
+    }
+    let request = addressed_request(&plain)?;
+    if FINISH.contains(&request.as_str()) {
+        Some(Ending::Finish)
+    } else if matches!(request.as_str(), "stop" | "cancel dictation") {
+        Some(Ending::Cancel)
+    } else {
+        None
+    }
+}
+
+fn name_only(words: &str) -> bool {
+    let last = normal(words);
+    !last.is_empty()
+        && last.split_whitespace().count() <= 2
+        && addressed_request(&format!("{last} stop dictating")).as_deref() == Some("stop dictating")
+}
+
+/// A whole control utterance or a suffix after a speech pause. Preserve
+/// the original payload, including sentence punctuation and Unicode.
+fn ending(words: &str) -> Option<(&str, Ending)> {
+    // A sentence before the control is payload, even if it starts
+    // with one of the interjections accepted by the wake matcher.
+    if !words
+        .trim_end_matches(['.', '!', '?', '…', ' '])
+        .contains(['.', '!', '?', '…', '\n'])
+        && let Some(end) = command(words)
+    {
+        return Some(("", end));
+    }
+    for (i, c) in words
+        .char_indices()
+        .filter(|(_, c)| ".!?…—–,;:\n".contains(*c))
+    {
+        let after = &words[i + c.len_utf8()..];
+        if !after.starts_with(char::is_whitespace) && !"…—–\n".contains(c) {
+            continue;
+        }
+        if let Some(end) = command(after) {
+            let cut = if ".!?…".contains(c) {
+                i + c.len_utf8()
+            } else {
+                i
+            };
+            let payload = words[..cut].trim_end();
+            return Some((if name_only(payload) { "" } else { payload }, end));
+        }
+    }
+    None
+}
+
 pub(super) fn finish(words: &str) -> bool {
-    matches!(
-        normal(words).as_str(),
-        "ghost stop dictating" | "hey ghost stop dictating"
-    )
+    matches!(ending(words), Some((_, Ending::Finish)))
+}
+
+impl Dictation {
+    fn append(&mut self, piece: &str) {
+        if piece.trim().is_empty() {
+            return;
+        }
+        let Some(text) = &mut self.text else { return };
+        let Some(next) = seat::literal(piece)
+            .filter(|next| text.0.len() + usize::from(!text.0.is_empty()) + next.0.len() <= 4000)
+        else {
+            self.text = None;
+            return;
+        };
+        self.last = text.0.len();
+        if !text.0.is_empty() {
+            text.0.push(' ')
+        }
+        text.0.push_str(&next.0);
+    }
+
+    fn hear(&mut self, piece: &str, opening: bool) -> Option<Ending> {
+        let Some((prefix, end)) =
+            ending(piece).filter(|(before, _)| !opening || !before.is_empty())
+        else {
+            self.append(piece);
+            return None;
+        };
+        if prefix.is_empty()
+            && end == Ending::Finish
+            && let Some(text) = &mut self.text
+            && name_only(&text.0[self.last..])
+        {
+            text.0.truncate(self.last);
+        }
+        self.append(prefix);
+        Some(end)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn replay_insert(segments: &[&str]) -> Option<String> {
+    let (first, rest) = segments.split_first()?;
+    let mut d = Dictation {
+        window: None,
+        text: Some(seat::TypedText(String::new())),
+        last: 0,
+    };
+    let mut end = d.hear(opening(first)?, true);
+    for piece in rest {
+        if end.is_some() {
+            return None;
+        }
+        end = d.hear(piece, false);
+    }
+    (end == Some(Ending::Finish))
+        .then(|| d.text.map(|t| t.0.clone()))
+        .flatten()
 }
 
 pub(super) enum Piece {
     More,
     Insert(Task),
     End(&'static str),
+}
+
+async fn editor(controls: &mut dyn Controls) -> Option<View> {
+    if let Some(d) = snapshot::get(controls).await {
+        return Some(snapshot::view(&d));
+    }
+    observe(controls, Scope::Focused).await
 }
 
 impl Desk {
@@ -147,29 +341,26 @@ impl Desk {
     ) -> Option<Piece> {
         let words = &heard.words;
         let mut piece = words.as_str();
-        if recording.is_none() {
+        let starting = recording.is_none();
+        if starting {
             piece = opening(words)?;
-            self.held = None;
-            self.closing = None;
-            self.confirmed = false;
             self.draft_until = None;
+            self.durations = None;
             self.readback = None;
             self.draft = None;
-            let window = self.inspect(controls).await.as_ref().and_then(focused);
+            let window = editor(controls).await.as_ref().and_then(focused);
             *recording = Some(Dictation {
                 window,
                 text: Some(seat::TypedText(String::new())),
+                last: 0,
             });
-        } else if finish(words)
-            || matches!(
-                normal(words).as_str(),
-                "ghost cancel dictation" | "hey ghost cancel dictation"
-            )
-        {
+        }
+        if let Some(end) = recording.as_mut()?.hear(piece, starting) {
             let recording = recording.take()?;
             self.bubbling = false;
             let _ = controls.seat(Request::Bubble(None)).await;
-            if !finish(words) {
+            if end == Ending::Cancel {
+                controls.cancel();
                 return Some(Piece::End("Dictation cancelled. I didn't type anything."));
             }
             let Some(text) = recording.text.filter(|t| !t.0.trim().is_empty()) else {
@@ -177,7 +368,7 @@ impl Desk {
                     "I couldn't use that dictation. I didn't type anything.",
                 ));
             };
-            let view = self.inspect(controls).await;
+            let view = editor(controls).await;
             if recording.window.is_none() || recording.window != view.as_ref().and_then(focused) {
                 return Some(Piece::End(
                     "I couldn't confirm the original text field. I didn't type anything.",
@@ -191,22 +382,6 @@ impl Desk {
             return Some(Piece::Insert(Task::Type(text)));
         }
         let dictation = recording.as_mut()?;
-        // Do not type a prefix after an invalid or oversized segment, and
-        // do not fall out of literal mode either.
-        if !piece.trim().is_empty()
-            && let Some(text) = &mut dictation.text
-        {
-            if let Some(next) = seat::literal(piece)
-                && text.0.len() + usize::from(!text.0.is_empty()) + next.0.len() <= 4000
-            {
-                if !text.0.is_empty() {
-                    text.0.push(' ');
-                }
-                text.0.push_str(&next.0);
-            } else {
-                dictation.text = None;
-            }
-        }
         self.bubble(
             controls,
             if dictation.text.is_some() {
@@ -235,6 +410,75 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
+    async fn literal_endings_keep_every_word_until_the_final_control() {
+        for (parts, expected) in [
+            (&["Ghosts", "Stop dictating."][..], Some("Hello.")),
+            (&["Goes.", "End dictation."], Some("Hello.")),
+            (&["Coast.", "Done dictating."], Some("Hello.")),
+            (&["Good.", "Stop dictating."], Some("Hello. Good.")),
+            (&["Go.", "Stop dictating."], Some("Hello. Go.")),
+            (&["Okay. Ghost, stop dictating."], Some("Hello. Okay.")),
+            (&["Coast, done dictating!"], Some("Hello.")),
+            (&["Ghosts stop dictating."], Some("Hello.")),
+            (&["Ghosts. Stop dictating."], Some("Hello.")),
+            (&["Stop dictating."], Some("Hello.")),
+            (&["That's all!"], Some("Hello.")),
+            (&["Hey Ghost, that’s all."], Some("Hello.")),
+            (
+                &["Text with café. Ghost, stop dictating."],
+                Some("Hello. Text with café."),
+            ),
+            (
+                &["One last word — done dictating."],
+                Some("Hello. One last word"),
+            ),
+            (
+                &["I told him to stop dictating terms.", "End dictation."],
+                Some("Hello. I told him to stop dictating terms."),
+            ),
+            (
+                &["I told him to stop dictating.", "End dictation."],
+                Some("Hello. I told him to stop dictating."),
+            ),
+            (
+                &["Ghosts", "are stories.", "Ghost, stop dictating."],
+                Some("Hello. Ghosts are stories."),
+            ),
+            (
+                &["He said, “stop dictating.”", "Done dictating."],
+                Some("Hello. He said, “stop dictating.”"),
+            ),
+            (
+                &["Stop.", "Send it.", "Ghost, stop dictating."],
+                Some("Hello. Stop. Send it."),
+            ),
+            (&["Ghost, stop."], None),
+            (&["Cancel dictation."], None),
+            (&["Hey Ghost, cancel dictation."], None),
+        ] {
+            let mut desk = Desk::new(None);
+            let mut seat = Seat::default();
+            let mut recording = None;
+            let mut result = desk
+                .capture(&mut seat, &mut recording, &heard("Write this: Hello."))
+                .await;
+            for words in parts {
+                assert!(matches!(result, Some(Piece::More)), "{parts:?}");
+                result = desk.capture(&mut seat, &mut recording, &heard(words)).await;
+            }
+            match (expected, result) {
+                (Some(text), Some(Piece::Insert(Task::Type(payload)))) => {
+                    assert_eq!(payload.0, text, "{parts:?}")
+                }
+                (None, Some(Piece::End(_))) => assert_eq!(seat.cancels, 1, "{parts:?}"),
+                _ => panic!("unexpected end state for {parts:?}"),
+            }
+            assert!(recording.is_none(), "{parts:?}");
+            assert_eq!(seat.inputs, 0, "{parts:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn losing_the_window_or_one_piece_refuses_the_whole_insert() {
         for (window, surface, tail) in [
             (Some(2), 1, "First."),
@@ -256,6 +500,7 @@ mod tests {
                     )
                 }),
                 text: seat::literal("The prior sentence."),
+                last: 0,
             });
             for words in [tail, "Click Submit."] {
                 assert!(

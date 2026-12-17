@@ -99,7 +99,7 @@ async fn reconnect_only_to_inspect_and_show_the_previous_receipt() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn paused_opening_and_stop_never_dispatch_an_app_or_a_held_press() {
+async fn paused_opening_and_stop_never_dispatch_an_app_or_a_press() {
     let mut seat = Seat::default();
     let mut desk = Desk::new(None);
     for words in [
@@ -108,17 +108,16 @@ async fn paused_opening_and_stop_never_dispatch_an_app_or_a_held_press() {
         "Create a draft in",
     ] {
         let (reply, _) = desk.natural(&mut seat, &heard(words)).await;
-        assert!(reply.line.contains("Which app"), "{words}: {}", reply.line);
+        assert!(reply.line.is_empty(), "{words}: {}", reply.line);
         assert!(desk.draft_until.is_some(), "{words}");
         for interrupted in [false, true] {
-            desk.held = Some((Task::Send, Instant::now() + HOLD, None));
             let reply = desk.stopped(&mut seat, &heard("Stop."), interrupted);
             assert!(
                 reply.line.starts_with("Stopped."),
                 "{words}: {}",
                 reply.line
             );
-            assert!(desk.held.is_none() && desk.draft_until.is_none(), "{words}");
+            assert!(desk.draft_until.is_none(), "{words}");
         }
     }
     assert_eq!(seat.cancels, 6);
@@ -155,7 +154,7 @@ async fn lost_save_reply_reconnects_read_only_and_drops_quit() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_confirmed_press_still_needs_the_reviewed_receipt() {
+async fn a_requested_press_still_needs_the_reviewed_receipt() {
     for (line, ok) in [("Status: Saved: Bay-01", true), ("Unsaved", false)] {
         let mut seat = Seat::default();
         seat.script.extend([
@@ -164,11 +163,8 @@ async fn a_confirmed_press_still_needs_the_reviewed_receipt() {
             look(14, &[line]),
         ]);
         let mut desk = Desk::new(Some(Arc::new(Judge(Some(("send", 0.99))))));
-        let _ = desk.natural(&mut seat, &heard("Save here.")).await;
-        let (task, _, kept) = desk.held.take().unwrap_or_else(|| panic!("{line}"));
-        desk.confirm(&task, kept);
-        let (_, t) = desk.run(&mut seat, task, &heard("Yes.")).await;
-        assert_eq!(t.outcome == Some(Outcome::Verified), ok, "{line}");
+        let (_, traces) = desk.natural(&mut seat, &heard("Save here.")).await;
+        assert_eq!(traces[0].outcome == Some(Outcome::Verified), ok, "{line}");
         assert_eq!(seat.presses.lock().unwrap().as_slice(), [(9, 1)], "{line}");
         assert!(seat.script.is_empty(), "{line}");
     }
@@ -184,11 +180,7 @@ async fn that_one_is_refused_after_a_request_that_did_not_complete() {
         let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
         desk.reference_unsettled = true;
         let (reply, traces) = desk.natural(&mut seat, &heard(words)).await;
-        assert!(
-            reply.line.contains("Which window did you mean"),
-            "{words}: {}",
-            reply.line
-        );
+        assert!(reply.line.is_empty(), "{words}: {}", reply.line);
         assert_eq!(
             traces.last().and_then(|t| t.outcome),
             Some(Outcome::Refused),
@@ -328,10 +320,37 @@ async fn a_new_project_heading_is_proved_on_the_full_view_not_a_crop_of_the_butt
             reply.line
         );
         assert_eq!(traces[0].jev_effect_ns, 0, "{title}");
+        assert!(traces[0].visible_delivery, "{title}");
+        assert!(feedback(&reply.line, &traces).is_empty(), "{title}");
+        assert_eq!(traces[0].completed(), verified, "{title}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn proof_uses_the_view_that_supplied_the_ticket_after_a_scoped_miss() {
+    for before in ["Unsaved", "Saved: Bay-01"] {
+        let mut seat = Seat::default();
+        let mut early = queue::tests::view(&["toolbar"]);
+        early.partial = true;
+        seat.script.extend([
+            Some(SeatReply::Look(Some(early))),
+            look(9, &["Save", before]),
+            done(Outcome::Verified),
+            look(14, &["Saved: Bay-01"]),
+        ]);
+        let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+        let (_, traces) = desk.natural(&mut seat, &heard("Save here.")).await;
+        assert_eq!(traces.len(), 1);
         assert_eq!(
-            feedback(&reply.line, &traces).is_empty(),
-            verified,
-            "{title}"
+            traces[0].outcome == Some(Outcome::Verified),
+            before == "Unsaved",
+            "{before}"
         );
+        assert_eq!(
+            seat.presses.lock().unwrap().as_slice(),
+            [(9, 1)],
+            "{before}"
+        );
+        assert!(seat.script.is_empty());
     }
 }

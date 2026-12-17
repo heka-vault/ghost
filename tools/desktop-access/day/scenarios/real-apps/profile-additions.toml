@@ -1,0 +1,27 @@
+# Real installed Linux desktop application scenarios (Cycle 4).
+# Every scenario runs inside an isolated SwayFX session with a fresh throwaway HOME
+# and XDG directories, zero fixture hooks inside the apps, and local-only HTTP
+# pages for browser checks. Scenarios skip cleanly when their required binary is absent.
+
+[[activity]]
+key = "real-apps"
+name = "Real installed Linux apps (calculator, terminal, file manager, text editor, browser, app list)"
+share = 15
+scenarios = [
+  "real-apps/real-01-calculator",
+  "real-apps/real-02-terminal",
+  "real-apps/real-03-file-manager",
+  "real-apps/real-04-text-editor",
+  "real-apps/real-05-browser-site",
+  "real-apps/real-06-show-applications",
+]
+
+[capability.real-app-launch]
+exists = false
+issue = 255
+what = "Launch, arrange, use and close real installed Linux desktop apps in an isolated session"
+
+[capability.list-applications]
+exists = false
+issue = 255
+what = "Show the installed applications list on request and launch a named application from it"

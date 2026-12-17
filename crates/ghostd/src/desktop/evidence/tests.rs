@@ -53,6 +53,33 @@ fn fed(world: &World, label: &str) -> (Map<Img>, super::map::Ticket) {
 }
 
 #[test]
+fn native_exports_survive_slow_delivery_but_remain_bound_to_the_scene() {
+    let world = desk();
+    for (native, late_ms, generation, usable) in [
+        (false, 1100, 0, Err(Why::Quiet)),
+        (true, 1100, 0, Ok(())),
+        (true, 10001, 0, Err(Why::Quiet)),
+        (true, 1100, 1, Err(Why::Epoch)),
+    ] {
+        let mut map = if native {
+            Map::for_seat()
+        } else {
+            Map::default()
+        };
+        let arrival = arrival(&world, 0, 1, 0);
+        let node = arrival.node;
+        let mut newest = arrival.mark;
+        map.consume(arrival, &|| false).unwrap();
+        newest.generation += generation;
+        let snapshot = map.snapshot(node, Some(newest), late_ms * MS).unwrap();
+        assert_eq!(
+            snapshot.usable, usable,
+            "native={native} delay={late_ms} generation={generation}"
+        );
+    }
+}
+
+#[test]
 fn tiles_cover_partial_edges_and_hints_never_skip_a_tile() {
     let grid = Grid::new(150, 70);
     assert_eq!((grid.cols, grid.rows, grid.tiles()), (3, 2, 6));

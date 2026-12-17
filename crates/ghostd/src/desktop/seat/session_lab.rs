@@ -61,7 +61,7 @@ fn slow_compositor_lab() {
         let board = || WindowTarget::Named("board".into());
         let chat = || WindowTarget::Named("chat".into());
         for round in 0..2 {
-            let look = timed(desk.look()).await;
+            let look = timed(desk.look(LookScope::All)).await;
             report(
                 &profile,
                 &format!("look{round}"),

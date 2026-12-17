@@ -57,12 +57,28 @@ def main():
         "video_paused_accidentally": 0,
     }
 
+    canvas_ref = {"widget": None, "win": None}
+
+    def content_rects_in_window():
+        dx, dy = 10, 10
+        cw = canvas_ref["widget"]
+        ww = canvas_ref["win"]
+        if cw is not None and ww is not None:
+            try:
+                ok, rect = cw.compute_bounds(ww)
+                if ok and rect.size.width > 0:
+                    dx = int(round(rect.origin.x))
+                    dy = int(round(rect.origin.y))
+            except Exception:
+                pass
+        return {k: (r[0] + dx, r[1] + dy, r[2], r[3]) for k, r in CONTENT_RECTS.items()}
+
     def snapshot():
         return {
             **state,
             "window_pos": list(state["window_pos"]),
             "marks": [dict(m) for m in state["marks"]],
-            "content_rects": CONTENT_RECTS,
+            "content_rects": content_rects_in_window(),
             "notes_zone": NOTES_ZONE,
         }
 
@@ -171,6 +187,8 @@ def main():
                 cr.stroke()
 
     canvas = common.make_cairo_canvas(800, 280, draw, hexpand=True, vexpand=True)
+    canvas_ref["widget"] = canvas
+    canvas_ref["win"] = win
 
     # Clicking directly on the video region must be caught as a stray input!
     video_click = Gtk.GestureClick()

@@ -158,3 +158,14 @@ What replaced the two original failures:
 - **Renewal times out through the rig's relay** in profile B after a worker is replaced. The relay now passes a closed worker connection upstream, which did not cure it; the session lab without the relay renewed in 333 ms. Not yet known whether the remaining fault is the rig's or the product's.
 
 Ghost Desktop is not yet usable under this profile. The real-install virtual machine is the deciding measurement.
+
+## After cycle 4 (combined branch, 16 December, evening)
+
+Same rig with the corrected relay and runner, release build, offline fixture Jev, `--clicks 3`, software rendering, live runs on four dedicated cores.
+
+| Profile | `main` before cycle 3 | Cycle 3 | Combined cycle 4 |
+|---|---|---|---|
+| 150 ms replies, 1100 ms frames | 0 of 11 | nearly all fail | all pass except the first Save click (no trace within the limit); "Send it" delivered once but Unverified |
+| 350 ms replies, 1100 ms frames | 0 of 11 | 3 Verified | all pass except the first Save click and "Send it" (no trace within the limit) |
+
+No connection was retired, no worker was replaced, and nothing was refused as "The screen changed" in either profile. Tile and move to the other monitor verify under both. Both dictations insert and verify at "Ghost, stop dictating." (about 2 to 5 s). The first click after start-up still takes about 12 s under slow frames, past the driver's limit; later clicks take 1 to 2.5 s.

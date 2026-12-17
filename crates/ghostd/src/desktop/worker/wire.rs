@@ -88,6 +88,35 @@ pub(super) enum Reply {
     Seat(seat::Reply),
 }
 
+/// What the seat worker pushes on its own line (its stdout socket),
+/// unasked, whenever the desktop changes: the coordinator keeps the last
+/// of each and reads them with no request (`Worker::world`).
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Push {
+    /// The desktop model; `apps` is left empty and filled from the last
+    /// `Apps` push, so a window change does not resend the catalog.
+    Desktop(Box<crate::desktop::world::Desktop>),
+    /// The installed applications, after a scan that found a change.
+    Apps(Box<crate::desktop::world::Apps>),
+}
+
+/// The same framing as `send`, from a plain thread (the model's reader).
+pub(crate) fn send_blocking(
+    socket: &mut std::os::unix::net::UnixStream,
+    value: &impl Serialize,
+) -> io::Result<()> {
+    use std::io::Write;
+    let bytes = Zeroizing::new(serde_json::to_vec(value)?);
+    if bytes.len() > LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut frame = Vec::with_capacity(6 + bytes.len());
+    frame.extend_from_slice(&VERSION.to_be_bytes());
+    frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&bytes);
+    socket.write_all(&frame)
+}
+
 pub(crate) async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
     // Bound the encoder too, even if a backend returns a huge tree.
     let mut bytes = Zeroizing::new(vec![0; LIMIT]);

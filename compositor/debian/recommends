@@ -2,10 +2,8 @@ blueman
 brightnessctl
 fonts-font-awesome
 fonts-ubuntu
-foot
 fuzzel
 gnome-keyring
-gnome-text-editor
 grim
 gsettings-desktop-schemas
 gvfs
@@ -13,7 +11,6 @@ gvfs-backends
 libnotify-bin
 libpam-gnome-keyring
 mako-notifier
-nautilus
 network-manager
 network-manager-applet
 nm-connection-editor

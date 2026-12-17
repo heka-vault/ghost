@@ -257,6 +257,7 @@ impl Desk {
                         break;
                     };
                     let select = Bound {
+                        binding: None,
                         op: Operation::Activate,
                         target: label.clone(),
                         destination: String::new(),

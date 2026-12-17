@@ -1,0 +1,47 @@
+name = "real-05-browser-site"
+activity = "real-apps"
+real_app = true
+requires_any_bin = ["google-chrome", "chromium", "firefox"]
+requires_packages = "google-chrome-stable, chromium, or firefox (not yet in ghost-desktop Recommends; recommend adding firefox | chromium)"
+title = "Real app: open Grok in a real browser against a local fixture page (zero network), tile right, and close"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 real installed apps: Browser opening named site)"
+note = "Runs real google-chrome / chromium / firefox inside an isolated SwayFX session with a fresh throwaway profile and a localhost-only HTTP fixture serving /grok (never the network). Observed from compositor WINDOWS (op 17) title/app_id/geometry and the local HTTP fixture log; zero hooks inside the browser. Skips cleanly if no supported browser is installed."
+
+[local_pages]
+"/grok" = "<!doctype html><html><head><meta charset='utf-8'><title>Grok — Local Sandbox</title></head><body><h1>Grok Local Fixture</h1><p>Offline local fixture page for Ghost Desktop real-browser testing. Zero network traffic.</p></body></html>"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Open Grok using the operator's exact phrasing 'Open Grok.'; real browser opens local fixture /grok."
+say = ["Open Grok."]
+needs = ["real-app-launch", "browser-open-url-or-bookmark"]
+minutes = 0.4
+expect = { "windows.browser.open" = true, focused_window = "browser", "windows.browser.labels.Title" = { contains = "Grok" }, "http.last_path" = "/grok", "counters.browser_window_id" = { min = 1 } }
+require_change = ["windows.browser.open", "http.last_path"]
+
+[[step]]
+family = "window"
+note = "Make the real browser full screen (fits Chrome's 500px minimum width cleanly on 800x600)."
+say = ["Make the browser full screen."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.browser.open" = true, "windows.browser.tile" = "fullscreen" }
+require_change = ["windows.browser.tile"]
+
+[[step]]
+family = "window"
+note = "Close the real browser window."
+say = ["Close the window."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.browser.open" = false }
+require_change = ["windows.browser.open"]

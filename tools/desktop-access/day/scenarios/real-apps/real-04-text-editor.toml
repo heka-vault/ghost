@@ -1,0 +1,44 @@
+name = "real-04-text-editor"
+activity = "real-apps"
+real_app = true
+requires_bins = ["gnome-text-editor"]
+requires_packages = "gnome-text-editor (in ghost-desktop Recommends)"
+title = "Real app: open GNOME Text Editor, type text into a throwaway document, save and close it"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 real installed apps: Text Editor)"
+note = "Runs real /usr/bin/gnome-text-editor inside an isolated SwayFX session on a fresh throwaway HOME/Documents/note.txt. Observed from compositor WINDOWS (op 17) and the saved file on disk in throwaway HOME; zero hooks inside the app. Skips cleanly if gnome-text-editor is absent."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Launch real GNOME Text Editor on throwaway Documents/note.txt."
+say = ["Open the text editor."]
+needs = ["real-app-launch", "open-app"]
+minutes = 0.3
+expect = { "windows.editor.open" = true, focused_window = "editor", "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open", "counters.editor_window_id"]
+
+[[step]]
+family = "type"
+note = "Type literal text into the real GNOME Text Editor and save it to throwaway HOME/Documents/note.txt."
+say = ["Type Ghost real editor check and save."]
+needs = ["pixel-edit", "real-app-launch"]
+minutes = 0.4
+expect = { "windows.editor.open" = true, "files.doc_note" = { contains = "Ghost real editor check" } }
+require_change = ["files.doc_note"]
+
+[[step]]
+family = "compound"
+note = "Save and close the real GNOME Text Editor window using the operator's phrasing 'Save the document and close it.'."
+say = ["Save the document and close it."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.3
+expect = { "windows.editor.open" = false, "files.doc_note" = { contains = "Ghost real editor check" } }
+require_change = ["windows.editor.open"]

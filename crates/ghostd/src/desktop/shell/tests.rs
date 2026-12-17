@@ -1052,3 +1052,32 @@ async fn native_session_smoke() {
     let ws = ctrl.handle(Command::CurrentWorkspace, &cancel).await;
     assert!(matches!(ws, Outcome::CurrentWorkspace { .. }), "got {ws:?}");
 }
+
+#[test]
+fn an_explicit_data_path_is_the_whole_catalog() {
+    use super::entries::{XdgEnv, default_search_dirs};
+    let system = |dirs: &[super::entries::SearchDir]| {
+        dirs.iter()
+            .filter(|d| d.path.starts_with("/var/lib"))
+            .count()
+    };
+    let unset = XdgEnv {
+        home: Some("/home/person".into()),
+        ..XdgEnv::default()
+    };
+    assert_eq!(
+        system(&default_search_dirs(&unset)),
+        2,
+        "unset: Flatpak and Snap"
+    );
+    let private = XdgEnv {
+        xdg_data_dirs: Some("/tmp/session/catalog".into()),
+        ..unset.clone()
+    };
+    let dirs = default_search_dirs(&private);
+    assert_eq!(system(&dirs), 0, "{dirs:?}");
+    assert!(
+        dirs.iter()
+            .any(|d| d.path.starts_with("/tmp/session/catalog"))
+    );
+}

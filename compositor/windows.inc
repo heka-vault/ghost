@@ -6,6 +6,7 @@
 
 _Static_assert(sizeof(struct window_info) == 320, "window ABI");
 static struct window_info windows[MAX_WINDOWS];
+static void world_soon(void);
 static size_t window_count;
 
 static void copy_name(char *dst, size_t size, const char *src) {
@@ -17,15 +18,16 @@ static void copy_name(char *dst, size_t size, const char *src) {
 
 // Output records (id 0) include empty monitors. Current floating order is
 // bottom to top. Never retain a view pointer across an event loop turn.
-static bool snapshot(uint64_t focus) {
-	struct window_info next[MAX_WINDOWS] = {0};
+// Fills at most MAX_WINDOWS records; returns how many, or MAX_WINDOWS + 1
+// when more did not fit.
+static size_t collect(struct window_info *next, uint64_t focus) {
 	size_t n = 0;
 	for (int i = 0; i <= OUTPUTS; i++) {
 		struct sway_output *o = i == OUTPUTS ? NULL : slots[i];
 		list_t *list = root->scratchpad;
 		if (i < OUTPUTS) {
 			if (!o || !o->enabled || !o->current.active_workspace) continue;
-			if (n == MAX_WINDOWS) return false;
+			if (n == MAX_WINDOWS) return MAX_WINDOWS + 1;
 			next[n] = (struct window_info){.output=o->node.id, .x=o->lx, .y=o->ly,
 				.width=o->width, .height=o->height};
 			copy_name(next[n++].name, 64, o->wlr_output->name);
@@ -35,7 +37,7 @@ static bool snapshot(uint64_t focus) {
 			struct sway_container *c = list->items[j];
 			if (!c->view || !c->view->surface || c->node.destroying ||
 					(!o && !container_is_scratchpad_hidden(c))) continue;
-			if (n == MAX_WINDOWS) return false;
+			if (n == MAX_WINDOWS) return MAX_WINDOWS + 1;
 			uint64_t id = identity(c->view->surface);
 			struct window_info *w = &next[n++];
 			*w = (struct window_info){id, o ? o->node.id : 0, id == focus, !o,
@@ -45,6 +47,13 @@ static bool snapshot(uint64_t focus) {
 			copy_name(w->title, sizeof(w->title), view_get_title(c->view));
 		}
 	}
+	return n;
+}
+
+static bool snapshot(uint64_t focus) {
+	struct window_info next[MAX_WINDOWS] = {0};
+	size_t n = collect(next, focus);
+	if (n > MAX_WINDOWS) return false;
 	// A new title alone (a browser's tab, a clock in a title) is not a new
 	// scene: only windows, their places, outputs and focus move the epoch.
 	bool moved = n != window_count;
@@ -123,6 +132,16 @@ static void leave_fullscreen(struct sway_container *c) {
 static int manage(struct request *r, uint64_t other) {
 	struct sway_container *c = lookup((uint64_t)r->b ?: view.keyboard);
 	if (!c) return CHANGED;
+	// A minimized (hidden) window closes as it is: "close the calculator"
+	// needs no workspace and nothing raised or focused.
+	if (r->a == CLOSE_VIEW && container_is_scratchpad_hidden(c)) {
+		view_close(c->view);
+		transaction_commit_dirty();
+		epoch++;
+		repaint();
+		world_soon();
+		return SUBMITTED;
+	}
 	if (r->a == RESTORE) {
 		if (!seat_get_focused_workspace(seat) || !container_is_scratchpad_hidden(c)) return CHANGED;
 		root_scratchpad_show(c);
@@ -202,13 +221,14 @@ static int manage(struct request *r, uint64_t other) {
 	transaction_commit_dirty();
 	epoch++;
 	repaint();
+	world_soon();
 	return SUBMITTED;
 }
 
 // Keep desktop-file lookup, MIME sniffing and application startup off the
 // compositor thread. Only the helper inherits the private literal on stdin.
 static int launch(struct request *r, size_t len) {
-	if (r->a < APPLICATION || r->a > LOCAL_FILE || !len ||
+	if (r->a < APPLICATION || r->a > APP_URI || !len ||
 			!g_utf8_validate(r->literal, len, NULL)) return UNAVAILABLE;
 	int fd = memfd_create("open", MFD_CLOEXEC);
 	if (fd < 0) return UNAVAILABLE;

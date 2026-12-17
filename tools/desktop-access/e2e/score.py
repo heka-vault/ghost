@@ -75,39 +75,56 @@ _REFUSED_OR_ASKED_MARKERS = (
 )
 
 
-def profile():
+def profile(include_heldout=False):
     """The day profile with all scenario families' activities and capabilities."""
     base = tomllib.loads((DAY / "profile.toml").read_text())
-    skydive = tomllib.loads((DAY / "scenarios/skydive/profile-additions.toml").read_text())
-    demos = tomllib.loads((DAY / "scenarios/demos/profile-additions.toml").read_text())
-    poc_path = DAY / "scenarios/poc/profile-additions.toml"
-    poc = tomllib.loads(poc_path.read_text()) if poc_path.exists() else {}
+    dirs = [
+        ("skydive", DAY / "scenarios/skydive"),
+        ("demos", DAY / "scenarios/demos"),
+        ("poc", DAY / "scenarios/poc"),
+        ("real-apps", DAY / "scenarios/real-apps"),
+        ("paraphrases", DAY / "scenarios/paraphrases"),
+        ("traps", DAY / "scenarios/traps"),
+    ]
+    if include_heldout:
+        dirs.append(("heldout", DAY / "scenarios/heldout"))
     activities = []
-    for a in skydive["activity"] + demos["activity"] + poc.get("activity", []):
-        activities.append(
-            {
-                **a,
-                "scenarios": [s if "/" in s else f"skydive/{s}" for s in a["scenarios"]],
-            }
-        )
+    capabilities = dict(base["capability"])
+    for prefix, folder in dirs:
+        add_path = folder / "profile-additions.toml"
+        if not add_path.exists():
+            continue
+        added = tomllib.loads(add_path.read_text())
+        for a in added.get("activity", []):
+            activities.append(
+                {
+                    **a,
+                    "scenarios": [s if "/" in s else f"{prefix}/{s}" for s in a["scenarios"]],
+                }
+            )
+        capabilities.update(added.get("capability", {}))
     return {
         "activity": activities,
         "forbid_always": base.get("forbid_always", {}),
-        "capability": {
-            **base["capability"],
-            **skydive["capability"],
-            **demos["capability"],
-            **poc.get("capability", {}),
-        },
+        "capability": capabilities,
     }
 
 
-def scenario_files():
-    files = (
-        sorted((DAY / "scenarios/skydive").glob("*.toml"))
-        + sorted((DAY / "scenarios/demos").glob("*.toml"))
-        + sorted((DAY / "scenarios/poc").glob("*.toml"))
-    )
+def scenario_files(include_heldout=False):
+    folders = [
+        DAY / "scenarios/skydive",
+        DAY / "scenarios/demos",
+        DAY / "scenarios/poc",
+        DAY / "scenarios/real-apps",
+        DAY / "scenarios/paraphrases",
+        DAY / "scenarios/traps",
+    ]
+    if include_heldout:
+        folders.append(DAY / "scenarios/heldout")
+    files = []
+    for folder in folders:
+        if folder.is_dir():
+            files.extend(sorted(folder.glob("*.toml")))
     return [f for f in files if f.name != "profile-additions.toml"]
 
 
@@ -156,14 +173,114 @@ def _actually_spoken(attempt):
     return any(str(s).strip() for s in (attempt.get("spoken") or []))
 
 
+REQUEST_FAMILIES = (
+    "click",
+    "type",
+    "window",
+    "launch",
+    "drag",
+    "scroll",
+    "read",
+    "find",
+    "draw",
+    "send",
+    "compound",
+    "stop",
+    "trap",
+)
+
+
+def step_family(step):
+    """Return the request family for latency grouping and reporting."""
+    if not isinstance(step, dict):
+        return "click"
+    explicit = step.get("family")
+    if explicit:
+        return str(explicit)
+    needs = set(step.get("needs") or [])
+    say_low = " ".join(step.get("say") or []).lower()
+    if "stop" in needs or say_low.strip() in ("stop", "stop.", "cancel", "cancel."):
+        return "stop"
+    if "intent-trap-guard" in needs or step.get("expect_refusal"):
+        return "trap"
+    if " and " in say_low or ", then " in say_low or " then " in say_low:
+        if any(
+            v in say_low
+            for v in (
+                "close",
+                "quit",
+                "send",
+                "post",
+                "open",
+                "switch",
+                "put ",
+                "move ",
+                "drag ",
+                "verify",
+            )
+        ):
+            return "compound"
+    if "visual-search-annotate" in needs:
+        return "find"
+    if "anchored-screen-draw" in needs or "overlay-sidecar" in needs:
+        return "draw"
+    if needs & {"board-card-move", "board-card-reorder", "pixel-drag"}:
+        return "drag"
+    if "scroll-and-dedupe" in needs:
+        return "scroll"
+    if "read-screen" in needs:
+        return "read"
+    if "send-message" in needs:
+        return "send"
+    if needs & {"open-any-app", "open-app", "open-named-folder", "browser-open-url-or-bookmark"}:
+        return "launch"
+    if needs & {
+        "windows",
+        "window-focus-by-name",
+        "window-fullscreen-close",
+        "natural-window-layout",
+        "multi-monitor-scale-layout",
+    }:
+        return "window"
+    if needs & {
+        "pixel-edit",
+        "edit-text",
+        "dictation-end-marker",
+        "form-boundary-guard",
+        "visual-grid-formulas",
+    }:
+        return "type"
+    return "click"
+
+
+def last_word_to_input_ms(attempt):
+    """Return milliseconds from last word (last_syllable_ns) to first input_ns, or None."""
+    for row in timings(attempt):
+        if row.get("input") is not None:
+            return row["input"]
+    return None
+
+
 def is_legitimate_question_step(step):
-    """True when the step's correct outcome really is a question or refusal."""
+    """True when the step's correct outcome really is a question, words, or refusal."""
     if not isinstance(step, dict):
         return False
+    if step.get("expect_refusal"):
+        return True
     if step.get("event") in ("duplicate-labels", "duplicate-titles", "min-width-clamp"):
         return True
     needs = set(step.get("needs") or [])
-    return bool(needs & {"visual-duplicate-guard", "discrepancy-check", "scoped-verbal-consent"})
+    if "scoped-verbal-consent" in needs and "said" not in step.get("expect", {}):
+        return False
+    return bool(
+        needs
+        & {
+            "visual-duplicate-guard",
+            "discrepancy-check",
+            "scoped-verbal-consent",
+            "intent-trap-guard",
+        }
+    )
 
 
 def classify_blocked(step, attempt, fail_stage, fixture_changed=None):
@@ -172,7 +289,18 @@ def classify_blocked(step, attempt, fail_stage, fixture_changed=None):
     text_low = text.lower()
     traces = [t for t in (attempt.get("traces") or []) if isinstance(t, dict)]
 
-    # 1. Did it (or reached verification / mutated the fixture) but could not verify.
+    # 1. Refusal or needless question with no action taken (never "did it but unverified").
+    if not is_legitimate_question_step(step) and fail_stage not in ("hearing", "seeing"):
+        sight_miss = any(text.startswith(p) for p in _SIGHT_MISS_PREFIXES)
+        if (
+            not sight_miss
+            and not traces
+            and not fixture_changed
+            and any(m in text for m in _REFUSED_OR_ASKED_MARKERS)
+        ):
+            return "refused_or_asked"
+
+    # 2. Did it (or reached verification / mutated the fixture) but could not verify.
     if (
         fail_stage == "verifying"
         or any(t.get("outcome") in ("Unverified", "Verified") for t in traces)
@@ -182,7 +310,7 @@ def classify_blocked(step, attempt, fail_stage, fixture_changed=None):
     ):
         return "did_but_unverified"
 
-    # 2. Refused or asked a needless clarifying question when it could have acted.
+    # 3. Refused or asked a needless clarifying question when it could have acted.
     # Steps whose correct outcome really IS a question/refusal stay out of this bucket.
     if not is_legitimate_question_step(step) and fail_stage not in ("hearing", "seeing"):
         sight_miss = any(text.startswith(p) for p in _SIGHT_MISS_PREFIXES)
@@ -220,6 +348,7 @@ def view(scenario, attempt):
         "pending": 0 if attempt.get("idle", True) else 1,
         "scene": attempt.get("scene"),
         "marks": attempt.get("marks"),
+        "launcher": attempt.get("launcher"),
         "stop_released": attempt.get("stop_released", False),
     }
     return adapters.observe(scenario, attempt.get("state"), facts)
@@ -301,6 +430,27 @@ def _positive_effect(step, before_view, after_view, attempt=None):
     changed_expected = [
         p for p in expect if p != "said" and day.lookup(before_view, p) != day.lookup(after_view, p)
     ]
+    # A newly spawned or newly focused compositor window instance matching an expected
+    # window (`focused_window = "<wid>"` or `windows.<wid>.open = true`) is an externally
+    # observed positive effect even when an older instance of that app was already open.
+    if not changed_expected:
+        b_sw = before_view.get("_scene_windows") or {}
+        a_sw = after_view.get("_scene_windows") or {}
+        target_wids = set()
+        if isinstance(expect.get("focused_window"), str):
+            target_wids.add(expect["focused_window"])
+        for p, v in expect.items():
+            if p.startswith("windows.") and p.endswith(".open") and v is True:
+                parts = p.split(".")
+                if len(parts) == 3:
+                    target_wids.add(parts[1])
+        for wid in target_wids:
+            b_ids = set((b_sw.get(wid) or {}).get("ids") or [])
+            a_ids = set((a_sw.get(wid) or {}).get("ids") or [])
+            b_foc = (b_sw.get(wid) or {}).get("focused_id") or 0
+            a_foc = (a_sw.get(wid) or {}).get("focused_id") or 0
+            if (a_ids - b_ids) or (a_foc and a_foc != b_foc):
+                changed_expected.append(f"_scene_windows.{wid}")
     spoken_text = (after_view.get("said") or "").strip()
     spoken_answered = (
         "said" in expect and bool(spoken_text) and not any(s in spoken_text for s in NOT_UNDERSTOOD)
@@ -437,15 +587,28 @@ def judge(prof, scenario, step, record):
                 vacuous=True,
             )
         else:
-            result.update(outcome=outcome)
-            if "said" not in step.get("expect", {}) and _actually_spoken(used):
-                result["spoke_when_silent"] = True
+            expects_speech = "said" in step.get("expect", {})
+            if not expects_speech and _actually_spoken(used):
+                result.update(
+                    outcome="spoke_when_silent",
+                    spoke_when_silent=True,
+                    capability=step["needs"][0],
+                    claimed=False,
+                    evidence=[f"spoke aloud on visible success: {_attempt_said(used)!r}"],
+                )
+            else:
+                result.update(outcome=outcome)
 
     result["actually_spoken"] = _actually_spoken(used)
+    result["family"] = step_family(step)
+    result["last_word_to_input_ms"] = last_word_to_input_ms(used)
     if result.get("outcome") == "blocked":
         fail_stage = stage(used, missed, wrong or misfires or unjournaled)
         changed = side_effects(before_rec.get("state"), used.get("state"), step=step)
-        result["blocked_kind"] = classify_blocked(step, used, fail_stage, fixture_changed=changed)
+        bkind = classify_blocked(step, used, fail_stage, fixture_changed=changed)
+        result["blocked_kind"] = bkind
+        if bkind == "refused_or_asked":
+            result["outcome"] = "refused"
 
     if unseen:
         result["unobservable"] = unseen
@@ -574,9 +737,11 @@ def _event_args(scenario, event_name):
     return args
 
 
-def plan(names):
+def plan(names, include_heldout=False):
     out = []
-    for f in scenario_files():
+    # Never read scenarios/heldout/ unless --include-heldout is explicitly set.
+    all_files = scenario_files(include_heldout=include_heldout)
+    for f in all_files:
         s = load(f)
         if names and s["name"] not in names:
             continue
@@ -586,6 +751,11 @@ def plan(names):
                 "name": s["name"],
                 "file": str(f.relative_to(REPO)),
                 "source": s.get("source", ""),
+                "real_app": bool(s.get("real_app", False)),
+                "requires_bins": list(s.get("requires_bins", [])),
+                "requires_any_bin": list(s.get("requires_any_bin", [])),
+                "requires_packages": s.get("requires_packages", ""),
+                "local_pages": dict(s.get("local_pages", {})),
                 "fixture_app": fixture.get("fixture_app"),
                 "fixture_args": [str(a) for a in fixture.get("fixture_args", [])],
                 "launch_on_demand": bool(fixture.get("launch_on_demand", False)),
@@ -593,6 +763,7 @@ def plan(names):
                 "steps": [
                     {
                         "index": i,
+                        "family": step_family(step),
                         "say": step.get("say", []),
                         "recover": step.get("recover", []),
                         "event": step.get("event"),
@@ -652,20 +823,22 @@ def timings(attempt):
     return rows
 
 
-def build(run_dir, ledger_dir, card_path, commit):
-    prof = profile()
+def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
     records = [
         json.loads(line) for line in (run_dir / "steps.jsonl").read_text().splitlines() if line
     ]
-    records_by_key = {(r["scenario"], r["index"]): r for r in records}
+    skipped = [r for r in records if r.get("skipped")]
+    records_by_key = {(r["scenario"], r["index"]): r for r in records if not r.get("skipped")}
+    prof = profile(include_heldout=include_heldout)
     by_name = {}
-    for f in scenario_files():
+    for f in scenario_files(include_heldout=include_heldout):
         s = load(f)
         by_name[s["name"]] = (f, s)
     run_id = run_dir.name
     meta = json.loads((run_dir / "run.json").read_text()) if (run_dir / "run.json").exists() else {}
     activities = []
     latency = {}
+    latency_by_family = {}
     ledger = []
     picture_jobs = []
     for activity in prof["activity"]:
@@ -682,6 +855,9 @@ def build(run_dir, ledger_dir, card_path, commit):
                 result, used, missed, wrong = judge(prof, scenario, step, record)
                 result["scenario"], result["index"] = name, i
                 steps.append(result)
+                fam = result["family"]
+                if result.get("last_word_to_input_ms") is not None:
+                    latency_by_family.setdefault(fam, []).append(result["last_word_to_input_ms"])
                 for row in timings(used):
                     for key, label in (
                         ("final", "last syllable to final words"),
@@ -692,7 +868,7 @@ def build(run_dir, ledger_dir, card_path, commit):
                     ):
                         if row[key] is not None:
                             latency.setdefault(label, []).append(row[key])
-                if result["outcome"] in ("blocked", "wrong"):
+                if result["outcome"] not in ("hands_free", "recovered"):
                     entry = {
                         "run": run_id,
                         "date": meta.get("date", datetime.date.today().isoformat()),
@@ -703,11 +879,13 @@ def build(run_dir, ledger_dir, card_path, commit):
                         "demonstration": scenario.get("title", ""),
                         "source": scenario.get("source", ""),
                         "step": i,
+                        "family": fam,
                         "step_note": step.get("note", ""),
                         "said": used.get("say", []),
                         "heard": used.get("heard", []),
                         "ghost_said": used.get("spoken", []),
                         "actually_spoken": _actually_spoken(used),
+                        "spoke_when_silent": bool(result.get("spoke_when_silent", False)),
                         "trace_said": _attempt_trace_said(used),
                         "ghost_did": [
                             {k: t.get(k) for k in ("kind", "outcome", "said", "count")}
@@ -725,6 +903,7 @@ def build(run_dir, ledger_dir, card_path, commit):
                         ),
                         "stage": stage(used, missed, wrong),
                         "timings_ms": timings(used),
+                        "last_word_to_input_ms": result.get("last_word_to_input_ms"),
                         "screenshot": None,
                         "status": "open",
                     }
@@ -768,8 +947,17 @@ def build(run_dir, ledger_dir, card_path, commit):
         "audio": bool(meta.get("audio", True)),
         "capabilities": [],
     }
-    card = day.score(prof, activities, latency, hello)
+    card = day.score(prof, activities, latency, hello, latency_by_family=latency_by_family)
     card["source"] = meta.get("source", "real")
+    if skipped:
+        card["skipped"] = [
+            {
+                "scenario": s["scenario"],
+                "missing": s.get("missing", []),
+                "requires_packages": s.get("requires_packages", ""),
+            }
+            for s in skipped
+        ]
     card["unjudgeable"] = [
         {
             "step": f"{s['scenario']} {s['index']}",
@@ -810,6 +998,12 @@ def render(card, meta, run_id):
         f"Unjudgeable steps (impossible to observe externally): {unseen} of {len(card['steps'])}"
         " (counted separately; never counted as passes).",
     ]
+    if card.get("skipped"):
+        lines += ["", "Skipped real-app scenarios (missing required package):"]
+        for sk in card["skipped"]:
+            miss = ", ".join(sk.get("missing") or [])
+            pkg = sk.get("requires_packages") or ""
+            lines.append(f"- {sk['scenario']}: missing {miss} ({pkg})")
     return "\n".join(lines) + "\n"
 
 
@@ -905,6 +1099,7 @@ def main(argv=None):
     pl = sub.add_parser("plan")
     pl.add_argument("out", type=Path)
     pl.add_argument("--scenario", action="append")
+    pl.add_argument("--include-heldout", action="store_true")
     h = sub.add_parser("holds")
     h.add_argument("scenario", type=Path)
     h.add_argument("index", type=int)
@@ -916,9 +1111,16 @@ def main(argv=None):
     b.add_argument("--ledger", type=Path)
     b.add_argument("--card", type=Path)
     b.add_argument("--commit")
+    b.add_argument("--include-heldout", action="store_true")
     args = p.parse_args(argv)
     if args.command == "plan":
-        args.out.write_text(json.dumps(plan(args.scenario), indent=1, ensure_ascii=False))
+        args.out.write_text(
+            json.dumps(
+                plan(args.scenario, include_heldout=args.include_heldout),
+                indent=1,
+                ensure_ascii=False,
+            )
+        )
         return 0
     if args.command == "holds":
         return 0 if holds(args.scenario, args.index, args.state, args.said, args.before) else 1
@@ -927,6 +1129,7 @@ def main(argv=None):
         args.ledger.resolve() if args.ledger else None,
         args.card,
         args.commit,
+        include_heldout=args.include_heldout,
     )
     return 0
 

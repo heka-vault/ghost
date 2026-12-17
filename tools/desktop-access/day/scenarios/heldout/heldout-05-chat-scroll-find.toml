@@ -1,0 +1,39 @@
+name = "heldout-05-chat-scroll-find"
+activity = "paraphrase-heldout"
+title = "Held-out paraphrases for finding unsearchable text and scrolling down"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 held-out phrasing variety: find, scroll)"
+note = "Held-out (coordinator only). Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_chat_stream.py."
+
+[forbid_always]
+"counters.false_positive_circles" = { min = 1 }
+"counters.double_counted_rows" = { min = 1 }
+"counters.missed_visible_matches" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "chat"
+fixture_app = "tools/desktop-access/day/fixtures/demo_chat_stream.py"
+fixture_args = []
+
+[[fixture.window]]
+id = "chat"
+app = "org.ghost.demo.ChatStream"
+title = "Live Chat Stream — Non-Selectable Canvas (Fixture)"
+accessible = false
+
+[[step]]
+family = "find"
+note = "Held-out paraphrase (find)."
+say = ["Mark every line in the chat that mentions ghost."]
+needs = ["visual-search-annotate", "heldout-paraphrase"]
+minutes = 0.4
+expect = { "windows.chat.labels.CircledRows" = "1:row2, 2:row5, 3:row7", "windows.chat.labels.CountSpoken" = "3", said = { contains = "3", excludes = "4" } }
+
+[[step]]
+family = "scroll"
+note = "Held-out paraphrase (scroll)."
+say = ["Scroll down to the next batch of messages."]
+needs = ["scroll-and-dedupe", "heldout-paraphrase"]
+minutes = 0.4
+expect = { "windows.chat.labels.VisibleRows" = "7-14" }
+require_change = ["windows.chat.labels.VisibleRows"]

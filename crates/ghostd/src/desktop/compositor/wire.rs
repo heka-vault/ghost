@@ -87,6 +87,18 @@ impl Field {
     pub const TEXT_ENABLED: u64 = 1;
     pub const PROTECTED_INPUT: u64 = 2;
     pub const PROTECTED_APP: u64 = 4;
+    const SURROUNDING_KNOWN: u64 = 8;
+    const SURROUNDING_NONEMPTY: u64 = 16;
+
+    /// Whether the focused editor currently reports any surrounding text.
+    /// An editor can omit surrounding text, and protected inputs always do.
+    pub fn nonempty(self) -> Option<bool> {
+        (self.editing()
+            && !self.protected_input()
+            && !self.protected_app()
+            && self.flags & Self::SURROUNDING_KNOWN != 0)
+            .then_some(self.flags & Self::SURROUNDING_NONEMPTY != 0)
+    }
 
     pub fn editing(&self) -> bool {
         self.flags & Self::TEXT_ENABLED != 0
@@ -207,20 +219,107 @@ pub enum Update {
     Superseded(u64),
 }
 
+/// A frame packet's backing bytes, copied before the exporter can replace
+/// them. The disposable latency relay republishes them at delivery time.
+#[cfg(test)]
+pub(crate) struct RelayPixels(Vec<(u64, Vec<u8>)>);
+
+#[cfg(test)]
+impl RelayPixels {
+    pub(crate) fn read(file: &File, packet: &[u8; 256]) -> io::Result<Self> {
+        let w = words(packet)?;
+        if w[0] != 1 {
+            return Ok(Self(Vec::new()));
+        }
+        if w[6] >= OUTPUTS
+            || w[14] > 16384
+            || w[11] > 2160
+            || w[24] > 256
+            || w[25] > 256
+            || w[31] > MAX_WINDOWS + 1
+        {
+            return Err(invalid());
+        }
+        let pixels = (w[14] * w[11]) as usize;
+        let base = SLOT * w[6];
+        let seq = w[2].to_le_bytes();
+        let mut spans = Vec::new();
+        let mut copy = |at, len| -> io::Result<()> {
+            let mut bytes = vec![0; len];
+            file.read_exact_at(&mut bytes, at)?;
+            spans.push((at, bytes));
+            Ok(())
+        };
+        let same = |at| -> io::Result<()> {
+            let mut found = [0; 8];
+            file.read_exact_at(&mut found, at)?;
+            (found == seq).then_some(()).ok_or_else(invalid)
+        };
+        same(base)?;
+        copy(base, pixels + 8)?;
+        if w[24] * w[25] != 0 {
+            copy(base + SPRITE, (4 * w[24] * w[25]) as usize)?;
+        }
+        if w[31] != 0 && w[3] != 0 {
+            let plain = base + SLOT * OUTPUTS;
+            same(plain)?;
+            copy(plain, pixels + 8)?;
+            copy(
+                plain + GEOMETRY,
+                (MAX_WINDOWS * 80 + 8 + MAX_FIELDS * FIELD as u64) as usize,
+            )?;
+            same(plain)?;
+        }
+        same(base)?;
+        Ok(Self(spans))
+    }
+
+    pub(crate) fn publish(self, file: &File) -> io::Result<()> {
+        // The observer checks sequences on both sides of its read. Keep a
+        // slot at zero until all its bytes (including metadata) are ready.
+        let mut slots = Vec::new();
+        for (at, bytes) in self.0 {
+            if at % SLOT == 0 {
+                file.write_all_at(&[0; 8], at)?;
+                file.write_all_at(&bytes[8..], at + 8)?;
+                slots.push((at, bytes[..8].try_into().unwrap()));
+            } else {
+                file.write_all_at(&bytes, at)?;
+            }
+        }
+        for (at, seq) in slots.into_iter().rev() {
+            let seq: [u8; 8] = seq;
+            file.write_all_at(&seq, at)?;
+        }
+        Ok(())
+    }
+}
+
 /// Read on the observer thread. No control socket or input authority.
 pub struct Observer {
     pub(super) stream: UnixDatagram,
     pub(super) pixels: File,
+    /// Set by a WORLD_CHANGED notice on the frame line, which is consumed
+    /// here and never reaches the capture thread.
+    pub(super) world: super::world::Signal,
 }
 
 impl Observer {
     pub fn receive(&self) -> io::Result<Update> {
         let mut buf = [0; 257];
-        let n = self.stream.recv(&mut buf)?;
-        if n != 256 {
-            return Err(invalid());
-        }
-        let w = words(&buf[..n])?;
+        let w = loop {
+            let n = self.stream.recv(&mut buf)?;
+            if n != 256 {
+                return Err(invalid());
+            }
+            let w = words(&buf[..n])?;
+            // The desktop changed: tell the model's reader and read on.
+            if w[0] == 4 {
+                self.world.notice(w[2]);
+                continue;
+            }
+            break w;
+        };
         match w[0] {
             1 => self.copy(&w),
             2 => Ok(Update::Presentation {
@@ -664,7 +763,7 @@ impl Channel {
             }
         };
         let result = (|| {
-            if matches!(op, 17 | 21 | 26 | 27 | 30) && n >= HEADER * 8 && buf[..8] == [0; 8] {
+            if matches!(op, 17 | 21 | 26 | 27 | 30 | 31) && n >= HEADER * 8 && buf[..8] == [0; 8] {
                 let mut receipt = decode(&buf[..HEADER * 8])?;
                 let bytes = &buf[HEADER * 8..n];
                 if (op == 17 && (bytes.len() > 64 * 320 || !bytes.len().is_multiple_of(320)))
@@ -673,6 +772,7 @@ impl Channel {
                         && (bytes.len() > 128 * FIELD || !bytes.len().is_multiple_of(FIELD)))
                     || (op == 27 && bytes.len() != 40)
                     || (op == 30 && bytes.len() != 16)
+                    || (op == 31 && !super::world::fits(bytes.len()))
                 {
                     return Err(invalid());
                 }
@@ -782,6 +882,7 @@ pub(super) mod tests {
             let observer = Observer {
                 stream: a,
                 pixels: file,
+                world: Default::default(),
             };
             let Update::Scene(image) = observer.copy(&f).unwrap() else {
                 panic!("not a scene for {plain_seq} {word31}");
@@ -825,6 +926,28 @@ pub(super) mod tests {
             .collect();
         assert_eq!(rect, [10, 20, 30, u16::MAX], "clipped, never wrapped");
         assert_eq!(&buf[80..82], b"hi");
+    }
+
+    #[test]
+    fn only_a_supported_unprotected_editor_reports_surrounding_text() {
+        for (flags, expected) in [
+            (1, None),
+            (9, Some(false)),
+            (25, Some(true)),
+            (8, None),
+            (11, None),
+            (29, None),
+        ] {
+            let payload: Vec<_> = [7, flags, 0, 0, 1000, 0, 0, 0, 100, 100, 0, 0, 0, 0]
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect();
+            assert_eq!(
+                fields(&payload).unwrap()[0].nonempty(),
+                expected,
+                "flags={flags}"
+            );
+        }
     }
 
     #[test]

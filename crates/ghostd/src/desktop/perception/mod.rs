@@ -233,6 +233,7 @@ pub fn masks(frame: &Frame, crop: Rect) -> Vec<Rect> {
 
 #[derive(Clone, Default)]
 pub struct Index {
+    scope: Option<Rect>,
     // The Arc is the source and epoch of every line, including reused lines
     // whose pixels were checked against this exact frame by changed_since.
     frame: Option<Arc<Frame>>,
@@ -247,6 +248,18 @@ impl Index {
     /// Error or cancellation clears the index. Successful OCR with no
     /// confident lines still establishes a baseline for pixel comparison.
     pub async fn update(&mut self, frame: Arc<Frame>) -> Option<()> {
+        let [_, _, width, height] = frame.crop();
+        self.update_area(frame, [0, 0, width, height]).await
+    }
+
+    /// OCR of the requested window, with unchanged reads reused in that scope.
+    pub async fn update_area(&mut self, frame: Arc<Frame>, scope: Rect) -> Option<()> {
+        if self.scope != Some(scope) {
+            *self = Self {
+                scope: Some(scope),
+                ..Self::default()
+            };
+        }
         if self.lines(&frame).is_some() {
             return Some(());
         }
@@ -257,11 +270,13 @@ impl Index {
         }
         let permit = ENGINE.acquire().await.ok()?;
         let (mut next, work, _permit) = spawn_blocking(move || {
-            let [_, _, width, height] = frame.crop();
-            let full = [0, 0, width, height];
+            let [_, _, width, _] = frame.crop();
+            let full = scope;
             let mut next = previous;
             let dirty = match next.frame.replace(frame.clone()) {
-                Some(old) => frame.changed_since(&old),
+                Some(old) => frame
+                    .changed_since(&old)
+                    .and_then(|dirty| intersection(full, dirty)),
                 None => Some(full),
             };
             let work = if let Some(dirty) = dirty {
@@ -409,16 +424,24 @@ struct Region {
     crop: Rect,
 }
 
+fn intersection([x, y, w, h]: Rect, [a, b, c, d]: Rect) -> Option<Rect> {
+    let left = x.max(a);
+    let top = y.max(b);
+    let right = (x + w).min(a + c);
+    let bottom = (y + h).min(b + d);
+    (left < right && top < bottom).then(|| [left, top, right - left, bottom - top])
+}
+
 impl Region {
     fn new(full: Rect, dirty: Rect, lines: &[Line]) -> Self {
         let pad = |[x, y, w, h]: Rect, dx, dy| {
-            let left = x.saturating_sub(dx);
-            let top = y.saturating_sub(dy);
+            let left = x.saturating_sub(dx).max(full[0]);
+            let top = y.saturating_sub(dy).max(full[1]);
             [
                 left,
                 top,
-                (x + w + dx).min(full[2]) - left,
-                (y + h + dy).min(full[3]) - top,
+                (x + w + dx).min(full[0] + full[2]) - left,
+                (y + h + dy).min(full[1] + full[3]) - top,
             ]
         };
         // Include adjacent glyphs and whole old lines, including any touched
@@ -446,9 +469,9 @@ impl Region {
 
     fn clipped(&self, [a, b, c, d]: Rect) -> bool {
         let [x, y, w, h] = self.crop;
-        (x > 0 && a <= x + 2)
-            || (y > 0 && b <= y + 2)
-            || (x + w < self.full[2] && a + c + 2 >= x + w)
-            || (y + h < self.full[3] && b + d + 2 >= y + h)
+        (x > self.full[0] && a <= x + 2)
+            || (y > self.full[1] && b <= y + 2)
+            || (x + w < self.full[0] + self.full[2] && a + c + 2 >= x + w)
+            || (y + h < self.full[1] + self.full[3] && b + d + 2 >= y + h)
     }
 }

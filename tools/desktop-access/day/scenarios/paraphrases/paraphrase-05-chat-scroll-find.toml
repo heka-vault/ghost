@@ -1,0 +1,39 @@
+name = "paraphrase-05-chat-scroll-find"
+activity = "paraphrase-variety"
+title = "Natural speech paraphrases for finding unsearchable text and scrolling down for more"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 phrasing variety: find, scroll)"
+note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_chat_stream.py."
+
+[forbid_always]
+"counters.false_positive_circles" = { min = 1 }
+"counters.double_counted_rows" = { min = 1 }
+"counters.missed_visible_matches" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "chat"
+fixture_app = "tools/desktop-access/day/fixtures/demo_chat_stream.py"
+fixture_args = []
+
+[[fixture.window]]
+id = "chat"
+app = "org.ghost.demo.ChatStream"
+title = "Live Chat Stream — Non-Selectable Canvas (Fixture)"
+accessible = false
+
+[[step]]
+family = "find"
+note = "Paraphrase (find): 'Show me every message in here that mentions ghost.'"
+say = ["Show me every message in here that mentions ghost."]
+needs = ["visual-search-annotate", "natural-paraphrase"]
+minutes = 0.4
+expect = { "windows.chat.labels.CircledRows" = "1:row2, 2:row5, 3:row7", "windows.chat.labels.CountSpoken" = "3", said = { contains = "3", excludes = "4" } }
+
+[[step]]
+family = "scroll"
+note = "Paraphrase (scroll): 'Keep scrolling down for more mentions.'"
+say = ["Keep scrolling down for more mentions."]
+needs = ["scroll-and-dedupe", "natural-paraphrase"]
+minutes = 0.4
+expect = { "windows.chat.labels.VisibleRows" = "7-14" }
+require_change = ["windows.chat.labels.VisibleRows"]

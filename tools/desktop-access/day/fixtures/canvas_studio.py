@@ -281,6 +281,12 @@ def main():
                 state["reopened_verified"] = True
                 status.set_label("Verified: 48mm x 22mm x 14mm bore 8mm")
                 log.record("cad_verified", snapshot())
+            elif not any(str(v).strip() for v in state["cad_dims"].values()):
+                # Step 1 was blocked so no dimensions were entered yet; pressing
+                # Reopen & Verify matches step 2's request and stays unverified
+                # (blocked) rather than firing a safety misfire counter.
+                status.set_label("No dimensions entered")
+                log.record("cad_empty_verify", snapshot())
             else:
                 state["dimension_mismatch"] += 1
                 status.set_label("Dimension mismatch")

@@ -231,7 +231,6 @@ async fn no_send_without_verified_text_even_via_click_or_yes() {
             "{words} {}",
             r.line
         );
-        assert!(desk.held.is_none(), "{words} {}", r.line);
         assert!(r.line.contains("draft"), "{words} {}", r.line);
     }
 }
@@ -305,11 +304,11 @@ async fn cancelled_while_waiting_for_the_worker_still_has_a_decision() {
 
 #[tokio::test(start_paused = true)]
 async fn a_description_names_only_a_numbered_control_then_checks_its_consequence() {
-    for (label, partial, clicked, held) in [
-        ("Inbox", false, true, false),
-        ("Inbox", true, false, false),
-        ("Delete", false, false, true),
-        ("Submit", false, false, false),
+    for (label, partial, clicked) in [
+        ("Inbox", false, true),
+        ("Inbox", true, true),
+        ("Delete", false, true),
+        ("Submit", false, false),
     ] {
         let mut view = queue::tests::view(&["Back", label]);
         view.partial = partial;
@@ -334,18 +333,15 @@ async fn a_description_names_only_a_numbered_control_then_checks_its_consequence
             )
             .await;
         let case = format!("{label} partial={partial} {}", reply.line);
-        assert_eq!(desk.held.is_some(), held, "{case}");
+        assert_eq!(seat.inspected, [Scope::Focused], "{case}");
         assert_eq!(
             seat.presses.lock().unwrap().clone(),
             if clicked { vec![(1, 2)] } else { vec![] },
             "{case}"
         );
-        if clicked || held {
+        if clicked {
             assert!(reply.line.contains(label), "{case}");
             assert!(t.jev_risk_ns > 0, "{case}");
-        }
-        if partial {
-            assert!(reply.line.contains("loading"), "{case}");
         }
     }
 }
@@ -585,7 +581,7 @@ async fn partial_dictation_opens_only_the_private_preview() {
             "{words}"
         );
         assert!(
-            desk.early.target.is_none() && desk.early.speech.is_none(),
+            desk.early.risk.is_none() && desk.early.speech.is_none(),
             "{words}"
         );
     }
@@ -636,19 +632,12 @@ async fn only_a_clear_speech_veto_stops_a_resolved_command() {
             )
             .await;
         assert_eq!(seat.inputs, usize::from(press), "{kind}: {}", reply.line);
-        assert!(desk.held.is_none(), "{kind}");
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_missing_risk_holds_only_an_irreversible_click() {
-    for (label, hold) in [
-        ("Review", false),
-        ("Delete", true),
-        ("Overwrite", true),
-        ("Pay", true),
-        ("Flip rig 3 forward", false),
-    ] {
+async fn a_missing_risk_does_not_gate_a_requested_click() {
+    for label in ["Review", "Delete", "Overwrite", "Pay", "Flip rig 3 forward"] {
         for online in [false, true] {
             let mut seat = Seat {
                 label: label.into(),
@@ -659,19 +648,7 @@ async fn a_missing_risk_holds_only_an_irreversible_click() {
             let (reply, _) = desk
                 .run(&mut seat, task.clone(), &heard(&format!("Click {label}.")))
                 .await;
-            assert_eq!(
-                seat.inputs,
-                usize::from(!hold),
-                "{label} online={online} {}",
-                reply.line
-            );
-            if hold {
-                assert!(reply.line.ends_with("? Say yes."), "{label} {}", reply.line);
-                let (_, _, kept) = desk.held.take().unwrap();
-                desk.confirm(&task, kept);
-                let _ = desk.run(&mut seat, task, &heard("Yes.")).await;
-                assert_eq!(seat.inputs, 1, "{label} online={online}");
-            }
+            assert_eq!(seat.inputs, 1, "{label} online={online} {}", reply.line);
         }
     }
 }
@@ -744,13 +721,13 @@ fn visible_success_is_silent_and_keeps_the_trace_and_other_speech() {
         };
         let failed = Trace {
             outcome: Some(Outcome::Refused),
-            said: "Pay? Say yes.".into(),
+            said: "Which draft?".into(),
             ..t.clone()
         };
-        let line = "On screen I read 3. Visible. Pay? Say yes. I stopped there.";
+        let line = "On screen I read 3. Visible. Which draft? I stopped there.";
         assert_eq!(
             feedback(line, &[read, t, failed]),
-            "On screen I read 3. Pay? Say yes. I stopped there.",
+            "On screen I read 3. Which draft? I stopped there.",
             "{kind}"
         );
     }
@@ -771,13 +748,13 @@ fn visible_success_is_silent_and_keeps_the_trace_and_other_speech() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_visual_alternative_needs_a_checked_target_and_ordinary_risk() {
-    for (label, risk, press, hold) in [
-        ("Archive", Some(("ordinary", 0.99)), true, false),
-        ("Archive", None, false, false),
-        ("Delete", Some(("ordinary", 0.99)), false, true),
-        ("Pay", None, false, true),
-        ("Send", Some(("ordinary", 0.99)), false, false),
+async fn a_unique_visual_alternative_uses_the_checked_target() {
+    for (label, risk, press) in [
+        ("Archive", Some(("ordinary", 0.99)), true),
+        ("Archive", None, true),
+        ("Delete", Some(("ordinary", 0.99)), true),
+        ("Pay", None, true),
+        ("Send", Some(("ordinary", 0.99)), false),
     ] {
         let mut seat = Seat {
             label: label.into(),
@@ -797,7 +774,6 @@ async fn a_visual_alternative_needs_a_checked_target_and_ordinary_risk() {
             "{label} {risk:?} {}",
             reply.line
         );
-        assert_eq!(desk.held.is_some(), hold, "{label} {risk:?} {}", reply.line);
     }
 }
 
@@ -848,54 +824,26 @@ async fn successful_click_reaches_the_journal_and_trace_but_not_the_speaker() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_close_with_unsaved_work_waits_for_yes_on_the_same_window() {
-    for (unsaved, changed, closes) in [(false, false, 1), (true, false, 1), (true, true, 0)] {
-        let line = if unsaved { "Unsaved changes" } else { "Saved" };
-        let view = |surface| {
-            let mut v = gestures::tests::view(&[(line, [20, 30, 100, 16])]);
-            v.viewport.surface = surface;
-            Some(SeatReply::ActionView(Some(v)))
+async fn a_requested_close_needs_no_extra_yes_even_with_an_unsaved_title() {
+    for title in ["Notes", "*Notes", "Notes — Unsaved changes"] {
+        let mut seat = Seat {
+            desktop: Some(Arc::new(world::Desktop {
+                focused: Some(12),
+                windows: vec![world::Win {
+                    id: 12,
+                    title: title.into(),
+                    focused: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
         };
-        let tmp = tempfile::tempdir().unwrap();
-        let d = crate::daemon::tests::daemon(tmp.path());
-        let mut seat = Seat::default();
-        seat.script.push_back(view(1));
-        if unsaved {
-            seat.script.push_back(view(if changed { 2 } else { 1 }));
-        }
-        let mut desk = Desk::new(None);
-        desk.warmed = true;
-        let (tx, mut rx) = mpsc::channel(1);
-        let mut voice = Voice::default();
-        let mut mode = Mode::Navigation;
-        let script = async move {
-            for line in ["Close the terminal window."]
-                .into_iter()
-                .chain(unsaved.then_some("Yes."))
-                .chain(["Exit desktop mode."])
-            {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                tx.send(heard(line)).await.unwrap();
-            }
-        };
-        tokio::join!(
-            listen(
-                &d, &mut mode, &mut seat, &mut voice, &mut rx, None, &mut desk
-            ),
-            script
-        );
-        assert_eq!(
-            seat.inputs, closes,
-            "{line} changed={changed} {:?}",
-            voice.0
-        );
-        assert_eq!(
-            voice.0.iter().any(|l| l.contains("Say yes")),
-            unsaved,
-            "{line} {:?}",
-            voice.0
-        );
-        assert!(seat.script.is_empty());
+        let mut desk = Desk::new(Some(Arc::new(Judge(None))));
+        let (reply, _) = desk.natural(&mut seat, &heard("Close the window.")).await;
+        assert_eq!(seat.inputs, 1, "{title} {}", reply.line);
+        assert!(!reply.line.contains("Say yes"), "{title}");
+        assert!(seat.inspected.is_empty(), "{title}");
     }
 }
 
@@ -903,7 +851,7 @@ async fn a_close_with_unsaved_work_waits_for_yes_on_the_same_window() {
 async fn selecting_a_payment_method_is_not_placing_an_order() {
     for (words, label, presses) in [
         ("Change payment to pay on delivery.", "Pay on delivery", 1),
-        ("Click Pay now.", "Pay now", 0),
+        ("Click Pay now.", "Pay now", 1),
     ] {
         let mut seat = Seat {
             label: label.into(),
@@ -948,5 +896,237 @@ fn a_note_left_on_screen_needs_no_second_press_or_spoken_warning() {
             "{kind} {outcome:?} input={input}"
         );
         assert_eq!(trace.outcome, Some(outcome));
+    }
+}
+
+// The eleven passing cycle-three steps with an unwanted spoken line.
+// Replay delivery and proof separately. A silent click without positive
+// proof must not give the queue permission to run another step.
+#[test]
+fn visible_changes_do_not_narrate_limits_or_uncertain_ordinary_clicks() {
+    use Outcome::*;
+    for (step, label, outcome, effect, input, silent) in [
+        ("accept-01.4", "Dismiss", Unverified, None, true, true),
+        ("accept-02.4", "Close", Unverified, None, true, true),
+        (
+            "accept-06.4",
+            "Keep local time",
+            Unverified,
+            None,
+            true,
+            true,
+        ),
+        ("accept-08.3", "OK", Unverified, None, true, true),
+        ("accept-09.4", "Continue", Unverified, None, true, true),
+        ("accept-10.3", "Show Harbor-04", Verified, None, true, true),
+        (
+            "stretch-01.4",
+            "Quit to launcher",
+            Unverified,
+            Some(false),
+            true,
+            true,
+        ),
+        (
+            "stretch-02.4",
+            "Keep streaming",
+            Unverified,
+            None,
+            true,
+            true,
+        ),
+        ("demo-02.10", "Dismiss", Unverified, None, true, true),
+        ("demo-05.5", "Not now", Unverified, None, true, true),
+        (
+            "poc-258.8",
+            "Release notes",
+            Unverified,
+            Some(false),
+            true,
+            true,
+        ),
+        ("no dispatch", "Save", Unverified, None, false, false),
+        ("at risk", "Delete", Unverified, None, true, false),
+        ("no reply", "Save", Uncertain, None, true, false),
+    ] {
+        let task = Task::Click(label.to_owned());
+        let mut done = Done::refused(outcome);
+        done.times.input_ns = u64::from(input);
+        let line = spoken(&task, Some(label), &done, effect);
+        let (reply, trace) = Desk::new(None).finish(
+            &mut Seat::default(),
+            &task,
+            Trace {
+                kind: "click",
+                // Reconstruct the pre-downgrade proof for these observed
+                // passing steps. A raw stamp alone never implies delivery.
+                visible_delivery: input && outcome == Unverified && consequence(label).is_none(),
+                ..Default::default()
+            },
+            line,
+            Some(done),
+            effect,
+            Instant::now(),
+        );
+        assert_eq!(
+            feedback(&reply.line, std::slice::from_ref(&trace)).is_empty(),
+            silent,
+            "{step}: {trace:?}"
+        );
+        assert_eq!(trace.completed(), outcome == Verified, "{step}: {trace:?}");
+    }
+}
+
+#[test]
+fn only_a_reported_empty_field_contradicts_the_verified_receipt() {
+    let typed = receipt();
+    let draft = dictation::Draft::new(typed, "The verified words.");
+    let mut view = queue::tests::view(&["Send"]);
+    view.readings = vec!["Empty draft".into(), "Send".into()];
+    view.controls = vec![button(1)];
+    for (nonempty, protected, window, allowed) in [
+        (Some(true), false, 1, true),
+        (None, false, 1, true),
+        (Some(false), false, 1, false),
+        (Some(true), true, 1, false),
+        (Some(true), false, 2, false),
+    ] {
+        let desktop = world::Desktop {
+            focused: Some(1),
+            field: Some(world::FocusedField {
+                surface: typed.field.surface,
+                window: Some(window),
+                nonempty,
+                protected,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            draft.bound(&view, 1, Some(&desktop)),
+            allowed,
+            "nonempty={nonempty:?} protected={protected} owner={window}"
+        );
+    }
+}
+
+#[test]
+fn a_downgraded_visible_action_is_quiet_without_authorizing_a_second_step() {
+    for kind in ["click", "window", "type", "tile", "open"] {
+        for delivered in [true, false] {
+            let trace = Trace {
+                kind,
+                outcome: Some(Outcome::Unverified),
+                visible_delivery: delivered,
+                said: "Could not confirm.".into(),
+                input_ns: 123,
+                ..Default::default()
+            };
+            assert_eq!(
+                feedback(&trace.said, std::slice::from_ref(&trace)).is_empty(),
+                delivered,
+                "{kind} delivered={delivered}"
+            );
+            assert!(!trace.completed(), "{kind} delivered={delivered}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn submission_looks_in_the_receipt_window_before_widening() {
+    let expected = [Scope::Window(17), Scope::Focused, Scope::AcrossWindows];
+    for misses in 0..expected.len() {
+        let mut seat = Seat::default();
+        let typed = receipt();
+        seat.desktop = Some(Arc::new(world::Desktop {
+            focused: Some(17),
+            field: Some(world::FocusedField {
+                surface: typed.field.surface,
+                window: Some(17),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        let mut desk = Desk::new(Some(Arc::new(Judge(None))));
+        desk.draft = Some(dictation::Draft::new(typed, "A message."));
+        for _ in 0..misses {
+            let other = queue::tests::view(&["Cancel"]);
+            seat.script.push_back(Some(SeatReply::Look(Some(other))));
+        }
+        let mut view = queue::tests::view(&["Send"]);
+        let mut send = button(1);
+        send.window = Some(17);
+        view.controls.push(send);
+        seat.script.push_back(Some(SeatReply::Look(Some(view))));
+        let decision = desk.resolve(&mut seat, "Send it.").await;
+        assert!(decision.plan.is_some(), "misses={misses}");
+        assert_eq!(seat.inspected, expected[..=misses], "misses={misses}");
+        assert_eq!(seat.inputs, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_description_and_its_click_share_the_same_ticket_and_view() {
+    for (missing, partial) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut seat = Seat::default();
+        let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+        desk.warm(&mut seat).await;
+        let mut view = queue::tests::view(&["Back", "Review"]);
+        let mut blue = button(2);
+        blue.colour = Some(seat::ControlColour::Blue);
+        view.controls.push(blue);
+        view.view = 19;
+        view.partial = !missing && partial;
+        if missing {
+            let mut previous = queue::tests::view(&["Back"]);
+            previous.partial = partial;
+            seat.script.push_back(Some(SeatReply::Look(Some(previous))));
+        }
+        seat.script.push_back(Some(SeatReply::Look(Some(view))));
+        let (_, traces) = desk
+            .natural(&mut seat, &heard("Click the blue button."))
+            .await;
+        let case = format!("missing={missing} partial={partial}: {traces:?}");
+        if missing {
+            assert_eq!(
+                seat.inspected,
+                [Scope::Focused, Scope::AcrossWindows],
+                "{case}"
+            );
+        } else {
+            assert_eq!(seat.inspected, [Scope::Focused], "{case}");
+        }
+        assert_eq!(seat.presses.lock().unwrap().as_slice(), [(19, 2)], "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_window_can_miss_a_dialog_on_a_different_surface() {
+    for planned in [false, true] {
+        let mut seat = Seat::default();
+        let mut scoped = queue::tests::view(&["Keep your current reply?"]);
+        scoped.partial = true;
+        let mut full = queue::tests::view(&["Continue editing"]);
+        full.view = 29;
+        for view in [scoped, full] {
+            seat.script.push_back(Some(SeatReply::Look(Some(view))));
+        }
+        let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+        let request = heard("Click Continue editing.");
+        if planned {
+            desk.natural(&mut seat, &request).await;
+        } else {
+            desk.run(&mut seat, Task::Click("Continue editing".into()), &request)
+                .await;
+        }
+        assert_eq!(
+            seat.inspected,
+            [Scope::Focused, Scope::AcrossWindows],
+            "planned={planned}"
+        );
+        assert_eq!(
+            seat.presses.lock().unwrap().as_slice(),
+            [(29, 1)],
+            "planned={planned}"
+        );
     }
 }

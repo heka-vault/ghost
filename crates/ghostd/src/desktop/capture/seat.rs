@@ -179,6 +179,7 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
                 Some(Arc::new(Shown {
                     pixels: displayed,
                     windows: export.windows.clone(),
+                    fields: export.fields.clone(),
                 })),
             )
         }
@@ -190,7 +191,9 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
     // the same: the evidence pixels, and with a pair the displayed pixels
     // (Ghost's own marks are only there) and the windows' geometry.
     let same_shown = match (&old_shown(&state, node), &shown) {
-        (Some(a), Some(b)) => a.pixels == b.pixels && a.windows == b.windows,
+        (Some(a), Some(b)) => {
+            a.pixels == b.pixels && a.windows == b.windows && a.fields == b.fields
+        }
         (None, None) => true,
         _ => false,
     };

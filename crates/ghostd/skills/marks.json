@@ -5,7 +5,7 @@
     "Wipe all annotations"
   ],
   "family": "draw",
-  "pattern": "(?:clear|wipe|erase) (?:the |every |all )?(?:marks?|annotations|drawings)",
+  "pattern": "(?:clear|wipe|erase|get rid of) (?:the |every |all (?:the )?)?(?:marks?|annotations|drawings)",
   "slots": [],
   "steps": [
     {

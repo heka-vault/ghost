@@ -167,6 +167,7 @@ pub struct Frame {
 
 /// The displayed view of a paired export, packed like `Frame::pixels`.
 pub struct Shown {
+    fields: Vec<super::compositor::Field>,
     pub pixels: Vec<u8>,
     pub windows: Vec<super::compositor::Geometry>,
 }
@@ -243,6 +244,11 @@ impl Frame {
         &self.protected
     }
     /// Floating windows' content rectangles from the plain view, if paired.
+    /// The text-input metadata sampled with this plain frame.
+    pub fn fields(&self) -> Option<&[super::compositor::Field]> {
+        Some(&self.shown.as_ref()?.fields)
+    }
+
     pub fn windows(&self) -> &[super::compositor::Geometry] {
         self.shown.as_deref().map_or(&[], |s| &s.windows)
     }

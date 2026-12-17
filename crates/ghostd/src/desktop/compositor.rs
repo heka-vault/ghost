@@ -11,7 +11,11 @@ mod search;
 pub use operations::{Drag, Launch, Window, WindowOp};
 pub use search::{Found, Search};
 mod wire;
+mod world;
 pub use drawing::{Drawing, Mark, Marks, Style};
+#[cfg(test)]
+pub(crate) use wire::RelayPixels;
+pub use world::{Signal as WorldSignal, World, WorldOutput, WorldWindow};
 
 use super::pointer::{Button, Capabilities, Failure, Input, Rect, Region, Seat, Target};
 use super::textinput::{Key, Keyboard};
@@ -52,6 +56,8 @@ pub struct Connection {
     pub observer: Observer,
     pub permit: Permit,
     pub stop: Stop,
+    /// Raised when the compositor reports its desktop changed.
+    pub world: WorldSignal,
 }
 
 /// Takes exclusive ownership of the launcher's four descriptors in order.
@@ -64,11 +70,14 @@ pub fn attach([control, frames, stop, pixels]: [OwnedFd; 4]) -> io::Result<Conne
     let stream = UnixDatagram::from(frames.try_clone()?);
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     let permit = Permit(Arc::new(Mutex::new(None)));
+    let world = WorldSignal::default();
     Ok(Connection {
         observer: Observer {
             stream,
             pixels: File::from(pixels.try_clone()?),
+            world: world.clone(),
         },
+        world,
         stop: channel.stop.clone(),
         client: Client {
             channel,
@@ -243,17 +252,17 @@ impl Client {
     /// an early sample (commit zero) may carry it, never a press. With a
     /// surface, the compositor moves only if that surface is at the pixel.
     pub fn move_to(&mut self, pixel: [u32; 2], surface: u64) -> Result<Receipt, Failure> {
+        self.move_to_bound(pixel, Bind::surface(surface))
+    }
+
+    /// Hover over a checked target. Damage over its box invalidates the
+    /// move; the compositor also checks the destination surface.
+    pub fn move_to_bound(&mut self, pixel: [u32; 2], bind: Bind) -> Result<Receipt, Failure> {
         let frame = self.take()?;
         if pixel[0] >= frame.size[0] || pixel[1] >= frame.size[1] {
             return Err(Failure::Changed);
         }
-        self.bound(
-            3,
-            Some(frame),
-            pixel.map(i64::from),
-            Bind::surface(surface),
-            b"",
-        )
+        self.bound(3, Some(frame), pixel.map(i64::from), bind, b"")
     }
 
     /// One press and release of the left button where the armed export

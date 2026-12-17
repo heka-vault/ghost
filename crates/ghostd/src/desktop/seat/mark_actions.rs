@@ -137,23 +137,22 @@ impl Desk {
         let effect = self
             .confirm_marks(node, scene.stamp.generation, &mut times, |client, stamp| {
                 let saved = client.marks_at(stamp, id)?;
-                let [_, painted] = client.rendered_marks(stamp, id)?;
-                if saved.items != marks.items || saved.style != marks.style || painted != expected {
+                if saved.items != marks.items || saved.style != marks.style {
                     return Ok(false);
                 }
-                // A missing proof changes the receipt. Keep the checked
-                // note on screen and keep looking until this proof expires.
-                Ok(placement.is_none_or(|(p, seen)| {
-                    self.capture.observe(node).is_some_and(|observed| {
-                        observed.arrival.pts as u64 == stamp.sample_ns
-                            && placement::verify(
-                                &scene.frame,
-                                &observed.frame,
-                                p,
-                                seen.surface_origin,
-                            )
-                    })
-                }))
+                let Some((p, _)) = placement else {
+                    return client
+                        .rendered_marks(stamp, id)
+                        .map(|[_, painted]| painted == expected);
+                };
+                let (painted, ink) = client.rendered_note(stamp, id)?;
+                Ok(painted == expected
+                    && ink.is_some_and(|ink| {
+                        self.capture.observe(node).is_some_and(|observed| {
+                            observed.arrival.pts as u64 == stamp.sample_ns
+                                && placement::verify(&scene.frame, &observed.frame, p, ink)
+                        })
+                    }))
             })
             .await;
         Done {

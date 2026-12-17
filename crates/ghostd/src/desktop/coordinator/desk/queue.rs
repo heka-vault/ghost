@@ -1,11 +1,11 @@
 //! Execution stays with the seat owner. Each step consumes its own view.
-//! A failed step drops the suffix, including on a held confirmation.
+//! A failed step drops the suffix.
 use super::super::{
     skills::{self, Evidence, Operation},
     understand,
 };
 use super::*;
-use futures::future::join_all;
+use intent::dependency;
 
 fn decision(trace: &mut Trace, kind: &'static str, outcome: Outcome, line: String) {
     trace.kind = kind;
@@ -87,7 +87,7 @@ fn reading(view: &View, topic: &str, count: bool) -> Option<(String, u32)> {
     Some((line, n))
 }
 
-fn duration(range: &str) -> Option<u32> {
+pub(super) fn duration(range: &str) -> Option<u32> {
     fn minute(time: &str) -> Option<u32> {
         let (h, m) = time.split_once([':', '.']).unwrap_or((time, "0"));
         let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
@@ -98,7 +98,9 @@ fn duration(range: &str) -> Option<u32> {
     minute(to)?.checked_sub(minute(from)?)
 }
 
+#[derive(Clone)]
 pub(super) struct Bound {
+    pub(super) binding: Option<snapshot::Binding>,
     pub(super) op: Operation,
     pub(super) target: String,
     pub(super) destination: String,
@@ -109,6 +111,7 @@ pub(super) struct Bound {
 impl Bound {
     pub(super) fn bind(c: &skills::Candidate, step: &skills::Step) -> Self {
         Self {
+            binding: None,
             op: step.op,
             target: c.expand(&step.target),
             destination: c.expand(&step.destination),
@@ -116,7 +119,7 @@ impl Bound {
             contains: c.expand(&step.contains),
         }
     }
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         if matches!(
             self.op,
             Operation::Move | Operation::Above | Operation::Below | Operation::Into
@@ -129,84 +132,128 @@ impl Bound {
 }
 
 impl Desk {
-    /// Use the sole complete reviewed reading on abstention. An ambiguous
-    /// binding still needs a choice before any part of the queue can run.
-    pub(super) async fn select<'a>(
-        &self,
-        p: &'a understand::Proposal<'_>,
-        revision: u64,
-    ) -> Result<Vec<&'a skills::Candidate>, String> {
-        let o = self.observation(0, revision);
-        let split = async {
-            // Preflighted restrictions are not separate commands.
-            if !p.needs_partition() {
-                return Some(Answer::Partition(0));
-            }
-            self.ask(
-                o,
-                Question::Partition {
-                    words: p.words,
-                    options: &p.menu(),
-                },
-                Privacy::Clear,
-            )
-            .await
+    pub(super) async fn resolve(
+        &mut self,
+        controls: &mut dyn Controls,
+        words: &str,
+    ) -> intent::Decision {
+        self.turn += 1;
+        let desktop = if self.jev.is_some() {
+            snapshot::get(controls).await
+        } else {
+            controls.world()
         };
-        let bindings = join_all(p.choices.iter().enumerate().map(
-            |(i, (words, choices))| async move {
-                let at = Observation {
-                    step: o.step + i as u64 + 1,
-                    ..o
-                };
-                let options = choices
-                    .iter()
-                    .map(|c| decide::Procedure {
-                        skill: &c.skill.name,
-                        operation: &c.skill.family,
-                        slots: &c.slots,
-                    })
-                    .collect::<Vec<_>>();
-                self.ask(
-                    at,
-                    Question::Procedure {
-                        words,
-                        options: &options,
-                    },
-                    Privacy::Clear,
-                )
-                .await
-            },
-        ));
-        let (partition, results) = tokio::join!(split, bindings);
-        let index = match partition {
-            Some(Answer::Partition(i)) => i,
-            _ if p.partitions.len() == 1 => 0,
-            _ => return Err("Which request should I do first?".into()),
-        };
-        let mut selected = Vec::new();
-        for part in &p.partitions[index] {
-            let Some(i) = p.choices.iter().position(|(w, _)| std::ptr::eq(*w, *part)) else {
-                // Preflighted limit. It never becomes a task.
-                continue;
-            };
-            let options = &p.choices[i].1;
-            let choice = match results[i] {
-                Some(Answer::Procedure(choice)) => choice,
-                _ if options.len() == 1 => 0,
-                _ => return Err(skills::clarify(options, None)),
-            };
-            selected.push(&options[choice]);
+        let mut menu = intent::Menu::new(words);
+        if self.draft_until.is_some() {
+            menu.pending_draft()
         }
-        Ok(selected)
+        if let Some((one, two, until)) = self.durations
+            && until > Instant::now()
+        {
+            menu.pending_duration(one, two)
+        }
+        if let Some(d) = &desktop {
+            menu.desktop(d);
+            if let Some(dialog) = self.naming {
+                menu.pending_name(dialog, d);
+            }
+        }
+        let scope = menu.scope();
+        let mut geometry = None;
+        let view = if self.jev.is_some()
+            && let Some(target) = menu.geometry()
+        {
+            let mut picture = desktop.as_deref().map(snapshot::view).unwrap_or_default();
+            if let Some(v) = adapter::inspect(controls, target.clone()).await {
+                // These indices are for the decision only. No geometry
+                // label is ever issued to the seat as a click ticket.
+                picture.labels = v
+                    .labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| seat::Label {
+                        number: i as u64 + 1,
+                        words: l.text.0.clone(),
+                    })
+                    .collect();
+                geometry = Some((target, v));
+            }
+            Some(picture)
+        } else if scope == Scope::Desktop
+            && let Some(d) = &desktop
+        {
+            Some(snapshot::view(d))
+        } else if self.jev.is_none() {
+            None
+        } else if let Some(draft) = &self.draft
+            && menu.submits()
+        {
+            submission_view(controls, draft.owner(desktop.as_deref())).await
+        } else if scope == Scope::Focused
+            && let Some((v, _)) = self
+                .early
+                .view
+                .take()
+                .filter(|(_, at)| at.elapsed() < VIEW_FOR)
+        {
+            Some(v)
+        } else {
+            let scope = if scope == Scope::Focused {
+                self.follow_up(desktop.as_deref())
+            } else {
+                scope
+            };
+            let mut view = observe(controls, scope).await;
+            if view.is_none() {
+                view = observe(controls, scope).await;
+            }
+            view
+        };
+        let mut global = scope == Scope::AcrossWindows;
+        let view = match view {
+            Some(incomplete)
+                if menu.geometry().is_none()
+                    && let Some(next) = menu.retry_scope(&incomplete, scope) =>
+            {
+                global = next == Scope::AcrossWindows;
+                observe(controls, next).await.or(Some(incomplete))
+            }
+            other => other,
+        };
+        let mut result = menu
+            .choose(
+                self,
+                view.as_ref().unwrap_or(&View::default()),
+                desktop.as_deref(),
+            )
+            .await;
+        let view = if menu.geometry().is_some() {
+            result.target = None;
+            None
+        } else {
+            view
+        };
+        self.early = Early {
+            global,
+            geometry,
+            view: view.map(|v| (v, Instant::now())),
+            fresh: true,
+            ..Default::default()
+        };
+        result
     }
 
     pub(super) async fn inspect(&mut self, controls: &mut dyn Controls) -> Option<View> {
-        self.early = Early::default();
-        // A dead worker may be discovered by the first Look. The next
-        // request attaches to its replacement. Only observations repeat.
+        let first = std::mem::take(&mut self.early);
+        if let Some((view, _)) = first
+            .view
+            .filter(|(_, at)| first.fresh && at.elapsed() < VIEW_FOR)
+        {
+            return Some(view);
+        }
         for _ in 0..2 {
-            if let Some(SeatReply::Look(Some(view))) = controls.seat(Request::Look).await {
-                return Some(view);
+            if let Some(v) = observe(controls, Scope::Focused).await {
+                return Some(v);
             }
         }
         None
@@ -223,6 +270,9 @@ impl Desk {
             final_ns: mono(heard.recognized),
             ..Default::default()
         };
+        if let Some(snapshot::Binding::Key(shortcut)) = step.binding {
+            return shortcut.dispatch(self, controls, t).await;
+        }
         let target = &step.target;
         let label = step.label();
         let mut refuse = |kind, line| {
@@ -232,20 +282,18 @@ impl Desk {
         let task = match step.op {
             Operation::Answer if step.expect == Evidence::Choice => {
                 let Some(actual) = duration(&step.destination) else {
-                    return refuse("compare", "Which start and end times should I use?".into());
+                    return refuse("compare", "Those times don't give a valid duration.".into());
                 };
-                if target.parse::<u32>() != Ok(actual) {
+                if let Ok(requested) = target.parse::<u32>()
+                    && requested != actual
+                {
+                    self.durations = Some((requested, actual, Instant::now() + HOLD));
                     return refuse(
                         "compare",
-                        format!(
-                            "You said {target} minutes, but those times give {actual}. Which length do you want?"
-                        ),
+                        format!("You said {target} minutes. Those times give {actual}."),
                     );
                 }
-                return refuse(
-                    "compare",
-                    format!("Both give {actual} minutes. Which calendar should I use?"),
-                );
+                return refuse("compare", format!("Both give {actual} minutes."));
             }
             Operation::ShowSave => {
                 let Some(view) = self.inspect(controls).await else {
@@ -261,6 +309,7 @@ impl Desk {
                     return refuse("read", "I don't see a unique match for the saved slot. I didn't save or load anything.".into());
                 };
                 let check = Bound {
+                    binding: None,
                     op: Operation::Activate,
                     target: show.clone(),
                     destination: String::new(),
@@ -288,9 +337,10 @@ impl Desk {
                     }
                     (gestures::order(rows(&view)), view.ready_ns)
                 } else {
-                    let Some(view) =
-                        adapter::inspect(controls, adapter::WindowTarget::Focused).await
-                    else {
+                    let Some(view) = (match self.early.geometry.take() {
+                        Some((_, view)) => Some(view),
+                        None => adapter::inspect(controls, adapter::WindowTarget::Focused).await,
+                    }) else {
                         return refuse(
                             "read",
                             format!("I can't see which rows belong to {target}."),
@@ -388,13 +438,10 @@ impl Desk {
             }
             Operation::Window | Operation::Pair => {
                 if self.reference_unsettled && windows::refers_back(step) {
-                    return refuse(
-                        "window",
-                        "Which window did you mean? I left the windows alone.".into(),
-                    );
+                    return refuse("window", String::new());
                 }
                 if step.expect != Evidence::Visible {
-                    return windows::manage(self, controls, step, t).await;
+                    return windows::manage(controls, step, t).await;
                 }
                 let Some(view) = self.inspect(controls).await else {
                     return refuse("window", "I can't see the windows.".into());
@@ -405,13 +452,16 @@ impl Desk {
                 let apps = view
                     .windows
                     .iter()
-                    .map(|w| w.app_id.as_str())
+                    .map(|w| {
+                        if w.title.trim().is_empty() {
+                            w.app_id.as_str()
+                        } else {
+                            w.title.as_str()
+                        }
+                    })
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>();
-                if apps.is_empty()
-                    || apps.len() != view.windows.len()
-                    || (apps.len() > 1 && apps.iter().all(|a| *a == apps[0]))
-                {
+                if apps.is_empty() {
                     return refuse(
                         "window",
                         format!(
@@ -430,7 +480,12 @@ impl Desk {
                 return t;
             }
             Operation::Type => Task::Type(seat::TypedText(understand::unquote(target).to_owned())),
-            Operation::Launch => Task::Launch(target.clone()),
+            Operation::Launch => {
+                if let Some(snapshot::Binding::Launch(open)) = &step.binding {
+                    return open.clone().dispatch(controls, t).await;
+                }
+                Task::Launch(target.clone())
+            }
             Operation::Find => Task::Find(target.clone()),
             Operation::Move => {
                 // A visible move command can stand in for dragging. Only
@@ -446,16 +501,10 @@ impl Desk {
                     l.words.eq_ignore_ascii_case(&arrow) || l.words.eq_ignore_ascii_case(&label)
                 });
                 let Some(l) = matching.next() else {
-                    return refuse(
-                        "move",
-                        format!(
-                            "I don't see a control to move {target} to {}.",
-                            step.destination
-                        ),
-                    );
+                    return refuse("move", String::new());
                 };
                 if matching.next().is_some() {
-                    return refuse("move", "I see two moves. Say which one.".into());
+                    return refuse("move", String::new());
                 }
                 let task = Task::Click(l.words.clone());
                 self.early.view = Some((view, Instant::now()));
@@ -476,6 +525,7 @@ impl Desk {
             | Operation::Anchor => {
                 return self.gesture(controls, step, t).await;
             }
+            Operation::Send if normal(&label) == "send" => Task::Send,
             Operation::Activate | Operation::Edit | Operation::Send => Task::Click(label),
             Operation::Stop => {
                 controls.cancel();
@@ -487,135 +537,269 @@ impl Desk {
         result
     }
 
+    #[cfg(test)]
     pub(super) async fn natural(
         &mut self,
         controls: &mut dyn Controls,
         heard: &Utterance,
     ) -> (Reply, Vec<Trace>) {
-        let (reply, traces) = self.natural_request(controls, heard).await;
-        // A request that was misunderstood, refused or unconfirmed leaves
-        // "that one" pointing at an older window. Acting on it closed the
-        // wrong window once (demo-01 step 9, run 20261216T140432Z).
-        self.reference_unsettled = !traces
+        self.execute(controls, heard, None).await
+    }
+
+    pub(super) async fn execute(
+        &mut self,
+        controls: &mut dyn Controls,
+        heard: &Utterance,
+        ready: Option<intent::Decision>,
+    ) -> (Reply, Vec<Trace>) {
+        let result = self.natural_request(controls, heard, ready).await;
+        if !result
+            .1
             .last()
-            .is_some_and(|t| t.kind == "window" && t.outcome == Some(Outcome::Verified));
-        (reply, traces)
+            .is_some_and(|t| t.kind == "drag" && t.outcome == Some(Outcome::Verified))
+        {
+            self.dragged = None;
+        }
+        self.reference_unsettled = !result.1.last().is_some_and(|t| {
+            matches!(t.kind, "window" | "open" | "tile") && t.outcome == Some(Outcome::Verified)
+        });
+        self.early = Early::default();
+        result
+    }
+
+    /// Drop all view tickets between steps. Rebind desktop identities
+    /// against a single fresh snapshot. An app control gets its next view
+    /// in perform_step, after the prior step's proof has completed.
+    async fn reground(
+        &mut self,
+        controls: &mut dyn Controls,
+        step: &mut Bound,
+        original: Option<u64>,
+    ) -> bool {
+        if let Some(snapshot::Binding::Name(dialog)) = step.binding {
+            return snapshot::get(controls)
+                .await
+                .is_some_and(|d| dialog.ready(&d));
+        }
+        if step.scope() != Scope::Desktop || matches!(step.binding, Some(snapshot::Binding::Key(_)))
+        {
+            return true;
+        }
+        let desktop = snapshot::get(controls).await;
+        if step.op == Operation::Window && step.destination == "close" && step.target == "this" {
+            let view = match &desktop {
+                Some(d) => Some(snapshot::view(d)),
+                None => observe(controls, Scope::AcrossWindows).await,
+            };
+            let Some(view) = view else { return false };
+            if !view
+                .windows
+                .iter()
+                .any(|w| w.focused && Some(w.id) == original)
+                || crate::desktop::vision::locate::in_front(&view.windows).is_some()
+            {
+                return false;
+            }
+        }
+        let Some(d) = desktop else { return true };
+        match step.op {
+            Operation::Window | Operation::Pair
+                if step.expect != Evidence::Visible && step.destination != "pair visible" =>
+            {
+                intent::bind_window(step, &d, None)
+            }
+            Operation::Launch => {
+                let Some(open) = snapshot::Launch::resolve(
+                    &d,
+                    &format!("open {}", step.target),
+                    &step.target,
+                    None,
+                ) else {
+                    return false;
+                };
+                step.binding = Some(snapshot::Binding::Launch(open));
+                true
+            }
+            _ => {
+                self.early.view = Some((snapshot::view(&d), Instant::now()));
+                self.early.fresh = true;
+                true
+            }
+        }
     }
 
     async fn natural_request(
         &mut self,
         controls: &mut dyn Controls,
         heard: &Utterance,
+        ready: Option<intent::Decision>,
     ) -> (Reply, Vec<Trace>) {
         let words = strip_address(&heard.words);
+        if words.len() > hear::MAX_BYTES || ready.as_ref().is_some_and(|d| d.too_long) {
+            let line = if journal::too_long(controls).is_some() {
+                "That request was too long. I didn't do anything."
+            } else {
+                "That request was too long. I couldn't record it. I didn't do anything."
+            };
+            return (
+                Reply::say(line),
+                vec![Trace {
+                    kind: "intent",
+                    said: line.into(),
+                    outcome: Some(Outcome::Refused),
+                    endpoint_ns: mono(heard.endpoint),
+                    final_ns: mono(heard.recognized),
+                    ..Default::default()
+                }],
+            );
+        }
+        if words.is_empty() {
+            return (Reply::say(""), Vec::new());
+        }
         if understand::needs_destination(&words) {
             self.draft_until = Some(Instant::now() + HOLD);
-            return (
-                Reply::say("I haven't opened anything. Which app should the draft go in?"),
-                Vec::new(),
-            );
+            return (Reply::say(""), Vec::new());
         }
         if let Some(minutes) = understand::pending_duration(&words) {
             return (
-                Reply::say(format!(
-                    "I haven't scheduled anything. When should the {minutes}-minute meeting start?"
-                )),
+                Reply::say(format!("The {minutes}-minute meeting needs a start time.")),
                 Vec::new(),
             );
         }
-        let clarify = |family| (Reply::say(skills::clarify(&[], family)), Vec::new());
-        let Some(proposal) = understand::propose(&words) else {
-            let family = self
-                .ask(
-                    self.observation(0, u64::MAX),
-                    Question::Family { words: &words },
-                    Privacy::Clear,
-                )
-                .await;
-            return match family {
-                Some(Answer::Family(name)) => {
-                    (Reply::say(skills::clarify(&[], Some(&name))), Vec::new())
-                }
-                _ => clarify(None),
-            };
+        let d = match ready {
+            Some(d) => d,
+            None => self.resolve(controls, &words).await,
         };
-        let start = now_ns();
-        self.turn += 1;
-        self.early = Early::default();
-        let selected = self.select(&proposal, u64::MAX).await;
-        let calls = proposal.choices.len() + usize::from(proposal.needs_partition());
+        self.draft_until = None;
+        self.durations = None;
+        self.naming = None;
         #[cfg(test)]
         if std::env::var_os("GHOST_E2E_OUT").is_some() {
             eprintln!(
-                "e2e proposed {} calls {} ms accepted={}",
-                calls,
-                (now_ns() - start) / 1_000_000,
-                selected.is_ok()
+                "e2e intent {} ms accepted={} cut={}",
+                d.elapsed / 1_000_000,
+                d.plan.is_some(),
+                d.cut
             );
         }
-        let selected = match selected {
-            Ok(choices) => choices,
-            Err(line) => return (Reply::say(line), Vec::new()),
+        let silent = || {
+            (
+                Reply::say(""),
+                vec![Trace {
+                    kind: "intent",
+                    outcome: Some(Outcome::Refused),
+                    understand_ns: d.elapsed,
+                    questions: 1,
+                    endpoint_ns: mono(heard.endpoint),
+                    final_ns: mono(heard.recognized),
+                    ..Default::default()
+                }],
+            )
         };
-        let decided = now_ns();
-        let mut queue = Vec::new();
-        for c in &selected {
-            let mut limits = proposal.limits.clone();
-            limits.extend(c.skill.forbid.iter().map(String::as_str));
-            for step in &c.skill.steps {
-                let b = Bound::bind(c, step);
-                if !matches!(
-                    b.op,
-                    Operation::Read | Operation::Answer | Operation::Find | Operation::Type
-                ) && understand::forbidden(&b.label(), &limits)
-                {
-                    return (
-                        Reply::say("That would cross a limit you set. I left it alone."),
-                        Vec::new(),
-                    );
-                }
-                // The person asked for the change. A preliminary read to
-                // locate its inputs is evidence for us, not a requested answer.
-                let internal = matches!(b.op, Operation::Read)
-                    && !matches!(c.skill.family.as_str(), "read" | "answer" | "find");
-                queue.push((b, internal));
+        let required = dependency::required(&words);
+        let blocked = || {
+            let (mut reply, mut traces) = silent();
+            if let Some(first) = required.first() {
+                let line = format!("I couldn't {}. I stopped there.", first.name());
+                traces[0].said = line.clone();
+                reply = Reply::say(line);
             }
+            (reply, traces)
+        };
+        if d.cut || d.outside {
+            return silent();
         }
-        #[cfg(test)]
-        if std::env::var_os("GHOST_E2E_OUT").is_some() {
-            eprintln!(
-                "e2e understood {} requests in {} ms",
-                selected.len(),
-                (decided - start) / 1_000_000
-            );
-        }
-        let mut lines = Vec::new();
+        let Some(plan) = d.plan.filter(|p| dependency::preserves(&words, p)) else {
+            return blocked();
+        };
+        let original = self
+            .early
+            .view
+            .as_ref()
+            .and_then(|(view, _)| view.windows.iter().find(|w| w.focused).map(|w| w.id));
+        self.early.risk = d.target;
         let mut traces = Vec::new();
-        for (i, (step, internal)) in queue.iter().enumerate() {
-            let mut t = self.perform_step(controls, heard, step).await;
-            if *internal && t.kind == "read" {
+        let mut lines = Vec::new();
+        let mut pending = required.into_iter().peekable();
+        let mut steps = std::collections::VecDeque::from(plan.steps);
+        while let Some((mut current, internal)) = steps.pop_front() {
+            if !traces.is_empty() {
+                self.early = Early::default();
+                if !self.reground(controls, &mut current, original).await {
+                    let t = Trace {
+                        kind: "intent",
+                        outcome: Some(Outcome::Changed),
+                        said: "The target changed. I stopped there.".into(),
+                        ..Default::default()
+                    };
+                    lines.push(t.said.clone());
+                    traces.push(t);
+                    break;
+                }
+            }
+            self.early.planned = self.jev.is_some();
+            let mut t = self.perform_step(controls, heard, &current).await;
+            if internal && t.kind == "read" {
                 t.kind = "check";
             }
-            if i == 0 {
-                t.understand_ns = decided - start;
-                t.questions = calls as u32;
+            if traces.is_empty() {
+                t.understand_ns = d.elapsed;
+                t.questions = u32::from(d.elapsed != 0 && self.jev.is_some());
+            }
+            let prerequisite = pending
+                .peek()
+                .copied()
+                .filter(|need| need.fulfilled_by(&current));
+            let needs_name = prerequisite == Some(dependency::Prerequisite::Save)
+                && controls
+                    .world()
+                    .and_then(|d| {
+                        d.focused_window().map(|w| {
+                            let title = normal(&w.title);
+                            title == "save"
+                                || title.starts_with("save as")
+                                || title.starts_with("save file")
+                        })
+                    })
+                    .unwrap_or(false);
+            if t.needs_name
+                && !current.destination.is_empty()
+                && let Some(dialog) = self.naming.take()
+                && let Some(answer) = dialog.with_name(controls, &current.destination).await
+            {
+                // This is proof of the dialog only. Discard any pending
+                // Close. Submit proves delivery, never a write to disk.
+                steps = answer.steps.into();
+                t.said.clear();
+                lines.push(String::new());
+                traces.push(t);
+                continue;
+            }
+            if needs_name || t.needs_name {
+                t.needs_name = true;
+                t.effect = Some(false);
+                t.said = "What name should I save it under?".into();
+                lines.push(t.said.clone());
+                traces.push(t);
+                break;
             }
             lines.push(t.said.clone());
-            let ok = t.completed();
+            let ok = t.outcome == Some(Outcome::Verified) && t.effect != Some(false);
             traces.push(t);
             if !ok {
-                if i + 1 < queue.len() {
-                    lines.push("I stopped there.".into());
+                if let Some(need) = prerequisite
+                    && traces.last().is_some_and(|t| t.kind != "keys")
+                {
+                    lines.push(format!(
+                        "I couldn't verify the {}. I stopped there.",
+                        need.name()
+                    ));
                 }
                 break;
             }
-        }
-        for l in &proposal.limits {
-            lines.push(match *l {
-                "order" => "I stopped before ordering.".to_owned(),
-                "declaration" => "I left the declaration for you.".to_owned(),
-                other => format!("I didn't {other}."),
-            });
+            if prerequisite.is_some() {
+                pending.next();
+            }
         }
         (Reply::say(lines.join(" ")), traces)
     }
@@ -641,6 +825,46 @@ pub(super) mod tests {
             ..View::default()
         }
     }
+    #[tokio::test(start_paused = true)]
+    async fn long_requests_are_reported_and_journaled_without_storing_speech() {
+        use super::super::tests::{Seat, heard};
+        for split in [false, true] {
+            let mut desk = Desk::new(None);
+            let mut seat = Seat::default();
+            let (tx, mut rx) = mpsc::channel(1);
+            let words = "private ".repeat(250);
+            assert_eq!(words.len(), 2000);
+            let mut first = heard(if split { "Click Review and" } else { &words });
+            if split {
+                tx.send(heard(&words)).await.unwrap();
+            }
+            let (decision, _) = desk.gather(&mut seat, &mut first, &mut rx, &mut None).await;
+            let (reply, traces) = desk.execute(&mut seat, &first, decision).await;
+            assert_eq!(
+                feedback(&reply.line, &traces),
+                "That request was too long. I didn't do anything.",
+                "split={split}"
+            );
+            assert_eq!(seat.inputs, 0);
+            assert_eq!(traces.len(), 1);
+            assert_eq!(traces[0].outcome, Some(Outcome::Refused));
+            let rows = seat
+                .memory()
+                .unwrap()
+                .store()
+                .unwrap()
+                .desktop_journal(2)
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].outcome,
+                ghost_core::desktop_memory::Outcome::Blocked
+            );
+            assert_eq!(rows[0].verb, "request too long");
+            assert!(!format!("{rows:?}").contains("private"));
+        }
+    }
+
     #[test]
     fn read_only_evidence_never_creates_a_click_target() {
         let mut v = view(&["Review"]);
@@ -739,7 +963,18 @@ pub(super) mod tests {
             more.recognized = more.began;
             tx.send(more).await.ok();
         }
-        assert!(gather(&mut first, &mut rx, &mut None).await.is_none());
+        assert!(
+            Desk::new(None)
+                .gather(
+                    &mut super::super::tests::Seat::default(),
+                    &mut first,
+                    &mut rx,
+                    &mut None
+                )
+                .await
+                .1
+                .is_none()
+        );
         let p =
             understand::propose(&first.words).unwrap_or_else(|| panic!("{}", first.words.as_str()));
         let c = &p.choices[0].1[0];
@@ -772,14 +1007,32 @@ pub(super) mod tests {
             continuation.recognized = continuation.began;
             tx.send(continuation).await.ok();
             assert!(
-                gather(&mut first, &mut rx, &mut None).await.is_none(),
+                Desk::new(None)
+                    .gather(
+                        &mut super::super::tests::Seat::default(),
+                        &mut first,
+                        &mut rx,
+                        &mut None
+                    )
+                    .await
+                    .1
+                    .is_none(),
                 "{next}"
             );
             assert_eq!(first.words.as_str(), want, "{next}");
             let mut later = make("Read screen.");
             later.began = first.endpoint + Duration::from_secs(2);
             tx.send(later).await.ok();
-            let saved = gather(&mut first, &mut rx, &mut None).await.unwrap();
+            let saved = Desk::new(None)
+                .gather(
+                    &mut super::super::tests::Seat::default(),
+                    &mut first,
+                    &mut rx,
+                    &mut None,
+                )
+                .await
+                .1
+                .unwrap();
             assert_eq!(saved.words.as_str(), "Read screen.", "{next}");
             assert_eq!(first.words.as_str(), want, "{next}");
         }

@@ -22,10 +22,12 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OUTCOMES = ("hands_free", "recovered", "wrong", "blocked")
+OUTCOMES = ("hands_free", "recovered", "refused", "spoke_when_silent", "wrong", "blocked")
 LABEL = {
     "hands_free": "done hands-free",
     "recovered": "done after a spoken recovery",
+    "refused": "refused or asked when it could have acted",
+    "spoke_when_silent": "spoke when silent",
     "wrong": "wrong action",
     "blocked": "blocked",
 }
@@ -39,6 +41,8 @@ STEP_KEYS = {
     "recover",
     "minutes",
     "note",
+    "family",
+    "expect_refusal",
     "require_change",
     "allow_side_effects",
     "unobservable_reason",
@@ -54,6 +58,11 @@ SCENARIO_KEYS = {
     "step",
     "forbid_always",
     "note",
+    "requires_bins",
+    "requires_any_bin",
+    "requires_packages",
+    "real_app",
+    "local_pages",
 }
 
 
@@ -360,7 +369,7 @@ def stretches(steps):
     return first, longest
 
 
-def score(profile, activities, latency, hello):
+def score(profile, activities, latency, hello, latency_by_family=None):
     capabilities = profile["capability"]
     rows = {}
     for run in activities:
@@ -404,13 +413,35 @@ def score(profile, activities, latency, hello):
             entry["steps"].append(f"{s['scenario']} {s['index']}")
             entry["claimed"] |= s["claimed"]
     totals = {o: sum(1 for s in steps if s["outcome"] == o) for o in OUTCOMES}
-    spoke_when_silent = sum(1 for s in steps if s.get("spoke_when_silent"))
-    if spoke_when_silent:
-        totals["spoke_when_silent"] = spoke_when_silent
+    spoke_count = sum(
+        1 for s in steps if s["outcome"] == "spoke_when_silent" or s.get("spoke_when_silent")
+    )
+    totals["spoke_when_silent"] = spoke_count
     blocked_breakdown = {
-        k: sum(1 for s in steps if s["outcome"] == "blocked" and s.get("blocked_kind") == k)
-        for k in ("refused_or_asked", "could_not_find_or_do", "did_but_unverified")
+        "refused_or_asked": sum(
+            1
+            for s in steps
+            if s["outcome"] == "refused"
+            or (s["outcome"] == "blocked" and s.get("blocked_kind") == "refused_or_asked")
+        ),
+        "could_not_find_or_do": sum(
+            1
+            for s in steps
+            if s["outcome"] == "blocked" and s.get("blocked_kind") == "could_not_find_or_do"
+        ),
+        "did_but_unverified": sum(
+            1
+            for s in steps
+            if s["outcome"] == "blocked" and s.get("blocked_kind") == "did_but_unverified"
+        ),
     }
+    fam_lat = latency_by_family or {}
+    if not fam_lat:
+        for s in steps:
+            fam = s.get("family")
+            ms_val = s.get("last_word_to_input_ms")
+            if fam and ms_val is not None:
+                fam_lat.setdefault(fam, []).append(ms_val)
     return {
         "version": 1,
         "driver": {k: hello[k] for k in ("driver", "simulated", "audio")},
@@ -429,6 +460,27 @@ def score(profile, activities, latency, hello):
             stage: {"n": len(v), "median": statistics.median(v), "p95": percentile(v, 0.95)}
             for stage, v in sorted(latency.items())
         },
+        "latency_by_family_ms": {
+            fam: {"n": len(v), "median": statistics.median(v), "p95": percentile(v, 0.95)}
+            for fam, v in sorted(fam_lat.items())
+        },
+        "refused": [
+            {
+                "step": f"{s['scenario']} {s['index']}",
+                "capability": s.get("capability"),
+                "evidence": s.get("evidence", []),
+            }
+            for s in steps
+            if s["outcome"] == "refused"
+        ],
+        "spoke_when_silent_failures": [
+            {
+                "step": f"{s['scenario']} {s['index']}",
+                "evidence": s.get("evidence", []),
+            }
+            for s in steps
+            if s["outcome"] == "spoke_when_silent"
+        ],
         "blocks": sorted(blocks.values(), key=lambda b: (-len(b["steps"]), b["capability"])),
         "wrong": [
             {"step": f"{s['scenario']} {s['index']}", "evidence": s["evidence"]}
@@ -441,6 +493,10 @@ def score(profile, activities, latency, hello):
 
 def render(card):
     d = card["driver"]
+    t, m = card["totals"], card["minutes"]
+    show_extended = bool(
+        t.get("refused") or t.get("spoke_when_silent") or not d.get("simulated", True)
+    )
     lines = [
         f"# Hands-free day: {card['day_score'] * 100:.1f}%",
         "",
@@ -448,27 +504,42 @@ def render(card):
         + (" (simulated coordinator and fixtures; latency is simulated)" if d["simulated"] else "")
         + ("" if d["audio"] else ". Utterances injected as text after recognition."),
         "",
-        "| Activity | Share | Coverage | Hands-free | Recovered | Wrong | Blocked |",
-        "|---|---:|---:|---:|---:|---:|---:|",
     ]
+    if show_extended:
+        lines += [
+            "| Activity | Share | Coverage | Hands-free | Recovered | Refused/Asked"
+            " | Spoke | Wrong | Blocked |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        cols = OUTCOMES
+    else:
+        lines += [
+            "| Activity | Share | Coverage | Hands-free | Recovered | Wrong | Blocked |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+        cols = ("hands_free", "recovered", "wrong", "blocked")
     for r in card["activities"]:
-        counts = " | ".join(str(r[o]) for o in OUTCOMES)
+        counts = " | ".join(str(r.get(o, 0)) for o in cols)
         lines.append(f"| {r['name']} | {r['share']} | {r['coverage'] * 100:.0f}% | {counts} |")
-    t, m = card["totals"], card["minutes"]
+    refused_note = (
+        f", {t['refused']} refused or asked when it could have acted" if t.get("refused") else ""
+    )
     silent_note = (
-        f"; {t['spoke_when_silent']} spoke when silent" if t.get("spoke_when_silent") else ""
+        f", {t['spoke_when_silent']} spoke when silent" if t.get("spoke_when_silent") else ""
     )
     lines += [
         "",
-        f"Steps: {t['hands_free']} hands-free, {t['recovered']} after a spoken recovery, "
-        f"{t['wrong']} wrong actions, {t['blocked']} blocked; {card['assists']} hands-on assists"
-        f"{silent_note}.",
+        f"Steps: {t['hands_free']} hands-free, {t['recovered']} after a spoken recovery"
+        f"{refused_note}{silent_note}, "
+        f"{t['wrong']} wrong actions, {t['blocked']} blocked; {card['assists']} hands-on assists.",
     ]
     bb = card.get("blocked_breakdown") or {}
-    if t["blocked"] and sum(bb.values()):
+    if (t.get("refused") or t.get("blocked")) and sum(bb.values()):
         lines.append(
-            "Blocked breakdown: "
+            "Failure breakdown: "
             f"{bb.get('refused_or_asked', 0)} refused or asked when it could have acted, "
+            f"{t.get('spoke_when_silent', 0)} spoke when silent, "
+            f"{t.get('wrong', 0)} wrong actions, "
             f"{bb.get('could_not_find_or_do', 0)} could not find or do it, "
             f"{bb.get('did_but_unverified', 0)} did it but could not verify."
         )
@@ -476,12 +547,31 @@ def render(card):
         f"Hands-free before the first block: {m['first_stretch']:g} "
         f"of {m['total']:g} replayed minutes. "
         f"Longest hands-free stretch: {m['longest_stretch']:g} minutes.",
+    ]
+    # Operator's direction: show refused/asked failures FIRST before other failures.
+    if card.get("refused"):
+        lines += ["", "Refused or asked when Ghost could have acted (failure):"]
+        lines += [f"- {r['step']}: {'; '.join(r['evidence'])}" for r in card["refused"]]
+    if card.get("spoke_when_silent_failures"):
+        lines += ["", "Spoke when silent on visible success (failure):"]
+        lines += [
+            f"- {s['step']}: {'; '.join(s['evidence'])}" for s in card["spoke_when_silent_failures"]
+        ]
+    lines += [
         "",
         "| Stage | n | Median ms | p95 ms |",
         "|---|---:|---:|---:|",
     ]
     for stage, v in card["latency_ms"].items():
         lines.append(f"| {stage} | {v['n']} | {v['median']:.1f} | {v['p95']:.1f} |")
+    if card.get("latency_by_family_ms"):
+        lines += [
+            "",
+            "| Request family | n | Median last-word-to-input ms | p95 ms |",
+            "|---|---:|---:|---:|",
+        ]
+        for fam, v in card["latency_by_family_ms"].items():
+            lines.append(f"| {fam} | {v['n']} | {v['median']:.1f} | {v['p95']:.1f} |")
     if card["blocks"]:
         lines += ["", "| Blocked by | Issue | Steps |", "|---|---|---|"]
         for b in card["blocks"]:

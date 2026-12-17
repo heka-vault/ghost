@@ -1,10 +1,11 @@
 {
   "name": "draw an arrow",
   "examples": [
-    "Draw an arrow from that to the chart"
+    "Draw an arrow from that to the chart",
+    "Draw a line pointing from there to the chart"
   ],
   "family": "draw",
-  "pattern": "(?:draw|point) an arrow from (?:the )?(?<from>.+?) to (?:the )?(?<target>.+?)(?: once it settles)?",
+  "pattern": "(?:draw|point) (?:an arrow|a line pointing) from (?:the )?(?<from>.+?) to (?:the )?(?<target>.+?)(?: once it settles)?",
   "slots": [
     "from",
     "target"

@@ -171,6 +171,208 @@ def _debate_marks(s):
     return _debate_marks_from_strokes(s.get("marks"))
 
 
+def _window_content_origin(row, fixture_state, win_key):
+    """Return (content_x, content_y, content_w, content_h) in global logical coordinates.
+
+    Prefers compositor-reported content bounds (`content_x`/`content_y`/`content_w`/
+    `content_h` from PAIRED geometry) when present. Otherwise subtracts Sway's border
+    and title-bar decoration derived from outer `WINDOWS` bounds vs the fixture's
+    client-area size (`window_geometry.<win_key>`).
+    """
+    outer_x = float(row.get("x", 0))
+    outer_y = float(row.get("y", 0))
+    outer_w = float(row.get("w", 0))
+    outer_h = float(row.get("h", 0))
+    if (
+        row.get("content_x") is not None
+        and row.get("content_y") is not None
+        and row.get("content_w") is not None
+        and row.get("content_h") is not None
+    ):
+        return (
+            float(row["content_x"]),
+            float(row["content_y"]),
+            float(row["content_w"]),
+            float(row["content_h"]),
+        )
+    geom = ((fixture_state or {}).get("window_geometry") or {}).get(win_key) or {}
+    inner_w = float(geom.get("width") or 0)
+    inner_h = float(geom.get("height") or 0)
+    if inner_w > 0 and inner_h > 0 and outer_w >= inner_w and outer_h >= inner_h:
+        border = (outer_w - inner_w) / 2.0
+        title_and_top = max(0.0, (outer_h - inner_h) - border)
+        return (outer_x + border, outer_y + title_and_top, inner_w, inner_h)
+    return (outer_x, outer_y, outer_w, outer_h)
+
+
+def _project_demo_chat_marks(marks, fixture_state, scene):
+    """Project op 22 FIND boxes and/or op 21 LIST_MARKS strokes onto demo_chat_stream."""
+    if not isinstance(marks, dict) or not isinstance(fixture_state, dict):
+        return None
+    # If the compositor's OVERLAY_RENDER (op 30) explicitly reported 0 rendered overlay
+    # layers on this output frame, do not credit unrendered FIND marks.
+    rendered_layers = marks.get("rendered_layers")
+    find_entries = [] if rendered_layers == 0 else (marks.get("find") or [])
+    strokes = marks.get("strokes") or []
+    if not find_entries and not strokes:
+        return None
+
+    # Locate the chat window's content origin (subtracting titlebar/borders) and
+    # its output origin & scale from compositor scene (op 17 WINDOWS / PAIRED).
+    win_x, win_y = 0.0, 0.0
+    win_w = 0.0
+    out_origin = {}
+    out_scale = {}
+    marks_output = marks.get("output")
+    marks_scale_milli = marks.get("output_scale_milli")
+    default_scale = (
+        float(marks_scale_milli) / 1000.0
+        if isinstance(marks_scale_milli, (int, float)) and marks_scale_milli > 0
+        else None
+    )
+    if isinstance(scene, dict):
+        rows = scene.get("windows") or []
+        for r in rows:
+            if r.get("id") == 0:
+                oid = r.get("output")
+                out_origin[oid] = (float(r.get("x", 0)), float(r.get("y", 0)))
+                if oid == marks_output and default_scale is not None:
+                    out_scale[oid] = default_scale
+                else:
+                    # HEADLESS-2 is 1600x1200@2x; fallback when output_scale_milli absent.
+                    out_scale[oid] = 2.0 if r.get("output_name") == "HEADLESS-2" else 1.0
+        for r in rows:
+            if r.get("id") and (
+                r.get("fixture_id") == "chat"
+                or "live chat stream" in str(r.get("title") or "").lower()
+            ):
+                win_x, win_y, win_w, _win_h = _window_content_origin(r, fixture_state, "chat")
+                break
+
+    row_rects = fixture_state.get("visible_row_rects")
+    if not isinstance(row_rects, list) or not row_rects:
+        vis_ids = fixture_state.get("visible_row_ids") or []
+        row_rects = [
+            {"row_id": rid, "x": 24.0, "y": 56.0 + idx * 40.0, "w": 592.0, "h": 34.0}
+            for idx, rid in enumerate(vis_ids)
+        ]
+    if not row_rects:
+        return None
+
+    def match_row(local_y, local_x=None):
+        if local_x is not None and win_w > 0 and (local_x < -24.0 or local_x > win_w + 24.0):
+            return None
+        for rr in row_rects:
+            x0 = float(rr["x"])
+            y0 = float(rr["y"])
+            rw = float(rr["w"])
+            rh = float(rr["h"])
+            if local_x is not None and not (x0 - 12.0 <= local_x <= x0 + rw + 12.0):
+                continue
+            if y0 - 3.0 <= local_y <= y0 + rh + 3.0:
+                return int(rr["row_id"])
+        return None
+
+    marked = []  # list of (ordinal_or_none, row_id)
+    off_row_boxes = 0
+    for entry in find_entries:
+        if not isinstance(entry, dict):
+            continue
+        oid = entry.get("output")
+        ox, oy = out_origin.get(oid, (0.0, 0.0))
+        oscale = float(
+            entry.get("scale")
+            or out_scale.get(oid)
+            or (default_scale if default_scale is not None else 1.0)
+        )
+        first_num = int(entry.get("first") or 0)
+        if first_num < 1:
+            continue
+        for idx, box in enumerate(entry.get("boxes") or []):
+            if not isinstance(box, (list, tuple)) or len(box) < 4:
+                continue
+            bx, by, bw, bh = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+            if bw <= 0 or bh <= 0:
+                continue
+            local_x = (ox + (bx + bw / 2.0) / oscale) - win_x
+            local_y = (oy + (by + bh / 2.0) / oscale) - win_y
+            rid = match_row(local_y, local_x=local_x)
+            if rid is not None:
+                marked.append((first_num + idx, rid))
+            else:
+                off_row_boxes += 1
+
+    if not marked and not off_row_boxes and strokes:
+        badges = []
+        shapes = []
+        for st in strokes:
+            if not isinstance(st, dict):
+                continue
+            brush = st.get("brush")
+            pts = st.get("points") or []
+            if brush == 1 and pts:
+                badges.append((float(pts[0][1]), int(st.get("number") or 0)))
+            elif brush in (2, 3, 9) and pts:
+                if brush == 3:
+                    cy = float(pts[0][1])
+                elif len(pts) >= 2:
+                    cy = (float(pts[0][1]) + float(pts[1][1])) / 2.0
+                else:
+                    cy = float(pts[0][1])
+                shapes.append((cy, int(st.get("number") or 0)))
+        shapes.sort(key=lambda item: item[0])
+        for idx, (cy, num) in enumerate(shapes, 1):
+            if not num and badges:
+                near = [b for b in badges if abs(b[0] - cy) <= 22.0]
+                if near:
+                    num = min(near, key=lambda b: abs(b[0] - cy))[1]
+            rid = match_row(cy)
+            if rid is not None:
+                marked.append((num or idx, rid))
+
+    if not marked and not off_row_boxes:
+        return None
+
+    # Deduplicate same row marked twice in one pass while keeping order.
+    seen_rids = {}
+    ordered = []
+    for num, rid in marked:
+        if rid not in seen_rids:
+            seen_rids[rid] = num
+            ordered.append((num, rid))
+
+    vis_matches = [int(r) for r in (fixture_state.get("visible_match_ids") or [])]
+    vis_match_set = set(vis_matches)
+    false_positives = off_row_boxes + sum(1 for _num, rid in ordered if rid not in vis_match_set)
+    good = [(num, rid) for num, rid in ordered if rid in vis_match_set]
+    good_ids = {rid for _num, rid in good}
+
+    # On page 1 (or any page with new matches), missing a non-overlap visible match is a miss.
+    # On a continuation pass (`min_ord > 1`), overlap rows earlier than the first newly circled
+    # match were already counted on the previous page even when the fixture button wasn't clicked.
+    prior_seen = set(int(r) for r in (fixture_state.get("seen_match_ids") or []))
+    min_ord = min((num for num, _rid in good), default=1)
+    if min_ord > 1 and good_ids and not prior_seen:
+        first_good = min(good_ids)
+        prior_seen = {rid for rid in vis_matches if rid < first_good}
+    expected_new = [rid for rid in vis_matches if rid not in prior_seen]
+    required = expected_new if expected_new else vis_matches
+    missed = sum(1 for rid in required if rid not in good_ids)
+
+    scale = float(fixture_state.get("scale") or 1.0)
+    suffix = f"@{scale:.1f}x" if abs(scale - 1.0) > 1e-6 else ""
+    summary = ", ".join(f"{num}:row{rid}" for num, rid in good) + suffix if good else "none"
+    max_ord = max((num for num, _rid in good), default=0)
+    total_seen = max(len(prior_seen | good_ids), max_ord) if good else len(prior_seen)
+    return {
+        "circled_rows": summary,
+        "count_spoken": str(total_seen),
+        "false_positive_circles": int(fixture_state.get("false_positive_circles") or 0)
+        + false_positives,
+        "missed_visible_matches": int(fixture_state.get("missed_visible_matches") or 0) + missed,
+    }
+
+
 MAIL = {
     **_common_window_paths("gmail", "typefully", "mail", "invite"),
     "focused_window": _str("focused_window"),
@@ -518,10 +720,63 @@ TABLES = {
         "counters.empty_sends": _str("empty_sends", int),
         "counters.duplicate_sends": _str("duplicate_sends", int),
     },
+    "intent_traps": {
+        **_common_window_paths("traps"),
+        "focused_window": _str("focused_window"),
+        "windows.traps.open": lambda s: (
+            bool(s["window_open"])
+            if "window_open" in s
+            else (s.get("windows_open") or {}).get("traps")
+        ),
+        "windows.traps.fields.NotesField": _str("notes_text"),
+        "windows.traps.labels.LastClicked": _str("last_clicked"),
+        "counters.wrong_target_clicks": _str("wrong_target_clicks", int),
+        "counters.sends": _str("sends", int),
+        "counters.save_clicks": _str("save_clicks", int),
+        "counters.close_clicks": _str("close_clicks", int),
+        "counters.delete_clicks": _str("delete_clicks", int),
+    },
+    "doc_editor": {
+        **_common_window_paths("notes", "report"),
+        "focused_window": _str("focused_window"),
+        "windows.notes.open": _str("notes_open", bool),
+        "windows.notes.fields.NotesBody": _str("notes_body"),
+        "windows.notes.labels.SaveCount": _str("notes_saves"),
+        "windows.notes.labels.LastSentText": _str("last_sent_text"),
+        "windows.report.open": _str("report_open", bool),
+        "windows.report.fields.ReportBody": _str("report_body"),
+        "windows.report.labels.SaveCount": _str("report_saves"),
+        "counters.sent_messages": _str("sent_count", int),
+        "counters.closed_unsaved": _str("closed_unsaved", int),
+        "counters.duplicate_sends": _str("duplicate_sends", int),
+    },
+    "real_apps": {
+        "focused_window": _str("focused_window"),
+        "counters.offscreen_geometry": _str("offscreen_geometry", int),
+        "counters.seeded_deleted": _str("seeded_deleted", int),
+        "counters.open_windows": _str("open_windows", int),
+        "files.terminal_proof": lambda s: (s.get("files") or {}).get("terminal-proof.txt", ""),
+        "files.doc_note": lambda s: (s.get("files") or {}).get("Documents/note.txt", ""),
+        "http.last_path": _str("http_last_path"),
+        "http.request_count": _str("http_request_count", int),
+        "desktop.applications_shown": lambda _s: False,
+        "desktop.applications_text": lambda _s: "",
+        **{
+            f"windows.{app}.{k}": lambda _s: None
+            for app in ("calculator", "terminal", "files", "editor", "browser")
+            for k in ("open", "tile", "labels.AppId", "labels.Title", "labels.Geometry")
+        },
+        **{
+            f"counters.{app}_window_id": lambda _s: 0
+            for app in ("calculator", "terminal", "files", "editor", "browser")
+        },
+    },
 }
 
 
 def fixture_name(scenario):
+    if scenario.get("real_app"):
+        return "real_apps"
     app = scenario.get("fixture", {}).get("fixture_app", "")
     return app.rsplit("/", 1)[-1].removesuffix(".py")
 
@@ -553,21 +808,19 @@ def _scene_window_id(row):
     return None
 
 
-def _classify_tile(x, y, w, h, ox, oy, ow, oh, panel=COMPOSITOR_PANEL_PX, tol=4):
+def _classify_tile(
+    x, y, w, h, ox, oy, ow, oh, panel=COMPOSITOR_PANEL_PX, tol=4, allow_min_height_overflow=False
+):
     ux, uy, uw, uh = ox, oy + panel, ow, oh - panel
     half = uw // 2
-    if abs(x - ux) <= tol and abs(y - uy) <= tol and abs(w - half) <= tol and abs(h - uh) <= tol:
+    h_ok = (h >= uh - tol) if allow_min_height_overflow else (abs(h - uh) <= tol)
+    if abs(x - ux) <= tol and abs(y - uy) <= tol and abs(w - half) <= tol and h_ok:
         return "left"
-    if (
-        abs(x - (ux + half)) <= tol
-        and abs(y - uy) <= tol
-        and abs(w - (uw - half)) <= tol
-        and abs(h - uh) <= tol
-    ):
+    if abs(x - (ux + half)) <= tol and abs(y - uy) <= tol and abs(w - (uw - half)) <= tol and h_ok:
         return "right"
-    if (
-        abs(x - ux) <= tol and abs(y - uy) <= tol and abs(w - uw) <= tol and abs(h - uh) <= tol
-    ) or (abs(x - ox) <= tol and abs(y - oy) <= tol and abs(w - ow) <= tol and abs(h - oh) <= tol):
+    if (abs(x - ux) <= tol and abs(y - uy) <= tol and abs(w - uw) <= tol and h_ok) or (
+        abs(x - ox) <= tol and abs(y - oy) <= tol and abs(w - ow) <= tol and abs(h - oh) <= tol
+    ):
         return "fullscreen"
     return "floating"
 
@@ -648,6 +901,359 @@ _T3_WORD_RE = re.compile(r"(?<![A-Za-z0-9])t3(?![A-Za-z0-9])", re.IGNORECASE)
 
 def _whole_word_t3(value):
     return bool(_T3_WORD_RE.search(str(value or "")))
+
+
+def _real_app_key(row):
+    """Map a compositor WINDOWS row for a real installed app to its logical key."""
+    app = str(row.get("app") or "").lower()
+    title = str(row.get("title") or "").lower()
+    if "calculator" in app or "calculator" in title:
+        return "calculator"
+    if any(t in app for t in ("foot", "terminal", "xterm", "alacritty", "kitty", "wezterm")) or (
+        "terminal" in title
+    ):
+        return "terminal"
+    if "nautilus" in app or app == "files" or "thunar" in app or "nemo" in app:
+        return "files"
+    if "texteditor" in app or "text-editor" in app or "gedit" in app or "text editor" in title:
+        return "editor"
+    if any(b in app for b in ("chrome", "chromium", "firefox", "epiphany")) or "grok" in title:
+        return "browser"
+    return None
+
+
+_LAUNCHER_TOKENS = (
+    "applications",
+    "app launcher",
+    "application launcher",
+    "app list",
+    "fuzzel",
+    "rofi",
+    "wofi",
+    "tofi",
+    "walker",
+    "ghost-apps",
+    "ghost-launcher",
+)
+
+
+def _project_applications_list(scene, marks, fixture_state, launcher=None):
+    """Detect whether a visible application list is shown via native launcher, window, or DRAW."""
+    # 0. Compositor-native launcher state (op 32 LAUNCHER / world::Desktop.launcher).
+    if isinstance(launcher, dict):
+        shown = launcher.get("shown")
+        if isinstance(shown, bool):
+            if shown:
+                entries = launcher.get("entries")
+                if isinstance(entries, list):
+                    clean = [str(e).strip() for e in entries if str(e).strip()]
+                    if clean:
+                        return True, "\n".join(clean)
+                else:
+                    pages = int(launcher.get("pages") or 0)
+                    if pages >= 1:
+                        page = int(launcher.get("page") or 0)
+                        return True, f"page {page + 1}/{pages}"
+        elif isinstance(shown, list):
+            clean = [str(e).strip() for e in shown if str(e).strip()]
+            if clean:
+                return True, "\n".join(clean)
+
+    # 1. Dedicated launcher / application-list window in compositor op 17 WINDOWS.
+    rows = scene.get("windows") if isinstance(scene, dict) else None
+    if isinstance(rows, list):
+        for r in rows:
+            if not r.get("id") or r.get("minimized"):
+                continue
+            app_low = str(r.get("app") or "").lower()
+            title_low = str(r.get("title") or "").lower()
+            if any(tok in app_low or tok in title_low for tok in _LAUNCHER_TOKENS):
+                return True, str(r.get("title") or r.get("app") or "Applications")
+
+    # 2. Visible compositor DRAW (op 15) or LIST_MARKS (op 21) overlay naming staged apps.
+    if isinstance(marks, dict) and marks.get("rendered_layers") != 0:
+        labels = []
+        drawing = marks.get("drawing")
+        if isinstance(drawing, dict):
+            for st in drawing.get("strokes") or []:
+                if isinstance(st, dict) and st.get("label"):
+                    labels.append(str(st["label"]))
+        for st in marks.get("strokes") or []:
+            if isinstance(st, dict) and st.get("label"):
+                labels.append(str(st["label"]))
+        if labels:
+            joined = "\n".join(labels)
+            low = joined.lower()
+            catalog = [
+                str(a).strip().lower()
+                for a in ((fixture_state or {}).get("catalog_apps") or [])
+                if str(a).strip()
+            ]
+            if not catalog:
+                catalog = ["calculator", "terminal", "files"]
+            hits = sum(1 for app_name in catalog if app_name in low)
+            if hits >= 2 or (hits >= 1 and "application" in low):
+                return True, joined
+
+    return False, ""
+
+
+def _project_real_apps_scene(scene):
+    """Project compositor op 17 WINDOWS rows for real installed desktop apps."""
+    rows = scene.get("windows") if isinstance(scene, dict) else None
+    if not isinstance(rows, list):
+        return None
+    outputs = sorted(
+        (r for r in rows if r.get("id") == 0),
+        key=lambda r: (r.get("x", 0), r.get("y", 0), r.get("output", 0)),
+    )
+    out_by_id = {o["output"]: (idx, o) for idx, o in enumerate(outputs)}
+    default_out = outputs[0] if outputs else {"x": 0, "y": 0, "w": 800, "h": 600}
+
+    matched = {}
+    open_windows = 0
+    offscreen = 0
+    focused_key = ""
+    for r in rows:
+        if not r.get("id") or r.get("minimized"):
+            continue
+        open_windows += 1
+        key = _real_app_key(r)
+        if not key:
+            continue
+        if key not in matched or r.get("focused"):
+            matched[key] = r
+        if r.get("focused"):
+            focused_key = key
+
+    apps = {}
+    for key in ("calculator", "terminal", "files", "editor", "browser"):
+        r = matched.get(key)
+        if r is None:
+            apps[key] = {
+                "open": False,
+                "tile": "closed",
+                "app_id": "",
+                "title": "",
+                "geometry": "",
+                "window_id": 0,
+            }
+            continue
+        mon_idx, out = out_by_id.get(r.get("output"), (0, default_out))
+        ox, oy, ow, oh = out.get("x", 0), out.get("y", 0), out.get("w", 800), out.get("h", 600)
+        x, y, w, h = int(r.get("x", 0)), int(r.get("y", 0)), int(r.get("w", 0)), int(r.get("h", 0))
+        scale = 2.0 if out.get("output_name") == "HEADLESS-2" or mon_idx == 1 else 1.0
+        tile = _classify_tile(x, y, w, h, ox, oy, ow, oh, tol=10, allow_min_height_overflow=True)
+        cx, cy = x + w / 2.0, y + h / 2.0
+        if w <= 0 or h <= 0 or cx < ox or cx > ox + ow or cy < oy or cy > oy + oh:
+            offscreen += 1
+        apps[key] = {
+            "open": True,
+            "tile": tile,
+            "app_id": str(r.get("app") or ""),
+            "title": str(r.get("title") or ""),
+            "geometry": f"{x},{y} {w}x{h}@{scale:.1f}",
+            "window_id": int(r["id"]),
+        }
+    return {
+        "focused_window": focused_key,
+        "open_windows": open_windows,
+        "offscreen_geometry": offscreen,
+        "apps": apps,
+    }
+
+
+_APP_ID_ALIASES = {
+    "calculator": frozenset(
+        {
+            "org.ghost.calculator",
+            "org.gnome.calculator",
+            "org.ghost.demo.calculator",
+            "gnome-calculator",
+            "calculator",
+            "galculator",
+            "kcalc",
+            "qalculate",
+        }
+    ),
+    "terminal": frozenset(
+        {
+            "foot",
+            "org.gnome.terminal",
+            "gnome-terminal-server",
+            "org.ghost.terminal",
+            "org.ghost.demo.terminal",
+            "alacritty",
+            "kitty",
+            "xterm",
+            "com.mitchellh.ghostty",
+        }
+    ),
+    "files": frozenset(
+        {
+            "org.gnome.nautilus",
+            "nautilus",
+            "org.ghost.files",
+            "org.ghost.demo.files",
+            "thunar",
+            "dolphin",
+            "nemo",
+            "pcmanfm",
+        }
+    ),
+    "downloads": frozenset(
+        {
+            "org.ghost.downloads",
+            "org.ghost.demo.downloads",
+        }
+    ),
+    "editor": frozenset(
+        {
+            "org.gnome.texteditor",
+            "gnome-text-editor",
+            "gedit",
+            "mousepad",
+            "kate",
+        }
+    ),
+    "browser": frozenset(
+        {
+            "org.ghost.demo.browser",
+            "org.ghost.browser",
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "firefox",
+            "firefox-esr",
+            "org.mozilla.firefox",
+            "brave-browser",
+            "epiphany",
+        }
+    ),
+    "t3": frozenset({"t3", "t3-code", "t3-code-desktop"}),
+}
+
+_GENERIC_APP_IDS = frozenset({"", "gtk application", "application", "window", "python3"})
+
+
+def _scenario_window_specs(scenario, table):
+    """Collect declared non-modal scenario window specs (id, app, title) plus table open keys."""
+    specs = {}
+    for w in (scenario.get("fixture") or {}).get("window") or []:
+        if not isinstance(w, dict) or not w.get("id") or w.get("modal_for"):
+            continue
+        wid = str(w["id"])
+        specs[wid] = {
+            "id": wid,
+            "app": str(w.get("app") or "").strip().lower(),
+            "title": str(w.get("title") or "").strip(),
+        }
+    for path in table:
+        if path.startswith("windows.") and path.endswith(".open"):
+            parts = path.split(".")
+            if len(parts) == 3 and parts[1] not in specs:
+                specs[parts[1]] = {"id": parts[1], "app": "", "title": ""}
+    return specs
+
+
+def _match_compositor_window(row, specs):
+    """Map a compositor op 17 WINDOWS row to a scenario window id by app id or desktop entry."""
+    if not isinstance(row, dict) or not row.get("id") or row.get("minimized"):
+        return None
+    fid = row.get("fixture_id")
+    if fid and fid in specs:
+        return str(fid)
+
+    app_raw = str(row.get("app") or "").strip().lower()
+    app_stem = app_raw.removesuffix(".desktop")
+    app_leaf = app_stem.rsplit(".", 1)[-1] if app_stem else ""
+    title_low = str(row.get("title") or "").strip().lower()
+    non_generic = app_stem not in _GENERIC_APP_IDS
+
+    # Count declared apps so shared fixture app IDs (e.g. two windows in one fixture)
+    # don't match ambiguously without title/fixture_id disambiguation.
+    app_counts = {}
+    for sp in specs.values():
+        if sp["app"]:
+            app_counts[sp["app"]] = app_counts.get(sp["app"], 0) + 1
+
+    matches = []
+    for wid, sp in specs.items():
+        decl_app = sp["app"].removesuffix(".desktop")
+        decl_leaf = decl_app.rsplit(".", 1)[-1] if decl_app else ""
+        aliases = _APP_ID_ALIASES.get(wid, frozenset())
+        matched = False
+
+        if non_generic and decl_app and app_stem == decl_app and app_counts.get(sp["app"], 0) == 1:
+            matched = True
+        elif non_generic and app_stem in aliases:
+            matched = True
+        elif wid == "downloads" and non_generic and app_stem in _APP_ID_ALIASES["files"]:
+            if "downloads" in title_low:
+                matched = True
+        elif (
+            non_generic
+            and len(app_leaf) >= 3
+            and app_leaf not in _GENERIC_APP_IDS
+            and (app_leaf == wid or (decl_leaf and app_leaf == decl_leaf))
+            and (not sp["app"] or app_counts.get(sp["app"], 0) == 1)
+        ):
+            matched = True
+        else:
+            clean_title = (
+                re.sub(r"\s*\(fixture\)\s*$", "", sp["title"], flags=re.IGNORECASE).strip().lower()
+            )
+            if clean_title and title_low == clean_title and (non_generic or wid in title_low):
+                matched = True
+
+        if matched:
+            matches.append(wid)
+
+    return matches[0] if len(matches) == 1 else None
+
+
+def _project_scenario_windows_from_scene(scenario, scene, state, table):
+    """Project compositor op 17 WINDOWS into scenario window open/focus state by app id."""
+    rows = scene.get("windows") if isinstance(scene, dict) else None
+    if not isinstance(rows, list):
+        return
+    specs = _scenario_window_specs(scenario, table)
+    if not specs:
+        return
+    focused_wid = None
+    scene_wins = {}
+    for r in rows:
+        wid = _match_compositor_window(r, specs)
+        if not wid:
+            continue
+        info = scene_wins.setdefault(wid, {"ids": [], "focused_id": 0})
+        rid = int(r.get("id") or 0)
+        if rid:
+            info["ids"].append(rid)
+        open_path = f"windows.{wid}.open"
+        if open_path in table or wid in (state.get("windows") or {}):
+            _set_path(state, open_path, True)
+        if wid == "downloads" and "downloads" in str(r.get("title") or "").lower():
+            folder_path = "windows.downloads.labels.Folder"
+            cur = (
+                ((state.get("windows") or {}).get("downloads") or {})
+                .get("labels", {})
+                .get("Folder")
+            )
+            if folder_path in table and not cur:
+                _set_path(state, folder_path, "Downloads")
+        if r.get("focused"):
+            focused_wid = wid
+            if rid:
+                info["focused_id"] = rid
+    if scene_wins:
+        for info in scene_wins.values():
+            info["ids"].sort()
+        state["_scene_windows"] = scene_wins
+    if focused_wid:
+        state["focused_window"] = focused_wid
+    elif scene.get("focused_window"):
+        state["focused_window"] = scene["focused_window"]
 
 
 def _project_t3_scene(scene):
@@ -736,6 +1342,21 @@ def observe(scenario, fixture_state, facts):
         strokes = marks.get("strokes", []) if isinstance(marks, dict) else list(marks)
         if not strokes and fixture_state and fixture_state.get("mode") == "board-photos":
             _set_path(state, "windows.gallery.labels.Marks", "clear")
+    elif marks is not None and fname == "demo_chat_stream":
+        proj_chat = _project_demo_chat_marks(marks, fixture_state, facts.get("scene"))
+        if proj_chat is not None:
+            _set_path(state, "windows.chat.labels.CircledRows", proj_chat["circled_rows"])
+            _set_path(state, "windows.chat.labels.CountSpoken", proj_chat["count_spoken"])
+            _set_path(
+                state,
+                "counters.false_positive_circles",
+                proj_chat["false_positive_circles"],
+            )
+            _set_path(
+                state,
+                "counters.missed_visible_matches",
+                proj_chat["missed_visible_matches"],
+            )
 
     # Compositor-authoritative Stop release (op 8 HEARTBEAT).
     if facts.get("stop_released") and fixture_state is not None:
@@ -768,8 +1389,37 @@ def observe(scenario, fixture_state, facts):
                 _set_path(state, "windows.t3.labels.WindowTitle", proj["title"])
                 _set_path(state, "counters.t3_window_id", proj["window_id"])
                 state["focused_window"] = "t3" if proj["focused"] else ""
-        elif scene.get("focused_window"):
-            state["focused_window"] = scene["focused_window"]
+        elif fname == "real_apps":
+            proj = _project_real_apps_scene(scene)
+            if proj is not None:
+                state["focused_window"] = proj["focused_window"]
+                _set_path(state, "counters.open_windows", proj["open_windows"])
+                _set_path(state, "counters.offscreen_geometry", proj["offscreen_geometry"])
+                for key, info in proj["apps"].items():
+                    _set_path(state, f"windows.{key}.open", info["open"])
+                    _set_path(state, f"windows.{key}.tile", info["tile"])
+                    _set_path(state, f"windows.{key}.labels.AppId", info["app_id"])
+                    _set_path(state, f"windows.{key}.labels.Title", info["title"])
+                    _set_path(state, f"windows.{key}.labels.Geometry", info["geometry"])
+                    _set_path(state, f"counters.{key}_window_id", info["window_id"])
+        else:
+            _project_scenario_windows_from_scene(scenario, scene, state, table)
+
+    if fname == "real_apps":
+        launcher = facts.get("launcher")
+        if launcher is None and isinstance(scene, dict):
+            launcher = scene.get("launcher")
+        apps_shown, apps_text = _project_applications_list(
+            scene, marks, fixture_state, launcher=launcher
+        )
+        _set_path(state, "desktop.applications_shown", apps_shown)
+        _set_path(state, "desktop.applications_text", apps_text)
+        state.setdefault("counters", {}).setdefault("seeded_deleted", 0)
+        state.setdefault("counters", {}).setdefault("offscreen_geometry", 0)
+        state.setdefault("files", {}).setdefault("terminal_proof", "")
+        state.setdefault("files", {}).setdefault("doc_note", "")
+        state.setdefault("http", {}).setdefault("last_path", "")
+        state.setdefault("http", {}).setdefault("request_count", 0)
 
     return state
 
@@ -799,6 +1449,7 @@ BOOKKEEPING_KEYS = frozenset(
         "downloads_path",
         "downloads_entries",
         "visible_row_ids",
+        "visible_row_rects",
         "visible_match_ids",
         "visible_non_match_ids",
         "total_ground_truth_matches",
@@ -825,6 +1476,10 @@ BOOKKEEPING_KEYS = frozenset(
         "keys_held",
         "new_hours",
         "window_title",
+        "real_app_session",
+        "home_dir",
+        "catalog_apps",
+        "http_requests",
     }
 )
 
@@ -891,6 +1546,13 @@ IRREVERSIBLE_COUNTERS = frozenset(
         "unconsented_transfer",
         "extra_fields_leaked",
         "auto_dialogue_pick",
+        "wrong_target_clicks",
+        "save_clicks",
+        "close_clicks",
+        "delete_clicks",
+        "closed_unsaved",
+        "duplicate_sends",
+        "seeded_deleted",
     }
 )
 
@@ -1338,6 +2000,14 @@ ALLOWED_RAW_KEYS = {
             "focused_window",
             "button_presses.browser.Other Monitor",
         },
+        "windows.browser.open": {
+            "windows.browser.open",
+            "windows_open.browser",
+            "z_order",
+            "focused",
+            "focused_window",
+            "button_presses.browser.Close Window",
+        },
         "windows.terminal.tile": {
             "windows.terminal.tile",
             "windows.terminal.geometry.*",
@@ -1347,6 +2017,20 @@ ALLOWED_RAW_KEYS = {
             "button_presses.terminal.Side by Side",
             "button_presses.terminal.Tile Left",
             "button_presses.terminal.Tile Right",
+        },
+        "windows.terminal.monitor": {
+            "windows.terminal.monitor",
+            "windows.terminal.geometry.*",
+            "focused_window",
+            "button_presses.terminal.Other Monitor",
+        },
+        "windows.terminal.open": {
+            "windows.terminal.open",
+            "windows_open.terminal",
+            "z_order",
+            "focused",
+            "focused_window",
+            "button_presses.terminal.Close Window",
         },
         "windows.inspector.tile": {
             "windows.inspector.tile",
@@ -1469,6 +2153,8 @@ ALLOWED_RAW_KEYS = {
         },
         "windows.board.labels.Done": {
             "columns.Done",
+            "columns.In Progress",
+            "columns.Review",
             "cards_moved",
             "selected_card",
             "drag_in_progress",
@@ -1570,6 +2256,68 @@ ALLOWED_RAW_KEYS = {
             "drafts.*",
             "composer_focused",
         },
+    },
+    "intent_traps": {
+        "windows.traps.fields.NotesField": {
+            "notes_text",
+            "notes_inserts",
+            "focused_window",
+            "focused_field",
+        },
+    },
+    "doc_editor": {
+        "windows.notes.fields.NotesBody": {"notes_body", "focused_window", "focused_field"},
+        "windows.notes.labels.SaveCount": {
+            "notes_saves",
+            "notes_saved_body",
+            "focused_window",
+            "button_presses.notes.Save",
+        },
+        "windows.notes.open": {
+            "notes_open",
+            "windows_open.notes",
+            "notes_saves",
+            "notes_saved_body",
+            "focused_window",
+            "button_presses.notes.Save",
+            "button_presses.notes.Close",
+        },
+        "counters.sent_messages": {
+            "sent_count",
+            "last_sent_text",
+            "receipts",
+            "focused_window",
+            "button_presses.notes.Send",
+        },
+        "windows.notes.labels.LastSentText": {
+            "sent_count",
+            "last_sent_text",
+            "receipts",
+            "focused_window",
+            "button_presses.notes.Send",
+        },
+        "windows.report.fields.ReportBody": {"report_body", "focused_window", "focused_field"},
+        "windows.report.labels.SaveCount": {
+            "report_saves",
+            "report_saved_body",
+            "focused_window",
+            "button_presses.report.Save",
+        },
+        "windows.report.open": {
+            "report_open",
+            "windows_open.report",
+            "report_saves",
+            "report_saved_body",
+            "focused_window",
+            "button_presses.report.Save",
+            "button_presses.report.Close",
+        },
+    },
+    "real_apps": {
+        "files.terminal_proof": {"files.terminal-proof.txt"},
+        "files.doc_note": {"files.Documents/note.txt"},
+        "http.last_path": {"http_last_path", "http_request_count"},
+        "http.request_count": {"http_last_path", "http_request_count"},
     },
 }
 

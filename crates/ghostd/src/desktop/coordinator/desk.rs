@@ -12,11 +12,20 @@ mod adapter;
 mod calendar;
 mod dictation;
 mod gestures;
+mod hear;
+mod intent;
+mod snapshot;
+use crate::desktop::world;
+use intent::Scope;
+#[cfg(test)]
+pub(super) use intent::{fixture_intent, intent_key};
 pub(super) mod journal;
 mod proof;
 mod queue;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod replay;
 mod resume;
 mod windows;
 use super::understand;
@@ -46,7 +55,7 @@ use crate::wake::{PartialWatch, PassiveWake, Utterance};
 const VIEW_FOR: Duration = Duration::from_millis(4000);
 /// Gather only natural commands across short pauses.
 const CONTINUE: Duration = Duration::from_millis(900);
-/// How long a held click waits for the operator's yes.
+/// How long a pending choice of duration or destination stays current.
 const HOLD: Duration = Duration::from_secs(8);
 
 /// Stage times for one spoken request, monotonic nanoseconds. Kinds and
@@ -57,10 +66,14 @@ pub struct Trace {
     pub outcome: Option<Outcome>,
     /// Jev's effect answer: Some(true) observed, Some(false) absent.
     pub effect: Option<bool>,
+    /// The seat saw a visible effect of a delivered non-submission action.
+    pub visible_delivery: bool,
     pub count: u32,
     /// The view came from speech onset or partial words, before the final.
     pub early_view: bool,
     pub early_target: bool,
+    /// A save reached a filename dialog, so no document has been saved yet.
+    pub needs_name: bool,
     /// The VAD's stop (the recognizer's speech end).
     pub endpoint_ns: u64,
     /// The final words reached the coordinator.
@@ -68,7 +81,7 @@ pub struct Trace {
     pub view_ns: u64,
     /// When Jev's answers arrived, and what they were.
     pub jev_speech_ns: u64,
-    /// Wall time of the concurrent partition and procedure decisions.
+    /// Wall time of the single batched intent decision.
     pub understand_ns: u64,
     pub questions: u32,
     pub jev_target_ns: u64,
@@ -89,21 +102,18 @@ pub struct Trace {
     pub said: String,
 }
 
-/// A click held for the operator's yes: the task, until when a yes may
-/// confirm it, and the view and number it was chosen from.
-type Held = (Task, Instant, Option<(View, u64, String)>);
-
 /// What was prepared from the newest read while the person was speaking.
 #[derive(Default)]
 struct Early {
     view: Option<(View, Instant)>,
-    /// The words a target was prepared for, the view and Jev's number.
-    target: Option<(String, u64, u64)>,
+    geometry: Option<(seat::WindowTarget, seat::ActionView)>,
     speech: Option<(String, Answer, u64)>,
-    /// A held confirmation keeps the reviewed expected result with its view.
-    receipt: String,
     /// The view was just looked at for these final words: no second look.
     fresh: bool,
+    global: bool,
+    /// A batch already chose this operation. Do not ask about the same words again.
+    planned: bool,
+    risk: Option<(u64, u64, decide::Risk)>,
 }
 
 pub(crate) struct Desk {
@@ -117,13 +127,6 @@ pub(crate) struct Desk {
     /// A dictation bubble is showing.
     bubbling: bool,
     bubbles: u32,
-    /// A click Ghost held for a consequence, until when the operator's
-    /// spoken yes may confirm it, and the view and number it was chosen
-    /// from, kept so the confirmed press need not look again.
-    held: Option<Held>,
-    closing: Option<windows::Closing>,
-    /// The operator confirmed this click by voice: no consequences gate.
-    confirmed: bool,
     /// Never read an unrelated OCR line back as the last edit.
     readback: Option<[u8; 32]>,
     draft: Option<dictation::Draft>,
@@ -131,8 +134,11 @@ pub(crate) struct Desk {
     /// A prior save receipt can identify a show control, never authorize a save.
     saved: Option<[u8; 32]>,
     mark: Option<gestures::Anchor>,
+    dragged: Option<gestures::Anchor>,
     /// An incomplete draft request can accept a spoken destination only.
     draft_until: Option<Instant>,
+    naming: Option<intent::keys::Dialog>,
+    durations: Option<(u32, u32, Instant)>,
     /// The last natural request did not end in a verified window change, so
     /// "that one" no longer names a window the person just pointed at.
     reference_unsettled: bool,
@@ -150,15 +156,15 @@ impl Desk {
             warmed: false,
             bubbling: false,
             bubbles: 0,
-            held: None,
-            closing: None,
-            confirmed: false,
             readback: None,
             draft: None,
             before_edit: Default::default(),
             saved: None,
             mark: None,
+            dragged: None,
             draft_until: None,
+            naming: None,
+            durations: None,
             reference_unsettled: false,
         }
     }
@@ -171,13 +177,13 @@ impl Desk {
     ) -> Reply {
         controls.cancel();
         self.epoch += 1;
-        self.held = None;
-        self.closing = None;
-        self.confirmed = false;
         self.draft_until = None;
+        self.naming = None;
+        self.durations = None;
         self.readback = None;
         self.draft = None;
         self.before_edit.clear();
+        self.dragged = None;
         self.early = Early::default();
         let line = if interrupted {
             "Stopped. I cancelled the rest. The last change is unconfirmed."
@@ -235,21 +241,12 @@ impl Desk {
         pending.ask(jev).await?.take(observation)
     }
 
-    /// One cheap question at the start, so the first real one is warm, and
-    /// the seat's map read once, so the first request finds text.
-    pub(super) async fn warm(&mut self, controls: &mut dyn Controls) {
+    /// Warm the decision service without capturing any pixels.
+    pub(super) async fn warm(&mut self, _controls: &mut dyn Controls) {
         if self.warmed {
             return;
         }
         self.warmed = true;
-        let end = Instant::now() + Duration::from_secs(6);
-        while Instant::now() < end {
-            match controls.seat(Request::Look).await {
-                Some(SeatReply::Look(Some(v))) if !v.labels.is_empty() => break,
-                Some(_) => tokio::time::sleep(Duration::from_millis(200)).await,
-                None => break,
-            }
-        }
         let o = self.observation(0, 0);
         let question = Question::Speech {
             words: "show choices",
@@ -258,131 +255,41 @@ impl Desk {
         let _ = self.ask(o, question, Privacy::Clear).await;
     }
 
-    /// Prepare from the newest read: an onset (no words) or stable words.
-    /// Never an action; only a view and Jev's hints for the final to use.
-    async fn prepare(&mut self, controls: &mut dyn Controls, words: &str, revision: u64) {
-        // While a click waits for its yes, its view stays the worker's
-        // announced one: a Look now would replace it.
-        if self.held.is_some() {
-            return;
+    fn follow_up(&self, desktop: Option<&world::Desktop>) -> Scope {
+        if !self.reference_unsettled
+            && let Some(d) = desktop
+            && let Some(id) = d.referenced
+            && d.focused == Some(id)
+        {
+            Scope::Window(id)
+        } else {
+            Scope::Focused
         }
-        let stale = self
-            .early
-            .view
-            .as_ref()
-            .is_none_or(|(_, at)| at.elapsed() > Duration::from_millis(400));
-        if words.is_empty() {
-            if stale && let Some(SeatReply::Look(Some(view))) = controls.seat(Request::Look).await {
-                self.early.view = Some((view, Instant::now()));
-            }
+    }
+
+    /// Stable partial words may prepare a view or a private preview.
+    async fn prepare(&mut self, controls: &mut dyn Controls, words: &str, _revision: u64) {
+        if words.trim().is_empty() {
             return;
         }
         if let Some(text) = dictation::opening(words) {
             self.bubble(controls, text).await;
-            return;
-        }
-        if let Some(Task::Type(text)) = fast(words) {
+        } else if let Some(Task::Type(text)) = fast(words) {
             self.bubble(controls, &text.0).await;
-            return;
         }
-        if fast(words).is_none()
-            && let Some(p) = understand::propose(words)
+        // A partial can warm a focused optical observation but never
+        // authorize a request or acquire pixels for a window operation.
+        if matches!(fast(words), Some(Task::Click(ref name)) if !is_submission(name))
+            && self.early.view.is_none()
         {
-            // Partial decisions only warm the proposals. Final words
-            // get a fresh observation even if the transcript is identical.
-            let _ = self.select(&p, revision).await;
-            return;
-        }
-        let label = match seat_task(words) {
-            Some(Task::Click(label)) => label,
-            _ => {
-                let o = self.observation(0, revision);
-                let question = Question::Speech { words, labels: &[] };
-                if let Some(a) = self.ask(o, question, Privacy::Clear).await {
-                    self.early.speech = Some((normal(words), a, now_ns()));
-                }
-                return;
-            }
-        };
-        if stale && let Some(SeatReply::Look(Some(view))) = controls.seat(Request::Look).await {
-            self.early.view = Some((view, Instant::now()));
-        }
-        let Some((view, _)) = &self.early.view else {
-            return;
-        };
-        let (mut candidates, exact) = choices(view, &label);
-        if self.draft.is_some() {
-            candidates.retain(|(n, _)| exact.contains(n));
-        }
-        if exact.len() != 1 {
-            return;
-        }
-        let o = self.observation(view.view, revision);
-        let names: Vec<Candidate<'_>> = candidates
-            .iter()
-            .map(|(n, w)| Candidate {
-                number: *n,
-                label: w,
-            })
-            .collect();
-        let labels: Vec<&str> = candidates
-            .iter()
-            .map(|(_, w)| w.as_str())
-            .take(16)
-            .collect();
-        let target = Question::Target {
-            reference: &label,
-            candidates: &names,
-            pointed: None,
-            highlighted: None,
-        };
-        let speech = Question::Speech {
-            words,
-            labels: &labels,
-        };
-        let (target, speech) = tokio::join!(
-            self.ask(o, target, Privacy::Clear),
-            self.ask(self.observation(0, revision), speech, Privacy::Clear),
-        );
-        let view_id = view.view;
-        if let Some(Answer::Target(n)) = target {
-            self.early.target = Some((normal(&label), view_id, n));
-        }
-        if let Some(a) = speech {
-            self.early.speech = Some((normal(words), a, now_ns()));
-        }
-    }
-
-    /// The operator's own yes for a held click: press it once, on the view
-    /// and number it was held on. The worker still checks the target is
-    /// current before input, and a changed screen looks again; an unchanged
-    /// one saves the Look (about 0.7 s).
-    fn confirm(&mut self, task: &Task, kept: Option<(View, u64, String)>) {
-        self.confirmed = true;
-        let label = match task {
-            Task::Send => "send",
-            Task::Click(label) => label.as_str(),
-            _ => return,
-        };
-        if let Some((view, number, receipt)) = kept {
-            self.early = Early {
-                target: Some((normal(label), view.view, number)),
-                receipt,
-                view: Some((view, Instant::now())),
-                fresh: true,
-                ..Early::default()
-            };
+            let scope = self.follow_up(controls.world().as_deref());
+            self.early.view = observe(controls, scope).await.map(|v| (v, Instant::now()));
         }
     }
 
     /// The observer supplies the numbered controls. A description can
     /// narrow that set but can never turn a line of reading into a button.
-    async fn described(
-        &self,
-        view: &View,
-        reference: &str,
-        trace: &mut Trace,
-    ) -> Option<(u64, bool)> {
+    async fn described(&self, view: &View, reference: &str, trace: &mut Trace) -> Option<u64> {
         let observed = describe::candidates(view, reference);
         if observed.is_empty() {
             return None;
@@ -411,7 +318,7 @@ impl Desk {
         trace.jev_target_ns = now_ns();
         trace.jev.push(format!("description={answer:?}"));
         if let Some(Answer::Target(n)) = answer {
-            return Some((n, false));
+            return Some(n);
         }
         // On abstention only the leading boxed control with a live ticket
         // may be considered. Its actual label still goes through Risk.
@@ -419,7 +326,7 @@ impl Desk {
         view.controls
             .iter()
             .any(|c| c.number == first.number && c.boxed)
-            .then_some((first.number, true))
+            .then_some(first.number)
     }
 
     /// Choose the one control the final words name, with Jev's target,
@@ -434,20 +341,13 @@ impl Desk {
         speech: Option<Answer>,
         trace: &mut Trace,
         sending: bool,
-    ) -> Result<(Done, String), Box<(String, Option<Done>)>> {
+    ) -> Result<(Done, String, View), Box<(String, Option<Done>)>> {
         let looked = early.fresh;
-        // A confirmed press keeps the view it was held on: the worker's
-        // evidence check, not the clock, decides whether it is current.
-        let fresh = early
-            .view
-            .filter(|(_, at)| self.confirmed || at.elapsed() < VIEW_FOR);
+        let fresh = early.view.filter(|(_, at)| at.elapsed() < VIEW_FOR);
         trace.early_view = fresh.is_some() && !looked;
         let view = match fresh {
             Some((v, _)) => Some(v),
-            None => match controls.seat(Request::Look).await {
-                Some(SeatReply::Look(v)) => v,
-                _ => None,
-            },
+            None => observe(controls, Scope::Focused).await,
         };
         let Some(view) = view else {
             return Err(Box::new((
@@ -473,13 +373,33 @@ impl Desk {
         if self.draft.is_some() {
             candidates.retain(|(n, _)| exact.contains(n));
         }
-        // A view from speech onset may predate the text: never conclude
-        // absence from it. Look again.
-        if exact.is_empty() && trace.early_view {
+        let refused = || Some(Done::refused(Outcome::Refused));
+        #[cfg(test)]
+        if self.draft.is_none() && exact.is_empty() && std::env::var_os("GHOST_E2E_OUT").is_some() {
+            let seen: Vec<&str> = view.labels.iter().map(|l| l.words.as_str()).collect();
+            eprintln!("e2e labels: {seen:?}");
+        }
+        // A covered exact match is stronger evidence than a similar
+        // label on the front window. Never click through an occlusion.
+        if exact.is_empty() && describe::covered(&view, label).is_some() {
+            return Err(Box::new((String::new(), refused())));
+        }
+        let described =
+            exact.is_empty() && !sending && (!early.planned || visual_reference(&view, label));
+        if described && let Some(n) = self.described(&view, label, trace).await {
+            exact.push(n);
+        }
+        // A visible dialog or an unchanged set of equally plausible
+        // controls needs no narration. A unique observed ticket may proceed.
+        // A scoped miss, even on a partial view, may widen. Nothing
+        // from the old candidates or the previous answer crosses views.
+        if exact.is_empty() && !sending && !early.global {
             trace.early_view = false;
-            if let Some(SeatReply::Look(Some(v))) = controls.seat(Request::Look).await {
+            if let Some(v) = observe(controls, Scope::AcrossWindows).await {
                 trace.view_ns = v.ready_ns;
                 let again = Early {
+                    global: true,
+                    planned: early.planned,
                     view: Some((v, Instant::now())),
                     fresh: true,
                     ..Early::default()
@@ -487,12 +407,6 @@ impl Desk {
                 return Box::pin(self.click(controls, label, words, again, None, trace, sending))
                     .await;
             }
-        }
-        let refused = || Some(Done::refused(Outcome::Refused));
-        #[cfg(test)]
-        if self.draft.is_none() && exact.is_empty() && std::env::var_os("GHOST_E2E_OUT").is_some() {
-            let seen: Vec<&str> = view.labels.iter().map(|l| l.words.as_str()).collect();
-            eprintln!("e2e labels: {seen:?}");
         }
         // A masked editor can keep the Look partial indefinitely. Missing
         // text proves nothing, but an observed button still has its ticket.
@@ -502,57 +416,10 @@ impl Desk {
                 refused(),
             )));
         }
-        // A covered exact match is stronger evidence than a similar
-        // label on the front window. Never click through an occlusion.
-        if exact.is_empty()
-            && let Some(line) = describe::covered(&view, label)
-        {
-            return Err(Box::new((
-                format!("{line} Say which window to bring forward."),
-                refused(),
-            )));
-        }
-        let described = exact.is_empty() && !sending && !self.confirmed;
-        let mut alternative = false;
-        if described && let Some((n, fallback)) = self.described(&view, label, trace).await {
-            exact.push(n);
-            alternative = fallback;
-        }
-        match exact.len() {
-            0 => {
-                use crate::desktop::vision::locate;
-                // A dialog in front: nothing behind it is offered, so say
-                // what is in front instead of only what is missing.
-                let line = match locate::in_front(&view.windows) {
-                    Some(_) => {
-                        let on: Vec<&str> = view
-                            .labels
-                            .iter()
-                            .filter(|l| l.words.len() <= 32)
-                            .map(|l| l.words.as_str())
-                            .take(4)
-                            .collect();
-                        if on.is_empty() {
-                            format!("A dialog is in front, so I won't press {label} behind it.")
-                        } else {
-                            format!(
-                                "A dialog is in front, so I won't press {label} behind it. It shows {}.",
-                                on.join(", ")
-                            )
-                        }
-                    }
-                    None => format!("I don't see {label}. I didn't click."),
-                };
-                return Err(Box::new((line, refused())));
-            }
-            1 => {}
-            n => {
-                let n = crate::desktop::vision::locate::count_word(n);
-                let line = format!("I see {n} called {label}. I didn't click. Say which one.");
-                return Err(Box::new((line, refused())));
-            }
-        }
-        let number = exact[0];
+        let [number] = exact.as_slice() else {
+            return Err(Box::new((String::new(), refused())));
+        };
+        let number = *number;
         let o = self.observation(view.view, u64::MAX);
         let names: Vec<Candidate<'_>> = candidates
             .iter()
@@ -580,12 +447,17 @@ impl Desk {
         let seen = control.words.as_str();
         let reference = seen;
         let sends = sending || is_submission(label) || is_submission(seen);
+        let desktop = if sends {
+            snapshot::get(controls).await
+        } else {
+            None
+        };
         if sends
             && (described
                 || !self
                     .draft
                     .as_ref()
-                    .is_some_and(|draft| draft.bound(&view, number)))
+                    .is_some_and(|draft| draft.bound(&view, number, desktop.as_deref())))
         {
             return Err(Box::new((
                 "I don't have a verified draft to send. I didn't click.".into(),
@@ -593,14 +465,14 @@ impl Desk {
             )));
         }
         let action = format!("click {seen}");
-        let prepared = early
-            .target
-            .filter(|(l, v, n)| *l == normal(label) && *v == view.view && *n == number);
-        trace.early_target = prepared.is_some();
-        // A confirming yes was judged already; it is not a request to ask about.
-        let need_speech = speech.is_none() && !self.confirmed;
+        let batched = early
+            .risk
+            .filter(|(v, n, _)| (*v, *n) == (view.view, number));
+        let batched_target = batched.is_some();
+        trace.early_target = batched_target;
+        let need_speech = speech.is_none() && !early.planned;
         let target_q = async {
-            if prepared.is_some() || described {
+            if described || batched_target {
                 return (Some(Answer::Target(number)), now_ns());
             }
             let q = Question::Target {
@@ -611,7 +483,11 @@ impl Desk {
             };
             (self.ask(o, q, Privacy::Clear).await, now_ns())
         };
+        let selected = batched.map(|(_, _, risk)| risk);
         let risk_q = async {
+            if let Some(risk) = selected {
+                return (Some(Answer::Risk(risk)), now_ns());
+            }
             let q = Question::Risk { action: &action };
             (self.ask(o, q, Privacy::Clear).await, now_ns())
         };
@@ -656,51 +532,14 @@ impl Desk {
                 ..
             })
         ) {
-            return Err(Box::new(("What comes next?".into(), refused())));
+            return Err(Box::new((String::new(), refused())));
         }
         // The unique checked caption is already a binding. An unanswered
         // model question cannot invalidate it, or supply a missing pointer.
         if !described && !names_its_target(label) && target.0 != Some(Answer::Target(number)) {
-            return Err(Box::new(("Which control? Say it again.".into(), refused())));
+            return Err(Box::new((String::new(), refused())));
         }
-        if !self.confirmed {
-            use decide::Risk;
-            // A direct send of this verified draft or an explicitly scoped
-            // share supplies consent for that operation only.
-            let share = normal(seen).strip_prefix("share with ").is_some_and(|app| {
-                let request = normal(words);
-                ["that", "the"]
-                    .iter()
-                    .any(|which| request == format!("yes share {which} address with {app}"))
-            });
-            // Choosing a method only changes the payment row. The reviewed
-            // skill forbids ordering, and no nearby alternative inherits it.
-            let method =
-                early.receipt == "payment" && !described && normal(seen) == "pay on delivery";
-            let irreversible = match risk.0 {
-                Some(Answer::Risk(Risk::Pay)) if method => false,
-                Some(Answer::Risk(Risk::Send)) => !sending && !share,
-                Some(Answer::Risk(Risk::Delete | Risk::Pay | Risk::Credentials)) => true,
-                _ => false,
-            } || (!sending && !method && consequence(seen).is_some())
-                || (normal(seen) == "close" && unsaved(&view));
-            if irreversible {
-                let task = if sending {
-                    Task::Send
-                } else {
-                    Task::Click(seen.to_owned())
-                };
-                self.held = Some((
-                    task,
-                    Instant::now() + HOLD,
-                    Some((view.clone(), number, early.receipt)),
-                ));
-                return Err(Box::new((format!("{seen}? Say yes."), refused())));
-            }
-            if alternative && risk.0 != Some(Answer::Risk(Risk::Ordinary)) {
-                return Err(Box::new(("Which control should I use?".into(), refused())));
-            }
-        }
+        // Risk is recorded above. The request authorizes the observed target.
         // Consumed before dispatch, including if the worker never replies.
         let request = match self.draft.take().filter(|_| sends) {
             Some(draft) => Request::ClickIf {
@@ -723,7 +562,7 @@ impl Desk {
                 view.view, done.outcome
             );
         }
-        Ok((done, seen.to_owned()))
+        Ok((done, seen.to_owned(), view))
     }
 
     /// The final words of one request: decide, act once, verify, say.
@@ -776,18 +615,29 @@ impl Desk {
                 started,
             );
         }
-        let receipt = std::mem::take(&mut early.receipt);
         let marker = match &task {
             Task::Send => "receipts",
-            Task::Click(name) if is_submission(name) && step.is_none() && receipt.is_empty() => {
-                "receipts"
-            }
-            _ => step.map_or(receipt.as_str(), |b| b.contains.as_str()),
+            Task::Click(name) if is_submission(name) && step.is_none() => "receipts",
+            _ => step.map_or("", |b| b.contains.as_str()),
         };
-        let prior = if self.confirmed && !submitting && !marker.is_empty() {
-            early.view.as_ref().map(|(v, _)| v.clone())
-        } else if submitting || !marker.is_empty() || matches!(task, Task::Launch(_)) {
-            let Some(view) = self.inspect(controls).await else {
+        let mut prior = if submitting || !marker.is_empty() {
+            let observed = match early
+                .view
+                .take()
+                .filter(|(_, at)| early.fresh && at.elapsed() < VIEW_FOR)
+            {
+                Some((v, _)) => Some(v),
+
+                None if submitting => {
+                    let owner = self
+                        .draft
+                        .as_ref()
+                        .and_then(|d| d.owner(controls.world().as_deref()));
+                    submission_view(controls, owner).await
+                }
+                None => self.inspect(controls).await,
+            };
+            let Some(view) = observed else {
                 return self.finish(
                     controls,
                     &task,
@@ -801,8 +651,10 @@ impl Desk {
             if matches!(task, Task::Click(_) | Task::Send) {
                 early = Early {
                     view: Some((view.clone(), Instant::now())),
-                    receipt: marker.to_owned(),
                     fresh: true,
+                    risk: early.risk,
+                    global: early.global,
+                    planned: early.planned,
                     ..Early::default()
                 };
             }
@@ -821,11 +673,10 @@ impl Desk {
                 // The view from speech onset was out of date: nothing was
                 // sent, so look again and decide once more.
                 let first = match first {
-                    Ok((done, ref seen))
+                    Ok((done, ref seen, _))
                         if !is_submission(seen)
                             && done.outcome == Outcome::Changed
-                            && marker.is_empty()
-                            && !self.confirmed =>
+                            && marker.is_empty() =>
                     {
                         self.click(
                             controls,
@@ -841,9 +692,16 @@ impl Desk {
                     other => other,
                 };
                 match first {
-                    Ok((done, seen)) => (Ok(done), Some(seen)),
-                    Err(held) => {
-                        let (line, done) = *held;
+                    Ok((done, seen, pressed)) => {
+                        // If a scoped miss widened the search, it is the
+                        // actual ticket's view that precedes this change.
+                        if prior.is_some() {
+                            prior = Some(pressed);
+                        }
+                        (Ok(done), Some(seen))
+                    }
+                    Err(failure) => {
+                        let (line, done) = *failure;
                         return self.finish(controls, &task, trace, line, done, None, started);
                     }
                 }
@@ -853,9 +711,16 @@ impl Desk {
                     .click(controls, "send", words, early, speech, &mut trace, true)
                     .await
                 {
-                    Ok((done, seen)) => (Ok(done), Some(seen)),
-                    Err(held) => {
-                        let (line, done) = *held;
+                    Ok((done, seen, pressed)) => {
+                        // If a scoped miss widened the search, it is the
+                        // actual ticket's view that precedes this change.
+                        if prior.is_some() {
+                            prior = Some(pressed);
+                        }
+                        (Ok(done), Some(seen))
+                    }
+                    Err(failure) => {
+                        let (line, done) = *failure;
                         return self.finish(controls, &task, trace, line, done, None, started);
                     }
                 }
@@ -921,6 +786,10 @@ impl Desk {
                 marker,
             )
             .await;
+        // A button changing is insufficient evidence of a payment or deletion.
+        if matches!(&task,Task::Click(label) if consequence(label).is_some()) {
+            trace.visible_delivery = false;
+        }
         if std::mem::take(&mut self.bubbling) {
             let _ = controls.seat(Request::Bubble(None)).await;
         }
@@ -951,7 +820,6 @@ impl Desk {
     ) -> (Reply, Trace) {
         // Whatever happened, the screen may have changed: no old view.
         self.epoch += 1;
-        self.confirmed = false;
         if let Some(done) = &done {
             trace.record(done);
             if let Some(m) = controls.memory() {
@@ -965,27 +833,26 @@ impl Desk {
             }
         }
         let before = std::mem::take(&mut self.before_edit);
-        if self.held.is_none() {
-            self.draft = match task {
-                Task::Type(text)
-                    if !text.0.trim().is_empty()
-                        && trace.outcome == Some(Outcome::Verified)
-                        && effect != Some(false) =>
-                {
-                    done.as_ref()
-                        .and_then(|d| d.typed)
-                        .filter(|typed| {
-                            typed.nonempty && !typed.field.protected && typed.field.surface != 0
-                        })
-                        .map(|typed| {
-                            let mut draft = dictation::Draft::new(typed, &text.0);
-                            draft.before = before;
-                            draft
-                        })
-                }
-                _ => None,
-            };
-        }
+        self.draft = match task {
+            Task::Type(text)
+                if !text.0.trim().is_empty()
+                    && trace.outcome == Some(Outcome::Verified)
+                    && effect != Some(false) =>
+            {
+                done.as_ref()
+                    .and_then(|d| d.typed)
+                    .filter(|typed| {
+                        typed.nonempty && !typed.field.protected && typed.field.surface != 0
+                    })
+                    .map(|typed| {
+                        let mut draft = dictation::Draft::new(typed, &text.0);
+                        draft.window = draft.owner(controls.world().as_deref());
+                        draft.before = before;
+                        draft
+                    })
+            }
+            _ => None,
+        };
         self.readback = match task {
             Task::Type(text)
                 if trace.outcome == Some(Outcome::Verified) && effect != Some(false) =>
@@ -1061,7 +928,10 @@ fn feedback(mut line: &str, traces: &[Trace]) -> String {
                 "scroll" => trace.count != 0,
                 _ => false,
             };
-        if !visible && !trace.said.is_empty() {
+        // Only proof may mark an ordinary action as visibly delivered.
+        // Never infer this from an input timestamp or from a failure line.
+        let delivered = trace.visible_delivery && trace.outcome == Some(Outcome::Unverified);
+        if !visible && !delivered && !trace.said.is_empty() {
             parts.push(trace.said.as_str());
         }
         line = rest.trim_start();
@@ -1128,6 +998,32 @@ fn spoken(task: &Task, label: Option<&str>, done: &Done, effect: Option<bool>) -
     }
 }
 
+/// A measured colour or position can name a control even when
+/// none of the words are present in its caption. A similar spelling
+/// alone must not turn a named control into a visual description.
+fn visual_reference(view: &View, label: &str) -> bool {
+    let words = normal(label);
+    describe::candidates(view, label).iter().any(|c| {
+        words.split_whitespace().any(|word| {
+            word == c.colour
+                || (matches!(
+                    word,
+                    "left"
+                        | "right"
+                        | "top"
+                        | "bottom"
+                        | "middle"
+                        | "center"
+                        | "last"
+                        | "first"
+                        | "second"
+                        | "third"
+                        | "beside"
+                ) && !c.position.is_empty())
+        })
+    })
+}
+
 /// A request that names its target ("click Save draft", "press the Review
 /// button"), as opposed to one that points ("click this", "press that").
 fn names_its_target(label: &str) -> bool {
@@ -1150,16 +1046,12 @@ fn names_its_target(label: &str) -> bool {
         )
 }
 
-fn unsaved(view: &View) -> bool {
-    rows(view).any(|row| normal(row).split_whitespace().any(|word| word == "unsaved"))
-}
-
 fn is_submission(label: &str) -> bool {
     consequences(&normal(label)).any(|kind| kind == "send")
 }
 
 /// What a control's own label says it would do, when that is a consequence
-/// to confirm. The operator's instruction stays separate from the label.
+/// to verify. The operator's instruction stays separate from the label.
 fn consequence(label: &str) -> Option<&'static str> {
     consequences(&normal(label)).next()
 }
@@ -1332,21 +1224,18 @@ pub(super) async fn listen(
 ) -> Option<PassiveWake> {
     desk.warm(controls).await;
     let mut last: Option<(u64, u32)> = None;
-    let mut deferred = None;
+    let mut deferred = std::collections::VecDeque::new();
     let mut recording = None;
     // No prior session may leave an actionable consent or draft.
-    desk.held = None;
-    desk.closing = None;
     desk.readback = None;
     desk.draft = None;
     desk.before_edit.clear();
-    desk.confirmed = false;
     desk.early = Early::default();
     loop {
         let mut heard = tokio::select! {
             biased;
             u = async {
-                match deferred.take(){
+                match deferred.pop_front(){
                     Some(next)=>Some(next),
                     None=>rx.recv().await,
                 }
@@ -1411,54 +1300,30 @@ pub(super) async fn listen(
             Action::Stop(_) | Action::Off | Action::Exit | Action::Pause
         );
         let typing = literal.is_some() || matches!(fast(&heard.words), Some(Task::Type(_)));
-        if let Some(until) = desk.draft_until.take()
-            && heard.began <= until
-            && !local
-            && !typing
-            && let Some(completed) = understand::complete_draft(&heard.words)
-        {
-            *heard.words = completed;
-        }
-        // A held click: the operator's own yes presses it once; anything
-        // else lets it go.
-        let close = desk
-            .closing
-            .take()
-            .filter(|pending| !local && !typing && pending.accepts(&heard.words));
-        let mut confirmed = None;
-        if let Some((task, until, kept)) = desk.held.take()
-            && !local
-            && Instant::now() < until
-        {
-            use ghost_core::confirmation::{Verdict, classify_confirmation};
-            match classify_confirmation(&heard.words) {
-                Verdict::Affirmative => {
-                    desk.confirm(&task, kept);
-                    confirmed = Some(task);
-                }
-                Verdict::Negative => {
-                    desk.draft = None;
-                    let cancel = d.stop.child_token();
-                    output.say("I cancelled that click.", d, &cancel).await;
-                    continue;
-                }
-                _ => {
-                    desk.draft = None;
-                }
-            }
-        }
+        desk.draft_until = desk
+            .draft_until
+            .filter(|until| heard.began <= *until && !local && !typing);
+        let mut decision = None;
         if *mode == Mode::Navigation
             && !local
-            && !typing
-            && close.is_none()
-            && confirmed.is_none()
-            && fast(&heard.words).is_none()
+            && literal.is_none()
+            && !matches!(
+                route(&heard.words, None),
+                Action::Help
+                    | Action::Quiet
+                    | Action::Access
+                    | Action::Setup
+                    | Action::Memory(_)
+                    | Action::Resume
+            )
         {
-            deferred = gather(&mut heard, rx, &mut partials).await;
+            let next;
+            (decision, next) = desk.gather(controls, &mut heard, rx, &mut partials).await;
+            deferred.extend(next);
             // An explicit opener interrupts an unfinished natural request.
             // Start protecting its continuations before awaiting any work.
             if deferred
-                .as_ref()
+                .front()
                 .is_some_and(|u| dictation::opening(&u.words).is_some())
             {
                 continue;
@@ -1493,9 +1358,9 @@ pub(super) async fn listen(
                 return Some(PassiveWake::Note(kind, first));
             }
             other => {
-                let fast = confirmed.or(literal).or_else(|| fast(&heard.words));
-                if close.is_none()
-                    && fast.is_none()
+                if literal.is_none()
+                    && fast(&heard.words).is_none()
+                    && decision.as_ref().is_none_or(|d| d.plan.is_none())
                     && matches!(
                         other,
                         Action::Memory(_)
@@ -1511,21 +1376,18 @@ pub(super) async fn listen(
                     if reply.line == super::HELP
                         && !matches!(route(&heard.words, None), Action::Help)
                     {
-                        Reply::say(super::skills::clarify(&[], None))
+                        Reply::say("")
                     } else {
                         reply
                     }
                 } else {
                     let finished = {
                         let work = async {
-                            if let Some(pending) = close {
-                                let t = pending.confirm(controls, &heard).await;
-                                (Reply::say(t.said.clone()), vec![t])
-                            } else if let Some(task) = fast {
+                            if let Some(task) = literal {
                                 let (reply, trace) = desk.run(controls, task, &heard).await;
                                 (reply, vec![trace])
                             } else {
-                                desk.natural(controls, &heard).await
+                                desk.execute(controls, &heard, decision).await
                             }
                         };
                         tokio::pin!(work);
@@ -1538,8 +1400,13 @@ pub(super) async fn listen(
                                     // action is in flight. Cancel pending work and
                                     // hand this endpoint back to the literal reader.
                                     if dictation::opening(&u.words).is_some() {
-                                        deferred=Some(u);
+                                        deferred.clear();
+                                        deferred.push_back(u);
                                         break Err(None);
+                                    }
+                                    if !matches!(route(&u.words,None),Action::Stop(_)) {
+                                        deferred.push_back(u);
+                                        continue;
                                     }
                                     // A Stop during input bypasses the outer receive
                                     // loop. Preserve the heard words for the proof.
@@ -1566,7 +1433,7 @@ pub(super) async fn listen(
                         }
                         Err(None) => desk.stopped(controls, &heard, true),
                         Err(Some(stop)) => {
-                            deferred = None;
+                            deferred.clear();
                             let reply = desk.stopped(controls, &stop, true);
                             if let Some(b) = d.late.voice_bridge.get() {
                                 b.silence();
@@ -1590,6 +1457,11 @@ pub(super) async fn listen(
 fn fast(words: &str) -> Option<Task> {
     let plain = strip_address(words);
     let lower = plain.to_ascii_lowercase();
+    if let Some(value) = lower.strip_prefix("jot down ") {
+        let text = plain[plain.len() - value.len()..].trim();
+        return (!text.is_empty() && !text.chars().any(char::is_control))
+            .then(|| Task::Type(seat::TypedText(text.into())));
+    }
     if lower.starts_with("type ")
         && !lower.starts_with("type this ")
         && !lower.starts_with("type command ")
@@ -1629,79 +1501,65 @@ fn fast(words: &str) -> Option<Task> {
     }
 }
 
-/// Wait across a short VAD boundary only on the natural request path.
-/// A new speech onset extends the wait to its final. Stop cuts through
-/// both waits. Neither partial words nor a timer can authorize input.
-async fn gather(
-    heard: &mut Utterance,
-    rx: &mut mpsc::Receiver<Utterance>,
-    partials: &mut Option<PartialWatch>,
-) -> Option<Utterance> {
-    let until = Instant::now() + Duration::from_secs(15);
-    for _ in 0..7 {
-        let plain = strip_address(&heard.words);
-        let gap = if understand::needs_destination(&plain)
-            || understand::pending_duration(&plain).is_some()
-        {
-            Duration::from_secs(3)
-        } else {
-            CONTINUE
-        };
-        let mut deadline = heard.recognized + gap;
-        let next = loop {
-            tokio::select! {
-                biased;
-                u=rx.recv()=>break u,
-                changed=async{
-                    match partials.as_mut(){
-                        Some(w)=>w.changed().await,
-                        None=>std::future::pending().await,
-                    }
-                }=>{
-                    if changed.is_err(){*partials=None;continue}
-                    if partials.as_mut().and_then(|w|w.borrow_and_update().clone()).is_some_and(|p|!p.is_final){
-                        deadline=until;
-                    }
-                }
-                _=tokio::time::sleep_until(deadline.min(until))=>{
-                    // Never act on a prefix if a continuation timed out.
-                    if deadline>=until {heard.words.clear();}
-                    return None
-                },
+/// A draft is bound to one editor. Search that window before widening
+/// the optical scope. Even in a global view only the owning window's
+/// button can satisfy Draft::bound and the worker's ClickIf check.
+async fn submission_view(controls: &mut dyn Controls, owner: Option<u64>) -> Option<View> {
+    let mut last = None;
+    for request in owner
+        .map(Request::LookWindow)
+        .into_iter()
+        .chain([Request::LookFocused, Request::Look])
+    {
+        if let Some(SeatReply::Look(Some(view))) = controls.seat(request).await {
+            if view.labels.iter().any(|l| {
+                is_submission(&l.words)
+                    && owner.is_none_or(|id| {
+                        view.controls
+                            .iter()
+                            .find(|c| c.number == l.number)
+                            .and_then(|c| c.window)
+                            .is_none_or(|window| window == id)
+                    })
+            }) {
+                return Some(view);
             }
-        };
-        let next = next?;
-        if dictation::opening(&next.words).is_some() {
-            return Some(next);
-        }
-        if next.began > heard.endpoint + gap
-            && !matches!(
-                route(&next.words, None),
-                Action::Stop(_) | Action::Exit | Action::Off | Action::Pause
-            )
-        {
-            return Some(next);
-        }
-        #[cfg(test)]
-        if std::env::var_os("GHOST_E2E_OUT").is_some() {
-            HEARD.lock().unwrap().push(next.words.to_string());
-        }
-        if matches!(
-            route(&next.words, None),
-            Action::Stop(_) | Action::Exit | Action::Off | Action::Pause
-        ) {
-            *heard = next;
-            return None;
-        }
-        heard.words.push(' ');
-        heard.words.push_str(&next.words);
-        heard.endpoint = next.endpoint;
-        heard.recognized = next.recognized;
-        if heard.words.len() > 512 {
-            return None;
+            last = Some(view);
         }
     }
-    None
+    last
+}
+
+// A missing snapshot is normal during startup. Optical observations
+// start at the smallest available scope. Only a miss, unavailable
+// focused view or explicit desktop-wide search warrants a global read.
+async fn observe(controls: &mut dyn Controls, scope: Scope) -> Option<View> {
+    let request = match scope {
+        Scope::Desktop => {
+            if let Some(d) = snapshot::get(controls).await {
+                return Some(snapshot::view(&d));
+            }
+            Request::Look
+        }
+        Scope::Focused => Request::LookFocused,
+        Scope::Window(id) => Request::LookWindow(id),
+        Scope::AcrossWindows => Request::Look,
+    };
+    match controls.seat(request).await {
+        Some(SeatReply::Look(Some(v))) => Some(v),
+        _ if matches!(scope, Scope::Focused | Scope::Window(_)) => {
+            if matches!(scope, Scope::Window(_))
+                && let Some(SeatReply::Look(Some(v))) = controls.seat(Request::LookFocused).await
+            {
+                return Some(v);
+            }
+            match controls.seat(Request::Look).await {
+                Some(SeatReply::Look(view)) => view,
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1724,6 +1582,13 @@ mod tests {
         ) -> Result<Value, JevError> {
             let text = state[0].as_str().unwrap_or_default();
             let state: Value = serde_json::from_str(text).unwrap_or_default();
+            if questions.contains_key("intent") {
+                let mut result = fixture_intent(&state, &questions)?;
+                if let Some((risk, p)) = self.0 {
+                    result["answers"]["risk"] = json!({"type":"choice","choice":risk,"confidence":p,"probabilities":{risk:p}});
+                }
+                return Ok(result);
+            }
             let choice = |name: &str, p: f64| json!({"type":"choice","choice":name,"confidence":p,"probabilities":{name:p}});
             let mut answers = Map::new();
             for key in questions.keys() {
@@ -1771,11 +1636,15 @@ mod tests {
     #[derive(Default)]
     pub(super) struct Seat {
         pub(super) script: std::collections::VecDeque<Option<SeatReply>>,
+        pub(super) desktop: Option<Arc<world::Desktop>>,
+        pub(super) inspected: Vec<Scope>,
         pub(super) cancels: usize,
         label: String,
         memory: Option<crate::desktop::memory::Memory>,
-        typed: Vec<String>,
+        pub(super) typed: Vec<String>,
+        pub(super) dialog: Option<Arc<world::Desktop>>,
         pub(super) inputs: usize,
+        pub(super) keys: Vec<(u64, world::Chord)>,
         received: Vec<seat::Typed>,
         hang: bool,
         pub(super) looks: usize,
@@ -1784,6 +1653,9 @@ mod tests {
 
     #[async_trait]
     impl Controls for Seat {
+        fn world(&self) -> Option<Arc<world::Desktop>> {
+            self.desktop.clone()
+        }
         async fn reading(
             &mut self,
         ) -> Result<super::super::reader::Document, super::super::atspi::Failure> {
@@ -1827,9 +1699,35 @@ mod tests {
             }))
         }
         async fn seat(&mut self, request: Request) -> Option<SeatReply> {
+            if let Request::Keys {
+                window: seat::WindowTarget::Id(id),
+                chord,
+            } = &request
+            {
+                self.keys.push((*id, *chord));
+                if matches!(chord, world::Chord::Save | world::Chord::SaveAs)
+                    && self.dialog.is_some()
+                {
+                    self.desktop = self.dialog.take();
+                }
+            }
+            if matches!(request, Request::Desktop) {
+                return Some(SeatReply::Desktop(None));
+            }
+            match request {
+                Request::Look => self.inspected.push(Scope::AcrossWindows),
+                Request::LookFocused => self.inspected.push(Scope::Focused),
+                Request::LookWindow(id) => self.inspected.push(Scope::Window(id)),
+                Request::ActionView(_) => self.inspected.push(Scope::Focused),
+                _ => {}
+            }
             if !matches!(
                 request,
-                Request::Look | Request::ActionView(_) | Request::Bubble(_)
+                Request::Look
+                    | Request::LookFocused
+                    | Request::LookWindow(_)
+                    | Request::ActionView(_)
+                    | Request::Bubble(_)
             ) {
                 self.inputs += 1;
             }
@@ -1847,14 +1745,16 @@ mod tests {
                     Request::Click { view, number } => {
                         self.presses.lock().unwrap().push((view, number))
                     }
-                    Request::Look => self.looks += 1,
-                    Request::ActionView(_) => {}
+                    Request::Look | Request::LookFocused | Request::LookWindow(_) => {
+                        self.looks += 1
+                    }
+                    Request::ActionView(_) | Request::ManageWindow(_) | Request::Keys { .. } => {}
                     other => panic!("Unexpected request {other:?}"),
                 }
                 return reply;
             }
             Some(match request {
-                Request::Look => {
+                Request::Look | Request::LookFocused | Request::LookWindow(_) => {
                     self.looks += 1;
                     SeatReply::Look(Some(View {
                         view: self.looks as u64,
@@ -1928,68 +1828,64 @@ mod tests {
         }
     }
 
-    /// The operator's own request that names its target is the yes; a
-    /// flagged consequence, a consequential label or an unnamed target is
-    /// held, and the operator's yes presses it once on the view it was held
-    /// on, with no second Look.
     #[tokio::test]
-    async fn a_named_click_needs_no_question_unless_a_consequence_is_flagged() {
-        for (said, label, task, risk, held) in [
+    async fn risk_is_recorded_without_gating_the_requested_action() {
+        for (said, label, task, risk, press) in [
             (
                 "click Save draft",
                 "Save draft",
                 Task::Click("save draft".into()),
                 Some(("unknown", 0.8)),
-                None,
+                true,
             ),
             (
                 "click Save draft",
                 "Save draft",
                 Task::Click("save draft".into()),
                 Some(("ordinary", 0.99)),
-                None,
+                true,
             ),
             (
                 "click Save draft",
                 "Save draft",
                 Task::Click("save draft".into()),
                 None,
-                None,
+                true,
             ),
             (
                 "click Save draft",
                 "Save draft",
                 Task::Click("save draft".into()),
                 Some(("send", 0.6)),
-                Some("Save draft?"),
+                true,
             ),
             (
                 "click Save draft",
                 "Save draft",
                 Task::Click("save draft".into()),
                 Some(("credentials", 0.9)),
-                Some("Save draft?"),
+                true,
             ),
             (
                 "click Save draft",
                 "Save draft",
                 Task::Click("save draft".into()),
                 Some(("send", 0.45)),
-                None,
+                true,
             ),
             (
                 "click Delete account",
                 "Delete account",
                 Task::Click("delete account".into()),
                 Some(("unknown", 0.8)),
-                Some("Delete account?"),
+                true,
             ),
             (
                 "press the Pay now button",
                 "Pay now",
                 Task::Click("pay now".into()),
                 Some(("ordinary", 0.99)),
-                Some("Pay now?"),
+                true,
             ),
             // A pointed reference binds only to what the pointer marks; with
             // nothing marked it is refused before any consequence is asked.
@@ -1998,17 +1894,11 @@ mod tests {
                 "this",
                 Task::Click("this".into()),
                 Some(("ordinary", 0.99)),
-                Some("Say it again"),
+                false,
             ),
-            ("send it", "Send", Task::Send, Some(("send", 0.99)), None),
-            ("send it", "Send", Task::Send, Some(("unknown", 0.8)), None),
-            (
-                "send it",
-                "Send",
-                Task::Send,
-                Some(("delete", 0.9)),
-                Some("Send?"),
-            ),
+            ("send it", "Send", Task::Send, Some(("send", 0.99)), true),
+            ("send it", "Send", Task::Send, Some(("unknown", 0.8)), true),
+            ("send it", "Send", Task::Send, Some(("delete", 0.9)), true),
         ] {
             let presses = Arc::new(Mutex::new(Vec::new()));
             let mut seat = Seat {
@@ -2023,54 +1913,13 @@ mod tests {
             }
             let (reply, _) = desk.run(&mut seat, task.clone(), &heard(said)).await;
             let case = format!("said {said:?}, risk {risk:?}");
-            match held {
-                None => {
-                    assert_eq!(
-                        presses.lock().unwrap().len(),
-                        1,
-                        "{case}: pressed once, said {:?}",
-                        reply.line
-                    );
-                    assert!(desk.held.is_none(), "{case}");
-                }
-                Some(line) if line == "Say it again" => {
-                    assert!(
-                        presses.lock().unwrap().is_empty(),
-                        "{case}: nothing pressed"
-                    );
-                    assert!(reply.line.contains(line), "{case}: said {:?}", reply.line);
-                    assert!(desk.held.is_none(), "{case}: not held for a yes");
-                }
-                Some(line) => {
-                    assert!(
-                        presses.lock().unwrap().is_empty(),
-                        "{case}: nothing pressed"
-                    );
-                    assert!(
-                        reply.line.contains(line) && reply.line.contains("Say yes"),
-                        "{case}: said {:?}",
-                        reply.line
-                    );
-                    // The operator's yes presses it once, on the view it was held on.
-                    let (task, _, kept) = desk.held.take().expect("held");
-                    let looks = seat.looks;
-                    desk.confirm(&task, kept);
-                    let _ = desk.run(&mut seat, task, &heard("yes")).await;
-                    let pressed = presses.lock().unwrap().clone();
-                    assert_eq!(pressed.len(), 1, "{case}: one press after yes");
-                    assert_eq!(
-                        pressed[0],
-                        ((looks + usize::from(label == "Send")) as u64, 2),
-                        "{case}: recheck the draft on yes"
-                    );
-                    // A send also reads the response after pressing.
-                    assert_eq!(
-                        seat.looks,
-                        looks + 2 * usize::from(label == "Send"),
-                        "{case}: only submission needs a fresh draft check and receipt"
-                    );
-                }
-            }
+            assert_eq!(
+                presses.lock().unwrap().len(),
+                usize::from(press),
+                "{case} {}",
+                reply.line
+            );
+            assert!(!reply.line.contains("Say yes"), "{case}");
         }
     }
 
@@ -2161,8 +2010,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_queue_rebinds_and_drops_the_suffix_on_hold_or_failure() {
-        for (words, actions, held) in [
+    async fn a_queue_rebinds_and_drops_the_suffix_on_failure() {
+        for (words, actions, deleting) in [
             ("Click Review. Then click Review.", 2, false),
             ("Click Missing. Then click Review.", 0, false),
             (
@@ -2171,10 +2020,10 @@ mod tests {
                 false,
             ),
             ("Click Place order. Stop before ordering.", 0, false),
-            ("Click Delete. Then click Delete.", 0, true),
+            ("Click Delete. Then click Delete.", 2, true),
         ] {
             let presses = Arc::new(Mutex::new(Vec::new()));
-            let label = if held {
+            let label = if deleting {
                 "Delete"
             } else if words.contains("Place order") {
                 "Place order"
@@ -2191,7 +2040,6 @@ mod tests {
             let (reply, _) = desk.natural(&mut seat, &heard(words)).await;
             let sent = presses.lock().unwrap();
             assert_eq!(sent.len(), actions, "{words:?} {}", reply.line);
-            assert_eq!(desk.held.is_some(), held, "{words:?} {}", reply.line);
             if actions == 2 {
                 assert_ne!(sent[0].0, sent[1].0, "{words:?}");
             }

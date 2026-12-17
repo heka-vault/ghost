@@ -309,8 +309,9 @@ struct Monitor<P> {
     /// The frame the last whole-monitor OCR read, lines or none: an output
     /// with nothing to read is read, not unread.
     read: Option<Mark>,
-    /// The frame the newest whole-page read was made from.
+    /// The frame and area of the newest page read.
     page: Option<Mark>,
+    page_scope: Option<Rect>,
     history: VecDeque<(u64, Tiles)>,
     overflow: bool,
     pointer: Option<Pointer>,
@@ -325,6 +326,7 @@ pub struct Map<P> {
     next: u64,
     twins: Twins,
     twin_rev: u64,
+    max_age_ns: i64,
 }
 
 impl<P: Pixels> Default for Map<P> {
@@ -334,6 +336,19 @@ impl<P: Pixels> Default for Map<P> {
             next: 1,
             twins: HashMap::new(),
             twin_rev: 0,
+            max_age_ns: ACTIONABLE_NS,
+        }
+    }
+}
+
+impl<P: Pixels> Map<P> {
+    /// Native input is tied to an export remembered for up to ten seconds
+    /// by Sway, which checks generation, surface and intervening damage on
+    /// submission. The portal has no such check and keeps its short limit.
+    pub(super) fn for_seat() -> Self {
+        Self {
+            max_age_ns: 10_000_000_000,
+            ..Self::default()
         }
     }
 }
@@ -482,6 +497,7 @@ impl<P: Pixels> Map<P> {
             text: Vec::new(),
             read: None,
             page: None,
+            page_scope: None,
             history: VecDeque::new(),
             overflow,
             pointer: None,
@@ -614,6 +630,17 @@ impl<P: Pixels> Map<P> {
             .count();
         let before = m.text.len();
         m.text.retain(|line| !changed.touches(&grid, line.rect));
+        if let Some(scope) = m.page_scope
+            && m.page == Some(m.mark)
+            && !changed.touches(&grid, scope)
+        {
+            m.page = Some(a.mark);
+            for line in &mut m.text {
+                if line.made == m.mark && tiles::contains(scope, line.rect) {
+                    line.made = a.mark;
+                }
+            }
+        }
         update.text_dropped = before - m.text.len();
         m.overflow = entries.len() > MAX_ENTRIES;
         m.entries = if m.overflow { Vec::new() } else { entries };
@@ -686,7 +713,7 @@ impl<P: Pixels> Map<P> {
         if m.overflow {
             return Err(Why::Overflow);
         }
-        if now - m.fresh > ACTIONABLE_NS {
+        if now - m.fresh > self.max_age_ns {
             return Err(Why::Quiet);
         }
         Ok(())
@@ -957,11 +984,45 @@ impl<P: Pixels> Map<P> {
         }
         if page && m.page.is_none_or(|p| made.sequence >= p.sequence) {
             m.page = Some(if unchanged { m.mark } else { made });
+            m.page_scope = Some(crop);
         }
-        m.text.retain(|l| !tiles::overlaps(crop, l.rect));
+        m.text
+            .retain(|l| l.made.sequence > made.sequence || !tiles::overlaps(crop, l.rect));
         let n = fresh.len();
         m.text.extend(fresh);
         n
+    }
+
+    /// Record that OCR read this exact area, including when it found no text.
+    pub(super) fn attach_page(&mut self, node: u32, made: Mark, scope: Rect, lines: Vec<TextIn>) {
+        self.attach_text(node, made, scope, lines);
+        let Some(i) = self.monitors.iter().position(|m| m.node == node) else {
+            return;
+        };
+        let m = &self.monitors[i];
+        if made.generation != m.mark.generation || made.sequence > m.mark.sequence {
+            return;
+        }
+        let page = if self.unchanged_since(m, made.sequence, scope) {
+            m.mark
+        } else {
+            made
+        };
+        self.monitors[i].page = Some(page);
+        self.monitors[i].page_scope = Some(scope);
+    }
+
+    pub(super) fn page(&self, node: u32, scope: Rect) -> Option<Mark> {
+        let m = self.monitor(node)?;
+        (m.page_scope == Some(scope)).then_some(m.page).flatten()
+    }
+
+    pub(super) fn page_covers(&self, node: u32, area: Rect) -> bool {
+        self.monitor(node).is_some_and(|m| {
+            m.page == Some(m.mark)
+                && m.page_scope
+                    .is_some_and(|scope| tiles::contains(scope, area))
+        })
     }
 
     /// The lowest OCR score of lines on a candidate, if any.

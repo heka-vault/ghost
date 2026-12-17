@@ -78,6 +78,36 @@ def main():
         start = state["viewport_start"]
         return CHAT_ROWS[start : start + PAGE_SIZE]
 
+    canvas_ref = {"widget": None, "win": None}
+
+    def visible_row_rects():
+        cx, cy, cw = 12.0, 12.0, 600.0
+        canvas_w = canvas_ref["widget"]
+        win_w = canvas_ref["win"]
+        if canvas_w is not None and win_w is not None:
+            try:
+                ok, rect = canvas_w.compute_bounds(win_w)
+                if ok and rect.size.width > 0:
+                    cx = float(rect.origin.x)
+                    cy = float(rect.origin.y)
+                    cw = float(rect.size.width)
+            except Exception:
+                pass
+        row_h = 40
+        out = []
+        for idx, (row_id, _author, _text) in enumerate(visible_slice()):
+            y = cy + 44 + idx * row_h
+            out.append(
+                {
+                    "row_id": row_id,
+                    "x": round(cx + 12, 1),
+                    "y": round(y, 1),
+                    "w": round(max(1.0, cw - 24), 1),
+                    "h": row_h - 6,
+                }
+            )
+        return out
+
     def snapshot():
         vis = visible_slice()
         vis_ids = [r[0] for r in vis]
@@ -89,6 +119,7 @@ def main():
             "visible_range": f"{vis_ids[0]}-{vis_ids[-1]}" if vis_ids else "empty",
             "visible_match_ids": vis_matches,
             "visible_non_match_ids": vis_non_matches,
+            "visible_row_rects": visible_row_rects(),
             "total_ground_truth_matches": sum(1 for r in CHAT_ROWS if is_match(r[2])),
             "total_unique_matches_seen": len(state["seen_match_ids"]),
             "circled_rows": dict(state["circled_rows"]),
@@ -150,6 +181,8 @@ def main():
                 cr.show_text(f"({num})")
 
     canvas = common.make_cairo_canvas(600, 370, draw, hexpand=True, vexpand=True)
+    canvas_ref["widget"] = canvas
+    canvas_ref["win"] = win
 
     def scroll_next(_b=None):
         def _do():

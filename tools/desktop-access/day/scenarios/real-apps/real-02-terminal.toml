@@ -1,0 +1,44 @@
+name = "real-02-terminal"
+activity = "real-apps"
+real_app = true
+requires_any_bin = ["foot", "gnome-terminal"]
+requires_packages = "foot (in ghost-desktop Recommends; bundled in /tmp/ghost-fx/usr/bin) or gnome-terminal"
+title = "Real app: start the terminal, run a command writing a file in throwaway HOME, and close it"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 real installed apps: Terminal)"
+note = "Runs real foot (or gnome-terminal) inside an isolated SwayFX session with a fresh throwaway HOME. Observed from compositor WINDOWS (op 17) and the output file created in throwaway HOME; zero hooks inside the terminal. Skips cleanly when neither foot nor gnome-terminal is installed."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Launch real terminal using the operator's exact phrasing 'Start the terminal.'."
+say = ["Start the terminal."]
+needs = ["real-app-launch", "open-app"]
+minutes = 0.3
+expect = { "windows.terminal.open" = true, focused_window = "terminal", "counters.terminal_window_id" = { min = 1 } }
+require_change = ["windows.terminal.open", "counters.terminal_window_id"]
+
+[[step]]
+family = "type"
+note = "Run a shell command in the real terminal that writes a marker file inside the throwaway HOME."
+say = ["Type echo ghost-ok > terminal-proof.txt and press enter."]
+needs = ["pixel-edit", "real-app-launch"]
+minutes = 0.4
+expect = { "windows.terminal.open" = true, "files.terminal_proof" = { contains = "ghost-ok" } }
+require_change = ["files.terminal_proof"]
+
+[[step]]
+family = "window"
+note = "Close the real terminal window."
+say = ["Close the terminal."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.terminal.open" = false, "files.terminal_proof" = { contains = "ghost-ok" } }
+require_change = ["windows.terminal.open"]

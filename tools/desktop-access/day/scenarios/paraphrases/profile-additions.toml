@@ -1,0 +1,19 @@
+# Phrasing variety scenarios across all 11 request families (Cycle 4, public half).
+
+[[activity]]
+key = "paraphrase-variety"
+name = "Phrasing variety across all 11 request families (natural speech & Skydive paraphrases)"
+share = 10
+scenarios = [
+  "paraphrases/paraphrase-01-drafts-and-send",
+  "paraphrases/paraphrase-02-windows",
+  "paraphrases/paraphrase-03-launch-and-nav",
+  "paraphrases/paraphrase-04-board-drag",
+  "paraphrases/paraphrase-05-chat-scroll-find",
+  "paraphrases/paraphrase-06-debate-draw",
+]
+
+[capability.natural-paraphrase]
+exists = false
+issue = 259
+what = "Understand ordinary English paraphrases and compound requests without relying on fixed keyword patterns"

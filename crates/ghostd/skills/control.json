@@ -6,7 +6,7 @@
   ],
   "family": "activate",
   "fallback": true,
-  "pattern": "(?:click|press|select|choose|activate|go to|pick|tap|open) (?:the )?(?<control>.+?)",
+  "pattern": "(?:click|press|select|choose|activate|go to|head over to|pick|tap|open|pop open) (?:the )?(?<control>.+?)",
   "slots": [
     "control"
   ],

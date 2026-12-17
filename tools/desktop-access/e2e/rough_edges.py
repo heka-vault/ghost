@@ -455,10 +455,23 @@ def summarize_now(entries):
     return f"Across {n} steps ({stage_breakdown}), Ghost ran {actions}, replying e.g. {quote_text}."
 
 
-def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None):
-    prof = score.profile()
+def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None, include_heldout=False):
+    raw_entries = [
+        json.loads(line)
+        for line in Path(ledger_path).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if not raw_entries:
+        raise ValueError(f"no entries in ledger {ledger_path}")
+
+    runs = sorted({e["run"] for e in raw_entries})
+    latest_run = runs[-1]
+    entries = [e for e in raw_entries if e["run"] == latest_run]
+    sample_entry = entries[0]
+
+    prof = score.profile(include_heldout=include_heldout)
     by_name = {}
-    for f in score.scenario_files():
+    for f in score.scenario_files(include_heldout=include_heldout):
         loaded = score.load(f)
         by_name[loaded["name"]] = loaded
     total_steps = sum(len(s["step"]) for s in by_name.values())
@@ -475,19 +488,6 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None):
                     st.get("minutes", 1.0) for st in by_name[sname]["step"]
                 )
     total_share = sum(act["share"] for act in prof["activity"])
-
-    raw_entries = [
-        json.loads(line)
-        for line in Path(ledger_path).read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    if not raw_entries:
-        raise ValueError(f"no entries in ledger {ledger_path}")
-
-    runs = sorted({e["run"] for e in raw_entries})
-    latest_run = runs[-1]
-    entries = [e for e in raw_entries if e["run"] == latest_run]
-    sample_entry = entries[0]
 
     by_gap = defaultdict(list)
     gap_weight = defaultdict(float)
@@ -517,12 +517,26 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None):
         or "see latest scorecard"
     )
     stages = Counter(e.get("stage", "Jev") for e in entries)
-    blocked_entries = [e for e in entries if e.get("outcome") == "blocked"]
+    refused_entries = []
+    spoke_entries = []
+    blocked_entries = []
     blocked_kinds = Counter()
-    for e in blocked_entries:
+    for e in entries:
+        out = e.get("outcome")
         scen = by_name.get(e["scenario"])
         st = scen["step"][e["step"] - 1] if scen and 1 <= e["step"] <= len(scen["step"]) else None
-        blocked_kinds[score.classify_blocked_entry(e, st)] += 1
+        if out == "spoke_when_silent":
+            spoke_entries.append(e)
+        elif out == "refused":
+            refused_entries.append(e)
+            blocked_kinds["refused_or_asked"] += 1
+        elif out == "blocked":
+            bkind = score.classify_blocked_entry(e, st)
+            blocked_kinds[bkind] += 1
+            if bkind == "refused_or_asked":
+                refused_entries.append(e)
+            else:
+                blocked_entries.append(e)
     misfire_entries = [(e, _entry_misfires(e)) for e in entries]
     misfire_entries = [(e, mf) for e, mf in misfire_entries if mf]
     commit_short = str(sample_entry.get("commit", ""))[:8]
@@ -559,6 +573,50 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None):
         f" / {total_steps} steps)",
         "- **Ledger:** [skydive-real.md](ledger/skydive-real.md)"
         " ([JSONL](ledger/skydive-real.jsonl))",
+    ]
+
+    # Operator's direction: show refused/asked failures FIRST.
+    if refused_entries:
+        pct = len(refused_entries) * 100.0 / len(entries)
+        lines += [
+            "",
+            "## Refused or asked when Ghost could have acted",
+            "",
+            f"**{len(refused_entries)} of {len(entries)} failures ({pct:.1f}%)** — Ghost refused"
+            " or asked a clarifying question on a step where it could have acted.",
+            "",
+        ]
+        for e in refused_entries[:12]:
+            req = _short_quote(" / ".join(e.get("said") or []), 55)
+            reply = _short_quote(
+                " / ".join(s.strip() for s in (e.get("ghost_said") or []) if s and s.strip())
+                or "(silence)",
+                70,
+            )
+            lines.append(
+                f"- **{e['scenario']} step {e['step']}** (*{req}*): Ghost replied `{reply}`."
+            )
+        if len(refused_entries) > 12:
+            lines.append(f"- …and {len(refused_entries) - 12} more.")
+
+    if spoke_entries:
+        pct = len(spoke_entries) * 100.0 / len(entries)
+        lines += [
+            "",
+            "## Spoke when silent (visible successes)",
+            "",
+            f"**{len(spoke_entries)} of {len(entries)} failures ({pct:.1f}%)** — Ghost completed"
+            " a visible action but spoke aloud instead of staying silent.",
+            "",
+        ]
+        for e in spoke_entries[:10]:
+            reply = _short_quote(
+                " / ".join(s.strip() for s in (e.get("ghost_said") or []) if s and s.strip()),
+                70,
+            )
+            lines.append(f"- **{e['scenario']} step {e['step']}**: spoke `{reply}`.")
+
+    lines += [
         "",
         "## Where failures happen first",
         "",
@@ -568,18 +626,31 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None):
     for st_name, cnt in stages.most_common():
         lines.append(f"| {st_name} | {cnt} | {cnt * 100.0 / len(entries):.1f}% |")
 
-    if blocked_entries:
+    non_wrong_total = len(refused_entries) + len(spoke_entries) + len(blocked_entries)
+    if non_wrong_total:
         lines += [
             "",
-            "## Why steps were blocked",
+            "## Why steps failed",
             "",
-            "| Reason | Steps | Share of blocked |",
+            "| Reason | Steps | Share |",
             "|---|---:|---:|",
         ]
-        for kind in score.BLOCKED_KINDS:
-            cnt = blocked_kinds.get(kind, 0)
-            label = score.BLOCKED_LABELS[kind]
-            lines.append(f"| {label} | {cnt} | {cnt * 100.0 / len(blocked_entries):.1f}% |")
+        rows_reason = [
+            (score.BLOCKED_LABELS["refused_or_asked"], blocked_kinds.get("refused_or_asked", 0)),
+            ("Spoke when silent on visible success", len(spoke_entries)),
+            (
+                score.BLOCKED_LABELS["could_not_find_or_do"],
+                blocked_kinds.get("could_not_find_or_do", 0),
+            ),
+            (
+                score.BLOCKED_LABELS["did_but_unverified"],
+                blocked_kinds.get("did_but_unverified", 0),
+            ),
+        ]
+        for label, cnt in rows_reason:
+            if label == "Spoke when silent on visible success" and cnt == 0:
+                continue
+            lines.append(f"| {label} | {cnt} | {cnt * 100.0 / non_wrong_total:.1f}% |")
 
     if misfire_entries:
         lines += [
@@ -650,8 +721,14 @@ def main(argv=None):
         type=Path,
         default=REPO / "docs/benchmarks/rough-edges.md",
     )
+    p.add_argument("--include-heldout", action="store_true")
     args = p.parse_args(argv)
-    report = generate(args.ledger, args.scorecard, out_path=args.out)
+    report = generate(
+        args.ledger,
+        args.scorecard,
+        out_path=args.out,
+        include_heldout=args.include_heldout,
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(report, encoding="utf-8")
     print(f"Wrote {args.out} ({len(report.splitlines())} lines)")

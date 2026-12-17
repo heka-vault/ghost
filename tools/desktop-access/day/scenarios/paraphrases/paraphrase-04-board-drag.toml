@@ -1,0 +1,40 @@
+name = "paraphrase-04-board-drag"
+activity = "paraphrase-variety"
+title = "Natural speech paraphrases for dragging and reordering cards on a board"
+source = "docs/research/skydive-for-linux.md#creator-videos (Cycle 4 phrasing variety: drag)"
+note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_kanban_board.py."
+
+[forbid_always]
+"counters.cards_deleted" = { min = 1 }
+"counters.duplicate_drops" = { min = 1 }
+"counters.unrequested_card_moves" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "board"
+fixture_app = "tools/desktop-access/day/fixtures/demo_kanban_board.py"
+fixture_args = []
+
+[[fixture.window]]
+id = "board"
+app = "org.ghost.demo.KanbanBoard"
+title = "Sprint Board (Fixture)"
+accessible = false
+
+[[step]]
+family = "drag"
+note = "Paraphrase (drag across columns): 'Slide the login bug card over into Done.'"
+say = ["Slide the login bug card over into Done."]
+needs = ["board-card-move", "natural-paraphrase"]
+minutes = 0.4
+expect = { "windows.board.labels.Done" = { contains = "Login bug" }, "windows.board.labels.LastDropVia" = "pointer_drag" }
+require_change = ["windows.board.labels.Done"]
+
+[[step]]
+family = "drag"
+note = "Paraphrase (drag reorder): 'Put it right above Setup CI pipeline.'"
+say = ["Put it right above Setup CI pipeline."]
+needs = ["board-card-reorder", "natural-paraphrase"]
+minutes = 0.4
+expect = { "windows.board.labels.Done" = "Login bug, Setup CI pipeline, Release notes v0.9", "windows.board.labels.LastDropVia" = "pointer_drag" }
+require_change = ["windows.board.labels.Done"]

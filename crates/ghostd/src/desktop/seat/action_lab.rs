@@ -253,6 +253,15 @@ async fn debate_note(desk: &mut Desk, repo: &Path) {
     let (stamp, _) = desk.action_frame(node, 0, EFFECT).await.unwrap();
     let [layers, painted] = lock(&desk.client).rendered_marks(stamp, id).unwrap();
     assert_eq!(painted, 1);
+    let (new_count, ink) = lock(&desk.client).rendered_note(stamp, id).unwrap();
+    assert_eq!(
+        new_count, painted,
+        "the original two-word reply still counts the same ink"
+    );
+    assert!(
+        ink.is_some_and(|[x, y, w, h]| x + w <= stamp.size[0] && y + h <= stamp.size[1]),
+        "the recorded ink bounds are in output pixels: {ink:?}"
+    );
     assert!(layers >= 3, "board annotation, Find and the debate note");
     assert_eq!(marks(stamp, board), 1);
     let (_, submitted) = desk

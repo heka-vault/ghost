@@ -73,7 +73,7 @@ pub(super) struct Skill {
     pattern: String,
     /// A broad label or topic, eligible only without a more specific binding.
     #[serde(default)]
-    fallback: bool,
+    pub(super) fallback: bool,
     /// Explicitly describes several clauses as one procedure.
     #[serde(default)]
     pub compound: bool,
@@ -230,23 +230,6 @@ pub(super) fn offers(words: &str) -> Vec<Candidate> {
         offers.retain(|c| !c.skill.fallback);
     }
     offers
-}
-
-/// An abstention is not evidence for a second interpretation.
-pub(super) fn clarify(options: &[Candidate], family: Option<&str>) -> String {
-    match options {
-        [a, b] => format!("Did you mean to {} or {}?", a.skill.name, b.skill.name),
-        _ => match family {
-            Some("activate") => "Which control should I use?".into(),
-            Some("send") => "What should I send, and where?".into(),
-            Some("draw") => "What should I mark?".into(),
-            Some("window") => "Which window and where?".into(),
-            Some("move") => "Which item and where?".into(),
-            Some("read" | "find" | "answer") => "What should I check?".into(),
-            Some("type") => "Which field should I use?".into(),
-            _ => "Which request should I do first?".into(),
-        },
-    }
 }
 
 #[cfg(test)]
