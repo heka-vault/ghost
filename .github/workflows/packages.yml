@@ -1,0 +1,127 @@
+# Both Debian packages, built and installed (ADR 0038; compositor/README.md). The
+# `ghost-desktop` session package was unbuildable from main from cycle 3 to #270 and no
+# check said so: `ci`'s bundle builds only the app's package, and only `release.yml` built
+# this one. This workflow builds both on a pull request that touches what goes into them,
+# every night on main, and by hand. It is not in `ci-ok`: a slow job must not hold every
+# pull request until it has been green for a while.
+#
+# What it proves: both packages build from the commit, they install together on a clean
+# Ubuntu 26.04, the session package owns its private compositor and launcher, the daemon
+# advertises the session descriptor ABI the launcher probes, the private binaries resolve
+# every library, a reinstall says to log in again, and a purge leaves nothing. It does not
+# start the session: SwayFX needs a GPU render node, which a hosted runner lacks (vgem
+# gives one, but buffer allocation fails). That part is the VM rig's
+# (tools/desktop-access/vm), which needs a runner with KVM and the speech models.
+name: packages
+on:
+  pull_request:
+    paths:
+      - 'compositor/**'
+      - 'apps/desktop/src-tauri/tauri*.conf.json'
+      - 'apps/desktop/src-tauri/build.rs'
+      - 'apps/desktop/src-tauri/Cargo.toml'
+      - 'apps/desktop/src-tauri/prerm'
+      - 'scripts/sidecars.sh'
+      - 'scripts/onnxruntime.sh'
+      - 'scripts/models.sh'
+      - 'scripts/espeak.sh'
+      - 'scripts/distro-check.sh'
+      - 'Cargo.toml'
+      - 'package.json'
+      - 'Makefile'
+      - '.github/workflows/packages.yml'
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The app's package, as `ci`'s bundle builds it (.deb only). The nightly run saves the
+  # release build's cache under its own key; pull requests restore it and save nothing,
+  # so this adds one cache to the repository's 10 GB, not one per pull request.
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev clang libclang-dev lld \
+            libpipewire-0.3-dev libspa-0.2-dev libpulse-dev libasound2-dev \
+            libespeak-ng-dev libopus-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: packages-release
+          save-if: ${{ github.event_name == 'schedule' }}
+      - run: scripts/onnxruntime.sh
+      - run: scripts/models.sh
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --ci --bundles deb
+      - uses: actions/upload-artifact@v4
+        with: { name: heka-ghost-desktop-deb, path: target/release/bundle/deb/*.deb, retention-days: 7 }
+
+  # The session package, exactly as release.yml builds it (about two minutes).
+  session:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: the session package
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p out
+          docker run --rm -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" \
+            -v "$PWD":/src:ro -v "$PWD/out":/out ubuntu:26.04 /src/compositor/debian/build /out "$version"
+          # Listed once: under pipefail, `dpkg-deb -c | grep -q` fails when grep stops early.
+          dpkg-deb -c out/ghost-desktop_*.deb >"$RUNNER_TEMP/contents"
+          for f in usr/lib/ghost-desktop/bin/sway usr/lib/ghost-desktop/bin/ghost-open \
+                   usr/share/wayland-sessions/ghost-desktop.desktop; do
+            grep -q "\./$f\$" "$RUNNER_TEMP/contents" || { echo "missing: $f"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: ghost-desktop-deb, path: out/*.deb, retention-days: 7 }
+
+  install:
+    needs: [app, session]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: both packages install and check on a clean Ubuntu 26.04
+        run: |
+          set -euo pipefail
+          ls -la out
+          docker run --rm -v "$PWD/out":/debs:ro ubuntu:26.04 bash -euo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq /debs/ghost-desktop_*.deb /debs/heka-ghost-desktop_*.deb >/dev/null
+            dpkg-query -S /usr/lib/ghost-desktop/bin/sway | grep -Fx "ghost-desktop: /usr/lib/ghost-desktop/bin/sway"
+            dpkg-query -S /usr/lib/ghost-desktop/bin/ghost-open | grep -Fx "ghost-desktop: /usr/lib/ghost-desktop/bin/ghost-open"
+            for b in /usr/lib/ghost-desktop/bin/sway /usr/lib/ghost-desktop/bin/ghost-open /usr/bin/ghostd; do
+              if ldd "$b" | grep "not found"; then echo "unresolved libraries: $b"; exit 1; fi
+            done
+            useradd -m ghost-check
+            abi=$(runuser -u ghost-check -- /usr/bin/ghostd desktop-session-abi)
+            [ "$abi" = 2 ] || { echo "ghostd desktop-session-abi is \"$abi\", the launcher needs 2"; exit 1; }
+            apt-get install -y -qq --reinstall /debs/ghost-desktop_*.deb | tee /tmp/reinstall.log
+            grep -Fq "Log out and choose Ghost Desktop again" /tmp/reinstall.log
+            apt-get purge -y -qq ghost-desktop heka-ghost-desktop >/dev/null
+            [ ! -e /usr/share/wayland-sessions/ghost-desktop.desktop ]
+            [ ! -e /usr/lib/ghost-desktop/bin/sway ]
+            echo "both packages install, check and purge cleanly"
+          '
