@@ -184,7 +184,8 @@ echo "image=$(docker image inspect --format '{{{{json .RootFS.Layers}}}}' {shlex
     2>/dev/null | sha256sum | cut -c1-64)"
 docker image inspect {shlex.quote(image)} >/dev/null 2>&1 || echo "noimage=1"
 echo "gid=$(stat -c %g {shlex.quote(host.render_node)} 2>/dev/null)"
-for p in {busy}; do pgrep -f -- "$p" >/dev/null && echo "busy=$p"; done
+# This shell's own command line holds the patterns: leave it out.
+for p in {busy}; do pgrep -f -- "$p" | grep -qvx "$$" && echo "busy=$p"; done
 true
 """
     try:
@@ -391,6 +392,9 @@ def build_payload(cfg: Config, rev: str) -> dict:
     commit = git("rev-parse", "HEAD", cwd=src)
     fx = git("rev-parse", "HEAD:compositor", cwd=src)[:12]
     pay = payload_dir(cfg, commit)
+    if (pay / "meta.json").exists():
+        # A commit's payload never changes: built once, shipped as it is.
+        return json.loads((pay / "meta.json").read_text())
     ghostd, test = build_binaries(cfg, src)
     (pay / "bin").mkdir(parents=True, exist_ok=True)
     # Debug sections only are dropped (a tenth of the size to ship); the code
