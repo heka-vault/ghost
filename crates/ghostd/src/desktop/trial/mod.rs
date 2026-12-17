@@ -793,13 +793,15 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
                 while placed.len() > 32 {
                     placed.pop_front();
                 }
-                settle(&frames, &placed);
+                let published = settle(&frames, &placed);
                 if let Some(switch) = read_switch(&root) {
                     let max = switch.max_mb.saturating_mul(1024 * 1024);
                     locked(&root, || {
                         since_scan += 1;
                         let mut total = match size {
-                            Some(n) if since_scan < RESCAN_EVERY => n + line.len() as u64 + 1,
+                            Some(n) if since_scan < RESCAN_EVERY => {
+                                n + line.len() as u64 + 1 + published
+                            }
                             _ => {
                                 since_scan = 0;
                                 size_of(&root)
@@ -824,7 +826,8 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
                 if read_switch(&root).is_some()
                     && let Some(current) = read_current(&root)
                 {
-                    settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    let published = settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    size = size.map(|n| n + published);
                 }
                 let _ = done.send(());
             }
@@ -832,7 +835,8 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
                 if read_switch(&root).is_some()
                     && let Some(current) = read_current(&root)
                 {
-                    settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    let published = settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    size = size.map(|n| n + published);
                 }
             }
         }
@@ -871,7 +875,9 @@ pub fn sweep_pending(frames: &Path) {
 /// that belongs to no written request and is older than the newest one's end
 /// is an orphan (a discarded piece, a look no request used) and is deleted.
 /// A picture of a request still open stays pending.
-fn settle(frames: &Path, placed: &VecDeque<Placed>) {
+/// Returns the bytes it published, for the writer's running size.
+fn settle(frames: &Path, placed: &VecDeque<Placed>) -> u64 {
+    let mut published = 0;
     let newest = placed.back().map(|p| p.end);
     let pending_ext = format!(".{PENDING}");
     for e in std::fs::read_dir(frames).into_iter().flatten().flatten() {
@@ -888,11 +894,15 @@ fn settle(frames: &Path, placed: &VecDeque<Placed>) {
             let _ = std::fs::remove_file(e.path());
         } else if pending && !owners.is_empty() {
             let png = e.path().with_extension("png");
-            let _ = std::fs::rename(e.path(), png);
+            let len = e.metadata().map_or(0, |m| m.len());
+            if std::fs::rename(e.path(), png).is_ok() {
+                published += len;
+            }
         } else if pending && newest.is_some_and(|end| frame_ns(&name).is_some_and(|ns| ns <= end)) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+    published
 }
 
 /// The record as written, and whether it is withheld: when a protected field

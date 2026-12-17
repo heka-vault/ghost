@@ -259,7 +259,7 @@ fn the_cap_drops_the_oldest_requests_and_their_frames_first() {
     let frames = t.session_dir().join(FRAMES);
     for i in 0..4u64 {
         std::fs::write(
-            frames.join(format!("after-click-1-{}.png", i * 10 + 5)),
+            frames.join(format!("after-click-1-{}.{PENDING}", i * 10 + 5)),
             vec![0u8; 300_000],
         )
         .unwrap();
