@@ -53,7 +53,9 @@ class VoiceChecks(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertEqual(answer("writing", state)["choice"], want)
         opening = {"words": "I'm going to write a short note about the heating."}
-        self.assertEqual(answer("passage", opening)["choice"], "intro")
+        self.assertEqual(answer("opening", opening)["choice"], "intro")
+        talk = {"words": "He's going to write a note about the heating."}
+        self.assertNotEqual(answer("opening", talk)["choice"], "intro")
 
     def test_fixture_accepts_only_faithful_proposals(self):
         words = "open the sidebar and switch to release notes"

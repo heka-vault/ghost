@@ -322,12 +322,8 @@ impl Jev for FixtureJev {
                 }
                 // While writing: what the person meant (desk/control.rs).
                 "writing" => choice(super::desk::fixture_writing(&state)),
-                // Whether a sentence opens a passage to be written next.
-                "passage" => choice(if super::desk::fixture_intro(words) {
-                    "intro"
-                } else {
-                    "request"
-                }),
+                // Whether a sentence opens a draft (desk/control.rs).
+                "opening" => choice(super::desk::fixture_opening(&state)),
                 "slots" => {
                     let ok = state["slots"].as_object().is_some_and(|slots| {
                         slots.values().all(|v| {

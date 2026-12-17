@@ -24,11 +24,11 @@ use crate::desktop::output as answers;
 use crate::desktop::world;
 #[cfg(test)]
 pub(super) use control::fixture_answer as fixture_writing;
+#[cfg(test)]
+pub(super) use control::fixture_opening;
 use intent::Scope;
 #[cfg(test)]
 pub(super) use intent::{fixture_intent, intent_key};
-#[cfg(test)]
-pub(super) use passage::fixture_intro;
 pub(super) mod journal;
 mod passage;
 mod proof;

@@ -449,6 +449,142 @@ impl Desk {
     }
 }
 
+// ---- Opening a draft ---------------------------------------------------------
+
+/// First-person openers that announce what comes next.
+const ANNOUNCE_WHO: &[&str] = &[
+    "i m going to ",
+    "i am going to ",
+    "i m gonna ",
+    "i want to ",
+    "i d like to ",
+    "i ll ",
+    "i need to ",
+    "let me ",
+    "let s ",
+];
+
+const ANNOUNCE_WHAT: &[&str] = &[
+    "write",
+    "dictate",
+    "type",
+    "jot down",
+    "put down",
+    "take down",
+];
+
+/// The local stand-in for the opening, used only where the engine is not
+/// there or is unsure: a first-person announcement that writing comes
+/// next ("I'm going to write a short note about the heating"), or a plain
+/// "take this down" / "write what I say".
+pub(super) fn local_opening(words: &str) -> bool {
+    if quoted(words) {
+        return false;
+    }
+    let plain = normal(words);
+    let plain = ["okay ", "ok ", "so ", "alright ", "right "]
+        .iter()
+        .find_map(|lead| plain.strip_prefix(lead))
+        .unwrap_or(&plain);
+    let plain = after_name(plain).unwrap_or_else(|| plain.to_owned());
+    let announced = ANNOUNCE_WHO.iter().any(|who| {
+        plain
+            .strip_prefix(who)
+            .is_some_and(|rest| ANNOUNCE_WHAT.iter().any(|what| rest.starts_with(what)))
+    });
+    announced
+        || [
+            "take this down",
+            "take a note",
+            "start writing",
+            "write what i say",
+            "type what i say",
+            "write down what i say",
+        ]
+        .iter()
+        .any(|p| plain.starts_with(p))
+}
+
+const OPENING: &str = "A text box is focused and nothing is being written yet. Ghost writes what the person dictates. Is the person about to dictate? words is what they just said, as a speech recogniser heard it. Announcing the subject of what they will now say for Ghost to write (I'm going to write a note about the heating, let me dictate a reply to Sam, here is what I want to put in this message, take this down, start writing) is dictate: the words that follow are the text, and these words are not. A request that holds its own text or asks Ghost to write something by itself is request. Talk about writing by someone else, at another time or in the past is talk.";
+
+pub(super) fn opening_criteria() -> Value {
+    json!({
+        "intro": "dictate: the person announces that they will now say the text to be written here",
+        "request": "request: a command, or a request that already holds its text or asks Ghost to compose it",
+        "talk": "talk: about writing by someone else, at another time, in the past, or about something else",
+    })
+}
+
+/// Exactly what leaves the machine to judge an opening: the utterance and
+/// two facts. Never the field's contents.
+pub(super) fn opening_state(words: &str, field_has_text: Option<bool>) -> Option<Value> {
+    let words = words.trim();
+    if words.is_empty() || words.len() > WORDS {
+        return None;
+    }
+    let plain = normal(words);
+    Some(json!({
+        "words": words,
+        "name_like_first": after_name(&plain).is_some(),
+        "field_has_text": field_has_text,
+    }))
+}
+
+/// One closed question: whether the words open a draft, with confidence.
+pub(super) async fn ask_opening(
+    jev: &dyn Jev,
+    words: &str,
+    field_has_text: Option<bool>,
+) -> Option<(bool, f64)> {
+    let state = serde_json::to_string(&opening_state(words, field_has_text)?).ok()?;
+    let criteria = opening_criteria();
+    let mut questions = serde_json::Map::new();
+    questions.insert(
+        "opening".into(),
+        json!({"type":"choice","instructions":OPENING,"criteria":criteria}),
+    );
+    let answer = tokio::time::timeout(DEADLINE, jev.ask(json!([state]), questions))
+        .await
+        .ok()?
+        .ok()?;
+    let row = &answer["answers"]["opening"];
+    let choice = row["choice"].as_str()?;
+    criteria.get(choice)?;
+    let confidence = row["confidence"]
+        .as_f64()
+        .filter(|c| (0.0..=1.0).contains(c))?;
+    let p = row["probabilities"][choice].as_f64().unwrap_or(confidence);
+    Some((choice == "intro", confidence.min(p)))
+}
+
+/// The engine's answer when it is sure, else the local stand-in.
+pub(super) fn choose_opening(engine: Option<(bool, f64)>, words: &str) -> (bool, By) {
+    match engine {
+        Some((intro, confidence)) if confidence >= SURE => (intro, By::Engine),
+        _ => (local_opening(words), By::Local),
+    }
+}
+
+/// Whether to ask at all: a long sentence, or one the local stand-in
+/// already suspects. Short ordinary requests pay no second question.
+pub(super) fn worth_asking(words: &str) -> bool {
+    words.split_whitespace().count() >= 6 || local_opening(words)
+}
+
+#[cfg(test)]
+/// The rig's fixture engine for the opening: what a confident engine says
+/// for the rig's own fixture speech.
+pub(in crate::desktop::coordinator) fn fixture_opening(state: &Value) -> &'static str {
+    let words = state["words"].as_str().unwrap_or_default();
+    if local_opening(words) {
+        "intro"
+    } else if normal(words).starts_with("i ") {
+        "talk"
+    } else {
+        "request"
+    }
+}
+
 #[cfg(test)]
 /// The fixture engine's answer for the rig: what a confident engine says
 /// for the rig's own fixture speech. It reads the facts Ghost sends and
