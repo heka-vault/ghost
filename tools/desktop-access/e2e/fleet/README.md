@@ -44,7 +44,21 @@ $f run                          # every public scenario, split across idle hosts
 $f run --live --repeat 3        # live Jev, three times over, pass rates
 $f run --each-host S1 S2 ...    # every host runs the same set (timings per host)
 $f compare RUN_A RUN_B          # step results of two scorecards side by side
+$f prepare --base swayfx sway   # also the plain Sway prefix, for machines with no GPU
+$f run --base sway --hosts H    # plain Sway (pixman): smoke runs only, not scores
 ```
+
+One scenario per session is the default (`--chunk 1`): in one long session
+a scenario inherits the desktop the previous one left (a focused second
+output, for one), so a single-session score and a split score differ by
+about 50 steps ([the report](../../../../docs/benchmarks/2026-12-17-fleet-rig.md)).
+A session costs about 15 s to start.
+
+A host's rendering is set in the host file: the render node and its GPU
+(default), `llvmpipe = true` (the render node with Mesa's software
+renderer: what a VM with the kernel's `vgem` module would give), or
+`software = true` (no `/dev/dri` at all: SwayFX cannot start; only
+`--base sway` runs).
 
 `run` writes `/tmp/ghost-fleet-runs/runs/<run>/`: `fleet.json` (which shard
 ran where, how long, what failed), `shards/<id>/` (each container's records

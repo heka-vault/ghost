@@ -34,9 +34,16 @@ max_load = 2.5
 # A host whose own work must not be disturbed: busy while any of these run.
 busy_if = ["qemu-system", "dpkg-buildpackage", "cargo build"]
 
-# A machine with no /dev/dri (a rented CPU container): Mesa's software
-# renderer inside the container.
+# A machine with no /dev/dri (a rented CPU container): only the plain Sway
+# build runs there (fleet.py run --base sway). SwayFX needs a DRM device.
 # [[host]]
 # name = "cloud-1"
 # ssh = "user@cloud.example"
 # software = true
+
+# A render node, but Mesa's software renderer (a VM with vgem, or a check of
+# what software rendering costs).
+# [[host]]
+# name = "builder-llvmpipe"
+# ssh = "builder.example"
+# llvmpipe = true

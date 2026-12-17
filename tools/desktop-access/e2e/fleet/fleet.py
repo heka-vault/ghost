@@ -1097,7 +1097,12 @@ def main(argv=None):
     p.add_argument("--hosts", nargs="*")
     p.add_argument("--live", action="store_true")
     p.add_argument("--repeat", type=int, default=1)
-    p.add_argument("--chunk", type=int, default=3, help="scenarios per container session")
+    p.add_argument(
+        "--chunk",
+        type=int,
+        default=1,
+        help="scenarios per container session (1: none inherits another's desktop)",
+    )
     p.add_argument("--each-host", action="store_true", help="every host runs the whole set")
     p.add_argument("--base", default="swayfx", choices=["swayfx", "sway"])
     p.add_argument("--timeout", type=int, default=3600, help="seconds per shard")
