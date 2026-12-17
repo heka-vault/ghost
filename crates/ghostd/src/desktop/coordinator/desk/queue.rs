@@ -305,6 +305,16 @@ impl Desk {
             }
             other => other,
         };
+        if let Some(v) = &view {
+            self.trial.decision_view(
+                v,
+                if scope == Scope::Desktop {
+                    "desktop model"
+                } else {
+                    "decision"
+                },
+            );
+        }
         let mut result = menu
             .choose(
                 self,
@@ -1135,9 +1145,18 @@ impl Desk {
             return (reply, traces);
         }
         if d.cut || d.outside {
+            self.trial.why(if d.cut {
+                "the words seemed cut off, so Ghost waited"
+            } else {
+                "the engine judged the request outside what Ghost can do here"
+            });
             return silent();
         }
         let Some(plan) = d.plan.filter(|p| dependency::preserves(&words, p)) else {
+            if !required.is_empty() {
+                self.trial
+                    .why("a step the request depends on could not be planned");
+            }
             return blocked();
         };
         if let Some(previous) = &self.pending

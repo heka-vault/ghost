@@ -117,6 +117,8 @@ fn main() -> anyhow::Result<()> {
         None | Some("run") => run(mirror, capture),
         // ADR 0074: the operator's switch, through the running daemon
         Some("debug-audio") => std::process::exit(debug_audio(&args[1..])),
+        // The desktop trial trace: the operator's switch and reader, files only
+        Some("desktop-trace") => std::process::exit(desktop_trace(&args[1..])),
         // ADR 0073: a diagnostic report, as a file
         Some("diagnose") => std::process::exit(diagnose(&args[1..])),
         Some("status") => client("status", &args[1..]),
@@ -265,7 +267,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(other) => anyhow::bail!(
-            "unknown command {other:?}; commands: run, status, wake, say, sleep, listening, dictate, check, models, echo-cancel, command, reports, debug-audio, diagnose, push, latency, llm, perf, restore-volumes, passwords, mcp, voice, setup, uninstall, api-schema, version"
+            "unknown command {other:?}; commands: run, status, wake, say, sleep, listening, dictate, check, models, echo-cancel, command, reports, debug-audio, desktop-trace, diagnose, push, latency, llm, perf, restore-volumes, passwords, mcp, voice, setup, uninstall, api-schema, version"
         ),
     }
 }
@@ -432,6 +434,12 @@ async fn debug_audio(args: &[String]) -> i32 {
         &mut std::io::stderr(),
     )
     .await
+}
+
+/// `ghostd desktop-trace on|off|status|clear|show`: Ghost Desktop's trial trace, a folder
+/// of files the session's daemon follows. No control API route reaches it.
+fn desktop_trace(args: &[String]) -> i32 {
+    ghostd::desktop::trial::cli::main(args)
 }
 
 /// `ghostd memory [--history [HOURS]] [--json]` (#196), through the running daemon.

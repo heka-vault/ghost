@@ -242,6 +242,23 @@ impl Frame {
         })
     }
 
+    /// A paired frame with the compositor's field records, for tests.
+    #[cfg(test)]
+    pub fn for_test_paired(
+        stamp: Stamp,
+        pixels: Vec<u8>,
+        fields: Vec<super::compositor::Field>,
+    ) -> Arc<Self> {
+        let plain = Self::for_test(stamp, pixels.clone(), Vec::new());
+        let mut frame = Arc::try_unwrap(plain).ok().expect("a fresh frame");
+        frame.shown = Some(Arc::new(Shown {
+            fields,
+            pixels,
+            windows: Vec::new(),
+        }));
+        Arc::new(frame)
+    }
+
     /// Protected rectangles the compositor reported with this frame.
     pub fn protected(&self) -> &[[u32; 4]] {
         &self.protected

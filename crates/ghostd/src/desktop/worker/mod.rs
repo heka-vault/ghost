@@ -3,6 +3,8 @@
 //! boundary. After an uncertain action, inspect the effect before accepting
 //! a new instruction.
 mod desk;
+#[cfg(test)]
+pub(crate) use desk::trial_hook_for_test;
 mod server;
 pub(crate) mod wire;
 

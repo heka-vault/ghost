@@ -201,6 +201,14 @@ pub enum Request {
     /// committed once, bound to the field the passage began in. Answers
     /// `Reply::Composed`; consumes no view.
     Compose(Compose),
+    /// The trial trace only (`desktop::trial`), asked once a request is
+    /// over: whether the field records of this moment withhold it (a
+    /// protected, digits or number field with the keyboard, a password
+    /// manager on screen, or records that cannot be read). Answered
+    /// `Verified` when they do not, `Refused` with `Reason::Protected` when
+    /// they do. Sends no input. The worker answers it only after the trace
+    /// work of every request before it is done.
+    TraceMoment,
 }
 
 /// A text field by the compositor's opaque identity: its surface, and

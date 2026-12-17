@@ -129,6 +129,29 @@ pub struct Desk {
     search: Option<find_actions::Scan>,
     /// The live desktop model, read from the compositor on every change.
     pub(super) live: crate::desktop::world::Live,
+    /// The trial trace's work for the request just answered, done after
+    /// its reply is sent ([`Desk::after_reply`]).
+    trace_work: Vec<TraceWork>,
+}
+
+/// One output of a look for the trace: its node, frame, areas to paint
+/// over, and whether it is stale (partial, or behind the newest export).
+type LookFrame = (u32, Arc<Frame>, Vec<[u32; 4]>, bool);
+
+/// What the trial trace still has to do for the requests answered so far.
+#[derive(Clone)]
+enum TraceWork {
+    /// A look's pictures under the view number it returned.
+    Look {
+        dir: std::path::PathBuf,
+        view: u64,
+        frames: Vec<LookFrame>,
+    },
+    /// An action's moment.
+    Action {
+        dir: std::path::PathBuf,
+        kind: &'static str,
+    },
 }
 
 /// A number of the announced view: its ticket and the words it showed.
@@ -241,6 +264,7 @@ impl Desk {
             focused_box: None,
             passage: None,
             search: None,
+            trace_work: Vec::new(),
         };
         desk.warm();
         Ok(desk)
@@ -356,6 +380,7 @@ impl Desk {
             Request::FocusField { .. } => "field",
             Request::FieldHolds(_) => "holds",
             Request::Compose(_) => "compose",
+            Request::TraceMoment => "trace",
         };
         let began = Instant::now();
         let reply = self.dispatch(request).await;
@@ -364,12 +389,85 @@ impl Desk {
             began.elapsed().as_millis()
         ));
         self.debug_frames(&format!("after-{kind}"));
+        // The trial trace looks at the action's moment after the reply is
+        // sent, never before it. A live-text step is left to the request's
+        // own end (`TraceMoment`), so a passage pays nothing per step.
+        if !matches!(
+            kind,
+            "look" | "bubble" | "answer" | "desktop" | "holds" | "compose" | "trace"
+        ) && let Some(dir) = trial_frames()
+        {
+            self.trace_work.push(TraceWork::Action { dir, kind });
+        }
         reply
+    }
+
+    /// The trial trace's work for the requests answered so far, after their
+    /// replies were sent. The server stops waiting on it when the next
+    /// request arrives: an item leaves the queue only once it is done, so
+    /// one cut short is done again later, and `TraceMoment` finishes it all
+    /// before it answers.
+    pub async fn after_reply(&mut self) {
+        while let Some(work) = self.trace_work.first().cloned() {
+            match work {
+                TraceWork::Action { dir, kind } => self.trial_after(&dir, kind).await,
+                TraceWork::Look { dir, view, frames } => {
+                    let what = format!("look-{view}");
+                    let mut fresh = None;
+                    for (node, frame, masks, stale) in frames {
+                        let own = frame.fields().map(<[Field]>::to_vec);
+                        if stale {
+                            // A partial or behind look: the moment's own
+                            // records decide first (unknown withholds).
+                            if fresh.is_none() {
+                                fresh = Some(self.fields_now().await);
+                            }
+                            let now = fresh.as_ref().and_then(Option::as_deref);
+                            if crate::desktop::trial::fields_withhold(now).is_some() {
+                                trial_frame(&dir, &what, node, frame, masks, now, false);
+                                continue;
+                            }
+                        }
+                        // The frame the view was read from, judged by its
+                        // own records too.
+                        trial_frame(&dir, &what, node, frame, masks, own.as_deref(), true);
+                    }
+                }
+            }
+            self.trace_work.remove(0);
+        }
+    }
+
+    /// The compositor's field records now, on the newest export (FIELDS
+    /// covers the whole scene), asking on a committed one if that is refused.
+    async fn fields_now(&self) -> Option<Vec<Field>> {
+        let nodes = self.capture.nodes();
+        for &node in &nodes {
+            if let Some(stamp) = self.capture.stamp(node)
+                && let Ok(f) = lock(&self.client).fields_at(stamp)
+            {
+                return Some(f);
+            }
+        }
+        let node = *nodes.first()?;
+        self.fields(node).await.map(|(_, f)| f)
     }
 
     async fn dispatch(&mut self, request: Request) -> super::super::seat::Reply {
         use super::super::seat::Reply;
         match request {
+            Request::TraceMoment => {
+                // Everything before it first: its markers are on disk once
+                // this is answered.
+                self.after_reply().await;
+                let now = self.fields_now().await;
+                Reply::Done(
+                    match crate::desktop::trial::fields_withhold(now.as_deref()) {
+                        None => Done::refused(Outcome::Verified),
+                        Some(_) => Done::because(Outcome::Refused, Reason::Protected),
+                    },
+                )
+            }
             Request::Look | Request::LookFocused | Request::LookWindow(_) => {
                 let began = Instant::now();
                 let target = match request {
@@ -568,6 +666,7 @@ impl Desk {
                     | Request::Desktop
                     | Request::FieldHolds(_)
                     | Request::Compose(_)
+                    | Request::TraceMoment
                     | Request::ClickIf { .. } => unreachable!(),
                 })
             }
@@ -1262,6 +1361,22 @@ impl Desk {
         );
         self.last = Some((view, key));
         self.view = Some((view, tickets));
+        // The trial trace: each output's picture under the view number this
+        // look returns, kept after the reply is sent. A partial look, or a
+        // frame behind the newest export, is not of the moment.
+        if let Some(dir) = trial_frames() {
+            let frames = snapshots
+                .iter()
+                .filter_map(|s| {
+                    let f = frames.get(&s.node)?;
+                    let stale = partial
+                        || self.capture.behind(s.node)
+                        || !same_export(f.stamp(), self.capture.stamp(s.node));
+                    Some((s.node, f.clone(), masks[&s.node].clone(), stale))
+                })
+                .collect();
+            self.trace_work.push(TraceWork::Look { dir, view, frames });
+        }
         Some(View {
             view,
             labels,
@@ -2272,6 +2387,56 @@ impl Desk {
         holds
     }
 
+    /// The trial trace after an action. The compositor's field records of
+    /// this moment decide, asked once on the newest export (FIELDS covers
+    /// the whole scene), never a plain frame from before the action: a
+    /// stale frame can predate a focus that moved into a password field.
+    /// Unknown records withhold the request. A picture is kept only of an
+    /// output whose plain frame is that newest export itself.
+    async fn trial_after(&mut self, dir: &std::path::Path, kind: &str) {
+        use crate::desktop::trial;
+        let nodes = self.capture.nodes();
+        let fresh = self.fields_now().await;
+        let what = format!("after-{kind}");
+        if let Some(why) = trial::fields_withhold(fresh.as_deref()) {
+            trial_marker(dir, &format!("{what}-0-{}", now_ns()), trial::WITHHELD, why);
+            return;
+        }
+        for node in nodes {
+            let Some(mut frame) = self.frame(node) else {
+                continue;
+            };
+            let mut current =
+                frame.fields().is_some() && same_export(frame.stamp(), self.capture.stamp(node));
+            // Not the moment's own frame yet: ask for a plain pair of this
+            // output and wait briefly for it (the reply is already sent).
+            if !current {
+                let after = self.capture.stamp(node).map_or(0, |s| s.sample_ns);
+                self.sample_on(Some(node));
+                let end = Instant::now() + Duration::from_millis(300);
+                while Instant::now() < end {
+                    sleep(Duration::from_millis(15)).await;
+                    if let Some(f) = self.frame(node)
+                        && f.fields().is_some()
+                        && f.stamp().is_some_and(|s| s.sample_ns > after)
+                    {
+                        frame = f;
+                        current = true;
+                        break;
+                    }
+                }
+            }
+            let own = frame.fields().map(<[Field]>::to_vec);
+            let fields = if current {
+                own.as_deref()
+            } else {
+                fresh.as_deref()
+            };
+            let labelled = self.label_areas(node);
+            trial_frame(dir, &what, node, frame, labelled, fields, current);
+        }
+    }
+
     /// Field areas of protected labels on `node`, from current evidence.
     fn label_areas(&self, node: u32) -> Vec<[u32; 4]> {
         let Some(snap) = self.reader.snapshot(node) else {
@@ -2663,14 +2828,150 @@ fn buffer_rect(stamp: &Stamp, [x, y, w, h]: [i32; 4]) -> Option<[u32; 4]> {
 /// Protected rectangles are painted over first: what the compositor
 /// reported, rows of bullets, and the fields of labels naming a secret, so
 /// no protected pixels reach the ledger.
+/// The same export: a frame's stamp and the newest one agree.
+fn same_export(a: Option<Stamp>, b: Option<Stamp>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| {
+        a.output == b.output && a.sequence == b.sequence && a.sample_ns == b.sample_ns
+    })
+}
+
+/// The trial trace's frames folder while the operator's switch is on
+/// (`desktop::trial`); off, one failed `stat`.
+fn trial_frames() -> Option<std::path::PathBuf> {
+    static ROOT: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    crate::desktop::trial::frames_dir(ROOT.get_or_init(crate::desktop::trial::root).as_deref()?)
+}
+
+/// One frame for the trace's encoder: where it goes and what to paint over.
+type TrialJob = (std::path::PathBuf, Arc<Frame>, Vec<[u32; 4]>);
+
+/// The encoder's work: a frame, or (tests) a word once all before are done.
+enum TrialEncode {
+    Frame(TrialJob),
+    #[cfg_attr(not(test), allow(dead_code))]
+    Sync(std::sync::mpsc::Sender<()>),
+}
+
+/// The trace's one encoder thread, at the lowest priority (nice 19, as the
+/// evidence thread lowers its own), fed by a short queue: when it is full a
+/// frame is skipped rather than queued behind the person's next request.
+fn trial_encoder() -> &'static std::sync::mpsc::SyncSender<TrialEncode> {
+    static ENCODER: std::sync::OnceLock<std::sync::mpsc::SyncSender<TrialEncode>> =
+        std::sync::OnceLock::new();
+    ENCODER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<TrialEncode>(6);
+        let _ = std::thread::Builder::new()
+            .name("trace-frames".into())
+            .spawn(move || {
+                use crate::desktop::trial::{private_file, still_on};
+                // On Linux this sets the calling thread only.
+                let _ = rustix::process::setpriority_process(None, 19);
+                for job in rx {
+                    let (path, frame, labelled) = match job {
+                        TrialEncode::Frame(job) => job,
+                        TrialEncode::Sync(done) => {
+                            let _ = done.send(());
+                            continue;
+                        }
+                    };
+                    let on = || path.parent().is_some_and(still_on);
+                    if !on() {
+                        continue;
+                    }
+                    if let Some(png) = plain_png_with(&frame, &labelled, png::Compression::Fast)
+                        && on()
+                        && private_file(&path, &png).is_ok()
+                        && !on()
+                    {
+                        // Turned off while it was written: not kept.
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            });
+        tx
+    })
+}
+
+/// Wait until the encoder has written everything queued before (tests).
+#[cfg(test)]
+pub(crate) fn trial_encoder_sync() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if trial_encoder().send(TrialEncode::Sync(tx)).is_ok() {
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+    }
+}
+
+/// Keep one plain view for the trial trace, as the debug frames are kept
+/// (protected areas and secret labels painted over), encoded by the trace's
+/// own low-priority thread as a pending picture the trace's writer publishes
+/// only once the request it belongs to is written whole.
+///
+/// `fields` are the compositor's field records of the moment the picture is
+/// for. When they are unknown, or say a protected field had the keyboard (a
+/// password or PIN, hidden or sensitive text, a digits or number field that
+/// may take a one-time code) or a password manager was on screen, no picture
+/// is kept and a marker withholds the request's words; a marker that cannot
+/// be written turns the trace off, so the request is not kept at all. A
+/// picture that is not of that moment (`current` false) is not kept either.
+fn trial_frame(
+    dir: &std::path::Path,
+    what: &str,
+    node: u32,
+    frame: Arc<Frame>,
+    labelled: Vec<[u32; 4]>,
+    fields: Option<&[Field]>,
+    current: bool,
+) {
+    use crate::desktop::trial;
+    let name = format!("{what}-{node}-{}", now_ns());
+    if let Some(why) = trial::fields_withhold(fields) {
+        trial_marker(dir, &name, trial::WITHHELD, why);
+        return;
+    }
+    if !current {
+        trial_marker(dir, &name, trial::NOPICTURE, "no picture of that moment");
+        return;
+    }
+    let path = dir.join(format!("{name}.{}", trial::PENDING));
+    let _ = trial_encoder().try_send(TrialEncode::Frame((path, frame, labelled)));
+}
+
+/// The worker's picture hook as the worker calls it, for the trace's tests.
+#[cfg(test)]
+pub(crate) fn trial_hook_for_test(
+    dir: &std::path::Path,
+    what: &str,
+    frame: Arc<Frame>,
+    current: bool,
+) {
+    let fields = frame.fields().map(<[Field]>::to_vec);
+    trial_frame(dir, what, 1, frame, Vec::new(), fields.as_deref(), current);
+    trial_encoder_sync();
+}
+
+fn trial_marker(dir: &std::path::Path, name: &str, kind: &str, why: &str) {
+    use crate::desktop::trial;
+    if trial::private_file(&dir.join(format!("{name}.{kind}")), why.as_bytes()).is_err() {
+        trial::fail_closed(dir);
+    }
+}
+
 fn plain_png(frame: &Frame, labelled: &[[u32; 4]]) -> Option<Vec<u8>> {
+    plain_png_with(frame, labelled, png::Compression::default())
+}
+
+fn plain_png_with(
+    frame: &Frame,
+    labelled: &[[u32; 4]],
+    compression: png::Compression,
+) -> Option<Vec<u8>> {
     let [w, h] = frame.size();
     let mut pixels = frame.pixels().to_vec();
     let mut masks: Vec<[u32; 4]> = frame.protected().to_vec();
     masks.extend(protect::bullet_rows(frame.pixels(), w, [0, 0, w, h]));
     masks.extend_from_slice(labelled);
     paint(&mut pixels, w, h, &masks);
-    png_of(&pixels, w, [0, 0, w, h], 1)
+    png_with(&pixels, w, [0, 0, w, h], 1, compression)
 }
 
 /// A metadata-free RGB PNG of `rect` grown to Jev's 280-pixel minimum per
@@ -2734,7 +3035,17 @@ fn crop_area(frame: &Frame, rect: [u32; 4]) -> Option<([u32; 4], u32)> {
 }
 
 /// Every `step`th pixel of `rect` in packed BGRx rows `width` pixels wide.
-fn png_of(pixels: &[u8], width: u32, [x, y, w, h]: [u32; 4], step: u32) -> Option<Vec<u8>> {
+fn png_of(pixels: &[u8], width: u32, rect: [u32; 4], step: u32) -> Option<Vec<u8>> {
+    png_with(pixels, width, rect, step, png::Compression::default())
+}
+
+fn png_with(
+    pixels: &[u8],
+    width: u32,
+    [x, y, w, h]: [u32; 4],
+    step: u32,
+    compression: png::Compression,
+) -> Option<Vec<u8>> {
     let (ow, oh) = (w / step, h / step);
     let stride = width as usize * 4;
     let mut rgb = Vec::with_capacity(ow as usize * oh as usize * 3);
@@ -2750,6 +3061,7 @@ fn png_of(pixels: &[u8], width: u32, [x, y, w, h]: [u32; 4], step: u32) -> Optio
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, ow, oh);
+        encoder.set_compression(compression);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().ok()?;

@@ -193,10 +193,12 @@ impl Desk {
                 HEARD.lock().unwrap().push(next.words.to_string());
             }
             if immediate(&next.words) {
+                self.trial.segment(&next, &next.words);
                 *heard = next;
                 return (None, None);
             }
             join(&mut heard.words, &next.words);
+            self.trial.segment(&next, &heard.words);
             heard.endpoint = next.endpoint;
             heard.recognized = next.recognized;
         }

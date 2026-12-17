@@ -38,6 +38,8 @@ pub const DAEMON_UNIT: &str = "ghostd.service";
 /// shortcut portal registers an app id only when an entry by its name exists.
 pub const ESCAPE_ENTRY: &str = "heka-ghost-desktop.Cancel.desktop";
 /// The optional GNOME Shell helper (`apps/desktop/gnome-shell/`).
+/// Ghost Desktop's trial trace under `$XDG_STATE_HOME` (`ghostd desktop-trace`).
+pub const DESKTOP_TRACE: &str = "ghost-desktop/trace";
 pub const GNOME_EXTENSION: &str = "ghost-desktop@heka.dev";
 /// The link the echo canceller's unit is conditioned on: it points at this install's `ghostd`
 /// (or the AppImage), so the unit does not start once Ghost is gone.
@@ -535,6 +537,13 @@ pub fn inventory(p: &Places, look: &dyn Look) -> Vec<Item> {
         "debug-log",
         "Debug mode's log, kept only while it is on (ADR 0074)",
         vec![d.join("debug-audio.log")],
+        Removal::Paths,
+    ));
+    items.push(item(
+        Category::Data,
+        "desktop-trace",
+        "Ghost Desktop's trial trace: what was heard, seen and done per request, with pictures of the screen, kept only while its switch is on",
+        vec![p.state_home.join(DESKTOP_TRACE)],
         Removal::Paths,
     ));
     items.push(item(
