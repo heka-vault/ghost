@@ -2094,6 +2094,10 @@ mod tests {
             }))
         }
         async fn seat(&mut self, request: Request) -> Option<SeatReply> {
+            // The trial trace's question at a request's end: a safe moment.
+            if matches!(request, Request::TraceMoment) {
+                return Some(SeatReply::Done(Done::refused(Outcome::Verified)));
+            }
             if let Request::Keys {
                 window: seat::WindowTarget::Id(id),
                 chord,

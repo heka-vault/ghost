@@ -698,6 +698,8 @@ fn the_trace_is_reached_by_no_tool_route_or_client() {
         "ghostd/src/desktop/coordinator/desk.rs",
         "ghostd/src/desktop/coordinator/desk/trace.rs",
         "ghostd/src/desktop/worker/desk.rs",
+        // `seat::Request::TraceMoment`, the trace's question to the worker.
+        "ghostd/src/desktop/seat.rs",
         // The lab rig (a test build only): GHOST_E2E_DESKTOP_TRACE.
         "ghostd/src/desktop/coordinator/e2e.rs",
         // The uninstall list names the folder (`ghostd uninstall`).
@@ -765,4 +767,125 @@ fn a_look_frame_belongs_by_its_view_and_its_time() {
     ] {
         assert_eq!(belongs(&name, s, e, &[7]), want, "{name}");
     }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut n: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    n.sort();
+    n
+}
+
+/// A picture is published only once its record is appended, and a cut-off
+/// record keeps none; after off nothing more is flagged or published.
+#[test]
+fn a_picture_is_published_only_with_its_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    on(&root);
+    let mut t = Trial::new(
+        root.clone(),
+        session(Utc::now() - chrono::Duration::minutes(1)),
+    );
+    t.poll();
+    let frames = t.session_dir().join(FRAMES);
+    // The records file cannot be appended to (a full disk, say).
+    std::fs::create_dir(t.session_dir().join(RECORDS)).unwrap();
+    std::fs::write(frames.join(format!("after-click-1-15.{PENDING}")), b"png").unwrap();
+    t.write(draft("click it", 10, 20));
+    t.sync();
+    assert_eq!(
+        names(&frames),
+        Vec::<String>::new(),
+        "no record, no picture"
+    );
+    std::fs::remove_dir(t.session_dir().join(RECORDS)).unwrap();
+    // A cut-off record keeps no picture, its stretched end claims none.
+    std::fs::write(frames.join(format!("after-click-1-35.{PENDING}")), b"png").unwrap();
+    let mut cut = draft("cut off", 30, 40);
+    cut.interrupted = true;
+    t.write(cut);
+    t.sync();
+    assert_eq!(
+        names(&frames),
+        Vec::<String>::new(),
+        "a cut-off record's picture"
+    );
+    // Off: a flag and a late picture of a written record go nowhere.
+    std::fs::write(frames.join(format!("after-click-1-55.{PENDING}")), b"png").unwrap();
+    t.write(draft("kept", 50, 60));
+    t.sync();
+    assert_eq!(names(&frames), ["after-click-1-55.png"]);
+    remove_switch(&root);
+    std::fs::write(frames.join(format!("after-click-1-58.{PENDING}")), b"png").unwrap();
+    t.flag_last();
+    t.sync();
+    let text = std::fs::read_to_string(t.session_dir().join(RECORDS)).unwrap();
+    assert!(!text.contains("\"flag\""), "{text}");
+    assert!(
+        names(&frames)
+            .iter()
+            .all(|n| !n.starts_with("after-click-1-58.png"))
+    );
+    // Turning off sweeps what is pending.
+    assert_eq!(t.poll(), Change::TurnedOff);
+    assert_eq!(names(&frames), ["after-click-1-55.png"]);
+}
+
+/// Pending pictures never outlive a start or a worker that failed closed.
+#[test]
+fn pending_pictures_are_swept_at_start_and_when_failing_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    on(&root);
+    let s = session(Utc::now() - chrono::Duration::minutes(1));
+    let frames = root.join(s.dir_name()).join(FRAMES);
+    private_dir(&frames).unwrap();
+    std::fs::write(frames.join(format!("look-3-1-9.{PENDING}")), b"png").unwrap();
+    let mut t = Trial::new(root.clone(), s);
+    assert_eq!(t.poll(), Change::TurnedOn);
+    assert!(names(&frames).is_empty(), "swept at start");
+    std::fs::write(frames.join(format!("look-4-1-9.{PENDING}")), b"png").unwrap();
+    fail_closed(&frames);
+    assert!(names(&frames).is_empty(), "swept when failing closed");
+    assert!(read_switch(&root).is_none());
+}
+
+/// The worker's trace hooks are where the requests are answered: deleting
+/// either one, or the work after the reply, fails here. (A worker `Desk`
+/// needs a compositor; the hooks' behaviour is tested through
+/// `trial_hook_for_test` and the coordinator's tests.)
+#[test]
+fn the_workers_trace_hooks_are_in_place() {
+    let worker = include_str!("../worker/desk.rs");
+    let server = include_str!("../worker/server.rs");
+    let handle = between(
+        "worker",
+        worker,
+        "pub async fn handle(",
+        "pub async fn after_reply(",
+    );
+    assert!(handle.contains("self.trace_work.push(TraceWork::Action"));
+    let look = between("worker", worker, "async fn look(", "Some(View {");
+    assert!(look.contains("self.trace_work.push(TraceWork::Look"));
+    let after = between(
+        "worker",
+        worker,
+        "pub async fn after_reply(",
+        "async fn fields_now(",
+    );
+    assert!(after.contains("self.trial_after(") && after.contains("trial_frame("));
+    let sent = between(
+        "server",
+        server,
+        "send(&mut stream, &reply).await?;",
+        "\n    }\n}",
+    );
+    assert!(sent.contains("desk.after_reply().await"), "{sent}");
+    let moment = between("worker", worker, "Request::TraceMoment => {", "}\n");
+    assert!(moment.contains("fields_now"));
 }

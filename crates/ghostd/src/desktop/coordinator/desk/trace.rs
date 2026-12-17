@@ -853,6 +853,16 @@ mod tests {
         HangOnce,
     }
 
+    /// How the fake worker answers the trace's question at a request's end.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    enum Moment {
+        #[default]
+        Safe,
+        Protected,
+        /// Busy, stopped: no word on the moment.
+        Unanswered,
+    }
+
     /// A seat that answers like the worker, its picture hook included.
     #[derive(Default)]
     struct Fake {
@@ -860,6 +870,12 @@ mod tests {
         typing: Typing,
         frames: Option<PathBuf>,
         memory: Option<memory::Memory>,
+        /// The moments to answer, in order; Safe once they run out.
+        moments: std::collections::VecDeque<Moment>,
+        /// How often the trace's question was asked.
+        asked: Arc<std::sync::atomic::AtomicUsize>,
+        /// The first look hangs until it is cut off.
+        hang_look: bool,
     }
 
     #[async_trait]
@@ -917,6 +933,28 @@ mod tests {
                     );
                 }
             };
+            if matches!(request, Request::TraceMoment) {
+                self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return match self.moments.pop_front().unwrap_or_default() {
+                    Moment::Safe => Some(SeatReply::Done(Done::refused(Outcome::Verified))),
+                    Moment::Protected => Some(SeatReply::Done(Done::because(
+                        Outcome::Refused,
+                        Reason::Protected,
+                    ))),
+                    Moment::Unanswered => {
+                        Some(SeatReply::Done(Done::refused(Outcome::Unavailable)))
+                    }
+                };
+            }
+            if self.hang_look
+                && matches!(
+                    request,
+                    Request::Look | Request::LookFocused | Request::LookWindow(_)
+                )
+            {
+                self.hang_look = false;
+                std::future::pending::<()>().await;
+            }
             Some(SeatReply::Done(match request {
                 Request::Type(..) => match self.typing {
                     Typing::Protected => Done::because(Outcome::Refused, Reason::Protected),
@@ -1236,6 +1274,130 @@ mod tests {
         let records = run.records();
         assert!(records[0].get("withheld").is_none(), "{}", records[0]);
         assert_eq!(records[0]["heard"]["words"], "Type plainword.");
+        // Its picture was published with it, the encoder waited for.
+        let frames = trial::show::sessions(&run.root)
+            .pop()
+            .unwrap()
+            .join(trial::FRAMES);
+        let published = std::fs::read_dir(&frames)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".png"))
+            .count();
+        assert_eq!(published, 1, "the plain request keeps its picture");
+    }
+
+    /// The trace's question at a request's end judges a request that made no
+    /// seat request of its own (silence, a question) and withholds its words
+    /// when the moment is protected; with the trace off it is never asked.
+    #[tokio::test(start_paused = true)]
+    async fn the_moment_withholds_words_said_over_a_protected_field() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let protected = || Fake {
+            moments: [Moment::Protected].into(),
+            asked: asked.clone(),
+            ..Default::default()
+        };
+        let run = session(true, vec![say("493817.")], Some(protected())).await;
+        let records = run.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(records[0]["withheld"].is_string(), "{}", records[0]);
+        keeps_no_word(&run, "493817");
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        asked.store(0, std::sync::atomic::Ordering::SeqCst);
+        let off = session(false, vec![say("493817.")], Some(protected())).await;
+        assert!(off.found.is_empty());
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the trace off asks the worker nothing"
+        );
+    }
+
+    /// No genuine word from the worker on the moment (busy, stopped): the
+    /// record is held, never written on a guess.
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_moment_writes_nothing() {
+        let fake = Fake {
+            moments: [Moment::Unanswered, Moment::Unanswered].into(),
+            ..Default::default()
+        };
+        let run = session(
+            true,
+            vec![say("Type hunter5."), say("Type hunter6.")],
+            Some(fake),
+        )
+        .await;
+        assert!(run.records().is_empty(), "{:?}", run.records());
+        keeps_no_word(&run, "hunter5");
+        keeps_no_word(&run, "hunter6");
+    }
+
+    /// A look cut off by Stop never reaches the record, so its view is not
+    /// the record's; the worker's marker for it still withholds the record,
+    /// matched by its time whatever its name.
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_look_is_withheld_by_its_marker_whatever_its_view() {
+        let steps = vec![
+            say("Click Review."),
+            say("Stop."),
+            Step::Late(|frames| {
+                crate::desktop::worker::trial_hook_for_test(
+                    frames,
+                    "look-77",
+                    frame(vec![field(Field::TEXT_ENABLED, trial::purpose::DIGITS)]),
+                    true,
+                )
+            }),
+            say("Type plainword."),
+        ];
+        let fake = Fake {
+            hang_look: true,
+            ..Default::default()
+        };
+        let run = session(true, steps, Some(fake)).await;
+        let records = run.records();
+        let cut = records
+            .iter()
+            .find(|r| r["interrupted"] == true)
+            .unwrap_or_else(|| panic!("{records:?}"));
+        assert!(cut["withheld"].is_string(), "{cut}");
+        assert_eq!(cut["heard"]["words"], "[withheld]");
+    }
+
+    /// The flag marks the request finished last, held or written.
+    #[tokio::test(start_paused = true)]
+    async fn the_flag_marks_the_request_finished_last_held_or_written() {
+        let fake = Fake {
+            moments: [Moment::Safe, Moment::Unanswered].into(),
+            ..Default::default()
+        };
+        let steps = vec![
+            say("Type one."),
+            say("Type two."),
+            say("Ghost, that was wrong."),
+            say("Type three."),
+        ];
+        let run = session(true, steps, Some(fake)).await;
+        let flagged: Vec<(String, bool)> = run
+            .records()
+            .iter()
+            .map(|r| {
+                (
+                    r["heard"]["words"].as_str().unwrap().to_owned(),
+                    r["flagged"] == true,
+                )
+            })
+            .collect();
+        // The second was held (no word on its moment), so it is withheld.
+        assert_eq!(
+            flagged,
+            [
+                ("Type one.".to_string(), false),
+                ("[withheld]".to_string(), true),
+                ("Type three.".to_string(), false),
+            ]
+        );
     }
 
     /// A request cut off by Stop while the worker is still answering is held
