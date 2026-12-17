@@ -171,7 +171,11 @@ read l1 _ < /proc/loadavg
 echo "load=$l1"
 echo "cores=$(nproc)"
 echo "mem=$(awk '/MemTotal/ {{print $2}}' /proc/meminfo)"
-echo "image=$(docker image inspect --format '{{{{.Id}}}}' {shlex.quote(image)} 2>/dev/null)"
+# The layers' content digests: the same across Docker's two image stores,
+# which report different image ids for one image.
+echo "image=$(docker image inspect --format '{{{{json .RootFS.Layers}}}}' {shlex.quote(image)} \\
+    2>/dev/null | sha256sum | cut -c1-64)"
+docker image inspect {shlex.quote(image)} >/dev/null 2>&1 || echo "noimage=1"
 echo "gid=$(stat -c %g {shlex.quote(host.render_node)} 2>/dev/null)"
 for p in {busy}; do pgrep -f -- "$p" >/dev/null && echo "busy=$p"; done
 true
@@ -190,7 +194,7 @@ true
         load=float(kv.get("load", 0) or 0),
         cores=int(kv.get("cores", 0) or 0),
         mem_gb=round(int(kv.get("mem", 0) or 0) / 1024 / 1024, 1),
-        image=kv.get("image", ""),
+        image="" if kv.get("noimage") else kv.get("image", ""),
         render_gid=kv.get("gid", ""),
     )
     p.busy = busy_reason(host, p.load, kv.get("busy", ""))
@@ -212,7 +216,7 @@ def cmd_hosts(cfg: Config, _args):
             print(f"{h.name:16} unreachable: {p.error}")
             continue
         state = p.busy or "idle"
-        img = p.image[7:19] if p.image else "missing"
+        img = p.image[:12] if p.image else "missing"
         if h.software:
             gpu = "software rendering"
         else:
@@ -393,6 +397,9 @@ def build_payload(cfg: Config, rev: str) -> dict:
         capture_output=True,
     ).stdout
     subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
+    # The test binary finds the repository as CARGO_MANIFEST_DIR/../.., so the
+    # crate's folder must exist for the path to resolve.
+    (tree / "crates/ghostd").mkdir(parents=True)
     meta = dict(commit=commit, src_path=str(src), fx=fx)
     (pay / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     return meta
@@ -562,6 +569,16 @@ class Shard:
     seconds: float = 0.0
     status: str = ""
     recorded: list[str] = field(default_factory=list)
+    memory_gb: float | None = None
+
+
+def memory_peak(log_text: str) -> float | None:
+    """The container's peak memory in GB, as inside.sh reports it."""
+    for line in reversed(log_text.splitlines()):
+        if line.startswith("fleet: memory.peak "):
+            value = line.split()[-1]
+            return round(int(value) / 1e9, 2) if value.isdigit() else None
+    return None
 
 
 def recorded_scenarios(shard_dir: Path) -> set[str]:
@@ -693,6 +710,7 @@ class Runner:
         (local / "shard.log").write_text(tail)
         recorded = recorded_scenarios(local)
         shard.recorded = sorted(recorded)
+        shard.memory_gb = memory_peak(tail)
         with self.lock:
             self.shards.append(shard)
         missing = [j for j in chunk if j.scenario not in recorded]
@@ -775,6 +793,7 @@ def cmd_run(cfg: Config, args):
                 host=s.host,
                 seconds=s.seconds,
                 status=s.status,
+                memory_gb=s.memory_gb,
                 jobs=[[j.rep, j.scenario] for j in s.jobs],
                 recorded=s.recorded,
             )
@@ -967,13 +986,13 @@ def score_run(cfg: Config, run_dir: Path) -> str:
     lines += [
         "Shards:",
         "",
-        "| shard | host | seconds | status | recorded |",
-        "|---|---|---|---|---|",
+        "| shard | host | seconds | status | recorded | peak memory GB |",
+        "|---|---|---|---|---|---|",
     ]
     for s in fleet["shards"]:
         lines.append(
             f"| {s['id']} | {s['host']} | {s['seconds']} | {s['status']} | "
-            f"{len(s['recorded'])}/{len(s['jobs'])} |"
+            f"{len(s['recorded'])}/{len(s['jobs'])} | {s.get('memory_gb') or '?'} |"
         )
     skipped = [e for e in fleet["events"] if e["kind"] in ("busy", "unfit", "dropped", "gave up")]
     if skipped:

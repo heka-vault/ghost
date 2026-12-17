@@ -202,3 +202,15 @@ def test_no_host_name_is_committed():
         if line.strip().startswith(("ssh", "# ssh")) and "=" in line:
             value = line.split("=", 1)[1].split("#")[0].strip().strip('"')
             assert value.endswith(".example"), line
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("x\nfleet: memory.peak 3500000000\n", 3.5),
+        ("fleet: memory.peak unknown\n", None),
+        ("nothing here\n", None),
+    ],
+)
+def test_memory_peak(text, expected):
+    assert fleet.memory_peak(text) == expected, text

@@ -29,6 +29,9 @@ export GHOST_E2E_OUT=/rig/out GHOST_E2E_LEDGER=/rig/out/ledger GHOST_E2E_SCORE=0
 export GHOST_E2E_TEST_BIN=/rig/payload/bin/ghostd-test GHOST_E2E_GHOSTD=/rig/payload/bin/ghostd
 : "${GHOST_E2E_COMMIT:?the commit under test}"
 "$src/tools/desktop-access/e2e/run.sh" "${args[@]}" --scenarios "$@"
+# What the session needed: the host file's RAM limits are set from this.
+echo "fleet: memory.peak $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
+echo "fleet: cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)"
 # Speech rendered here for a line the payload lacked: handed back and
 # counted, since audio rendered on another CPU may differ from native.
 mkdir -p /rig/out/utterances
