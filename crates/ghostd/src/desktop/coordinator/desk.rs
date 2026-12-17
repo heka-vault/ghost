@@ -1436,6 +1436,7 @@ pub(super) static HEARD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(V
 pub(super) const PAUSED: &str =
     "Paused. I'll listen only for \u{201c}Ghost, I\u{2019}m back\u{201d}.";
 pub(super) const RESUMED: &str = "I'm back. Listening.";
+pub(super) const MIC_OFF: &str = "Microphone off. I can't hear you until it is turned back on. To pause instead, say \u{201c}stop listening\u{201d}.";
 
 /// What the drawn state says while the loop waits for the next words.
 fn idle(mode: &Mode, writing: bool) -> State {
@@ -1838,6 +1839,20 @@ pub(super) async fn listen(
             Action::Off => {
                 controls.cancel();
                 if d.mic.off(None).is_ok() {
+                    // Said where the person looks, not only by the mark: with
+                    // the microphone off nothing they say reaches Ghost.
+                    mark.set(State::MicOff);
+                    let playback = d.stop.child_token();
+                    let _cancel_on_drop = playback.clone().drop_guard();
+                    let delivery = answers.deliver(
+                        Reply::classified(MIC_OFF, Kind::Note),
+                        answers::Turn::Reply,
+                        controls,
+                        output,
+                        d,
+                        &playback,
+                    );
+                    answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
                     return None;
                 }
                 Reply::classified("I couldn't turn off the microphone.", Kind::Note)

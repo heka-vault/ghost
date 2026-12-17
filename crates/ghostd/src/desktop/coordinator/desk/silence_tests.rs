@@ -215,6 +215,9 @@ async fn a_pause_holds_until_the_person_comes_back_and_keeps_nothing_heard() {
 #[tokio::test(start_paused = true)]
 async fn turning_the_microphone_off_is_not_the_pause() {
     use crate::desktop::state::State;
-    let (_, mark, _tmp) = with_mark(&["Turn the microphone off."], world::Desktop::default()).await;
+    let (seat, mark, _tmp) =
+        with_mark(&["Turn the microphone off."], world::Desktop::default()).await;
     assert_eq!(mark.current(), Some(State::MicOff));
+    let drawn: Vec<&str> = seat.drawn.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(drawn, [super::MIC_OFF], "{drawn:?}");
 }
