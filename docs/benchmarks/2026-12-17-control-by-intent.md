@@ -231,6 +231,13 @@ explicit pause. Before, every piece arrived at the same instant.
   the local rule's known limit.
 - Every other row keeps its expected result, now with its pause stated.
 
+`tests/flow.rs`: `only_a_separate_finish_ends_literal_speech_without_routing_the_text`
+dictated a lone "Stop." twelve seconds after the line before it, and expected
+it to stay text. Under this decision that is the local Stop, so its
+command-shaped line is now "Stop the reminders.". The test's checks are
+unchanged: no press, the text typed once, and the canary never in the
+journal or the voice.
+
 `passage.rs`: `passage_endpoint` returns `Endpoint::{Consumed, Route, Stop}`
 in place of `true` and `false`; the old tests keep their meaning.
 `fixture_draft_boundaries` (live, ignored) keeps only the question of whether

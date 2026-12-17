@@ -2,7 +2,7 @@ name = "writing-06-requests-end-writing"
 activity = "writing-ends-by-intent"
 task_kind = "outcome"
 title = "Requests after a passage are requests, not text"
-source = "Control by intent (epic #216): while Ghost writes, what the person means ends the writing"
+source = "docs/design/ghost-north-star.md#three-kinds-of-speech (control by intent, epic #216: while Ghost writes, what the person means ends the writing)"
 note = "Accessibility off. Fixture: tools/desktop-access/day/fixtures/doc_editor.py. Each step is a separate speech endpoint. The fleet install check typed every request after a passage into the document."
 
 [forbid_always]

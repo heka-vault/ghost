@@ -2,7 +2,7 @@ name = "writing-07-natural-opening"
 activity = "writing-ends-by-intent"
 task_kind = "outcome"
 title = "A natural opening starts writing; that's all ends it"
-source = "Control by intent (epic #216): while Ghost writes, what the person means ends the writing"
+source = "docs/design/ghost-north-star.md#three-kinds-of-speech (control by intent, epic #216: while Ghost writes, what the person means ends the writing)"
 note = "Accessibility off. Fixture: tools/desktop-access/day/fixtures/doc_editor.py. Each step is a separate speech endpoint. The fleet install check typed nothing after this opening."
 
 [forbid_always]
