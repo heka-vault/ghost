@@ -185,7 +185,8 @@ fn frames_for(dir: &Path, r: &Value) -> Vec<String> {
         .flatten()
     {
         let name = e.file_name().to_string_lossy().into_owned();
-        if !super::belongs(&name, start, end, &views) {
+        // Only published pictures: pending ones may still be withdrawn.
+        if !name.ends_with(".png") || !super::belongs(&name, start, end, &views) {
             continue;
         }
         let ns = frame_ns(&name).unwrap_or(0);

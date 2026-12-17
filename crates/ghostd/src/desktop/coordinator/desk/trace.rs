@@ -40,6 +40,22 @@ struct Inner {
     /// (if any), which still gets every trace.
     rx: Option<tokio::sync::mpsc::UnboundedReceiver<Trace>>,
     forward: Option<tokio::sync::mpsc::UnboundedSender<Trace>>,
+    /// A request to the seat was dropped before it was answered (Stop, an
+    /// opener): the worker may still be finishing it, markers included.
+    abandoned: bool,
+    /// Records finished while a seat request was cut off: written only once
+    /// the worker has answered a later request (it answers in order), so a
+    /// marker it writes for the cut-off one is on disk before the record.
+    held: Vec<Draft>,
+}
+
+const PROTECTED_FOCUS: &str = "a password or PIN field had the keyboard";
+
+/// The world's keyboard field is a password or PIN field.
+fn protected_focus(desktop: Option<&world::Desktop>) -> bool {
+    desktop
+        .and_then(|d| d.field.as_ref())
+        .is_some_and(|f| f.protected)
 }
 
 impl Inner {
@@ -123,6 +139,8 @@ impl Recorder {
             Change::TurnedOff => {
                 let mut inner = self.lock();
                 inner.draft = None;
+                inner.held.clear();
+                inner.abandoned = false;
                 inner.drain();
                 inner.rx = None;
                 inner.early.clear();
@@ -141,7 +159,7 @@ impl Recorder {
         }
         if inner.draft.is_some() {
             drop(inner);
-            self.finish();
+            self.finish(desktop);
             inner = self.lock();
         }
         inner.drain();
@@ -157,11 +175,13 @@ impl Recorder {
         draft.heard.segments.push(segment(heard));
         if let Some(d) = desktop {
             draft.place = place(d);
-            if let Some(f) = &d.field
-                && f.protected
-            {
-                draft.withheld = Some("a password or PIN field had the keyboard".into());
-            }
+        }
+        if protected_focus(desktop) {
+            draft.withheld = Some(PROTECTED_FOCUS.into());
+        }
+        // A look taken while the person spoke, with a protected field focused.
+        if inner.early.iter().any(|l| l["protected_focus"] == true) {
+            draft.withheld = Some(PROTECTED_FOCUS.into());
         }
         draft.seen.extend(inner.early.drain(..));
         inner.draft = Some(draft);
@@ -220,13 +240,30 @@ impl Recorder {
         });
     }
 
-    fn seat(&self, kind: &str, detail: Value, reply: &Option<SeatReply>, began_ns: u64) {
+    /// One answered request to the seat. `protected` is the world's keyboard
+    /// field being a password or PIN field before or after it.
+    fn seat(
+        &self,
+        kind: &str,
+        detail: Value,
+        reply: &Option<SeatReply>,
+        began_ns: u64,
+        protected: bool,
+    ) {
         let mut inner = self.lock();
         if !inner.trial.as_ref().is_some_and(Trial::active) {
             return;
         }
+        if protected && let Some(d) = inner.draft.as_mut() {
+            d.withheld = Some(PROTECTED_FOCUS.into());
+        }
         if let Some(SeatReply::Look(Some(view))) = reply {
             let entry = look(view, "look");
+            if let Some(d) = inner.draft.as_mut()
+                && entry["protected_focus"] == true
+            {
+                d.withheld = Some(PROTECTED_FOCUS.into());
+            }
             match inner.draft.as_mut() {
                 // The same view again (a cached answer): once is enough.
                 Some(d)
@@ -262,11 +299,10 @@ impl Recorder {
                 entry["reason"] = json!(done.reason);
                 entry["field_source"] = json!(done.field_source);
                 entry["times"] = json!(done.times);
-                if let Some(t) = &done.typed {
-                    entry["typed_into_protected"] = json!(t.field.protected);
-                    if t.field.protected {
-                        d.withheld = Some("a password or PIN field took text".into());
-                    }
+                // The seat refused the input as protected: the words asked
+                // for text in a password or PIN field.
+                if done.reason == Some(seat::Reason::Protected) {
+                    d.withheld = Some("the seat refused a protected field".into());
                 }
             }
             Some(SeatReply::Look(None)) => entry["outcome"] = json!("nothing seen"),
@@ -275,6 +311,9 @@ impl Recorder {
             }
             Some(SeatReply::Desktop(_)) => entry["outcome"] = json!("model"),
             Some(SeatReply::Composed(c)) => {
+                if c.field.is_some_and(|f| f.protected) {
+                    d.withheld = Some(PROTECTED_FOCUS.into());
+                }
                 entry["outcome"] = json!({
                     "committed": c.committed, "provisional": c.provisional,
                     "ended": c.ended, "moved": c.moved, "unconfirmed": c.unconfirmed,
@@ -293,17 +332,43 @@ impl Recorder {
         });
     }
 
-    /// The request is over: hand it to the writer.
-    pub(super) fn finish(&self) {
+    /// The request is over: hand it to the writer, with the desktop as it
+    /// stands now. A record whose seat request was cut off waits for the
+    /// worker to answer a later one ([`Self::answered`]).
+    pub(super) fn finish(&self, desktop: Option<&world::Desktop>) {
         let mut inner = self.lock();
         inner.drain();
         let Some(mut draft) = inner.draft.take() else {
             return;
         };
         draft.end_ns = now_ns();
+        if protected_focus(desktop) {
+            draft.withheld = Some(PROTECTED_FOCUS.into());
+        }
+        if std::mem::take(&mut inner.abandoned) {
+            draft.interrupted = true;
+            inner.held.push(draft);
+            return;
+        }
         if let Some(t) = inner.trial.as_mut() {
             t.write(draft);
         }
+    }
+
+    /// The worker answered a request: anything it was still doing for a
+    /// cut-off one is done, so the held records can go to the writer.
+    fn answered(&self) {
+        let mut inner = self.lock();
+        let held = std::mem::take(&mut inner.held);
+        if let Some(t) = inner.trial.as_mut() {
+            for draft in held {
+                t.write(draft);
+            }
+        }
+    }
+
+    fn abandoned(&self) {
+        self.lock().abandoned = true;
     }
 
     /// The words were not a request (a dictation piece, live text, paused).
@@ -313,11 +378,15 @@ impl Recorder {
         inner.drain();
     }
 
-    /// Mark the previous request wrong.
+    /// Mark the previous request wrong (a held one included).
     pub(super) fn flag(&self) -> Option<u64> {
         let mut inner = self.lock();
         inner.draft = None;
         inner.drain();
+        if let Some(held) = inner.held.last_mut() {
+            held.flagged = true;
+            return Some(0);
+        }
         inner.trial.as_mut()?.flag_last()
     }
 
@@ -377,6 +446,7 @@ fn look(view: &seat::View, source: &str) -> Value {
         "ready_ns": view.ready_ns,
         "words": words,
         "covered": view.covered.len(),
+        "protected_focus": view.focused_field.is_some_and(|f| f.protected),
     })
 }
 
@@ -552,9 +622,33 @@ impl Controls for Traced<'_> {
         let began = now_ns();
         // The request moves into the seat: keep what the record needs first.
         let (kind, detail) = (kind(&request), detail(&request));
+        let before = protected_focus(self.inner.world().as_deref());
+        // Dropped before the answer (Stop): the record waits for the worker.
+        let cut = Cut(Some(self.rec.clone()));
         let reply = self.inner.seat(request).await;
-        self.rec.seat(kind, detail, &reply, began);
+        cut.answered();
+        let protected = before || protected_focus(self.inner.world().as_deref());
+        self.rec.seat(kind, detail, &reply, began, protected);
         reply
+    }
+}
+
+/// Marks the recorder when a seat request's future is dropped unanswered.
+struct Cut(Option<Recorder>);
+
+impl Cut {
+    fn answered(mut self) {
+        if let Some(rec) = self.0.take() {
+            rec.answered();
+        }
+    }
+}
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        if let Some(rec) = self.0.take() {
+            rec.abandoned();
+        }
     }
 }
 

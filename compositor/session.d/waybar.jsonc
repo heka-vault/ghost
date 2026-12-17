@@ -25,7 +25,7 @@
   "custom/display": {"format": "", "on-click": "wdisplays", "tooltip": false},
   "custom/trace": {
     "exec": "test -e \"${XDG_STATE_HOME:-$HOME/.local/state}/ghost-desktop/trace/switch\" && echo '⏺' || echo ''",
-    "interval": 3, "tooltip-format": "Ghost is keeping a desktop trace (ghostd desktop-trace off)"
+    "interval": 3, "tooltip": false
   },
   "custom/lock": {"format": "", "on-click": "swaylock -c 131e2a", "tooltip": false}
 }

@@ -364,22 +364,10 @@ impl Desk {
             began.elapsed().as_millis()
         ));
         self.debug_frames(&format!("after-{kind}"));
-        if !matches!(
-            kind,
-            "look" | "bubble" | "answer" | "desktop" | "holds" | "action view" | "compose"
-        ) && let Some(dir) = trial_frames()
+        if !matches!(kind, "look" | "bubble" | "answer" | "desktop" | "holds")
+            && let Some(dir) = trial_frames()
         {
-            for node in self.capture.nodes() {
-                if let Some(f) = self.frame(node) {
-                    trial_frame(
-                        &dir,
-                        &format!("after-{kind}"),
-                        node,
-                        f,
-                        self.label_areas(node),
-                    );
-                }
-            }
+            self.trial_after(&dir, kind).await;
         }
         reply
     }
@@ -1220,19 +1208,7 @@ impl Desk {
             labels.len(),
             snapshots.len()
         ));
-        let trial = trial_frames();
         for s in &snapshots {
-            if let Some(dir) = &trial
-                && let Some(f) = frames.get(&s.node)
-            {
-                trial_frame(
-                    dir,
-                    &format!("look-{}", self.views + 1),
-                    s.node,
-                    f.clone(),
-                    masks[&s.node].clone(),
-                );
-            }
             debug(format_args!(
                 "look: output {} text {:?}, {} shapes, {} named",
                 s.node,
@@ -1291,6 +1267,24 @@ impl Desk {
         );
         self.last = Some((view, key));
         self.view = Some((view, tickets));
+        // The trial trace: each output's picture under the view number this
+        // look returns, judged by that picture's own field records.
+        if let Some(dir) = trial_frames() {
+            for s in &snapshots {
+                if let Some(f) = frames.get(&s.node) {
+                    let fields = f.fields().map(<[Field]>::to_vec);
+                    trial_frame(
+                        &dir,
+                        &format!("look-{view}"),
+                        s.node,
+                        f.clone(),
+                        masks[&s.node].clone(),
+                        fields.as_deref(),
+                        true,
+                    );
+                }
+            }
+        }
         Some(View {
             view,
             labels,
@@ -2301,6 +2295,54 @@ impl Desk {
         holds
     }
 
+    /// The trial trace after an action. The compositor's field records of
+    /// this moment decide, asked once on the newest export (FIELDS covers
+    /// the whole scene), never a plain frame from before the action: a
+    /// stale frame can predate a focus that moved into a password field.
+    /// Unknown records withhold the request. A picture is kept only of an
+    /// output whose plain frame is that newest export itself.
+    async fn trial_after(&mut self, dir: &std::path::Path, kind: &str) {
+        use crate::desktop::trial;
+        let nodes = self.capture.nodes();
+        let mut fresh = None;
+        for &node in &nodes {
+            if let Some(stamp) = self.capture.stamp(node)
+                && let Ok(f) = lock(&self.client).fields_at(stamp)
+            {
+                fresh = Some(f);
+                break;
+            }
+        }
+        if fresh.is_none()
+            && let Some(&node) = nodes.first()
+        {
+            fresh = self.fields(node).await.map(|(_, f)| f);
+        }
+        let what = format!("after-{kind}");
+        if let Some(why) = trial::fields_withhold(fresh.as_deref()) {
+            trial_marker(dir, &format!("{what}-0-{}", now_ns()), trial::WITHHELD, why);
+            return;
+        }
+        for node in nodes {
+            let Some(frame) = self.frame(node) else {
+                continue;
+            };
+            let latest = self.capture.stamp(node);
+            let current = frame.fields().is_some()
+                && frame.stamp().zip(latest).is_some_and(|(a, b)| {
+                    a.output == b.output && a.sequence == b.sequence && a.sample_ns == b.sample_ns
+                });
+            let own = frame.fields().map(<[Field]>::to_vec);
+            let fields = if current {
+                own.as_deref()
+            } else {
+                fresh.as_deref()
+            };
+            let labelled = self.label_areas(node);
+            trial_frame(dir, &what, node, frame, labelled, fields, current);
+        }
+    }
+
     /// Field areas of protected labels on `node`, from current evidence.
     fn label_areas(&self, node: u32) -> Vec<[u32; 4]> {
         let Some(snap) = self.reader.snapshot(node) else {
@@ -2716,7 +2758,11 @@ fn trial_encoder() -> &'static std::sync::mpsc::SyncSender<TrialJob> {
                 // On Linux this sets the calling thread only.
                 let _ = rustix::process::setpriority_process(None, 19);
                 for (path, frame, labelled) in rx {
-                    if let Some(png) = plain_png_with(&frame, &labelled, png::Compression::Fast) {
+                    // Turned off or cleared since it was queued: not written.
+                    let on = path.parent().is_some_and(crate::desktop::trial::still_on);
+                    if on
+                        && let Some(png) = plain_png_with(&frame, &labelled, png::Compression::Fast)
+                    {
                         let _ = crate::desktop::trial::private_file(&path, &png);
                     }
                 }
@@ -2726,34 +2772,45 @@ fn trial_encoder() -> &'static std::sync::mpsc::SyncSender<TrialJob> {
 }
 
 /// Keep one plain view for the trial trace, as the debug frames are kept
-/// (protected areas and secret labels painted over), encoded and written by
-/// the trace's own low-priority thread: nothing on the request's path waits
-/// for it. While a protected field has the keyboard (a password or PIN,
-/// hidden or sensitive text, or what may be a one-time code) no picture is
-/// kept, only a marker saying why.
+/// (protected areas and secret labels painted over), encoded by the trace's
+/// own low-priority thread as a pending picture the trace's writer publishes
+/// only once the request it belongs to is written whole.
+///
+/// `fields` are the compositor's field records of the moment the picture is
+/// for. When they are unknown, or say a protected field had the keyboard (a
+/// password or PIN, hidden or sensitive text, a digits or number field that
+/// may take a one-time code) or a password manager was on screen, no picture
+/// is kept and a marker withholds the request's words; a marker that cannot
+/// be written turns the trace off, so the request is not kept at all. A
+/// picture that is not of that moment (`current` false) is not kept either.
 fn trial_frame(
     dir: &std::path::Path,
     what: &str,
     node: u32,
     frame: Arc<Frame>,
     labelled: Vec<[u32; 4]>,
+    fields: Option<&[Field]>,
+    current: bool,
 ) {
     use crate::desktop::trial;
     let name = format!("{what}-{node}-{}", now_ns());
-    if let Some(why) = frame
-        .fields()
-        .into_iter()
-        .flatten()
-        .filter(|f| f.editing())
-        .find_map(|f| trial::withholds(f.protected_input() || f.protected_app(), f.purpose, f.hint))
-    {
-        let _ = trial::private_file(
-            &dir.join(format!("{name}.{}", trial::WITHHELD)),
-            why.as_bytes(),
-        );
+    if let Some(why) = trial::fields_withhold(fields) {
+        trial_marker(dir, &name, trial::WITHHELD, why);
         return;
     }
-    let _ = trial_encoder().try_send((dir.join(format!("{name}.png")), frame, labelled));
+    if !current {
+        trial_marker(dir, &name, trial::NOPICTURE, "no picture of that moment");
+        return;
+    }
+    let path = dir.join(format!("{name}.{}", trial::PENDING));
+    let _ = trial_encoder().try_send((path, frame, labelled));
+}
+
+fn trial_marker(dir: &std::path::Path, name: &str, kind: &str, why: &str) {
+    use crate::desktop::trial;
+    if trial::private_file(&dir.join(format!("{name}.{kind}")), why.as_bytes()).is_err() {
+        trial::fail_closed(dir);
+    }
 }
 
 fn plain_png(frame: &Frame, labelled: &[[u32; 4]]) -> Option<Vec<u8>> {

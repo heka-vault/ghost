@@ -1614,7 +1614,7 @@ pub(super) async fn listen(
         }
         if matches!(control, Some(answers::Control::Dismiss)) {
             rec.route("control");
-            rec.finish();
+            rec.finish(controls.world().as_deref());
             if answers::finish(answers.dismiss(controls), rx, &mut deferred, None).await {
                 desk.durations = None;
                 desk.naming = None;
@@ -1825,7 +1825,7 @@ pub(super) async fn listen(
         let delivery = answers.deliver(reply, turn, controls, output, d, &playback);
         answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
         // Written behind the answer, by the trace's own thread.
-        rec.finish();
+        rec.finish(controls.world().as_deref());
     }
 }
 

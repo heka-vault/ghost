@@ -53,6 +53,12 @@ pub const FRAMES: &str = "frames";
 pub const DEFAULT_MAX_MB: u64 = 2048;
 /// A frame withheld for a protected field leaves a marker with this suffix.
 pub const WITHHELD: &str = "withheld";
+/// A picture the worker has encoded and the writer has not yet published:
+/// it becomes a `.png` only once the request it belongs to is written whole.
+pub const PENDING: &str = "pending";
+/// A picture not kept because it was not of the moment it was for (no
+/// current frame): no privacy reason, so the request's words stay.
+pub const NOPICTURE: &str = "nopicture";
 
 /// `$XDG_STATE_HOME/ghost-desktop/trace`, or `~/.local/state/ghost-desktop/trace`.
 pub fn root_from(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
@@ -175,6 +181,41 @@ pub fn withholds(protected: bool, purpose: u32, hint: u32) -> Option<&'static st
     }
 }
 
+/// Why the trace keeps no picture and withholds the request's words, from
+/// the compositor's field records of the moment: unknown records (an
+/// unpaired frame, a refused query) fail closed; a password manager on
+/// screen; or a focused field that [`withholds`].
+pub fn fields_withhold(
+    fields: Option<&[crate::desktop::compositor::Field]>,
+) -> Option<&'static str> {
+    let Some(fields) = fields else {
+        return Some("the field records of that moment were unknown");
+    };
+    if fields.iter().any(|f| f.protected_app()) {
+        return Some("a password manager was on screen");
+    }
+    fields
+        .iter()
+        .filter(|f| f.editing())
+        .find_map(|f| withholds(f.protected_input(), f.purpose, f.hint))
+}
+
+/// A marker the worker could not write: the trace turns itself off, so the
+/// writer keeps no record (it writes only while the switch is there).
+pub fn fail_closed(frames: &Path) {
+    if let Some(root) = frames.parent().and_then(Path::parent) {
+        remove_switch(root);
+    }
+}
+
+/// The switch of the trace a frames folder belongs to is still there.
+pub fn still_on(frames: &Path) -> bool {
+    frames
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|root| root.join(SWITCH).exists())
+}
+
 /// A Ghost Desktop session's identity: the session supervisor (`ghost-session`,
 /// `GHOST_PARENT_PID` with `GHOST_LAUNCHER=session`), else this daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,6 +303,14 @@ pub struct Draft {
     /// Set when a protected field had the keyboard during the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withheld: Option<String>,
+    /// A request to the seat was cut off (Stop, an opener) before it was
+    /// answered: the record was held until the worker answered a later one,
+    /// and the worker's markers up to then count for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// The person said it was wrong before the record was written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flagged: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -477,19 +526,50 @@ impl Trial {
     }
 }
 
+/// A written record the writer still matches the worker's late pictures to.
+struct Placed {
+    start: u64,
+    end: u64,
+    views: Vec<u64>,
+    withheld: bool,
+}
+
 fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
-    while let Ok(job) = rx.recv() {
+    let mut placed: VecDeque<Placed> = VecDeque::new();
+    loop {
+        let job = match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(job) => Some(job),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match job {
-            Job::Record(draft) => {
+            Some(Job::Record(mut draft)) => {
                 let Some(current) = read_current(&root) else {
                     continue;
                 };
-                // Turned off since: the request is not kept.
+                // Turned off since (or a marker could not be written, which
+                // turns it off): the request is not kept.
                 let Some(switch) = read_switch(&root) else {
                     continue;
                 };
                 let dir = root.join(&current.dir);
-                let record = finish(&dir, *draft);
+                // A cut-off request counts the worker's markers up to now:
+                // it was held until the worker answered a later request.
+                if draft.interrupted {
+                    draft.end_ns = draft.end_ns.max(crate::desktop::seat::now_ns());
+                }
+                let (start, end, views) = (draft.start_ns, draft.end_ns, look_views(&draft.seen));
+                let (record, withheld) = finish(&dir, *draft);
+                placed.push_back(Placed {
+                    start,
+                    end,
+                    views,
+                    withheld,
+                });
+                while placed.len() > 32 {
+                    placed.pop_front();
+                }
+                settle(&dir.join(FRAMES), &placed);
                 let line = serde_json::to_string(&record).unwrap_or_default();
                 if private_dir(&dir).is_ok() {
                     let _ = append(&dir.join(RECORDS), &line);
@@ -500,32 +580,73 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
                     switch.max_mb.saturating_mul(1024 * 1024),
                 );
             }
-            Job::Flag(id, session) => {
+            Some(Job::Flag(id, session)) => {
                 let dir = root.join(session);
                 let line = json!({"flag": id, "at": Utc::now().to_rfc3339()}).to_string();
                 if dir.is_dir() {
                     let _ = append(&dir.join(RECORDS), &line);
                 }
             }
-            Job::Sync(done) => {
+            Some(Job::Sync(done)) => {
+                if let Some(current) = read_current(&root) {
+                    settle(&root.join(&current.dir).join(FRAMES), &placed);
+                }
                 let _ = done.send(());
+            }
+            None => {
+                if let Some(current) = read_current(&root) {
+                    settle(&root.join(&current.dir).join(FRAMES), &placed);
+                }
             }
         }
     }
 }
 
-/// The record as written: withheld when a protected field had the keyboard
-/// (the worker's markers say so too), then redacted against the vault.
-fn finish(dir: &Path, mut draft: Draft) -> Value {
+/// Publish or delete the worker's pictures. A picture of a withheld request
+/// is deleted, whenever it was taken in that request and whenever it lands
+/// (one still being encoded comes back pending and goes then). A pending
+/// picture of a request written whole becomes a `.png`. A pending picture
+/// that belongs to no written request and is older than the newest one's end
+/// is an orphan (a discarded piece, a look no request used) and is deleted.
+/// A picture of a request still open stays pending.
+fn settle(frames: &Path, placed: &VecDeque<Placed>) {
+    let newest = placed.back().map(|p| p.end);
+    let pending_ext = format!(".{PENDING}");
+    for e in std::fs::read_dir(frames).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pending = name.ends_with(&pending_ext);
+        if !pending && !name.ends_with(".png") {
+            continue;
+        }
+        let owners: Vec<&Placed> = placed
+            .iter()
+            .filter(|p| belongs(&name, p.start, p.end, &p.views))
+            .collect();
+        if owners.iter().any(|p| p.withheld) {
+            let _ = std::fs::remove_file(e.path());
+        } else if pending && !owners.is_empty() {
+            let png = e.path().with_extension("png");
+            let _ = std::fs::rename(e.path(), png);
+        } else if pending && newest.is_some_and(|end| frame_ns(&name).is_some_and(|ns| ns <= end)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// The record as written, and whether it is withheld: when a protected field
+/// had the keyboard (the coordinator saw it, or the worker's markers say so),
+/// every word is replaced; then everything is redacted against the vault.
+fn finish(dir: &Path, mut draft: Draft) -> (Value, bool) {
     if draft.withheld.is_none() {
         let views = look_views(&draft.seen);
         draft.withheld = withheld_marker(&dir.join(FRAMES), draft.start_ns, draft.end_ns, &views);
     }
+    let withheld = draft.withheld.is_some();
     let mut value = serde_json::to_value(&draft).unwrap_or(Value::Null);
-    if draft.withheld.is_some() {
+    if withheld {
         scrub(&mut value, None);
     }
-    ghost_core::redact::redact_json(&value)
+    (ghost_core::redact::redact_json(&value), withheld)
 }
 
 /// The worker's frame names end `-<node>-<ns>.<ext>`; looks begin `look-<view>-`.
