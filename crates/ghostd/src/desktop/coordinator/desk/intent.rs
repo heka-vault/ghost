@@ -499,6 +499,10 @@ pub(super) struct Decision {
     pub outside: bool,
     pub elapsed: u64,
     pub target: Option<(u64, u64, decide::Risk)>,
+    /// For the trial trace only: why no plan was chosen, and the engine's
+    /// answers by head. Never read by the decision itself.
+    pub why: &'static str,
+    pub heads: Vec<Value>,
 }
 
 struct Votes(Value);
@@ -542,16 +546,70 @@ impl Menu<'_> {
                 special = workspace::open_ended(desk, d, self.words).await;
             }
             if let Some(plan) = special {
-                return Decision {
+                let answer = Decision {
                     plan: Some(plan),
                     elapsed: now_ns() - start,
                     ..Default::default()
                 };
+                self.traced(desk, &answer);
+                return answer;
             }
         }
         let mut answer = self.decide(desk, view, desktop).await;
+        if answer
+            .plan
+            .as_ref()
+            .is_some_and(|p| !dependency::preserves(self.words, p))
+        {
+            answer.why = "the plan dropped a step the words depend on";
+        }
         answer.plan = answer.plan.filter(|p| dependency::preserves(self.words, p));
+        self.traced(desk, &answer);
         answer
+    }
+
+    /// The trial trace's record of this decision: what was offered, what
+    /// the engine answered, what was chosen or why nothing was.
+    fn traced(&self, desk: &Desk, answer: &Decision) {
+        if !desk.trial.active() {
+            return;
+        }
+        desk.trial.understood(json!({
+            "words": self.words,
+            "offered": self.plans.iter().map(|p| p.names.join(" + ")).collect::<Vec<_>>(),
+            "heads": answer.heads,
+            "chosen": answer.plan.as_ref().map(|p| p.names.join(" + ")),
+            "why": if answer.plan.is_some() { "" } else if answer.why.is_empty() && answer.too_long {
+                "the request was too long"
+            } else { answer.why },
+            "cut": answer.cut,
+            "outside": answer.outside,
+            "elapsed_ms": answer.elapsed / 1_000_000,
+            "cutoffs": {"intent": 0.18, "skill": 0.20, "target": 0.45, "complete": 0.80, "limit": 0.7},
+        }));
+    }
+
+    /// Why [`Menu::resolve`] chose nothing, by the same checks in order.
+    fn unresolved(&self, votes: &Votes) -> &'static str {
+        if !addressed(self.words) {
+            return "the words read as literal text, not a request";
+        }
+        if understand::needs_destination(self.words)
+            || understand::pending_duration(self.words).is_some()
+        {
+            return "waiting for the rest of the request";
+        }
+        match votes.pick("intent", 0.18) {
+            None => "the engine abstained: no intent reached its 0.18 cutoff",
+            Some("none") => "the engine chose no action",
+            Some("answer") if self.plans.is_empty() => {
+                "the engine chose an answer, and no procedure was offered"
+            }
+            _ if self.plans.is_empty() => "no reviewed procedure was offered for these words",
+            _ => {
+                "no offered procedure was chosen (skill under its cutoff, or a target that did not bind)"
+            }
+        }
     }
 
     async fn decide(&self, desk: &Desk, view: &View, desktop: Option<&world::Desktop>) -> Decision {
@@ -562,6 +620,8 @@ impl Menu<'_> {
             outside: false,
             elapsed: 0,
             target: None,
+            why: "",
+            heads: Vec::new(),
         };
         if let [plan] = self.plans.as_slice()
             && (plan.pause_after.is_some()
@@ -646,9 +706,28 @@ impl Menu<'_> {
             {
                 answer.plan = self.plans.first().cloned()
             }
+            answer.why = if desk.jev.is_none() {
+                "no decision engine is configured"
+            } else if self.plans.is_empty() {
+                "no reviewed procedure was offered, and the engine gave no answer"
+            } else {
+                "the decision engine gave no answer"
+            };
             return answer;
         };
         let votes = Votes(Value::Object(rows));
+        if desk.trial.active() {
+            answer.heads = votes
+                .0
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, row)| row.get("choice").is_some())
+                .map(|(head, row)| {
+                    json!({"head": head, "choice": row["choice"], "confidence": row["confidence"]})
+                })
+                .collect();
+        }
         #[cfg(test)]
         if std::env::var_os("INTENT_DEBUG").is_some() {
             let heads = [
@@ -682,6 +761,7 @@ impl Menu<'_> {
         let waiting = votes.pick("complete", 0.80) == Some("waiting");
         let Some(mut plan) = self.resolve(&picture, &votes, view) else {
             answer.cut |= waiting;
+            answer.why = self.unresolved(&votes);
             return answer;
         };
         // Jev sees [literal] in place of private speech. A complete
@@ -691,12 +771,14 @@ impl Menu<'_> {
         if let Some(limit) = votes.pick("limit", 0.7).filter(|s| *s != "none")
             && (limit == "other" || !plan.permits(limit))
         {
+            answer.why = "the engine heard a limit the plan does not keep";
             return answer;
         }
         if understand::limits(self.words)
             .iter()
             .any(|l| !plan.permits(l))
         {
+            answer.why = "the words carry a limit the plan does not keep";
             return answer;
         }
         if let Some((step, _)) = plan.steps.first_mut()
@@ -727,6 +809,7 @@ impl Menu<'_> {
                     .and_then(|i| picture.windows.get(i))
                     .map(|w| w.id);
                 if !bind_window(b, d, id) {
+                    answer.why = "binding: no window matched the words";
                     return answer;
                 }
             }
@@ -741,6 +824,7 @@ impl Menu<'_> {
                     snapshot::object(&phrase),
                     chosen.map(|a| a.desktop_id.as_str()),
                 ) else {
+                    answer.why = "binding: no installed app, site or folder matched";
                     return answer;
                 };
                 b.binding = Some(Binding::Launch(open));

@@ -1318,8 +1318,13 @@ impl Coordinator {
             let [_, _, stop, _] = seat.0;
             super::compositor::Stop::from_fd(stop)
         });
+        let mut desk = desk::Desk::new(jev);
+        if seat_stop.is_some() {
+            // Ghost's own session: the operator's trial trace switch.
+            desk.trial = desk::trace::Recorder::start();
+        }
         Self {
-            desk: desk::Desk::new(jev),
+            desk,
             mode: Mode::Off,
             opening: None,
             controls: Local {

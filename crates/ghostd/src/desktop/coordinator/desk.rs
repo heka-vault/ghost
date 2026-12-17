@@ -20,6 +20,7 @@ mod hear;
 mod intent;
 mod meeting;
 mod snapshot;
+pub(super) mod trace;
 use crate::desktop::output as answers;
 use crate::desktop::world;
 #[cfg(test)]
@@ -139,6 +140,8 @@ struct Early {
 pub(crate) struct Desk {
     pub(crate) jev: Option<Arc<dyn Jev>>,
     pub(crate) traces: Option<mpsc::UnboundedSender<Trace>>,
+    /// The operator's trial trace (`desktop::trial`); inert unless it is on.
+    pub(crate) trial: trace::Recorder,
     turn: u64,
     step: u64,
     epoch: u64,
@@ -190,6 +193,7 @@ impl Desk {
         Self {
             jev,
             traces: None,
+            trial: trace::Recorder::default(),
             turn: 0,
             step: 0,
             epoch: 1,
@@ -1412,6 +1416,20 @@ pub(super) async fn listen(
     mut partials: Option<PartialWatch>,
     desk: &mut Desk,
 ) -> Option<PassiveWake> {
+    // The trial trace records every seat request while its switch is on.
+    let rec = desk.trial.clone();
+    let mut traced;
+    let controls: &mut dyn Controls = if rec.enabled() {
+        traced = trace::Traced {
+            inner: controls,
+            rec: rec.clone(),
+        };
+        &mut traced
+    } else {
+        controls
+    };
+    let mut switch = tokio::time::interval(Duration::from_secs(2));
+    switch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     desk.warm(controls).await;
     // The first request needs the desktop model (focus, a text field). In
     // Ghost's session the seat worker starts now, not on that request.
@@ -1466,6 +1484,10 @@ pub(super) async fn listen(
                 }
                 continue;
             }
+            _ = switch.tick(), if rec.enabled() => {
+                follow(desk, controls).await;
+                continue;
+            }
             _ = tokio::time::sleep(Duration::from_millis(100)), if desk.passage.is_some() => {
                 if let Some((when, reply)) = desk.retire_moved_passage(controls).await {
                     moved_at = Some(when);
@@ -1491,6 +1513,10 @@ pub(super) async fn listen(
             eprintln!("e2e heard: {:?}", heard.words.as_str());
             HEARD.lock().unwrap().push(heard.words.to_string());
         }
+        if rec.enabled() {
+            follow(desk, controls).await;
+            rec.begin(&heard, controls.world().as_deref());
+        }
         // Intercept even command-shaped sentences before the router,
         // confirmation classifier, clause gatherer or a remote question.
         let mut literal_end = None;
@@ -1504,6 +1530,7 @@ pub(super) async fn listen(
             {
                 Ok(passage::Endpoint::Consumed) => {
                     desk.passage_progress(&heard, None);
+                    rec.discard();
                     continue;
                 }
                 // Only a draft that a request ended has a trace of its own.
@@ -1530,7 +1557,10 @@ pub(super) async fn listen(
             )
             .await
             {
-                Some(dictation::Piece::More) => continue,
+                Some(dictation::Piece::More) => {
+                    rec.discard();
+                    continue;
+                }
                 Some(dictation::Piece::Stop) => {
                     desk.bubbles = 0;
                     literal_end = Some(desk.stopped(controls, &heard, false));
@@ -1552,7 +1582,35 @@ pub(super) async fn listen(
         } else {
             None
         };
+        // "Ghost, that was wrong": only while the trial trace is on. It
+        // flags the request before in the trace and changes nothing else.
+        if control.is_none()
+            && literal.is_none()
+            && literal_end.is_none()
+            && rec.active()
+            && trace::is_flag(&super::normalize(&strip_address(&heard.words)))
+        {
+            let line = if rec.flag().is_some() {
+                trace::FLAGGED
+            } else {
+                trace::NOTHING_TO_FLAG
+            };
+            let playback = d.stop.child_token();
+            let _cancel_on_drop = playback.clone().drop_guard();
+            let delivery = answers.deliver(
+                Reply::classified(line, Kind::Receipt),
+                answers::Turn::Reply,
+                controls,
+                output,
+                d,
+                &playback,
+            );
+            answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
+            continue;
+        }
         if matches!(control, Some(answers::Control::Dismiss)) {
+            rec.route("control");
+            rec.finish();
             if answers::finish(answers.dismiss(controls), rx, &mut deferred, None).await {
                 desk.durations = None;
                 desk.naming = None;
@@ -1607,9 +1665,15 @@ pub(super) async fn listen(
         let mut stopped = None;
         let reply = match route(&heard.words, None) {
             _ if literal_end.is_some() || control.is_some() => {
+                rec.route(if control.is_some() {
+                    "control"
+                } else {
+                    "literal end"
+                });
                 literal_end.unwrap_or_else(|| Reply::classified("", Kind::VisibleSuccess))
             }
             Action::Stop(_) => {
+                rec.route("stop");
                 stopped = Some(true);
                 let reply = desk.stopped(controls, &heard, false);
                 if let Some(b) = d.late.voice_bridge.get() {
@@ -1636,7 +1700,10 @@ pub(super) async fn listen(
                 *mode = Mode::Navigation;
                 Reply::classified("Desktop commands are on.", Kind::Receipt)
             }
-            _ if *mode == Mode::Paused => continue,
+            _ if *mode == Mode::Paused => {
+                rec.discard();
+                continue;
+            }
             Action::Note(kind, first) if first.trim().is_empty() && literal.is_none() => {
                 return Some(PassiveWake::Note(kind, first));
             }
@@ -1656,6 +1723,7 @@ pub(super) async fn listen(
                             | Action::Terminal(_)
                     )
                 {
+                    rec.route("navigate");
                     let reply = navigate(controls, other, None).await;
                     if reply.line == super::HELP
                         && !matches!(route(&heard.words, None), Action::Help)
@@ -1665,6 +1733,11 @@ pub(super) async fn listen(
                         reply
                     }
                 } else {
+                    rec.route(if literal.is_some() {
+                        "literal"
+                    } else {
+                        "natural"
+                    });
                     let finished = {
                         let traces = desk.traces.clone();
                         let work = async {
@@ -1742,10 +1815,27 @@ pub(super) async fn listen(
         } else {
             answers::Turn::Reply
         };
+        rec.shown(&reply);
         let playback = d.stop.child_token();
         let _cancel_on_drop = playback.clone().drop_guard();
         let delivery = answers.deliver(reply, turn, controls, output, d, &playback);
         answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
+        // Written behind the answer, by the trace's own thread.
+        rec.finish();
+    }
+}
+
+/// Follow the operator's trace switch; draw a short receipt when it turns on.
+async fn follow(desk: &mut Desk, controls: &mut dyn Controls) {
+    if desk.trial.poll(&mut desk.traces) == crate::desktop::trial::Change::TurnedOn {
+        let _ = controls
+            .seat(Request::Answer(answers::Drawing::Show {
+                kind: world::DrawnKind::Receipt,
+                text: trace::TRACE_ON.into(),
+                geometry: Vec::new(),
+                lifetime_ms: 3000,
+            }))
+            .await;
     }
 }
 
@@ -1937,7 +2027,7 @@ mod tests {
         pub(super) desktop: Option<Arc<world::Desktop>>,
         pub(super) inspected: Vec<Scope>,
         pub(super) cancels: usize,
-        label: String,
+        pub(super) label: String,
         memory: Option<crate::desktop::memory::Memory>,
         pub(super) typed: Vec<String>,
         pub(super) dialog: Option<Arc<world::Desktop>>,

@@ -9,3 +9,4 @@ window#waybar { background-color: #131e2a; color: #eaf2fb; }
 #custom-lock { padding-right: 16px; color: #85e2d0; }
 #taskbar button { padding: 0 8px; margin: 6px 1px; border: 0; border-radius: 7px; box-shadow: none; }
 #taskbar button.active, #taskbar button:hover { background: #345064; }
+#custom-trace { padding: 0 12px; color: #102830; background: #ffb86c; border-radius: 8px; margin: 6px 4px; }

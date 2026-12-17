@@ -780,6 +780,21 @@ async fn no_tool_makes_a_yes_or_a_no_stick() {
 }
 
 #[tokio::test]
+async fn no_tool_reaches_the_desktop_trace() {
+    // Ghost Desktop's trial trace is the operator's command only (`ghostd desktop-trace`):
+    // no tool of Ghost's own app, and so no outside client, turns it on, reads it or names it.
+    let w = world().await;
+    for t in w.server.tools() {
+        let n = t.name.to_lowercase();
+        assert!(!n.contains("trace") && !n.contains("trial"), "{n}");
+        let about = t.description.as_deref().unwrap_or_default().to_lowercase();
+        for words in ["desktop trace", "desktop-trace", "trial trace"] {
+            assert!(!about.contains(words), "{n}: {about}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn no_tool_reads_or_writes_the_other_tools_on_this_computer() {
     // ADR 0068: what Claude Code, Cursor and Codex keep is read, imported and written by
     // the operator's own click or `ghostd setup`, never by an agent: no tool for it, and

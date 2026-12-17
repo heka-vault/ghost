@@ -481,6 +481,8 @@ fn the_readme_lists_every_path_of_the_by_hand_list() {
         "~/.local/state/ghost",
         "$XDG_RUNTIME_DIR/ghost",
         "~/.cursor/mcp.json.ghost-backup-*",
+        // The desktop trial trace: what was heard and pictures of the screen.
+        "~/.local/state/ghost-desktop/trace",
     ] {
         assert!(list.iter().any(|p| p == want), "{want}: {list:?}");
     }
@@ -499,4 +501,23 @@ fn the_readme_lists_every_path_of_the_by_hand_list() {
         );
     }
     assert!(list.contains("secret-tool clear application ghost ghost passwords-vault-key"));
+}
+
+#[test]
+fn the_desktop_trace_is_the_persons_data_and_named_for_removal() {
+    let home = Path::new("/home/person");
+    let mut env = BTreeMap::new();
+    env.insert("XDG_STATE_HOME".to_string(), "/srv/state".to_string());
+    let p = Places::standard(home, &env);
+    let items = inventory(&p, &FilesOnly);
+    let it = items
+        .iter()
+        .find(|i| i.key == "desktop-trace")
+        .expect("the trace is listed");
+    assert_eq!(
+        it.category,
+        Category::Data,
+        "asked about with the data, No by default"
+    );
+    assert_eq!(it.paths, [PathBuf::from("/srv/state/ghost-desktop/trace")]);
 }

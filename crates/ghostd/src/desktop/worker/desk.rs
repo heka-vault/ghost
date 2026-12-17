@@ -364,6 +364,23 @@ impl Desk {
             began.elapsed().as_millis()
         ));
         self.debug_frames(&format!("after-{kind}"));
+        if !matches!(
+            kind,
+            "look" | "bubble" | "answer" | "desktop" | "holds" | "action view" | "compose"
+        ) && let Some(dir) = trial_frames()
+        {
+            for node in self.capture.nodes() {
+                if let Some(f) = self.frame(node) {
+                    trial_frame(
+                        &dir,
+                        &format!("after-{kind}"),
+                        node,
+                        f,
+                        self.label_areas(node),
+                    );
+                }
+            }
+        }
         reply
     }
 
@@ -1203,7 +1220,19 @@ impl Desk {
             labels.len(),
             snapshots.len()
         ));
+        let trial = trial_frames();
         for s in &snapshots {
+            if let Some(dir) = &trial
+                && let Some(f) = frames.get(&s.node)
+            {
+                trial_frame(
+                    dir,
+                    &format!("look-{}", self.views + 1),
+                    s.node,
+                    f.clone(),
+                    masks[&s.node].clone(),
+                );
+            }
             debug(format_args!(
                 "look: output {} text {:?}, {} shapes, {} named",
                 s.node,
@@ -2663,6 +2692,63 @@ fn buffer_rect(stamp: &Stamp, [x, y, w, h]: [i32; 4]) -> Option<[u32; 4]> {
 /// Protected rectangles are painted over first: what the compositor
 /// reported, rows of bullets, and the fields of labels naming a secret, so
 /// no protected pixels reach the ledger.
+/// The trial trace's frames folder while the operator's switch is on
+/// (`desktop::trial`); off, one failed `stat`.
+fn trial_frames() -> Option<std::path::PathBuf> {
+    static ROOT: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    crate::desktop::trial::frames_dir(ROOT.get_or_init(crate::desktop::trial::root).as_deref()?)
+}
+
+/// Frames being encoded for the trace now; past this many, one is skipped
+/// rather than queued behind the person's next request.
+static TRIAL_WRITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Keep one plain view for the trial trace, as the debug frames are kept
+/// (protected areas and secret labels painted over), encoded and written on
+/// a thread of its own: nothing on the request's path waits for it. While a
+/// protected field has the keyboard (a password or PIN, hidden or sensitive
+/// text, or what may be a one-time code) no picture is kept, only a marker
+/// saying why.
+fn trial_frame(
+    dir: &std::path::Path,
+    what: &str,
+    node: u32,
+    frame: Arc<Frame>,
+    labelled: Vec<[u32; 4]>,
+) {
+    use crate::desktop::trial;
+    let name = format!("{what}-{node}-{}", now_ns());
+    if let Some(why) = frame
+        .fields()
+        .into_iter()
+        .flatten()
+        .filter(|f| f.editing())
+        .find_map(|f| trial::withholds(f.protected_input() || f.protected_app(), f.purpose, f.hint))
+    {
+        let _ = trial::private_file(
+            &dir.join(format!("{name}.{}", trial::WITHHELD)),
+            why.as_bytes(),
+        );
+        return;
+    }
+    if TRIAL_WRITING.fetch_add(1, Ordering::Relaxed) >= 4 {
+        TRIAL_WRITING.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
+    let dir = dir.to_path_buf();
+    let spawned = std::thread::Builder::new()
+        .name("trace-frame".into())
+        .spawn(move || {
+            if let Some(png) = plain_png(&frame, &labelled) {
+                let _ = trial::private_file(&dir.join(format!("{name}.png")), &png);
+            }
+            TRIAL_WRITING.fetch_sub(1, Ordering::Relaxed);
+        });
+    if spawned.is_err() {
+        TRIAL_WRITING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn plain_png(frame: &Frame, labelled: &[[u32; 4]]) -> Option<Vec<u8>> {
     let [w, h] = frame.size();
     let mut pixels = frame.pixels().to_vec();

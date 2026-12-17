@@ -34,6 +34,7 @@ pub mod structure;
 pub mod targets;
 pub mod terminal;
 pub mod textinput;
+pub mod trial;
 pub mod vision;
 pub mod windows;
 pub mod worker;

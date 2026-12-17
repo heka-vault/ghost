@@ -2,7 +2,7 @@
   "layer": "top", "position": "top", "height": 42, "spacing": 5,
   "modules-left": ["custom/apps", "sway/workspaces", "custom/files", "custom/terminal", "wlr/taskbar"],
   "modules-center": [],
-  "modules-right": ["tray", "network", "pulseaudio", "battery", "custom/display", "clock", "custom/lock"],
+  "modules-right": ["custom/trace", "tray", "network", "pulseaudio", "battery", "custom/display", "clock", "custom/lock"],
   "custom/apps": {"format": "   Apps", "on-click": "fuzzel", "tooltip": false},
   "custom/files": {"format": "", "on-click": "nautilus --new-window", "tooltip": false},
   "custom/terminal": {"format": "", "on-click": "foot", "tooltip": false},
@@ -23,5 +23,9 @@
   "battery": {"format": "  {capacity}%", "format-charging": "  {capacity}%"},
   "tray": {"icon-size": 18, "spacing": 10},
   "custom/display": {"format": "", "on-click": "wdisplays", "tooltip": false},
+  "custom/trace": {
+    "exec": "test -e \"${XDG_STATE_HOME:-$HOME/.local/state}/ghost-desktop/trace/switch\" && echo '● Trace on' || echo ''",
+    "interval": 3, "tooltip-format": "Ghost is keeping a desktop trace (ghostd desktop-trace off)"
+  },
   "custom/lock": {"format": "", "on-click": "swaylock -c 131e2a", "tooltip": false}
 }
