@@ -3,7 +3,6 @@
 //! a fresh desktop request. Only the confirmed text span goes to Compose.
 use super::*;
 use seat::{Compose, FieldRef, TypedText};
-use serde_json::json;
 use std::sync::LazyLock;
 
 pub(super) struct Passage {
