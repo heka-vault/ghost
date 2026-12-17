@@ -49,14 +49,15 @@ REAL_EXPECTED = {
     "real_terminal": "A new foot process",
     "real_run": "The command ran: ~/hello exists",
     "real_close_window": "The terminal's process ends",
-    "real_editor_again": "A new Text Editor window",
+    "real_editor_again": "A Text Editor window open (new, or the open one brought forward)",
     "real_line_again": "Nothing saved while dictation is still open",
     "real_line_again_done": "Ghost reports the dictated line typed (seen in the saved file next)",
     "real_save_close": "A new saved file holding “A second note” and the editor closed",
     "real_files": "A new Files window",
     "real_browser": "A new Firefox process",
     "real_search": "The stand-in search page served the words new shoes",
-    "real_site": "The stand-in shoe shop page served",
+    "real_site": "The stand-in shoe shop page served (a site named in Ghost's site list)",
+    "real_site_domain": "The stand-in shoe shop page served (the domain spelled out)",
     "real_apps_show": "The application list drawn on screen",
     "real_apps_ask": "The application list drawn on screen (silent unless asked for words)",
 }
@@ -92,8 +93,11 @@ def holding(world, words, start=None):
 
 
 def real_matches(name, journal, attached, world, start, shown=None):
-    if name in ("real_editor", "real_editor_again"):
+    if name == "real_editor":
         return opened(world, start, "TextEditor")
+    if name == "real_editor_again":
+        # Ghost brings a running editor forward rather than open a second.
+        return world.get("windows", {}).get("TextEditor", 0) >= 1
     if name in ("real_line", "real_line_again"):
         return attached and world["texts"] == start["texts"]
     if name in ("real_line_done", "real_line_again_done"):
@@ -122,10 +126,9 @@ def real_matches(name, journal, attached, world, start, shown=None):
         return any(
             line.startswith("search.test ") and "new" in line and "shoes" in line for line in new
         )
-    if name == "real_site":
-        return any(
-            line.startswith("shoeshop.test ") for line in world["sites"][len(start["sites"]) :]
-        )
+    if name in ("real_site", "real_site_domain"):
+        new = world["sites"][len(start["sites"]) :]
+        return any(line.startswith("shoeshop.test ") for line in new)
     if name in SHOWN:
         return bool(shown) and (shown[2] - shown[0]) * (shown[3] - shown[1]) >= SHOWN_AREA
     raise ValueError(name)
@@ -262,7 +265,14 @@ def step(out, name, text, width, began):
     vm("play", ROOT / "speech" / f"{name}.wav")
     start = time.monotonic()
     elapsed = first_event = None
-    while time.monotonic() - start < 11 and name not in SHOWN:
+    while time.monotonic() - start < 11:
+        if name in SHOWN:
+            # What the compositor draws: QEMU's frame, polled as the others are.
+            region = shown_region(out, name, keep=True)
+            if matches(name, width=width, shown=region, **delta(before, observe())):
+                elapsed = round((time.monotonic() - start) * 1000)
+                break
+            continue
         time.sleep(0.65)
         change = delta(before, observe())
         if first_event is None and any(change["events"].values()):
@@ -274,10 +284,16 @@ def step(out, name, text, width, began):
     # the next request is not played over Ghost's reply.
     time.sleep(3)
     quiet = wait_quiet(out / "speaker.wav")
+    # A visible success is silent, so quiet alone does not say Ghost is done.
+    # The real-install checks also wait for the seat's activity to settle.
+    settle = wait_settled() if name in REAL else None
     change = delta(before, observe())
     if name in SHOWN:
         change["shown"] = shown_region(out, name)
     passed = matches(name, width=width, **change)
+    if name in SHOWN and elapsed is not None:
+        # Drawn while polled: a list hidden again since still showed.
+        passed = True
     if name == "wake":
         change["events"] = before["events"]
     if name == "find":
@@ -291,11 +307,12 @@ def step(out, name, text, width, began):
         first_event_ms=first_event,
         played=played,
         quiet_wait_ms=quiet,
+        settle_ms=settle,
         **change,
     )
 
 
-def shown_region(out, name):
+def shown_region(out, name, keep=False):
     """What QEMU's frame shows changed since the request was played, or None."""
     from PIL import Image, ImageChops
 
@@ -307,8 +324,23 @@ def shown_region(out, name):
             Image.open(before).convert("RGB"), Image.open(after).convert("RGB")
         ).getbbox()
     finally:
-        before.unlink(missing_ok=True)
+        if not keep:
+            before.unlink(missing_ok=True)
         after.unlink(missing_ok=True)
+
+
+def wait_settled(still=2.5, limit=20):
+    """Wait until the seat worker has logged nothing new for `still` seconds. Returns ms."""
+    began = time.monotonic()
+    seen, since = None, time.monotonic()
+    while time.monotonic() - began < limit:
+        count = len(observe()["lines"])
+        if count != seen:
+            seen, since = count, time.monotonic()
+        elif time.monotonic() - since >= still:
+            break
+        time.sleep(0.5)
+    return round((time.monotonic() - began) * 1000)
 
 
 def changed(boxes):
