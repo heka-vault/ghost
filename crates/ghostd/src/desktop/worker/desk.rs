@@ -1588,7 +1588,23 @@ impl Desk {
             .fields_at(stamp)
             .ok()
             .and_then(|f| focused_field(&stamp, receipt.keyboard, &f));
-        let Ok(pressed_box) = press_box(rect, label, field.map(|f| f.visible)) else {
+        // A field's record covers its whole surface (every toolkit reports
+        // the window's surface, not the field): the field itself is the
+        // outlined box in the window's pixels that holds its caret.
+        let field_box = field.and_then(|f| {
+            let caret = f.caret?;
+            let [fw, _] = before.0.size();
+            field_around(
+                &super::super::vision::field::outlined(before.0.pixels(), fw, f.visible),
+                caret,
+            )
+        });
+        if field.is_some_and(|f| f.caret.is_some()) && field_box.is_none() {
+            debug(format_args!(
+                "click: the focused field's caret is in no outlined box; field unknown, press as found"
+            ));
+        }
+        let Ok(pressed_box) = press_box(rect, label, field_box) else {
             debug(format_args!(
                 "click: the press point is in the focused field and the control's own words are too; nothing pressed"
             ));
@@ -1604,7 +1620,13 @@ impl Desk {
             return Done::refused(Outcome::Changed);
         };
         let pixel = [x + w / 2, y + h / 2];
-        let caret: Vec<[u32; 4]> = field.and_then(|f| f.caret).into_iter().collect();
+        // Not effects of a press: the caret blinking, and anything inside the
+        // focused field's own box (a send is proved by its own receipt).
+        let caret: Vec<[u32; 4]> = field
+            .and_then(|f| f.caret)
+            .into_iter()
+            .chain(field_box.filter(|b| *b != pressed_box))
+            .collect();
         let target = logical(&stamp, pixel);
         let surface = receipt
             .stack
@@ -2469,6 +2491,18 @@ fn focused_field(stamp: &Stamp, keyboard: u64, fields: &[Field]) -> Option<Focus
     Some(FocusedRects { visible, caret })
 }
 
+/// The focused field's own box: the smallest outlined box that holds the
+/// middle of its caret.
+fn field_around(outlined: &[[u32; 4]], caret: [u32; 4]) -> Option<[u32; 4]> {
+    let [cx, cy, cw, ch] = caret;
+    let [mx, my] = [cx + cw / 2, cy + ch / 2];
+    outlined
+        .iter()
+        .filter(|[x, y, w, h]| mx >= *x && my >= *y && mx < x + w && my < y + h)
+        .min_by_key(|[_, _, w, h]| u64::from(*w) * u64::from(*h))
+        .copied()
+}
+
 /// Where to press a control at `rect` whose read words are at `label`,
 /// given the focused field's `visible` rectangle. A press point in the
 /// field is meant for the field only when the control is the field (its
@@ -3013,6 +3047,38 @@ mod tests {
             ("no field has the keyboard", merged, words, None, Ok(merged)),
         ] {
             assert_eq!(press_box(rect, label, field), want, "{name}");
+        }
+    }
+
+    /// Every toolkit's FIELDS record covers its whole surface (fields_lab,
+    /// 17 December): the field is the outlined box holding the caret.
+    #[test]
+    fn the_focused_field_is_the_outlined_box_holding_its_caret() {
+        let page = [26, 31, 748, 538];
+        let textarea = [34, 291, 182, 36];
+        let button = [216, 312, 86, 22];
+        let merged = [34, 291, 268, 43];
+        for (name, boxes, caret, want) in [
+            (
+                "the textarea holds the caret",
+                vec![page, textarea, button],
+                [109, 311, 5, 19],
+                Some(textarea),
+            ),
+            (
+                "the smallest box that holds it",
+                vec![page, merged, textarea],
+                [109, 311, 5, 19],
+                Some(textarea),
+            ),
+            (
+                "a caret in no box",
+                vec![textarea, button],
+                [500, 500, 5, 19],
+                None,
+            ),
+        ] {
+            assert_eq!(field_around(&boxes, caret), want, "{name}");
         }
     }
 
