@@ -117,8 +117,9 @@ fn action(words: &str) -> Action {
 /// Routing order. The first family that claims the words takes them:
 ///
 ///  1. A leading "Ghost" is stripped, never one inside the text.
-///  2. Global controls, whole phrases only, local and first: stop, cancel,
-///     stop reading, stop listening, pause and resume commands, exit.
+///  2. Global controls, whole utterances only, local and first: stop, cancel,
+///     stop reading, the pause (`hold::pauses`: stop listening, hang on, give
+///     me a minute), turning the microphone off, resume commands, exit.
 ///  3. Dictation openings ("take a note", "write this down", "dictate this").
 ///     The rest is literal text for dictation, whatever it says.
 ///  4. Anchored notes ("pin a note here saying ...", "list notes"). A
@@ -161,8 +162,11 @@ fn route(words: &str, adaptive: Option<&AdaptiveController>) -> Action {
     match core {
         "stop" | "cancel" => return Action::Stop(Instant::now()),
         "stop reading" | "stop speaking" | "stop talking" => return Action::Quiet,
+        // "Stop listening", "hang on", "give me a minute": the pause, which
+        // voice can undo (`hold`, ADR 0082 as amended 2026-12-17). Closing the
+        // microphone stays its own request.
+        phrase if super::hold::pauses(phrase) => return Action::Pause,
         phrase if ghost_voice::intents::STOP_LISTENING.contains(&phrase) => return Action::Off,
-        "pause commands" => return Action::Pause,
         "resume commands" => return Action::Resume,
         "exit desktop mode" | "leave desktop mode" => return Action::Exit,
         _ => {}
@@ -1322,6 +1326,8 @@ impl Coordinator {
         if seat_stop.is_some() {
             // Ghost's own session: the operator's trial trace switch.
             desk.trial = desk::trace::Recorder::start();
+            // Ghost's own session: the drawn state in its top layer.
+            desk.state = Arc::new(super::state::Mark::session());
         }
         Self {
             desk,
@@ -1401,6 +1407,9 @@ impl Coordinator {
         let listener = lock(&d.listener).clone()?;
         let manual = lock(&d.manual).clone()?;
         if d.mic.is_off() || d.stop.is_cancelled() {
+            if d.mic.is_off() {
+                self.desk.state.set(super::state::State::MicOff);
+            }
             return None;
         }
         if self.controls.seat_mode() {
@@ -1411,6 +1420,7 @@ impl Coordinator {
                 listener.commands_with_partials(crate::wake::PartialConfig::default())
             else {
                 tracing::warn!("desktop: microphone unavailable");
+                self.desk.state.set(super::state::State::NoMic);
                 return None;
             };
             return tokio::select! {

@@ -16,6 +16,7 @@ pub mod electron;
 pub mod evidence;
 pub mod fusion;
 pub mod hands;
+pub mod hold;
 pub mod input;
 #[cfg(test)]
 mod lab;
@@ -30,6 +31,7 @@ pub mod reader;
 mod screen;
 pub mod seat;
 pub mod shell;
+pub mod state;
 pub mod structure;
 pub mod targets;
 pub mod terminal;

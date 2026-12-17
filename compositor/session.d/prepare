@@ -11,6 +11,7 @@ cp "$here/config" sway/config
 cp "$here/outputs" sway/outputs.example
 cp "$here/waybar.jsonc" waybar/config.jsonc
 cp "$here/style.css" waybar/style.css
+cp "$here/ghost-state.jsonc" "$here/ghost-state.css" waybar/
 cp "$here/fuzzel.ini" fuzzel/
 cp "$here/mako" mako/config
 cp "$here/foot.ini" foot/

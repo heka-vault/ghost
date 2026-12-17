@@ -34,6 +34,15 @@ impl Feedback for Voice {
 /// One desk session over `said`, two seconds apart. Returns the seat: what
 /// it drew and pressed.
 async fn session(said: &[&str], desktop: world::Desktop) -> (Seat, tempfile::TempDir) {
+    let (seat, _, tmp) = with_mark(said, desktop).await;
+    (seat, tmp)
+}
+
+/// [`session`], with the drawn state's history.
+async fn with_mark(
+    said: &[&str],
+    desktop: world::Desktop,
+) -> (Seat, Arc<crate::desktop::state::Mark>, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();
     let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
     let mut seat = Seat::default();
@@ -41,6 +50,10 @@ async fn session(said: &[&str], desktop: world::Desktop) -> (Seat, tempfile::Tem
     seat.desktop = Some(Arc::new(desktop));
     let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
     desk.warmed = true;
+    let mark = Arc::new(crate::desktop::state::Mark::at(Some(
+        tmp.path().join("run").join("ghost-desktop").join("state"),
+    )));
+    desk.state = mark.clone();
     let (tx, mut rx) = mpsc::channel(1);
     let mut mode = Mode::Navigation;
     let mut voice = Voice;
@@ -57,7 +70,7 @@ async fn session(said: &[&str], desktop: world::Desktop) -> (Seat, tempfile::Tem
         ),
         script
     );
-    (seat, tmp)
+    (seat, mark, tmp)
 }
 
 const ELEPHANT: &str = "Ghost, make the purple elephant dance on the ceiling.";
@@ -113,4 +126,86 @@ async fn the_heard_words_are_not_drawn_over_a_protected_field() {
         "{texts:?}"
     );
     assert!(!texts.iter().any(|t| t.contains("elephant")));
+}
+
+const CANARY: &str = "zebracanary9K31";
+
+fn holding(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            holding(&p, out);
+        } else if std::fs::read(&p)
+            .is_ok_and(|b| b.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
+        {
+            out.push(p);
+        }
+    }
+}
+
+/// The pause that voice can undo: "stop listening" holds; talk while paused,
+/// the name inside it included, is dropped and kept nowhere; "Ghost, I'm back"
+/// resumes and is itself dropped; the next request runs. The mark follows.
+#[tokio::test(start_paused = true)]
+async fn a_pause_holds_until_the_person_comes_back_and_keeps_nothing_heard() {
+    use crate::desktop::state::State;
+    let talk = format!("Tell {CANARY} I'm back in five minutes.");
+    let name = format!("Ghost, read me the {CANARY} letter.");
+    let story = format!("Ghost stories about {CANARY} are the best.");
+    let (seat, mark, tmp) = with_mark(
+        &[
+            "Stop listening.",
+            &talk,
+            &name,
+            &story,
+            "Ghost, I'm back.",
+            "Click Review.",
+            "Exit desktop mode.",
+        ],
+        world::Desktop::default(),
+    )
+    .await;
+    let mut found = Vec::new();
+    holding(tmp.path(), &mut found);
+    assert!(
+        found.is_empty(),
+        "words heard while paused were kept: {found:?}"
+    );
+    let drawn: Vec<&str> = seat.drawn.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(drawn.contains(&super::PAUSED), "{drawn:?}");
+    assert!(drawn.contains(&super::RESUMED), "{drawn:?}");
+    assert!(!drawn.iter().any(|t| t.contains(CANARY)), "{drawn:?}");
+    assert_eq!(
+        seat.presses.lock().unwrap().len(),
+        1,
+        "the request after resume ran"
+    );
+    assert_eq!(
+        seat.cancels, 1,
+        "the pause cancelled work in flight as Stop does"
+    );
+    let shown = mark.shown.lock().unwrap().clone();
+    assert_eq!(
+        shown,
+        [
+            State::Listening,
+            State::Working,
+            State::Paused,
+            State::Listening,
+            State::Working,
+            State::Listening,
+            State::Working,
+            State::Away,
+        ],
+        "{shown:?}"
+    );
+}
+
+/// Turning the microphone off is its own request: capture is released and
+/// the mark says so.
+#[tokio::test(start_paused = true)]
+async fn turning_the_microphone_off_is_not_the_pause() {
+    use crate::desktop::state::State;
+    let (_, mark, _tmp) = with_mark(&["Turn the microphone off."], world::Desktop::default()).await;
+    assert_eq!(mark.current(), Some(State::MicOff));
 }

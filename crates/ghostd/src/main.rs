@@ -72,6 +72,12 @@ fn main() -> anyhow::Result<()> {
         println!("{}", ghostd::desktop::compositor::ABI);
         return Ok(());
     }
+    // Ghost Desktop's drawn state, for the session's top layer: it follows one
+    // file and needs no settings, log, vault or session descriptors.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("desktop-state")) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(ghostd::desktop::state::cli(&args, &mut std::io::stdout()));
+    }
     // Ghost's own session hands its owner four descriptors at 80–83. Take
     // them before any thread or child exists (compositor/README.md).
     if ghostd::desktop::compositor::adopt() {
@@ -267,7 +273,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(other) => anyhow::bail!(
-            "unknown command {other:?}; commands: run, status, wake, say, sleep, listening, dictate, check, models, echo-cancel, command, reports, debug-audio, desktop-trace, diagnose, push, latency, llm, perf, restore-volumes, passwords, mcp, voice, setup, uninstall, api-schema, version"
+            "unknown command {other:?}; commands: run, status, wake, say, sleep, listening, dictate, check, models, echo-cancel, command, reports, debug-audio, desktop-trace, desktop-state, diagnose, push, latency, llm, perf, restore-volumes, passwords, mcp, voice, setup, uninstall, api-schema, version"
         ),
     }
 }

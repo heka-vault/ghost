@@ -389,6 +389,23 @@ def launch(directory):
                 children.append(spawn(argv))
             except OSError as error:
                 print(f"Could not start {argv[0]}: {error}", file=sys.stderr)
+        # Ghost's drawn state: a second, overlay-layer bar that follows the
+        # daemon's state file with this deployment's own ghostd.
+        try:
+            children.append(
+                spawn(
+                    [
+                        "waybar",
+                        "-c",
+                        desktop_config("waybar/ghost-state.jsonc"),
+                        "-s",
+                        desktop_config("waybar/ghost-state.css"),
+                    ],
+                    env=dict(ENV, GHOST_DESKTOP_GHOSTD=str(ghost_command()[0])),
+                )
+            )
+        except OSError as error:
+            print(f"Could not start Ghost's state mark: {error}", file=sys.stderr)
 
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as commands:
             COMMAND.unlink(missing_ok=True)
