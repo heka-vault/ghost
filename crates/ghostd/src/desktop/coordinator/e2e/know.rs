@@ -77,7 +77,14 @@ fn waybar() -> Option<std::process::Child> {
         .env("LD_LIBRARY_PATH", root.join("usr/lib/x86_64-linux-gnu"))
         .env("GHOST_DESKTOP_GHOSTD", ghostd)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(
+            std::fs::File::create(
+                PathBuf::from(std::env::var_os("GHOST_E2E_OUT").unwrap_or_default())
+                    .join("waybar.log"),
+            )
+            .map(std::process::Stdio::from)
+            .unwrap_or_else(|_| std::process::Stdio::null()),
+        )
         .spawn();
     match child {
         Ok(c) => Some(c),

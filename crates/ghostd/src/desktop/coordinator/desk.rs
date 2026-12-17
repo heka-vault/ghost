@@ -284,10 +284,12 @@ impl Desk {
         )
     }
 
-    /// The pause: work in flight is cancelled as Stop cancels it; an unsent
-    /// draft stays as it is (ADR 0082 as amended 2026-12-17).
-    fn paused(&mut self, controls: &mut dyn Controls) -> Reply {
-        controls.cancel();
+    /// The pause: the work Ghost holds is dropped as Stop drops it; an unsent
+    /// draft stays as it is (ADR 0082 as amended 2026-12-17). Nothing is in
+    /// flight at the seat here (the loop takes one request at a time; a pause
+    /// during an action goes through Stop itself), so the compositor's Stop,
+    /// which would also wipe the pause's own receipt, is not signalled.
+    fn paused(&mut self) -> Reply {
         self.epoch += 1;
         self.pending = None;
         self.search = None;
@@ -1527,8 +1529,14 @@ pub(super) async fn listen(
     desk.draft = None;
     desk.before_edit.clear();
     desk.early = Early::default();
+    // Speech has begun and its words are not final yet.
+    let mut hearing = false;
     loop {
-        mark.set(idle(mode, recording.is_some() || desk.passage.is_some()));
+        let writing = recording.is_some() || desk.passage.is_some();
+        mark.set(match idle(mode, writing) {
+            State::Listening if hearing => State::Hearing,
+            state => state,
+        });
         let mut heard = tokio::select! {
             biased;
             u = async {
@@ -1560,6 +1568,7 @@ pub(super) async fn listen(
                     continue;
                 }
                 if newest.as_ref().is_some_and(|p| !p.is_final) {
+                    hearing = true;
                     mark.set(if recording.is_some() || desk.passage.is_some() {
                         State::Writing
                     } else {
@@ -1602,6 +1611,8 @@ pub(super) async fn listen(
                 continue;
             }
         };
+        // The segment is final: speech no longer in progress.
+        hearing = false;
         // A late final from the interrupted passage remains content even
         // if it sounds like a command. Always let the local stop through.
         if moved_at.is_some_and(|when| heard.began <= when) && !hear::immediate(&heard.words) {
@@ -1835,7 +1846,7 @@ pub(super) async fn listen(
                 *mode = Mode::Paused;
                 ghost_voice::debug::withhold(true);
                 mark.set(State::Paused);
-                desk.paused(controls)
+                desk.paused()
             }
             Action::Resume => {
                 *mode = Mode::Navigation;

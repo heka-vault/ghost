@@ -189,8 +189,8 @@ async fn a_pause_holds_until_the_person_comes_back_and_keeps_nothing_heard() {
         "the request after resume ran"
     );
     assert_eq!(
-        seat.cancels, 1,
-        "the pause cancelled work in flight as Stop does"
+        seat.cancels, 0,
+        "nothing was in flight: the compositor's Stop would wipe the receipt"
     );
     let shown = mark.shown.lock().unwrap().clone();
     assert_eq!(
