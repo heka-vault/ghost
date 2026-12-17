@@ -23,7 +23,7 @@ same records and the same scorecard a native run gives.
   held-out scenarios, and the speech every public scenario says, rendered
   natively once. The compositor prefix is keyed by the `compositor/` tree
   and rebuilt in the build image only when that tree changes. A new commit
-  ships about 300 MB of binaries over rsync; the image does not move.
+  ships about 200 MB (debug sections stripped) over rsync; the image does not move.
 - **A shard**: one `docker run` of [inside.sh](inside.sh) with a few
   scenarios, the host's render node, the payload mounted where the test
   binary was compiled (it finds `compositor/session` by that path), and
@@ -52,7 +52,7 @@ One scenario per session is the default (`--chunk 1`): in one long session
 a scenario inherits the desktop the previous one left (a focused second
 output, for one), so a single-session score and a split score differ by
 about 50 steps ([the report](../../../../docs/benchmarks/2026-12-17-fleet-rig.md)).
-A session costs about 15 s to start.
+A session of a one-step scenario takes about 15 s in all.
 
 A host's rendering is set in the host file: the render node and its GPU
 (default), `llvmpipe = true` (the render node with Mesa's software
