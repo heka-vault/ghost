@@ -38,6 +38,8 @@ TEST_NAME = "desktop::coordinator::e2e::spoken_requests_travel_the_whole_loop"
 SRC_DIRS = ("compositor", "tools/desktop-access")
 HELDOUT = "tools/desktop-access/day/scenarios/heldout"
 PASSING = ("hands_free", "recovered")
+# How long a host's 1-minute load average still reflects a shard of ours.
+OWN_LOAD_SECONDS = 150
 
 
 # --- configuration ---------------------------------------------------------
@@ -647,6 +649,7 @@ class Runner:
             self.hosts = [h for h in self.hosts if h is not host]
 
     def worker(self, host: Host):
+        own_until = 0.0
         while not self.finished():
             try:
                 chunk = self.queue.get(timeout=2)
@@ -662,12 +665,16 @@ class Runner:
                 self.event(host.name, "unfit", p.error or f"no {self.cfg.image}")
                 self.drop_host(host)
                 return
+            if p.busy.startswith("load") and time.monotonic() < own_until:
+                # The load average still counts our own session that just ended.
+                p.busy = ""
             if p.busy and not host.lock:
                 self.queue.put(chunk)
                 self.event(host.name, "busy", p.busy)
                 time.sleep(self.busy_wait)
                 continue
             self.run_shard(host, chunk, p.render_gid)
+            own_until = time.monotonic() + OWN_LOAD_SECONDS
             self.settle()
         # Whatever is left when the last host is gone is reported, not lost.
         while not self.hosts:
@@ -1063,7 +1070,7 @@ def main(argv=None):
     p.add_argument("--chunk", type=int, default=3, help="scenarios per container session")
     p.add_argument("--each-host", action="store_true", help="every host runs the whole set")
     p.add_argument("--timeout", type=int, default=3600, help="seconds per shard")
-    p.add_argument("--busy-wait", type=int, default=60)
+    p.add_argument("--busy-wait", type=int, default=30)
     p.add_argument("scenarios", nargs="*")
     p = sub.add_parser("score")
     p.add_argument("run_dir")
