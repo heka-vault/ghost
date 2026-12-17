@@ -742,6 +742,8 @@ fn the_trace_is_reached_by_no_tool_route_or_client() {
         "ghostd/src/desktop/worker/desk.rs",
         // `seat::Request::TraceMoment`, the trace's question to the worker.
         "ghostd/src/desktop/seat.rs",
+        // The lab check of the trace through the real seat worker.
+        "ghostd/src/desktop/seat/trace_lab.rs",
         // The lab rig (a test build only): GHOST_E2E_DESKTOP_TRACE.
         "ghostd/src/desktop/coordinator/e2e.rs",
         // The uninstall list names the folder (`ghostd uninstall`).

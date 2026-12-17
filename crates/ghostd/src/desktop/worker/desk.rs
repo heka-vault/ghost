@@ -66,6 +66,10 @@ mod proof_lab;
 mod world_lab;
 
 #[cfg(test)]
+#[path = "../seat/trace_lab.rs"]
+mod trace_lab;
+
+#[cfg(test)]
 #[path = "../structure/lab.rs"]
 mod structure_lab;
 
