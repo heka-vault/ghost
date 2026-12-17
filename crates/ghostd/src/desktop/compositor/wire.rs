@@ -527,6 +527,11 @@ impl Stop {
     pub fn signal(&self) -> io::Result<()> {
         (&*self.0).write_all(&1u64.to_ne_bytes())
     }
+
+    /// The same immediate release, with a brief receipt drawn by Sway.
+    pub fn signal_spoken(&self) -> io::Result<()> {
+        (&*self.0).write_all(&(1u64 << 32).to_ne_bytes())
+    }
 }
 
 pub struct Channel {

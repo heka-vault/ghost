@@ -5,7 +5,7 @@
     "Put a ring around the unemployment figure"
   ],
   "family": "draw",
-  "pattern": "(?:circle|put a ring around) (?:the )?(?<target>.+?)",
+  "pattern": "(?:circle|ring|put a ring around) (?:the )?(?<target>.+?)(?: on screen)?",
   "slots": [
     "target"
   ],

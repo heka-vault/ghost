@@ -17,6 +17,8 @@ mod modules;
 #[cfg(test)]
 mod native;
 mod navigation;
+#[path = "output.rs"]
+pub mod output;
 mod remember;
 #[cfg(test)]
 mod routing;
@@ -31,6 +33,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use super::adaptive::{AdaptiveController, ScanEffect, SelectionCommand, SelectionEvent};
+use super::output::Kind;
 use super::{
     atspi, browser, edit, effort, hands, memory, notes, overlay, pointer, portal, reader, shell,
     terminal, windows,
@@ -330,6 +333,9 @@ trait Controls: Send {
     async fn observe(&mut self, name: Option<&str>) -> Result<Observation, Failure>;
     async fn perform(&mut self, id: ObservationId, number: u64, verb: &str) -> Outcome;
     fn cancel(&mut self);
+    fn spoken_stop(&mut self) {
+        self.cancel();
+    }
 
     // The batch 5 families. Each default is what a desktop without that
     // backend says: a fixed sentence, nothing attempted.
@@ -356,7 +362,7 @@ trait Controls: Send {
         hands::Seen::Unavailable
     }
     async fn draft(&mut self, _command: Draft) -> Reply {
-        Reply::say(modules::T3_OFF)
+        Reply::note(modules::T3_OFF)
     }
     /// The operator said "T3 draft" and hasn't left it.
     fn addressed(&self) -> bool {
@@ -571,6 +577,14 @@ impl Controls for Local {
         }
     }
 
+    fn spoken_stop(&mut self) {
+        if let Some(stop) = &self.seat_stop {
+            let _ = stop.signal_spoken();
+        } else {
+            self.cancel();
+        }
+    }
+
     async fn explain(&mut self) -> Option<String> {
         self.connect(portal::Mode::Startup)
             .await
@@ -623,7 +637,7 @@ impl Controls for Local {
     async fn draft(&mut self, command: Draft) -> Reply {
         match &mut self.modules.t3 {
             Some(t3) => t3.run(command).await,
-            None => Reply::say(modules::T3_OFF),
+            None => Reply::note(modules::T3_OFF),
         }
     }
 
@@ -771,7 +785,7 @@ async fn present(
     previous: Option<Menu>,
 ) -> Reply {
     match controls.present(id, command).await {
-        Ok(page) if page.items.is_empty() => Reply::say("No matching controls. Say show choices."),
+        Ok(page) if page.items.is_empty() => Reply::note("No matching controls. Say show choices."),
         Ok(page) => {
             let missing = match command {
                 Mark::Highlight(n) | Mark::Pin(n) => !page.drawn.contains(&n),
@@ -783,8 +797,9 @@ async fn present(
             }
             reply
         }
-        Err(overlay::Failure::Changed) => Reply::say(REFRESH),
+        Err(overlay::Failure::Changed) => Reply::note(REFRESH),
         Err(reason) => Reply {
+            kind: Kind::Note,
             line: if reason == overlay::Failure::LastGroup {
                 "That's the last group."
             } else {
@@ -799,20 +814,60 @@ async fn present(
 struct Reply {
     line: String,
     menu: Option<Menu>,
+    kind: super::output::Kind,
 }
 
 impl Reply {
-    fn say(line: impl Into<String>) -> Self {
+    fn classified(line: impl Into<String>, kind: Kind) -> Self {
         Self {
             line: line.into(),
             menu: None,
+            kind,
         }
+    }
+    fn note(line: impl Into<String>) -> Self {
+        Self::classified(line, Kind::Note)
+    }
+    fn receipt(line: impl Into<String>) -> Self {
+        Self::classified(line, Kind::Receipt)
+    }
+    fn answer(line: impl Into<String>) -> Self {
+        Self::classified(line, Kind::Answer)
+    }
+    fn shell(outcome: shell::Outcome) -> Self {
+        use shell::Outcome::*;
+        let kind = match outcome {
+            AppOpened { .. } | WorkspaceSwitched { .. } | WindowMovedToWorkspace { .. } => {
+                Kind::VisibleSuccess
+            }
+            AppChoices(_) | AppMultipleWindows { .. } => Kind::Question,
+            ScreenshotLocation(_) | CurrentWorkspace { .. } => Kind::Answer,
+            ScreenshotSaved(_)
+            | AppAlreadyFocused { .. }
+            | AlreadyOnWorkspace { .. }
+            | AlreadyOnTargetWorkspace { .. } => Kind::Receipt,
+            _ => Kind::Note,
+        };
+        Self::classified(outcome.spoken(), kind)
+    }
+    fn edited(outcome: &edit::Outcome) -> Self {
+        use edit::Outcome::*;
+        Self::classified(
+            outcome.spoken(),
+            match outcome {
+                Done | Undone => Kind::VisibleSuccess,
+                ReadBack(_) | Instructions => Kind::Answer,
+                Ambiguous(_) => Kind::Question,
+                _ => Kind::Note,
+            },
+        )
     }
 
     fn offer(menu: Menu) -> Self {
         Self {
             line: menu.read(),
             menu: Some(menu),
+            kind: super::output::Kind::Answer,
         }
     }
 }
@@ -821,7 +876,7 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
     let input = match input {
         Action::Other(ref words) => match menu.as_ref().and_then(|m| m.spoken_number(words)) {
             Some(number) => Action::Choose(number),
-            None => return Reply::say(HELP),
+            None => return Reply::answer(HELP),
         },
         Action::Named(ref words)
             if let Some(number) = menu.as_ref().and_then(|m| m.spoken_number(words)) =>
@@ -838,15 +893,15 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
     match input {
         Action::Memory(command) => match remember::answer(controls, command).await {
             Some(reply) => reply,
-            None => Reply::say(HELP),
+            None => Reply::answer(HELP),
         },
         Action::Effort(command) => remember::effort(controls, command).await,
         Action::Shell(command) => match controls.shell(command).await {
             (shell::Outcome::AppChoices(menu), Some(id)) => Reply::offer(Menu::Apps(id, menu, 0)),
-            (outcome, _) => Reply::say(outcome.spoken()),
+            (outcome, _) => Reply::shell(outcome),
         },
         Action::Edit(command) if controls.addressed() => controls.draft(Draft::Edit(command)).await,
-        Action::Draft(draft) if !draft.opens() && !controls.addressed() => Reply::say(T3_FIRST),
+        Action::Draft(draft) if !draft.opens() && !controls.addressed() => Reply::note(T3_FIRST),
         Action::Draft(draft) => {
             let draft = match draft {
                 Draft::Send(_) => Draft::Send(match menu {
@@ -857,14 +912,45 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
             };
             controls.draft(draft).await
         }
-        Action::Notes(command) => Reply::say(controls.notes(command).await),
-        Action::Terminal(command) => Reply::say(controls.terminal(command).await.spoken()),
+        Action::Notes(command) => {
+            let kind = match command {
+                notes::Command::Read(_)
+                | notes::Command::List { .. }
+                | notes::Command::Search { .. } => Kind::Answer,
+                _ => Kind::Receipt,
+            };
+            let line = controls.notes(command).await;
+            if line == modules::NOTES_OFF {
+                Reply::note(line)
+            } else {
+                Reply::classified(line, kind)
+            }
+        }
+        Action::Terminal(command) => {
+            use terminal::Outcome::*;
+            let outcome = controls.terminal(command).await;
+            let kind = match outcome {
+                Running(_) | Idle | NoOutput | Text(_) => Kind::Answer,
+                Drafted | Kept | Cleared | DraftDiscarded | Started | InterruptSent | Cancelled => {
+                    Kind::Receipt
+                }
+                _ => Kind::Note,
+            };
+            Reply::classified(outcome.spoken(), kind)
+        }
         Action::Pointer(command) => {
             let result = controls.pointer(command).await;
             if matches!(result, Err(pointer::Failure::Uncertain)) {
                 controls.cancel();
             }
-            Reply::say(modules::pointer_line(&result))
+            let kind = match &result {
+                Ok(pointer::Event::Position { .. }) => Kind::Answer,
+                Ok(pointer::Event::Grid(marks)) if !marks.is_empty() => Kind::VisibleSuccess,
+                Ok(pointer::Event::Outcome(pointer::Outcome::DragOutcomeUnknown)) => Kind::Note,
+                Ok(pointer::Event::Outcome(_)) => Kind::Receipt,
+                _ => Kind::Note,
+            };
+            Reply::classified(modules::pointer_line(&result), kind)
         }
         Action::Browser(command, _) => {
             let outcome = controls.browser(command).await;
@@ -880,14 +966,14 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
             if outcome == edit::Outcome::Uncertain {
                 controls.cancel();
             }
-            let mut reply = Reply::say(outcome.spoken());
+            let mut reply = Reply::edited(&outcome);
             let kept = memory::record::edit(&kind, &outcome, started.elapsed());
             remember::keep(controls, &mut reply, kept).await;
             reply
         }
         Action::Enter => {
             controls.access(portal::Mode::Startup).await;
-            Reply::say(HELP)
+            Reply::answer(HELP)
         }
         Action::Setup | Action::Access => {
             let mode = if matches!(input, Action::Setup) {
@@ -895,7 +981,13 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
             } else {
                 portal::Mode::Startup
             };
-            Reply::say(controls.access(mode).await.spoken())
+            let status = controls.access(mode).await;
+            let kind = match status {
+                portal::Status::Active { .. } => Kind::Answer,
+                portal::Status::Opening => Kind::Receipt,
+                _ => Kind::Note,
+            };
+            Reply::classified(status.spoken(), kind)
         }
         Action::Window(command) => navigation::handle(controls, command).await,
         Action::Show | Action::Buttons | Action::Named(_) => {
@@ -937,7 +1029,7 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                             }
                         }
                     } else if view.choices.is_empty() {
-                        return Reply::say("I found no available controls.");
+                        return Reply::note("I found no available controls.");
                     }
                     let command = if matches!(input, Action::Buttons) {
                         Mark::Buttons
@@ -950,10 +1042,10 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                 Err(Failure::Unavailable(_)) if let Some(label) = name => {
                     click_on_screen(controls, label).await
                 }
-                Err(Failure::Unavailable(reason)) => Reply::say(format!("{reason} {REFRESH}")),
+                Err(Failure::Unavailable(reason)) => Reply::note(format!("{reason} {REFRESH}")),
                 Err(_) => {
                     controls.cancel();
-                    Reply::say(format!("I lost the desktop connection. {REFRESH}"))
+                    Reply::note(format!("I lost the desktop connection. {REFRESH}"))
                 }
             }
         }
@@ -965,6 +1057,7 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                     Action::Mark(words) => {
                         let Some(command) = current.mark(&words) else {
                             return Reply {
+                                kind: Kind::Question,
                                 line: "Say a number from the current group.".into(),
                                 menu: Some(current),
                             };
@@ -991,7 +1084,7 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                 }
                 Reply::offer(Menu::Apps(id, apps, offset))
             }
-            Some(Menu::Draft(_)) | None => Reply::say(REFRESH),
+            Some(Menu::Draft(_)) | None => Reply::note(REFRESH),
         },
         Action::Choose(number) => match menu {
             Some(Menu::Apps(id, apps, offset)) => {
@@ -1002,9 +1095,9 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                     .take(PAGE)
                     .any(|c| c.number == number);
                 if !shown {
-                    return Reply::say("Say a number from the applications I just read.");
+                    return Reply::note("Say a number from the applications I just read.");
                 }
-                Reply::say(controls.choose_app(id, number).await.spoken())
+                Reply::shell(controls.choose_app(id, number).await)
             }
             Some(Menu::Windows(id, windows, offset)) => {
                 let Some((_, place)) = windows
@@ -1015,22 +1108,23 @@ async fn navigate(controls: &mut dyn Controls, input: Action, menu: Option<Menu>
                     .take(PAGE)
                     .find(|(index, _)| *index as u64 + 1 == number)
                 else {
-                    return Reply::say("Say list windows to hear the current choices.");
+                    return Reply::note("Say list windows to hear the current choices.");
                 };
                 navigation::run(controls, id, windows::Command::Focus(place.handle.clone())).await
             }
             Some(Menu::Controls(id, page)) => {
                 let Some(choice) = page.items.iter().find(|c| c.number == number) else {
                     return Reply {
+                        kind: Kind::Note,
                         line: REFRESH.into(),
                         menu: Some(Menu::Controls(id, page)),
                     };
                 };
                 activate(controls, id, choice, None).await
             }
-            Some(Menu::Draft(_)) | None => Reply::say(REFRESH),
+            Some(Menu::Draft(_)) | None => Reply::note(REFRESH),
         },
-        _ => Reply::say(HELP),
+        _ => Reply::answer(HELP),
     }
 }
 
@@ -1040,12 +1134,19 @@ async fn click_on_screen(controls: &mut dyn Controls, label: &str) -> Reply {
     let started = Instant::now();
     let seen = controls.point(label).await;
     let mut reply = match seen {
-        hands::Seen::Unavailable => Reply::say("I couldn't find that control. Say show choices."),
+        hands::Seen::Unavailable => Reply::note("I couldn't find that control. Say show choices."),
         hands::Seen::Uncertain => {
             controls.cancel();
-            Reply::say(hands::Seen::Uncertain.spoken(label))
+            Reply::note(hands::Seen::Uncertain.spoken(label))
         }
-        seen => Reply::say(seen.spoken(label)),
+        seen => Reply::classified(
+            seen.spoken(label),
+            match seen {
+                hands::Seen::Clicked { changed: true } => Kind::VisibleSuccess,
+                hands::Seen::Ambiguous(_) => Kind::Question,
+                _ => Kind::Note,
+            },
+        ),
     };
     let kept = remember::clicked(label, seen, started.elapsed());
     remember::keep(controls, &mut reply, kept).await;
@@ -1065,10 +1166,10 @@ async fn activate(
         .into_iter()
         .find(|v| choice.verbs.iter().any(|verb| verb == v))
     else {
-        return Reply::say("I can't activate that control.");
+        return Reply::note("I can't activate that control.");
     };
     let outcome = controls.perform(id, choice.number, verb).await;
-    let mut reply = Reply::say(match outcome {
+    let mut reply = Reply::note(match outcome {
         Outcome::Done => "Done.",
         Outcome::Unchanged => "Nothing changed.",
         Outcome::TargetChanged => "That moved. Say show choices again.",
@@ -1078,6 +1179,9 @@ async fn activate(
             "I couldn't verify the result. Check the destination before trying again."
         }
     });
+    if outcome == Outcome::Done {
+        reply.kind = Kind::VisibleSuccess;
+    }
     let kept = memory::record::activation(
         &choice.role,
         &choice.name,
@@ -1207,9 +1311,16 @@ impl Coordinator {
     /// Only a spoken wake may take the floor. Keep a bare number and
     /// ordinary speech with the current conversation until entry.
     pub(crate) fn enter(&mut self, d: &Daemon, words: &str) -> bool {
-        let opening = match normalize(words).as_str() {
+        let core = normalize(words);
+        let answer_setting = self.controls.seat_mode()
+            && matches!(
+                super::output::command(&core),
+                Some(super::output::Control::SetVoice(_))
+            );
+        let opening = match core.as_str() {
             "desktop mode" | "start desktop mode" | "enter desktop mode" => Action::Enter,
             "show choices" | "show desktop choices" => Action::Show,
+            _ if answer_setting => Action::Enter,
             _ => return false,
         };
         let bridge = d.late.voice_bridge.get();
@@ -1219,6 +1330,9 @@ impl Coordinator {
             }
             self.mode = Mode::Navigation;
             self.opening = Some(opening);
+            if answer_setting {
+                self.desk.open_with_answer_control(words);
+            }
         }
         true
     }
@@ -1463,16 +1577,16 @@ async fn listen_with(
                 if d.mic.off(None).is_ok() {
                     return None;
                 }
-                Reply::say("I couldn't turn off the microphone.")
+                Reply::note("I couldn't turn off the microphone.")
             }
             Action::Pause => {
                 controls.cancel();
                 *mode = Mode::Paused;
-                Reply::say("Commands paused. Say resume commands to continue.")
+                Reply::receipt("Commands paused. Say resume commands to continue.")
             }
             Action::Resume => {
                 *mode = Mode::Navigation;
-                Reply::say("Desktop commands are on.")
+                Reply::receipt("Desktop commands are on.")
             }
             _ if *mode == Mode::Paused => continue,
             Action::Note(kind, first) => return Some(PassiveWake::Note(kind, first)),
@@ -1488,6 +1602,7 @@ async fn listen_with(
                     Selected::Say(line) => {
                         rescan = false;
                         Reply {
+                            kind: Kind::Answer,
                             line,
                             menu: menu.take(),
                         }

@@ -4,7 +4,7 @@
     "Circle all messages mentioning updates"
   ],
   "family": "draw",
-  "pattern": "circle (?:all|every) (?:.+? (?:mentioning|containing|about|that say|that mention) )?(?<query>.+?)(?: in general)?",
+  "pattern": "circle (?:all|every) (?:.+? (?:mentioning|containing|about|that say|that mention) )?(?<query>.+?)",
   "slots": [
     "query"
   ],

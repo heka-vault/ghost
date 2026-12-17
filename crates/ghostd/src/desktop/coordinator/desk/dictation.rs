@@ -23,6 +23,11 @@ fn focused(view: &View) -> Option<(u64, seat::FieldRef)> {
 pub(super) struct Draft {
     pub typed: seat::Typed,
     pub window: Option<u64>,
+    /// Only a verified whole-field draft can survive losing keyboard focus.
+    pub whole: bool,
+    /// Used only for the seat's exact comparison. Erased with the draft
+    /// and never included in the receipt, journal or decision inputs.
+    inserted: seat::TypedText,
     words: Vec<[u8; 32]>,
     pub before: std::collections::HashSet<[u8; 32]>,
 }
@@ -32,8 +37,63 @@ impl Draft {
         Self {
             typed,
             window: None,
+            whole: false,
+            inserted: seat::TypedText(text.to_owned()),
             words: normal(text).split_whitespace().map(fingerprint).collect(),
             before: Default::default(),
+        }
+    }
+
+    /// Return whether an earlier view was invalidated by refocusing. A
+    /// renewed read never creates another delivery receipt.
+    pub(super) async fn recheck(&self, controls: &mut dyn Controls) -> Result<bool, &'static str> {
+        const CHANGED: &str = "I couldn't confirm the original reply. I didn't send it.";
+        let desktop = controls.world();
+        // An editor may still report its state from before the last
+        // insert. Ask the seat to refresh it before refusing an empty
+        // draft. Only a previously proved whole draft may be refocused.
+        let stale = desktop
+            .as_ref()
+            .and_then(|d| d.field)
+            .is_some_and(|f| f.nonempty == Some(false) && f.surface == self.typed.field.surface);
+        if !self.whole && !stale {
+            return Ok(false);
+        }
+        let d = desktop.ok_or(CHANGED)?;
+        let id = self.owner(Some(&d)).ok_or(CHANGED)?;
+        if d.focused != Some(id) || d.generation != self.typed.generation {
+            return Err(CHANGED);
+        }
+        let (_, field) = work::field_near(controls, None, Some("reply"))
+            .await?
+            .ok_or(CHANGED)?;
+        if self.typed.field != field
+            || self.inserted.0.trim().is_empty()
+            || !work::holds(controls, &self.inserted.0, (d.generation, id)).await
+        {
+            return Err(CHANGED);
+        }
+        // The model notification can lag the comparison. Never suppress
+        // the empty-field check in bound(), even on a refreshed answer.
+        let until = Instant::now() + Duration::from_millis(300);
+        loop {
+            let current = controls
+                .world()
+                .filter(|now| now.generation == d.generation && now.focused == Some(id))
+                .and_then(|now| now.field)
+                .filter(|f| {
+                    !f.protected
+                        && f.surface == field.surface
+                        && f.window.is_none_or(|owner| owner == id)
+                })
+                .ok_or(CHANGED)?;
+            if current.nonempty != Some(false) {
+                return Ok(d.field.is_none() || stale);
+            }
+            if Instant::now() >= until {
+                return Err(CHANGED);
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
         }
     }
 
@@ -348,7 +408,20 @@ impl Desk {
             self.durations = None;
             self.readback = None;
             self.draft = None;
-            let window = editor(controls).await.as_ref().and_then(focused);
+            let window = match work::field(controls, None).await {
+                Ok(None) => editor(controls).await.as_ref().and_then(focused),
+                Ok(window) => window,
+                Err(line) => {
+                    // Keep swallowing literal speech until the person
+                    // finishes, even though the insert is now cancelled.
+                    *recording = Some(Dictation {
+                        window: None,
+                        text: None,
+                        last: 0,
+                    });
+                    return Some(Piece::End(line));
+                }
+            };
             *recording = Some(Dictation {
                 window,
                 text: Some(seat::TypedText(String::new())),
@@ -408,6 +481,61 @@ impl Desk {
 mod tests {
     use super::super::tests::{Seat, heard};
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prepared_reply_requires_the_same_verified_buffer_before_delivery() {
+        for (id, count, nonempty, ok) in [
+            (7, 1, true, true),
+            (7, 3, true, true),
+            (7, 3, false, false),
+            (7, 2, true, false),
+            (7, 0, false, false),
+            (8, 1, true, false),
+        ] {
+            let equal = matches!(count, 1 | 3);
+            let mut seat = Seat::default();
+            seat.desktop = Some(Arc::new(world::Desktop {
+                generation: 1,
+                focused: Some(id),
+                field: Some(world::FocusedField {
+                    surface: id,
+                    window: Some(id),
+                    nonempty: Some(nonempty),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+            let typed = seat::Typed {
+                generation: 1,
+                serial: 3,
+                nonempty: true,
+                field: seat::FieldRef {
+                    surface: 7,
+                    protected: false,
+                },
+            };
+            let mut draft = Draft::new(typed, "An observed result");
+            draft.window = Some(7);
+            draft.whole = nonempty;
+            for _ in 0..16 {
+                seat.script.push_back(Some(SeatReply::Done(Done {
+                    count,
+                    ..Done::refused(if equal {
+                        Outcome::Verified
+                    } else {
+                        Outcome::Unverified
+                    })
+                })));
+            }
+            assert_eq!(
+                draft.recheck(&mut seat).await.is_ok(),
+                ok,
+                "window {id} count {count} nonempty {nonempty}"
+            );
+            assert_eq!(seat.inputs, 0);
+            assert_eq!(draft.typed, typed);
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn literal_endings_keep_every_word_until_the_final_control() {

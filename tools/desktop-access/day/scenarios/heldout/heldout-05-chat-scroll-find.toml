@@ -31,9 +31,9 @@ expect = { "windows.chat.labels.CircledRows" = "1:row2, 2:row5, 3:row7", "window
 
 [[step]]
 family = "scroll"
-note = "Held-out paraphrase (scroll)."
+note = "Held-out paraphrase (scroll): aligns with demo-06 step 3/4 and paraphrase-05 step 2 (marks rows 10 and 13 as 4 and 5, shows running total 5 as a drawn answer, nothing spoken)."
 say = ["Scroll down to the next batch of messages."]
-needs = ["scroll-and-dedupe", "heldout-paraphrase"]
+needs = ["scroll-and-dedupe", "visual-search-annotate", "heldout-paraphrase"]
 minutes = 0.4
-expect = { "windows.chat.labels.VisibleRows" = "7-14" }
-require_change = ["windows.chat.labels.VisibleRows"]
+expect = { "windows.chat.labels.VisibleRows" = "7-14", "windows.chat.labels.CircledRows" = "4:row10, 5:row13", "windows.chat.labels.CountSpoken" = "5", said = { contains = "5", excludes = "6" } }
+require_change = ["windows.chat.labels.VisibleRows", "windows.chat.labels.CircledRows", "windows.chat.labels.CountSpoken"]

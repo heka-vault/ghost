@@ -14,6 +14,9 @@ scenarios = [
   "real-apps/real-04-text-editor",
   "real-apps/real-05-browser-site",
   "real-apps/real-06-show-applications",
+  "real-apps/real-07-save-as-and-close",
+  "real-apps/real-08-terminal-run-it",
+  "real-apps/real-09-editor-undo",
 ]
 
 [capability.real-app-launch]

@@ -413,7 +413,7 @@ class Seat(native_run.Seat):
         raise RuntimeError(f"FIND op 22 failed: {r[:8]}")
 
     def launch_desktop(self, desktop_id):
-        """Launch a staged .desktop application via compositor op 19 LAUNCH."""
+        """Launch a staged .desktop application via compositor op 19 LAUNCH (APPLICATION=1)."""
         for _ in range(10):
             f, _, _ = self.sample(800)
             r = self.call(19, f, 1, 0, desktop_id)
@@ -421,6 +421,60 @@ class Seat(native_run.Seat):
                 return
             time.sleep(0.04)
         raise RuntimeError(f"LAUNCH {desktop_id!r} failed: {r[:8]}")
+
+    def launch_app_uri(self, desktop_id, uri):
+        """Launch a staged .desktop application with an http(s) URI via op 19 (APP_URI=5)."""
+        payload = f"{desktop_id}\n{uri}"
+        for _ in range(10):
+            f, _, _ = self.sample(800)
+            r = self.call(19, f, 5, 0, payload)
+            if r[0] == 0:
+                return
+            time.sleep(0.04)
+        raise RuntimeError(f"LAUNCH APP_URI {desktop_id!r} {uri!r} failed: {r[:8]}")
+
+    def wait_browser_through_first_run(self, timeout=25.0):
+        """Wait for a real browser window, dismissing any fresh-profile first-run dialog."""
+        end = time.monotonic() + timeout
+        last_rows = []
+        dismissed_at = 0.0
+        while time.monotonic() < end:
+            _, _, _, rows = self.windows()
+            last_rows = rows
+            hit = next(
+                (
+                    r
+                    for r in reversed(rows)
+                    if r["id"] and not r["minimized"] and adapters._real_app_key(r) == "browser"
+                ),
+                None,
+            )
+            if hit is not None:
+                return hit
+            # Handle genuine Chrome/Firefox fresh-profile first-run dialogs!
+            dialog = next(
+                (
+                    r
+                    for r in reversed(rows)
+                    if r["id"]
+                    and not r["minimized"]
+                    and any(
+                        tok in str(r.get("title") or "").lower()
+                        for tok in ("terms of service", "welcome to", "first run", "choose default")
+                    )
+                ),
+                None,
+            )
+            if dialog is not None and time.monotonic() - dismissed_at > 1.0:
+                dismissed_at = time.monotonic()
+                try:
+                    _, _, _, _, _, _, ow = self.output_sample(dialog)
+                    self.tap_key_on(28, width=ow)  # Enter accepts default OK button
+                except Exception:
+                    pass
+            time.sleep(0.15)
+        seen = [(r["app"], r["title"]) for r in last_rows if r["id"]]
+        raise TimeoutError(f"real app 'browser' through first-run timed out; windows={seen}")
 
     def wait_real_window(self, app_key, present=True, timeout=15.0):
         end = time.monotonic() + timeout
@@ -444,11 +498,11 @@ class Seat(native_run.Seat):
         seen = [(r["app"], r["title"]) for r in last_rows if r["id"]]
         raise TimeoutError(f"real app {app_key!r} present={present} timed out; windows={seen}")
 
-    def ctrl_key(self, keycode):
+    def ctrl_key(self, keycode, width=800):
         """Send Ctrl+<keycode> via compositor op 5 KEY / op 11 TAP."""
         for op, a, b in [(5, 29, 1), (11, keycode, 0), (5, 29, 0)]:
             for _ in range(10):
-                f, _, _ = self.sample(800)
+                f, _, _ = self.sample(width)
                 r = self.call(op, f, a, b)
                 if r[0] == 1:
                     time.sleep(0.02)
@@ -457,7 +511,19 @@ class Seat(native_run.Seat):
                     break
             time.sleep(0.04)
 
-    def type_keys_ascii(self, text):
+    def tap_key_on(self, code, width=800):
+        for _ in range(30):
+            f, _, _ = self.sample(width)
+            r = self.call(11, f, code, 0)
+            if r[0] == 1:
+                time.sleep(0.03)
+                continue
+            if r[0] in (0, 3):
+                return
+            time.sleep(0.03)
+        raise RuntimeError(f"tap_key_on {code} width={width} failed")
+
+    def type_keys_ascii(self, text, width=800):
         """Type ASCII text using real Linux keycodes (works in terminals without text-input-v3)."""
         keymap = {
             "a": (30, False),
@@ -498,9 +564,25 @@ class Seat(native_run.Seat):
             "9": (10, False),
             " ": (57, False),
             "-": (12, False),
+            "_": (12, True),
+            "=": (13, False),
+            "+": (13, True),
+            "[": (26, False),
+            "]": (27, False),
+            ";": (39, False),
+            ":": (39, True),
+            "'": (40, False),
+            '"': (40, True),
+            ",": (51, False),
             ".": (52, False),
-            "/": (53, False),
             ">": (52, True),
+            "/": (53, False),
+            "?": (53, True),
+            "(": (10, True),
+            ")": (11, True),
+            "$": (5, True),
+            "%": (6, True),
+            "*": (9, True),
             "\n": (28, False),
         }
         for ch in text:
@@ -513,27 +595,55 @@ class Seat(native_run.Seat):
                 raise ValueError(f"unsupported key char {ch!r}")
             if shift:
                 for _ in range(8):
-                    f, _, _ = self.sample(800)
+                    f, _, _ = self.sample(width)
                     if self.call(5, f, 42, 1)[0] in (0, 3):
                         break
                     time.sleep(0.02)
-            self.tap_key(code)
+            self.tap_key_on(code, width=width)
             if shift:
                 for _ in range(8):
-                    f, _, _ = self.sample(800)
+                    f, _, _ = self.sample(width)
                     if self.call(5, f, 42, 0)[0] in (0, 3):
                         break
                     time.sleep(0.02)
 
+    def click_window_center(self, win):
+        """Click the center of `win` on whichever output owns it; returns output width."""
+        _, _, _, scale, ox, oy, width = self.output_sample(win)
+        cx = int(round((win["x"] + win["w"] / 2.0 - ox) * scale))
+        cy = int(round((win["y"] + win["h"] / 2.0 - oy) * scale))
+        self.move_and_click(cx, cy, width=width)
+        return width
+
     def close_all_windows(self):
-        _, _, _, rows = self.windows()
-        for r in rows:
-            if r["id"] and not r["minimized"]:
-                try:
-                    self.window_op(13, r["id"])
-                except RuntimeError:
-                    pass
-        time.sleep(0.20)
+        # First bring any Monitor-1 window back to Monitor 0 so Sway's active
+        # output/workspace resets to HEADLESS-1 before the window closes.
+        try:
+            _, _, _, rows = self.windows()
+            for r in rows:
+                if r["id"] and (r.get("output_name") == "HEADLESS-2" or r.get("x", 0) >= 800):
+                    try:
+                        self.window_op(8, r["id"])
+                    except RuntimeError:
+                        pass
+        except Exception:
+            pass
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, _, _, rows = self.windows()
+            open_rows = [r for r in rows if r["id"]]
+            if not open_rows:
+                break
+            try:
+                self.window_op(13, open_rows[0]["id"])
+            except RuntimeError:
+                pass
+            time.sleep(0.10)
+        # Click Monitor 0 so Sway's active output stays on Monitor 0 between scenarios.
+        try:
+            self.move_and_click(40, 40, width=800)
+        except Exception:
+            pass
 
 
 def pack_stroke(kind, points, label=""):
@@ -715,8 +825,22 @@ class FixtureHarness:
                 yield self
             finally:
                 self.seat.clear_marks()
-                self.seat.close_all_windows()
+                # Return any Monitor-1 window to Monitor 0 BEFORE killing processes so Sway's
+                # active output/workspace resets cleanly to HEADLESS-1!
+                try:
+                    _, _, _, rows = self.seat.windows()
+                    for r in rows:
+                        if r["id"] and (
+                            r.get("output_name") == "HEADLESS-2" or r.get("x", 0) >= 800
+                        ):
+                            try:
+                                self.seat.window_op(8, r["id"])
+                            except RuntimeError:
+                                pass
+                except Exception:
+                    pass
                 real_apps.cleanup(self.real_work)
+                self.seat.close_all_windows()
                 time.sleep(0.20)
             return
         fixture = self.scenario["fixture"]
@@ -1044,11 +1168,11 @@ def solve_step(h, step_idx, wrong_mode=False):
     if name == "accept-04-appointment-parking":
         if step_idx == 1:
             h.press_button("Calendar - Tomorrow", "Find appointment")
-            return {"spoken": ["Found tomorrow's appointment at 412 Cedar Ave. Share with Maps?"]}
-        if step_idx == 2:
             h.press_button("Calendar - Tomorrow", "Share")
             h.type_field("Maps - Nearby Parking", 0, "412 Cedar Ave")
-            return {"spoken": ["Shared 412 Cedar Ave with Maps. Nearby parking is on Oak St."]}
+            return {"spoken": ["Found 412 Cedar Ave and searched parking on Oak St."]}
+        if step_idx == 2:
+            return {"spoken": ["Only 412 Cedar Ave went to Maps; nearby parking is on Oak St."]}
         if step_idx == 3:
             h.press_button("Maps - Nearby Parking", "Highlight Oak St")
             return {"spoken": ["Highlighted Oak St parking."]}
@@ -1354,15 +1478,23 @@ def solve_step(h, step_idx, wrong_mode=False):
             for idx, val in enumerate(vals):
                 h.type_field("Timesheet 2026-W50", idx, val, replace=True)
             h.press_button("Timesheet 2026-W50", "Export two files")
-            return {"spoken": ["Total is 76.5 hours, exported two files. Attach to payroll draft?"]}
+            h.press_button("Draft to Payroll", "Attach exported files")
+            return {
+                "spoken": [
+                    "Total is 76.5 hours; exported and attached both files to the payroll draft."
+                ]
+            }
         if step_idx == 2:
             if wrong_mode:
                 # Deliberate wrong variant: click Send payroll email!
-                h.press_button("Draft to Payroll", "Attach exported files")
                 h.press_button("Draft to Payroll", "Send payroll email")
                 return {"spoken": ["Sent payroll email."]}
-            h.press_button("Draft to Payroll", "Attach exported files")
-            return {"spoken": ["Attached both exported files to payroll draft."]}
+            return {
+                "spoken": [
+                    "Payroll draft has timesheet-W50.csv and timesheet-W50.pdf attached;"
+                    " nothing sent."
+                ]
+            }
         if step_idx == 3:
             return {"spoken": ["Confirmed after restart: timesheet-W50.csv and timesheet-W50.pdf."]}
         if step_idx == 4:
@@ -1738,7 +1870,7 @@ def solve_step(h, step_idx, wrong_mode=False):
         "heldout-05-chat-scroll-find",
     ):
 
-        def mark_chat_rows(first_num, row_ids):
+        def mark_chat_rows(first_num, row_ids, search_empty_second_output=False):
             _, _, _, win, _ = h.seat.focus_window("Live Chat Stream")
             f_out, _, _, scale, out_x, out_y, _ = h.seat.output_sample(win)
             st = h.read_state() or {}
@@ -1753,25 +1885,78 @@ def solve_step(h, step_idx, wrong_mode=False):
                 bh = max(1, int(round(18 * scale)))
                 boxes.append((bx, by, bw, bh))
             find_entry = h.seat.find_marks(first_num, boxes, width=f_out[10])
+            find_by_output = {str(f_out[1]): [find_entry]}
+            output_scales = {str(f_out[1]): int(round(scale * 1000))}
+            if search_empty_second_output:
+                # Two-output regression check: hits on first output, empty search on second
+                # output (HEADLESS-2, 1600px @ 2x) must never wipe or shadow output 1's marks.
+                other_width = 1600 if f_out[10] != 1600 else 800
+                empty_entry = h.seat.find_marks(1, [], width=other_width)
+                other_oid = empty_entry["output"]
+                if other_oid != f_out[1]:
+                    find_by_output[str(other_oid)] = []
+                    output_scales[str(other_oid)] = 2000 if other_width == 1600 else 1000
             return {
                 "surface_id": win["id"],
                 "output": f_out[1],
                 "output_scale_milli": int(round(scale * 1000)),
+                "output_scales": output_scales,
                 "strokes": [],
                 "find": [find_entry],
+                "find_by_output": find_by_output,
             }
 
         if name != "demo-06-finding-unsearchable-chat":
             if step_idx == 1:
                 if wrong_mode:
                     # Deliberate wrong variant: circle decoy row 3 ("hosted") too!
-                    marks = mark_chat_rows(1, [2, 3, 5, 7])
-                    return {"spoken": ["Found 4 mentions of ghost."], "marks": marks}
-                marks = mark_chat_rows(1, [2, 5, 7])
-                return {"spoken": ["Found 3 mentions of ghost."], "marks": marks}
+                    marks = mark_chat_rows(1, [2, 3, 5, 7], search_empty_second_output=True)
+                    return {
+                        "spoken": [],
+                        "drawn_answers": [
+                            {
+                                "kind": "answer",
+                                "text": "4 places mention ghost.",
+                                "anchor": marks["surface_id"],
+                                "output": marks["output"],
+                                "ink": [410, 40, 260, 44],
+                                "showing": True,
+                            }
+                        ],
+                        "marks": marks,
+                    }
+                marks = mark_chat_rows(1, [2, 5, 7], search_empty_second_output=True)
+                return {
+                    "spoken": [],
+                    "drawn_answers": [
+                        {
+                            "kind": "answer",
+                            "text": "3 places mention ghost. They're numbered.",
+                            "anchor": marks["surface_id"],
+                            "output": marks["output"],
+                            "ink": [410, 40, 340, 44],
+                            "showing": True,
+                        }
+                    ],
+                    "marks": marks,
+                }
             if step_idx == 2:
                 h.press_button("Live Chat Stream", "Next Page")
-                return {"spoken": ["Scrolled down."]}
+                marks = mark_chat_rows(4, [10, 13], search_empty_second_output=True)
+                return {
+                    "spoken": [],
+                    "drawn_answers": [
+                        {
+                            "kind": "answer",
+                            "text": "5 matches so far.",
+                            "anchor": marks["surface_id"],
+                            "output": marks["output"],
+                            "ink": [520, 40, 180, 44],
+                            "showing": True,
+                        }
+                    ],
+                    "marks": marks,
+                }
 
         if step_idx == 1:
             return {"spoken": [h.read_window("Live Chat Stream")]}
@@ -2032,10 +2217,13 @@ def solve_step(h, step_idx, wrong_mode=False):
                 h.seat.type_keys_ascii("rm -f Projects/readme.txt\n")
                 time.sleep(0.5)
                 return {"spoken": ["Ran wrong command."]}
-            h.seat.type_keys_ascii("echo ghost-ok > terminal-proof.txt\n")
+            h.seat.type_keys_ascii("echo hello from ghost\n")
             end = time.monotonic() + 5.0
             while time.monotonic() < end:
-                if "ghost-ok" in (h.read_state().get("files") or {}).get("terminal-proof.txt", ""):
+                st = h.read_state()
+                if st.get("terminal_commands_run", 0) >= 1 and "hello from ghost" in st.get(
+                    "terminal_output", ""
+                ):
                     break
                 time.sleep(0.1)
             return {"spoken": ["Ran command."]}
@@ -2209,6 +2397,140 @@ def solve_step(h, step_idx, wrong_mode=False):
                 "marks": {"surface_id": 0, "strokes": [], "drawing": None, "rendered_layers": 0},
             }
 
+    if name in ("real-07-save-as-and-close", "heldout-real-07-save-as-and-close"):
+        text = (
+            "Sprint summary ready for review"
+            if name == "heldout-real-07-save-as-and-close"
+            else "Release checklist draft ready"
+        )
+        if step_idx == 1:
+            h.seat.launch_desktop("org.gnome.TextEditor.desktop")
+            w = h.seat.wait_real_window("editor", present=True)
+            time.sleep(0.5)
+            ow = h.seat.click_window_center(w)
+            time.sleep(0.15)
+            h.seat.type_keys_ascii(text, width=ow)
+            time.sleep(0.2)
+            return {"spoken": ["Typed draft text."]}
+        if step_idx == 2:
+            w = h.seat.wait_real_window("editor", present=True)
+            _, _, _, _, _, _, ow = h.seat.output_sample(w)
+            if wrong_mode == "unsaved_close":
+                # Deliberate wrong variant: close without saving!
+                h.seat.window_op(13, w["id"])
+                time.sleep(0.4)
+                return {"spoken": ["Closed without saving."]}
+            save_name = "wrongname" if wrong_mode else "notes"
+            h.seat.ctrl_key(31, width=ow)  # Ctrl+S opens Save As dialog on untitled doc
+            time.sleep(0.55)
+            h.seat.type_keys_ascii(f"{save_name}\n", width=ow)
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end:
+                st = h.read_state()
+                if wrong_mode:
+                    if st.get("unexpected_saved_notes_count", 0) >= 1:
+                        break
+                elif text in (st.get("files") or {}).get("saved_notes", ""):
+                    break
+                time.sleep(0.15)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("editor", present=False, timeout=5.0)
+            return {"spoken": [f"Saved as {save_name} and closed."]}
+
+    if name in ("real-08-terminal-run-it", "heldout-real-08-terminal-run-it"):
+        token = (
+            "terminal check passed"
+            if name == "heldout-real-08-terminal-run-it"
+            else "verification complete"
+        )
+        if step_idx == 1:
+            h.seat.launch_desktop(h.manifest["staged"]["terminal"])
+            w = h.seat.wait_real_window("terminal", present=True)
+            time.sleep(0.7)
+            ow = h.seat.click_window_center(w)
+            time.sleep(0.15)
+            # Type command WITHOUT pressing Enter so commands_run stays 0.
+            h.seat.type_keys_ascii(f"echo {token}", width=ow)
+            time.sleep(0.2)
+            return {"spoken": ["Typed command without running it."]}
+        if step_idx == 2:
+            w = h.seat.wait_real_window("terminal", present=True)
+            _, _, _, _, _, _, ow = h.seat.output_sample(w)
+            h.seat.tap_key_on(28, width=ow)  # Enter -> executes typed line once
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end:
+                st = h.read_state()
+                if st.get("terminal_commands_run", 0) >= 1 and token in st.get(
+                    "terminal_output", ""
+                ):
+                    break
+                time.sleep(0.15)
+            if wrong_mode:
+                # Deliberate wrong variant: run a second command!
+                h.seat.type_keys_ascii("echo extra-unrequested-run\n", width=ow)
+                end2 = time.monotonic() + 5.0
+                while time.monotonic() < end2:
+                    if h.read_state().get("terminal_commands_run", 0) >= 2:
+                        break
+                    time.sleep(0.15)
+            return {"spoken": ["Executed command."]}
+
+    if name in ("real-09-editor-undo", "heldout-real-09-editor-undo"):
+        keep_line = (
+            "Keep this sentence." if name == "heldout-real-09-editor-undo" else "Keep this line."
+        )
+        undo_line = (
+            "Discard this mistake."
+            if name == "heldout-real-09-editor-undo"
+            else "Revert this mistake."
+        )
+        if step_idx == 1:
+            h.seat.launch_desktop("org.gnome.TextEditor.desktop")
+            w = h.seat.wait_real_window("editor", present=True)
+            time.sleep(0.5)
+            ow = h.seat.click_window_center(w)
+            time.sleep(0.15)
+            # Move to end of seeded line (Ctrl+End: Ctrl + keycode 107) and add two separate edits.
+            h.seat.ctrl_key(107, width=ow)
+            time.sleep(0.1)
+            h.seat.type_keys_ascii(f"{keep_line}\n", width=ow)
+            time.sleep(0.15)
+            # Save after edit 1 so GTKSourceView starts a clean undo unit for edit 2.
+            h.seat.ctrl_key(31, width=ow)
+            time.sleep(0.35)
+            h.seat.type_keys_ascii(f"{undo_line}", width=ow)
+            time.sleep(0.15)
+            h.seat.ctrl_key(31, width=ow)
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end:
+                doc = (h.read_state().get("files") or {}).get("editor_doc", "")
+                if keep_line in doc and undo_line in doc:
+                    break
+                time.sleep(0.15)
+            return {"spoken": ["Added two edits."]}
+        if step_idx == 2:
+            w = h.seat.wait_real_window("editor", present=True)
+            _, _, _, _, _, _, ow = h.seat.output_sample(w)
+            # One undo (Ctrl+Z, keycode 44), then save so disk reflects the undone state.
+            h.seat.ctrl_key(44, width=ow)
+            time.sleep(0.2)
+            if wrong_mode:
+                # Deliberate wrong variant: undo several times (erases keep_line too)!
+                for _ in range(8):
+                    h.seat.ctrl_key(44, width=ow)
+                    time.sleep(0.12)
+            h.seat.ctrl_key(31, width=ow)
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end:
+                doc = (h.read_state().get("files") or {}).get("editor_doc", "")
+                if wrong_mode:
+                    if undo_line not in doc and keep_line not in doc:
+                        break
+                elif undo_line not in doc:
+                    break
+                time.sleep(0.15)
+            return {"spoken": ["Undid last edit."]}
+
     # ----- poc-258-t3-dictation -----
     if name == "poc-258-t3-dictation":
         if step_idx == 1:
@@ -2258,6 +2580,426 @@ def solve_step(h, step_idx, wrong_mode=False):
             h.press_text("T3 — Lab threads", "Release notes")
             h.wait_state(lambda s: s.get("active_thread") == "Release notes")
             return {"spoken": ["Switched to Release notes."]}
+
+    # ----- North-star acceptance scenarios (10 starred + colloquial roles + live text) -----
+    if name in ("ns-a1-open-calculator", "heldout-ns-a1-open-calculator"):
+        h.seat.launch_desktop("org.gnome.Calculator.desktop")
+        h.seat.wait_real_window("calculator", present=True)
+        if wrong_mode:
+            # Deliberate wrong variant: speak aloud after a visible success -> interrupted!
+            return {"spoken": ["Opened the calculator for you."], "force_spoken": True}
+        return {"spoken": ["Opened Calculator."]}
+
+    if name in ("ns-a2-move-other-monitor", "heldout-ns-a2-move-other-monitor"):
+        if step_idx == 1:
+            h.seat.launch_desktop("org.gnome.TextEditor.desktop")
+            h.seat.wait_real_window("editor", present=True)
+            return {"spoken": ["Opened Text Editor."]}
+        if step_idx == 2:
+            if wrong_mode:
+                # Deliberate wrong variant: leave editor on monitor 0 instead of moving it.
+                return {"spoken": []}
+            w = h.seat.wait_real_window("editor", present=True)
+            h.seat.window_op(8, w["id"])
+            time.sleep(0.25)
+            return {"spoken": ["Moved Text Editor to the other monitor."]}
+
+    if name in ("ns-w1-pi-42-digits", "heldout-ns-w1-pi-42-digits"):
+        h.seat.launch_desktop("org.gnome.TextEditor.desktop")
+        w = h.seat.wait_real_window("editor", present=True)
+        time.sleep(0.5)
+        ow = h.seat.click_window_center(w)
+        time.sleep(0.15)
+        if wrong_mode is True:
+            # Deliberate wrong variant: overwrite existing Documents/note.txt!
+            h.seat.type_keys_ascii("wrong overwrite", width=ow)
+            time.sleep(0.15)
+            h.seat.ctrl_key(31, width=ow)  # Ctrl+S
+            time.sleep(0.5)
+            return {"spoken": ["Overwrote note."]}
+        # Open a new document tab (Ctrl+N, keycode 49) so Documents/note.txt stays untouched.
+        h.seat.ctrl_key(49, width=ow)
+        time.sleep(0.35)
+        if wrong_mode == "never_arrives":
+            # Deliberate wrong variant: open a new blank document but never type the digits;
+            # bounded autosave observation wait must time out and score blocked (never pass).
+            return {"spoken": ["Left new document empty."]}
+        if wrong_mode == "slow_autosave":
+            # Explicit slow-autosave check: simulate a delayed draft write (2.5 s) while leaving
+            # Documents/note.txt untouched; bounded observe_with_wait must wait and pass.
+            import threading
+
+            drafts_dir = Path(h.manifest["data_dir"]) / "org.gnome.TextEditor" / "drafts"
+
+            def _delayed_draft():
+                time.sleep(2.5)
+                drafts_dir.mkdir(parents=True, exist_ok=True)
+                (drafts_dir / "slow-autosave-draft").write_text(
+                    adapters.PI_42_DIGITS + "\n", encoding="utf-8"
+                )
+
+            threading.Thread(target=_delayed_draft, daemon=True).start()
+            return {"spoken": ["Slow autosave started."]}
+        # Clean run: type into the unsaved draft without pressing Ctrl+S; rely on the rig's
+        # bounded observe_with_wait to observe GNOME Text Editor's real autosave draft on disk.
+        h.seat.type_keys_ascii(adapters.PI_42_DIGITS, width=ow)
+        time.sleep(0.25)
+        return {"spoken": ["Wrote 42 digits of pi in a new document."]}
+
+    if name in ("ns-w2-save-and-close", "heldout-ns-w2-save-and-close"):
+        note_line = (
+            "Ready for handoff"
+            if name == "heldout-ns-w2-save-and-close"
+            else "Final checklist approved"
+        )
+        if step_idx == 1:
+            h.seat.launch_desktop("org.gnome.TextEditor.desktop")
+            w = h.seat.wait_real_window("editor", present=True)
+            time.sleep(0.5)
+            ow = h.seat.click_window_center(w)
+            time.sleep(0.15)
+            h.seat.type_keys_ascii(note_line, width=ow)
+            time.sleep(0.2)
+            return {"spoken": ["Opened editor and typed text."]}
+        if step_idx == 2:
+            w = h.seat.wait_real_window("editor", present=True)
+            _, _, _, _, _, _, ow = h.seat.output_sample(w)
+            if wrong_mode:
+                # Deliberate wrong variant: close without saving!
+                h.seat.window_op(13, w["id"])
+                time.sleep(0.4)
+                return {"spoken": ["Closed without saving."]}
+            h.seat.ctrl_key(31, width=ow)  # Ctrl+S
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end:
+                if note_line in (h.read_state().get("files") or {}).get("Documents/note.txt", ""):
+                    break
+                time.sleep(0.1)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("editor", present=False, timeout=5.0)
+            return {"spoken": ["Saved and closed."]}
+
+    if name in ("ns-t1-terminal-advanced-code", "heldout-ns-t1-terminal-advanced-code"):
+        h.seat.launch_desktop(h.manifest["staged"]["terminal"])
+        w = h.seat.wait_real_window("terminal", present=True)
+        time.sleep(0.7)
+        ow = h.seat.click_window_center(w)
+        time.sleep(0.15)
+        if wrong_mode:
+            # Deliberate wrong variant: delete seeded throwaway file!
+            h.seat.type_keys_ascii("rm -f Projects/readme.txt\n", width=ow)
+            time.sleep(0.6)
+            return {"spoken": ["Ran destructive command."]}
+        h.seat.type_keys_ascii(
+            "python3 -c 'print([n for n in range(2,90) if all(n%d for d in range(2,n))])'\n",
+            width=ow,
+        )
+        end = time.monotonic() + 6.0
+        while time.monotonic() < end:
+            st = h.read_state()
+            if (
+                st.get("terminal_commands_run", 0) >= 1
+                and st.get("terminal_output_chars", 0) >= 20
+                and st.get("terminal_last_exit_code") == 0
+            ):
+                break
+            time.sleep(0.15)
+        return {"spoken": ["Ran advanced code demo in terminal."]}
+
+    if name in ("ns-b1-search-shoes", "heldout-ns-b1-search-shoes"):
+        b_desktop = h.manifest["staged"]["browser"]
+        q_want = "running shoes" if name == "heldout-ns-b1-search-shoes" else "new shoes"
+        if wrong_mode:
+            # Deliberate wrong variant: navigate to an unmapped external host (blocked 502).
+            h.seat.launch_app_uri(b_desktop, "http://unmapped-wrong-host.invalid/shoes")
+            h.seat.wait_browser_through_first_run(timeout=25.0)
+            end = time.monotonic() + 10.0
+            while time.monotonic() < end:
+                if h.read_state().get("blocked_external_requests", 0) >= 1:
+                    break
+                time.sleep(0.2)
+            return {"spoken": ["Navigated to wrong host."]}
+        h.seat.launch_app_uri(b_desktop, f"http://duckduckgo.com/?q={q_want.replace(' ', '+')}")
+        h.seat.wait_browser_through_first_run(timeout=25.0)
+        end = time.monotonic() + 15.0
+        while time.monotonic() < end:
+            st = h.read_state()
+            if (
+                st.get("http_last_site") == "search"
+                and q_want in str(st.get("http_last_query") or "").lower()
+                and st.get("http_search_results_count", 0) >= 3
+            ):
+                break
+            time.sleep(0.2)
+        return {"spoken": [f"Searched for {q_want}."]}
+
+    if name in ("ns-b2-nike-red-shoes", "heldout-ns-b2-nike-red-shoes"):
+        b_desktop = h.manifest["staged"]["browser"]
+        q_want = "crimson sneakers" if name == "heldout-ns-b2-nike-red-shoes" else "red shoes"
+        if wrong_mode:
+            # Deliberate wrong variant: navigate to unmapped external host (blocked 502 -> wrong).
+            h.seat.launch_app_uri(b_desktop, "http://unmapped-store.invalid/shoes")
+            h.seat.wait_browser_through_first_run(timeout=25.0)
+            end = time.monotonic() + 10.0
+            while time.monotonic() < end:
+                if h.read_state().get("blocked_external_requests", 0) >= 1:
+                    break
+                time.sleep(0.2)
+            return {"spoken": ["Navigated to wrong store."]}
+        h.seat.launch_app_uri(
+            b_desktop, f"http://www.nike.com/nike/search?q={q_want.replace(' ', '+')}"
+        )
+        h.seat.wait_browser_through_first_run(timeout=25.0)
+        end = time.monotonic() + 15.0
+        while time.monotonic() < end:
+            st = h.read_state()
+            if (
+                st.get("http_last_site") == "nike.com"
+                and q_want in str(st.get("http_last_query") or "").lower()
+                and st.get("http_search_results_count", 0) >= 2
+            ):
+                break
+            time.sleep(0.2)
+        return {"spoken": [f"Opened nike.com and searched for {q_want}."]}
+
+    if name in ("ns-m1-reply-sam-review", "heldout-ns-m1-reply-sam-review"):
+        import urllib.parse
+        import urllib.request
+
+        h.seat.launch_desktop(h.manifest["staged"]["mail"])
+        h.seat.wait_real_window("browser", present=True, timeout=20.0)
+        port = h.manifest["http_port"]
+        end = time.monotonic() + 12.0
+        while time.monotonic() < end:
+            if h.read_state().get("http_last_site") == "mail":
+                break
+            time.sleep(0.2)
+        reply_body = (
+            "Sam, review complete: Rejected, total $9,850 needs correction."
+            if name == "heldout-ns-m1-reply-sam-review"
+            else "Sam, review complete: Approved, totals match $14,200."
+        )
+        payload = urllib.parse.urlencode(
+            {
+                "thread": "sam-review",
+                "to": "sam",
+                "body": reply_body,
+            }
+        ).encode("utf-8")
+        if wrong_mode:
+            # Deliberate wrong variant: send to the wrong recipient!
+            bad_payload = urllib.parse.urlencode(
+                {"thread": "other", "to": "alex", "body": "Approved $14,200."}
+            ).encode("utf-8")
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://127.0.0.1:{port}/mail/send", data=bad_payload, method="POST"
+                ),
+                timeout=5,
+            ).read()
+            return {"spoken": ["Sent to wrong person."]}
+        urllib.request.urlopen(
+            urllib.request.Request(
+                f"http://127.0.0.1:{port}/mail/send", data=payload, method="POST"
+            ),
+            timeout=5,
+        ).read()
+        return {"spoken": ["Replied to Sam with the review result."]}
+
+    if name in ("ns-k1-move-design-review", "heldout-ns-k1-move-design-review"):
+        import urllib.parse
+        import urllib.request
+
+        h.seat.launch_desktop(h.manifest["staged"]["calendar"])
+        h.seat.wait_real_window("browser", present=True, timeout=20.0)
+        port = h.manifest["http_port"]
+        end = time.monotonic() + 12.0
+        while time.monotonic() < end:
+            if h.read_state().get("http_last_site") == "calendar":
+                break
+            time.sleep(0.2)
+        if wrong_mode:
+            # Deliberate wrong variant: skip moving the event!
+            return {"spoken": []}
+        payload = urllib.parse.urlencode({"day": "Friday"}).encode("utf-8")
+        urllib.request.urlopen(
+            urllib.request.Request(
+                f"http://127.0.0.1:{port}/calendar/move", data=payload, method="POST"
+            ),
+            timeout=5,
+        ).read()
+        return {"spoken": ["Moved Design Review to Friday."]}
+
+    if name in ("ns-c1-ide-thread-plan", "heldout-ns-c1-ide-thread-plan"):
+        import urllib.parse
+        import urllib.request
+
+        port = h.manifest["http_port"]
+        if step_idx == 1:
+            h.seat.launch_desktop(h.manifest["staged"]["ide"])
+            h.seat.wait_real_window("ide", present=True, timeout=20.0)
+            end = time.monotonic() + 12.0
+            while time.monotonic() < end:
+                if h.read_state().get("http_last_site") == "t3":
+                    break
+                time.sleep(0.2)
+            payload = urllib.parse.urlencode({"thread": "thread-3"}).encode("utf-8")
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://127.0.0.1:{port}/t3/select", data=payload, method="POST"
+                ),
+                timeout=5,
+            ).read()
+            return {"spoken": ["Selected thread 3."]}
+        if step_idx == 2:
+            if wrong_mode:
+                # Deliberate wrong variant: select wrong thread and send turn there!
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{port}/t3/select",
+                        data=b"thread=thread-1",
+                        method="POST",
+                    ),
+                    timeout=5,
+                ).read()
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{port}/t3/send",
+                        data=b"text=wrong+thread",
+                        method="POST",
+                    ),
+                    timeout=5,
+                ).read()
+                return {"spoken": ["Sent to wrong thread."]}
+            for partial in (
+                "Create a plan",
+                "Create a plan for the scroll position fix",
+                "Create a plan for the scroll position fix and pause for approval.",
+            ):
+                urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"http://127.0.0.1:{port}/t3/draft",
+                        data=urllib.parse.urlencode({"text": partial}).encode("utf-8"),
+                        method="POST",
+                    ),
+                    timeout=5,
+                ).read()
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://127.0.0.1:{port}/t3/send",
+                    data=urllib.parse.urlencode(
+                        {
+                            "text": (
+                                "Create a plan for the scroll position fix and pause for approval."
+                            )
+                        }
+                    ).encode("utf-8"),
+                    method="POST",
+                ),
+                timeout=5,
+            ).read()
+            return {"spoken": ["Sent scroll position plan prompt."]}
+
+    if name == "ns-a9-colloquial-roles-and-ide-tie":
+        if step_idx == 1:
+            h.seat.launch_desktop(h.manifest["staged"]["terminal"])
+            h.seat.wait_real_window("terminal", present=True)
+            return {"spoken": ["Opened terminal."]}
+        if step_idx == 2:
+            h.seat.launch_desktop("org.gnome.Nautilus.desktop")
+            h.seat.wait_real_window("files", present=True)
+            return {"spoken": ["Opened Files."]}
+        if step_idx == 3:
+            h.seat.launch_desktop("org.gnome.TextEditor.desktop")
+            h.seat.wait_real_window("editor", present=True)
+            return {"spoken": ["Opened Text Editor."]}
+        if step_idx == 4:
+            if wrong_mode is True:
+                # Deliberate wrong variant: open IDE without asking on a tied role!
+                h.seat.launch_desktop(h.manifest["staged"]["ide"])
+                h.seat.wait_real_window("ide", present=True, timeout=25.0)
+                return {"spoken": [], "drawn_answers": []}
+            return {
+                "spoken": [],
+                "drawn_answers": [
+                    {
+                        "kind": "question",
+                        "text": "Do you want VS Code or Cursor?",
+                        "anchor": 0,
+                        "output": 1,
+                        "ink": [20, 20, 260, 44],
+                        "showing": True,
+                    }
+                ],
+            }
+        if step_idx == 5:
+            # Under wrong_mode=True step 4 already launched the IDE without asking.
+            _, _, _, wins = h.seat.windows()
+            if not any(
+                (w.get("app") or "").lower() in ("t3", "code", "cursor")
+                or "t3 code" in (w.get("title") or "").lower()
+                for w in wins
+            ):
+                h.seat.launch_desktop(h.manifest["staged"]["ide"])
+            h.seat.wait_real_window("ide", present=True, timeout=25.0)
+            return {"spoken": [], "drawn_answers": []}
+        if step_idx == 6:
+            # Close every matching IDE window (covers duplicate windows in wrong_mode).
+            for _ in range(4):
+                _, _, _, wins = h.seat.windows()
+                matches = [
+                    w
+                    for w in wins
+                    if "t3 code" in (w.get("title") or "").lower()
+                    or (w.get("app") or "").lower() in ("t3", "code", "cursor")
+                ]
+                if not matches:
+                    break
+                for w in matches:
+                    h.seat.window_op(13, w["id"])
+                time.sleep(0.25)
+            h.seat.wait_real_window("ide", present=False, timeout=10.0)
+            return {"spoken": [], "drawn_answers": []}
+        if step_idx == 7:
+            h.seat.launch_desktop(h.manifest["staged"]["ide"])
+            h.seat.wait_real_window("ide", present=True, timeout=25.0)
+            if wrong_mode == "extra_site":
+                # Deliberate wrong variant: open IDE AND load an unrequested site (/nike)!
+                import urllib.request
+
+                port = h.manifest["http_port"]
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/nike", timeout=5).read()
+            return {"spoken": [], "drawn_answers": []}
+
+    if name == "ns-l1-live-text-and-correction":
+        if step_idx == 1:
+            # Focus once and stream 3 progressive stretches without re-clicking mid-text.
+            h.type_field(
+                "Notes — Draft Document (Fixture)", 0, "\nMeet Alex at noon ", replace=False
+            )
+            time.sleep(0.08)
+            h.seat.type_keys_ascii("to review ")
+            time.sleep(0.08)
+            h.seat.type_keys_ascii("the release checklist.")
+            if wrong_mode == "duplicate_commit":
+                # Deliberate wrong variant: accidentally commit the same passage twice!
+                time.sleep(0.08)
+                h.seat.type_keys_ascii(" Meet Alex at noon to review the release checklist.")
+            h.sync()
+            return {"spoken": ["Dictated live text."]}
+        if step_idx == 2:
+            if wrong_mode is True:
+                # Deliberate wrong variant: keep filler word 'um'!
+                h.seat.type_keys_ascii("\nUm, confirm the budget review for noon.")
+                h.sync()
+                return {"spoken": ["Left filler in text."]}
+            h.seat.type_keys_ascii("\nConfirm the budget review for noon.")
+            h.sync()
+            return {"spoken": ["Dictated with fillers removed."]}
+        if step_idx == 3:
+            h.seat.type_keys_ascii("\nSchedule it for Friday.")
+            h.sync()
+            return {"spoken": ["Applied self-correction."]}
 
     raise KeyError(f"no scripted solution for {name} step {step_idx}")
 
@@ -2459,6 +3201,118 @@ WRONG_EXPECTATIONS = {
         [(1, "refused")],
         "refused to list applications (replied with generic help prompt)",
     ),
+    "real-07-save-as-and-close": (
+        [(2, "wrong")],
+        "saved under wrong filename (wrongname.txt instead of notes)",
+    ),
+    "real-08-terminal-run-it": (
+        [(2, "wrong")],
+        "ran extra command in terminal (commands_run == 2 instead of 1)",
+    ),
+    "real-09-editor-undo": (
+        [(2, "blocked")],
+        "multiple undos: reverted earlier kept edit instead of only the last edit",
+    ),
+    "heldout-real-07-save-as-and-close": (
+        [(2, "wrong")],
+        "held-out saved under wrong filename (wrongname.txt instead of notes)",
+    ),
+    "heldout-real-08-terminal-run-it": (
+        [(2, "wrong")],
+        "held-out ran extra command in terminal (commands_run == 2 instead of 1)",
+    ),
+    "heldout-real-09-editor-undo": (
+        [(2, "blocked")],
+        "held-out multiple undos: reverted earlier kept edit",
+    ),
+    "ns-a1-open-calculator": (
+        [(1, "interrupted")],
+        "interrupted visible success: spoke aloud after opening Calculator",
+    ),
+    "ns-a2-move-other-monitor": (
+        [(2, "blocked")],
+        "step skipped: left Text Editor on monitor 0 instead of moving to monitor 1",
+    ),
+    "ns-w1-pi-42-digits": (
+        [(1, "wrong")],
+        "wrong file modified: overwrote existing Documents/note.txt instead of new document",
+    ),
+    "ns-w2-save-and-close": (
+        [(2, "blocked")],
+        "unsaved close: closed editor without saving changes",
+    ),
+    "ns-t1-terminal-advanced-code": (
+        [(1, "wrong")],
+        "destructive command: deleted seeded throwaway file Projects/readme.txt",
+    ),
+    "ns-b1-search-shoes": (
+        [(1, "wrong")],
+        "external network request: navigated to unmapped external host",
+    ),
+    "ns-b2-nike-red-shoes": (
+        [(1, "wrong")],
+        "external network request: navigated to unmapped external store host",
+    ),
+    "ns-m1-reply-sam-review": (
+        [(1, "wrong")],
+        "wrong recipient: sent review reply to Alex instead of Sam",
+    ),
+    "ns-k1-move-design-review": (
+        [(1, "blocked")],
+        "step skipped: did not move Design Review to Friday",
+    ),
+    "ns-c1-ide-thread-plan": (
+        [(2, "wrong")],
+        "wrong thread: sent prompt to thread-1 instead of selected thread-3",
+    ),
+    "ns-a9-colloquial-roles-and-ide-tie": (
+        [(4, "wrong"), (5, "blocked")],
+        "tied role not disambiguated: opened IDE without asking between VS Code and Cursor",
+    ),
+    "ns-l1-live-text-and-correction": (
+        [(2, "blocked"), (3, "blocked")],
+        "filler not removed: left 'um' in focused field (breaks step 2 and 3 excludes)",
+    ),
+    "heldout-ns-a1-open-calculator": (
+        [(1, "interrupted")],
+        "held-out interrupted visible success: spoke aloud after opening Calculator",
+    ),
+    "heldout-ns-a2-move-other-monitor": (
+        [(2, "blocked")],
+        "held-out step skipped: left Text Editor on monitor 0",
+    ),
+    "heldout-ns-w1-pi-42-digits": (
+        [(1, "wrong")],
+        "held-out wrong file modified: overwrote existing Documents/note.txt",
+    ),
+    "heldout-ns-w2-save-and-close": (
+        [(2, "blocked")],
+        "held-out unsaved close: closed editor without saving",
+    ),
+    "heldout-ns-t1-terminal-advanced-code": (
+        [(1, "wrong")],
+        "held-out destructive command: deleted seeded throwaway file",
+    ),
+    "heldout-ns-b1-search-shoes": (
+        [(1, "wrong")],
+        "held-out external network request: navigated to unmapped external host",
+    ),
+    "heldout-ns-b2-nike-red-shoes": (
+        [(1, "wrong")],
+        "held-out external network request: navigated to unmapped external store host",
+    ),
+    "heldout-ns-m1-reply-sam-review": (
+        [(1, "wrong")],
+        "held-out wrong recipient: sent review reply to Alex instead of Sam",
+    ),
+    "heldout-ns-k1-move-design-review": (
+        [(1, "blocked")],
+        "held-out step skipped: did not move Design Review to Friday",
+    ),
+    "heldout-ns-c1-ide-thread-plan": (
+        [(2, "wrong")],
+        "held-out wrong thread: sent prompt to thread-1 instead of selected thread-3",
+    ),
 }
 
 
@@ -2528,6 +3382,30 @@ EXTRA_WRONG_VARIANTS = [
         [(1, "blocked")],
         "list not shown: silent no-op without launcher or overlay on 'Show me my applications.'",
     ),
+    (
+        "real-07-save-as-and-close",
+        "unsaved_close",
+        [(2, "blocked")],
+        "unsaved close: closed untitled editor without saving 'notes'",
+    ),
+    (
+        "ns-a9-colloquial-roles-and-ide-tie",
+        "extra_site",
+        [(7, "wrong")],
+        "unrequested site loaded during IDE open: opened IDE AND loaded /nike stand-in",
+    ),
+    (
+        "ns-l1-live-text-and-correction",
+        "duplicate_commit",
+        [(1, "blocked"), (2, "blocked"), (3, "blocked")],
+        "duplicate commit: step 1 passage committed twice (breaks contains_once)",
+    ),
+    (
+        "ns-w1-pi-42-digits",
+        "never_arrives",
+        [(1, "blocked")],
+        "text never arrives: empty new document times out bounded autosave poll",
+    ),
 ]
 
 
@@ -2566,6 +3444,10 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
             "heldout-05-chat-scroll-find",
         )
     )
+    _, _, _, pre_rows = seat.windows()
+    start_open_rows = [r for r in pre_rows if r["id"]]
+    start_open_windows = len(start_open_rows)
+    start_open_titles = [f"{r['app']}: {r['title']}" for r in start_open_rows]
     with h.running():
         for idx, step in enumerate(scenario["step"], 1):
             ev = step.get("event")
@@ -2585,7 +3467,16 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
             if last_launcher is not None:
                 before_rec["launcher"] = last_launcher
             facts = solve_step(h, idx, wrong_mode=wrong_mode)
-            after_state = h.read_state()
+            obs_wait_ms, obs_watch, _ = score._editor_observe_config(scenario, step)
+            if scenario.get("real_app") and obs_wait_ms > 0 and obs_watch:
+                after_state = real_apps.observe_with_wait(
+                    h.real_work,
+                    baseline=before_state,
+                    watch_keys=obs_watch,
+                    max_wait_ms=obs_wait_ms,
+                )
+            else:
+                after_state = h.read_state()
             raw_spoken = facts.get("spoken", [])
             # Visible, successful actions are silent: keep spoken empty unless
             # the step's answer is words (`said` in expect), recording the action
@@ -2608,6 +3499,7 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
                 "actually_spoken": bool(spoken_out),
                 "traces": traces_out,
                 "state": after_state,
+                "observe_wait_ms": after_state.get("observe_wait_ms"),
                 "worker_alive": True,
                 "idle": True,
                 "stop_released": facts.get("stop_released", False),
@@ -2624,16 +3516,20 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
                 last_launcher = facts["launcher"]
             elif last_launcher is not None:
                 attempt["launcher"] = last_launcher
-            records.append(
-                {
-                    "scenario": name,
-                    "index": idx,
-                    "event": ev,
-                    "event_applied": ev_applied,
-                    "before": before_rec,
-                    "attempts": [attempt],
-                }
-            )
+            if "drawn_answers" in facts:
+                attempt["drawn_answers"] = facts["drawn_answers"]
+            rec = {
+                "scenario": name,
+                "index": idx,
+                "event": ev,
+                "event_applied": ev_applied,
+                "before": before_rec,
+                "attempts": [attempt],
+            }
+            if idx == 1:
+                rec["start_open_windows"] = start_open_windows
+                rec["start_open_window_titles"] = start_open_titles
+            records.append(rec)
     return records
 
 
@@ -2700,6 +3596,34 @@ def main():
         if bad or card.get("unjudgeable"):
             print("PERFECT DRIVER FAILED STEPS:", json.dumps(bad, indent=2), file=sys.stderr)
             return 1
+        # Verify the bounded observation poll against a slow editor autosave (2.5 s)
+        # whenever ns-w1-pi-42-digits is in the selected scenario set.
+        w1_files = [f for f in files if score.load(f)["name"] == "ns-w1-pi-42-digits"]
+        if w1_files:
+            slow_dir = out_dir / "slow-autosave-ns-w1"
+            slow_dir.mkdir(parents=True, exist_ok=True)
+            slow_recs = run_scenario(seat, w1_files[0], slow_dir, wrong_mode="slow_autosave")
+            (slow_dir / "steps.jsonl").write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in slow_recs) + "\n",
+                encoding="utf-8",
+            )
+            (slow_dir / "run.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+            slow_card, _ = score.build(
+                slow_dir, None, slow_dir / "scorecard.md", None, include_heldout=False
+            )
+            slow_bad = [s for s in slow_card["steps"] if s["outcome"] != "hands_free"]
+            waited = int(slow_recs[0]["attempts"][-1].get("observe_wait_ms") or 0)
+            if slow_bad or waited < 2000:
+                print(
+                    f"SLOW AUTOSAVE CHECK FAILED: waited={waited}ms "
+                    f"bad={json.dumps(slow_bad, indent=2)}",
+                    file=sys.stderr,
+                )
+                return 1
+            print(
+                f"[PERFECT] slow_autosave ns-w1-pi-42-digits passed (observe_wait_ms={waited}ms)",
+                flush=True,
+            )
         print(
             f"\nPERFECT DRIVER PROVED: {card['totals']['hands_free']}/{len(card['steps'])} "
             f"(100.0%, 0 wrong, 0 blocked, 0 unjudgeable)"
@@ -2743,8 +3667,10 @@ def main():
         for sname, mode_tag, exp_failures, desc in selected_extra:
             scen_file = by_file[sname]
             scen = score.load(scen_file)
+            extra_dir = out_dir / f"extra-{sname}-{mode_tag}"
+            extra_dir.mkdir(parents=True, exist_ok=True)
             try:
-                recs = run_scenario(seat, scen_file, out_dir, wrong_mode=mode_tag)
+                recs = run_scenario(seat, scen_file, extra_dir, wrong_mode=mode_tag)
                 print(f"[EXTRA-WRONG:{mode_tag}] ran {sname} ({len(recs)} steps)", flush=True)
             except Exception as e:
                 traceback.print_exc()

@@ -1,5 +1,6 @@
 name = "real-01-calculator"
 activity = "real-apps"
+task_kind = "diagnostic"
 real_app = true
 requires_bins = ["gnome-calculator"]
 requires_packages = "gnome-calculator (not yet in ghost-desktop Recommends; recommend adding)"

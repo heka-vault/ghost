@@ -17,9 +17,11 @@ static struct {
 	// The process of each window record (zero for an output record), after
 	// the windows in WORLD's tail: whose home a title's "~" means.
 	uint64_t pids[MAX_WINDOWS];
+	size_t n_answers;
+	struct answer_fact answers[ANSWER_SLOTS];
 } world;
 static uint64_t world_serial, world_digest;
-static struct wl_event_source *world_idle, *world_timer;
+static struct wl_event_source *world_idle, *world_timer, *answer_timer;
 
 static uint64_t fnv(uint64_t h, const void *data, size_t n) {
 	const unsigned char *p = data;
@@ -65,6 +67,22 @@ static void world_build(void) {
 	struct sway_workspace *ws = seat_get_focused_workspace(seat);
 	world.head.focused_output = ws && ws->output ? ws->output->node.id : 0;
 	world.head.visible = ghost_visible_state();
+	for (size_t a = 0; a < ANSWER_SLOTS; ++a) {
+		struct answer_fact *fact = &world.answers[world.n_answers];
+		uint64_t serial = ghost_answer_fact(a, fact);
+		if (!serial) continue;
+		world.n_answers++;
+		for (int i = 0; i < OUTPUTS; ++i) {
+			struct sway_output *o = slots[i];
+			struct answer_ink *ink = &rendered[i].overlay.answers[a];
+			if (!o || !o->enabled || rendered[i].commit != o->wlr_output->commit_seq ||
+					ink->serial != serial) continue;
+			fact->showing = 1;
+			fact->output = o->node.id;
+			memcpy(fact->ink, ink->box, sizeof(fact->ink));
+			break;
+		}
+	}
 	// The focused field's flags exactly as FIELDS reports them.
 	if (keyboard) {
 		static struct field all[128];
@@ -89,6 +107,7 @@ static void world_update(void) {
 	size_t listed = world.head.windows > MAX_WINDOWS ? MAX_WINDOWS : world.head.windows;
 	h = fnv(h, world.windows, listed * sizeof(*world.windows));
 	h = fnv(h, world.pids, listed * sizeof(*world.pids));
+	h = fnv(h, world.answers, world.n_answers * sizeof(*world.answers));
 	if (h == world_digest) {
 		world.head.serial = world_serial;
 		return;
@@ -122,9 +141,20 @@ static int world_tick(void *data) {
 	return 0;
 }
 
+static void answer_schedule(void) {
+	wl_event_source_timer_update(answer_timer, ghost_answer_delay(now()));
+}
+
+static int answer_tick(void *data) {
+	repaint();
+	answer_schedule();
+	return 0;
+}
+
 static void world_start(void) {
 	world_timer = wl_event_loop_add_timer(server.wl_event_loop, world_tick, NULL);
-	if (!world_timer) abort();
+	answer_timer = wl_event_loop_add_timer(server.wl_event_loop, answer_tick, NULL);
+	if (!world_timer || !answer_timer) abort();
 	wl_event_source_timer_update(world_timer, 250);
 }
 
@@ -142,5 +172,7 @@ static struct iovec world_reply(void) {
 	at += listed * sizeof(*world.windows);
 	memcpy(tail + at, world.pids, listed * sizeof(*world.pids));
 	at += listed * sizeof(*world.pids);
+	memcpy(tail + at, world.answers, world.n_answers * sizeof(*world.answers));
+	at += world.n_answers * sizeof(*world.answers);
 	return (struct iovec){tail, at};
 }

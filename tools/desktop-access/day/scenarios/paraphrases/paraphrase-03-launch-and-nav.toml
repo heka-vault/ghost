@@ -1,5 +1,6 @@
 name = "paraphrase-03-launch-and-nav"
 activity = "paraphrase-variety"
+task_kind = "diagnostic"
 title = "Natural speech paraphrases for launching apps, opening the finder, navigating and opening a new tab"
 source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 phrasing variety: launch, click, compound)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_launcher_browser.py. Includes operator phrasing 'open the finder'."

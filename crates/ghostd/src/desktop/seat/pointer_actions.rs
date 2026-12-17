@@ -243,6 +243,11 @@ impl Desk {
         let Some(source) = label_rect(&seen.labels, &label) else {
             return Done::refused(Outcome::Refused);
         };
+        // A line of status text mentioning the item is never a drag
+        // handle. Require its own ordinal or a control enclosing it.
+        if ordinal_title(&label).is_none() && !in_box(&boxes(&seen.frame, view.rect), source) {
+            return Done::refused(Outcome::Refused);
+        }
         let Some((&start, tail)) = path.split_first() else {
             return Done::refused(Outcome::Refused);
         };
@@ -470,36 +475,174 @@ fn pointer_failure(e: Failure, times: Times) -> Done {
     }
 }
 
+fn ordinal_title(text: &str) -> Option<&str> {
+    let (order, title) = text.trim().split_once(". ")?;
+    order.parse::<u16>().ok()?;
+    (!title.trim().is_empty()).then_some(title.trim())
+}
+
+fn boxes(frame: &Frame, rect: [u16; 4]) -> Vec<[u32; 4]> {
+    crate::desktop::vision::field::outlined(frame.pixels(), frame.size()[0], rect.map(u32::from))
+        .into_iter()
+        // A window or panel around a status footer is not a control.
+        .filter(|[_, _, w, h]| *w < u32::from(rect[2]) && *h * 2 < u32::from(rect[3]))
+        .collect()
+}
+
+fn in_box(boxes: &[[u32; 4]], rect: [u16; 4]) -> bool {
+    boxes
+        .iter()
+        .any(|b| crate::desktop::evidence::tiles::contains(*b, rect.map(u32::from)))
+}
+
+fn as_label(line: crate::desktop::perception::Line) -> Option<ActionLabel> {
+    let text = line
+        .words
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty() && text.len() <= 256).then_some(ActionLabel {
+        text: TypedText(text),
+        rect: line.rect.map(|v| v as u16),
+    })
+}
+
+/// Read a numbered list from both the page and its boxed rows. A repeated
+/// crop of the same line is one item. A second card with that title at a
+/// different position remains a second item, even if its number differs.
+fn merge_items(
+    labels: &mut Vec<ActionLabel>,
+    extra: impl Iterator<Item = ActionLabel>,
+    boxes: &[[u32; 4]],
+) {
+    for label in extra {
+        if !labels.iter().any(|old| {
+            old.text.0.eq_ignore_ascii_case(&label.text.0)
+                && old.rect[0].abs_diff(label.rect[0]) <= 4
+                && old.rect[1].abs_diff(label.rect[1]) <= 4
+        }) {
+            labels.push(label);
+        }
+    }
+    // Compare all labels before removing bare mentions. A status line
+    // often comes first in reading order.
+    let item = |l: &ActionLabel| ordinal_title(&l.text.0).is_some() || in_box(boxes, l.rect);
+    let keep: Vec<bool> = labels
+        .iter()
+        .map(|l| {
+            item(l)
+                || !labels.iter().any(|other| {
+                    item(other)
+                        && ordinal_title(&other.text.0)
+                            .unwrap_or(&other.text.0)
+                            .eq_ignore_ascii_case(&l.text.0)
+                })
+        })
+        .collect();
+    let mut flags = keep.into_iter();
+    labels.retain(|_| flags.next().unwrap_or(false));
+}
+
 async fn action_labels(frame: Arc<Frame>, rect: [u16; 4]) -> Option<Vec<ActionLabel>> {
-    let lines = super::super::super::perception::strip(frame, rect.map(u32::from)).await?;
+    use crate::desktop::perception;
+    let lines = perception::strip(frame.clone(), rect.map(u32::from)).await?;
     if lines.len() > 128 {
         return None;
     }
-    Some(
-        lines
-            .into_iter()
-            .filter_map(|line| {
-                let text = line
-                    .words
-                    .iter()
-                    .map(|w| w.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (!text.is_empty() && text.len() <= 256).then_some(ActionLabel {
-                    text: TypedText(text),
-                    rect: line.rect.map(|v| v as u16),
-                })
-            })
-            .collect(),
-    )
+    let mut labels: Vec<_> = lines.into_iter().filter_map(as_label).collect();
+    let areas = boxes(&frame, rect);
+    // Borders hide small item titles from page OCR. Batch their protected
+    // interiors on one additional page, on lists and grids only.
+    let numbered = labels.iter().any(|l| ordinal_title(&l.text.0).is_some());
+    let grid = areas.iter().enumerate().any(|(i, a)| {
+        areas[..i].iter().any(|b| {
+            a[0].abs_diff(b[0]) <= 4
+                && a[2].abs_diff(b[2]) <= 4
+                && a[1].abs_diff(b[1]) >= a[3].min(b[3])
+        })
+    });
+    let crops = if numbered || grid {
+        areas
+            .iter()
+            .take(perception::MAX_CONTROLS)
+            .filter(|[_, _, w, h]| *w > 10 && *h > 10 && *h <= 160)
+            .map(|[x, y, w, h]| [x + 3, y + 3, w - 6, h - 6])
+            .collect()
+    } else {
+        vec![]
+    };
+    let rows = perception::controls(frame, crops, vec![]).await?;
+    let extra = rows
+        .into_iter()
+        .flat_map(|(_, lines)| lines)
+        .filter_map(as_label);
+    merge_items(&mut labels, extra, &areas);
+    (labels.len() <= 128).then_some(labels)
 }
 
+/// A list's ordinal changes on a successful drop. Its title must be
+/// unique both before pressing and in the independently read result.
 fn label_rect(labels: &[ActionLabel], what: &str) -> Option<[u16; 4]> {
-    let mut matches = labels
-        .iter()
-        .filter(|a| a.text.0.eq_ignore_ascii_case(what));
+    let title = ordinal_title(what).unwrap_or(what);
+    let mut matches = labels.iter().filter(|a| {
+        ordinal_title(&a.text.0)
+            .unwrap_or(&a.text.0)
+            .eq_ignore_ascii_case(title)
+    });
     let one = matches.next()?;
-    matches.next().is_none().then_some(one.rect)
+    // A bare status mention remaining after a numbered item disappears
+    // cannot prove that item moved.
+    (matches.next().is_none()
+        && ordinal_title(what).is_some() == ordinal_title(&one.text.0).is_some())
+    .then_some(one.rect)
+}
+
+#[cfg(test)]
+mod item_tests {
+    use super::*;
+
+    fn label(text: &str, y: u16) -> ActionLabel {
+        ActionLabel {
+            text: TypedText(text.into()),
+            rect: [30, y, 60, 10],
+        }
+    }
+
+    #[test]
+    fn a_control_outranks_a_status_mention_in_either_reading_order() {
+        let boxes = [[20, 45, 80, 30]];
+        for (line, y) in [("Build", 10), ("Build", 160)] {
+            for item in ["Build", "1. Build"] {
+                let mut labels = vec![label(line, y)];
+                merge_items(
+                    &mut labels,
+                    [label(item, 50), label(item, 51)].into_iter(),
+                    &boxes,
+                );
+                assert_eq!(
+                    label_rect(&labels, item),
+                    Some([30, 50, 60, 10]),
+                    "{line} {y} {item}"
+                );
+                assert!(!in_box(&boxes, label(line, y).rect));
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_ordinal_proves_a_reorder_only_for_a_unique_title() {
+        let mut after = vec![label("1. Build", 30), label("2. Test", 90)];
+        let goal = DragEffect::Above("1. Test".into());
+        let scope = [0, 0, 200, 200];
+        let moved = label_rect(&after, "3. Build").unwrap();
+        assert_eq!(effect_holds(&goal, scope, moved, &after), Some(true));
+        assert_eq!(label_rect(&[label("Build", 30)], "3. Build"), None);
+        after.push(label("3. Build", 150));
+        assert_eq!(label_rect(&after, "3. Build"), None);
+        after.push(label("4. Test", 180));
+        assert_eq!(effect_holds(&goal, scope, moved, &after), None);
+    }
 }
 
 fn same_mapping(a: Stamp, b: Stamp) -> bool {

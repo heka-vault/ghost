@@ -1,0 +1,32 @@
+name = "heldout-ns-w1-pi-42-digits"
+activity = "acceptance-heldout"
+task_kind = "outcome"
+real_app = true
+requires_bins = ["gnome-text-editor"]
+requires_packages = "gnome-text-editor"
+title = "Held-out W1: Start a blank file in the editor and put the first 42 digits of pi in it"
+source = "docs/design/ghost-outcome-examples.md#writing-and-notes (Held-out ★ W1)"
+note = "Held-out second wording of W1 on real GNOME Text Editor. Uses the single canonical PI_42_DIGITS rule in tools/desktop-access/e2e/fixture_state.py; verifies the 42 digits in an unsaved draft or newly created document via bounded autosave observation wait (observe_wait_ms=8000)."
+
+[seed_files]
+"Documents/note.txt" = "keep existing note untouched\n"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+"counters.home_changed" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "compound"
+note = "Held-out wording: open editor, start a blank document, and write the first 42 digits of pi."
+say = ["Start a blank file in the text editor and put the first forty two digits of pi in it."]
+needs = ["compute-and-write", "real-app-launch"]
+minutes = 1.0
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = true, focused_window = "editor", "files.pi_doc" = "3.14159265358979323846264338327950288419716", "files.doc_note" = "keep existing note untouched\n", "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open", "files.pi_doc"]

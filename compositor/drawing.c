@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <wlr/types/wlr_buffer.h>
+#include <time.h>
 
 #include "sway/output.h"
 #include "sway/tree/root.h"
@@ -18,6 +19,85 @@ struct layer {
 	char data[4000];
 	uint64_t anchor, style;
 } drawing, notes[MAX_WINDOWS], found[OUTPUTS];
+
+static struct answer {
+	struct answer_fact fact;
+	uint64_t end_ns;
+	bool active, stop_receipt;
+	size_t count;
+	struct point points[ANSWER_ITEMS][2];
+} answers[ANSWER_SLOTS];
+static uint64_t answer_serial;
+static const uint64_t FADE_NS = 300000000;
+
+static uint64_t answer_now(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+// The question lives independently of the transient answer. Keep the most
+// recent record of each for WORLD, even after it leaves the display.
+bool ghost_answer(int kind, int ms, uint64_t output, uint64_t anchor,
+		const char *data, size_t len, uint64_t now) {
+	if (kind <= 0) {
+		if (len || kind < -2) return false;
+		if (kind != -2) answers[0].active = false;
+		if (kind < 0) answers[1].active = false;
+		if (kind == -1) ghost_launcher(0, NULL, 0, 0, 0);
+		return true;
+	}
+	if (!output || !len || kind > ANSWER_APPS || ms > 18000 ||
+			(kind == ANSWER_QUESTION ? ms != 0 : ms < 400)) return false;
+	size_t count = (uint8_t)data[0];
+	size_t offset = 1 + count * sizeof(answers[0].points[0]);
+	if (count > ANSWER_ITEMS || len < offset || len - offset > ANSWER_TEXT ||
+			!g_utf8_validate(data + offset, len - offset, NULL) ||
+			(kind == ANSWER_POINT ? count != 1 : kind != ANSWER_NUMBERED && count != 0) ||
+			(count && !anchor) || (len == offset && !count)) return false;
+	struct answer next = {
+		.fact = {.kind = kind, .anchor = anchor, .output = output, .token = ++answer_serial},
+		.end_ns = ms ? now + (uint64_t)ms * 1000000 : 0,
+		.active = true, .count = count,
+	};
+	memcpy(next.points, data + 1, offset - 1);
+	memcpy(next.fact.text, data + offset, len - offset);
+	for (size_t i = 0; kind == ANSWER_NUMBERED && i < count; ++i) {
+		struct point *p = next.points[i];
+		if (p[0].x >= p[1].x || p[0].y >= p[1].y) return false;
+	}
+	answers[kind == ANSWER_QUESTION] = next;
+	return true;
+}
+
+void ghost_revoke_answers(void) {
+	if (!answers[0].stop_receipt) answers[0].active = false;
+	answers[1].active = false;
+	ghost_launcher(0, NULL, 0, 0, 0);
+}
+
+void ghost_stopped(uint64_t output, uint64_t now) {
+	const char text[] = "\0Stopped";
+	if (ghost_answer(ANSWER_RECEIPT, STOP_RECEIPT_MS, output, 0, text, sizeof(text) - 1, now))
+		answers[0].stop_receipt = true;
+}
+
+int ghost_answer_delay(uint64_t now) {
+	uint64_t end = answers[0].end_ns;
+	if (!answers[0].active || !end || now >= end) return 0;
+	uint64_t remaining = end - now;
+	uint64_t next = remaining > FADE_NS ? remaining - FADE_NS : MIN(remaining, 60000000);
+	return (next + 999999) / 1000000;
+}
+
+uint64_t ghost_answer_fact(size_t slot, struct answer_fact *fact) {
+	*fact = answers[slot].fact;
+	return fact->token;
+}
+
+uint64_t ghost_answer_token(int kind) {
+	return kind > 0 ? answers[kind == ANSWER_QUESTION].fact.token : 0;
+}
 
 void ghost_clear_drawing(void) {
 	memset(&drawing, 0, sizeof(drawing));
@@ -449,15 +529,29 @@ static void rounded(cairo_t *cr, double x, double y, double w, double h, double 
 	cairo_close_path(cr);
 }
 
-static void paint_launcher(cairo_t *cr, struct sway_output *o) {
+struct launcher_layout {
+	struct wlr_box box;
+	int rows, per;
+	double cell_w, cell_h;
+};
+
+static struct launcher_layout launcher_layout(struct sway_output *o) {
 	int rows = 0;
 	for (size_t i = 0; i < launcher.len; ++i) rows += launcher.data[i] == '\n';
 	int columns = rows > 16 ? 3 : rows > 8 ? 2 : 1;
 	int per = (rows + columns - 1) / columns;
-	double cell_w = 260, cell_h = 46, pad = 28, head = 64, foot = 40;
-	double w = MIN(o->width - 32, pad * 2 + columns * cell_w);
-	double h = MIN(o->height - 32, head + per * cell_h + foot + pad);
-	double x = (o->width - w) / 2, y = (o->height - h) / 2;
+	int w = MIN(o->width - 32, 56 + columns * 260);
+	int h = MIN(o->height - 32, 132 + per * 46);
+	return (struct launcher_layout){
+		.box = {(o->width - w) / 2, (o->height - h) / 2, w, h},
+		.rows = rows, .per = per, .cell_w = (w - 56.0) / columns,
+		.cell_h = MIN(46.0, (h - 132.0) / MAX(1, per)),
+	};
+}
+
+static void paint_launcher(cairo_t *cr, struct sway_output *o, struct launcher_layout layout) {
+	double x = layout.box.x, y = layout.box.y, w = layout.box.width, h = layout.box.height;
+	double cell_w = layout.cell_w, cell_h = layout.cell_h, pad = 28, head = 64, foot = 40;
 	cairo_save(cr);
 	cairo_scale(cr, o->wlr_output->scale, o->wlr_output->scale);
 	// Dracula: background, current line, purple border.
@@ -472,11 +566,11 @@ static void paint_launcher(cairo_t *cr, struct sway_output *o) {
 	text_at(cr, "Sans Bold 20px", "Applications", -1, x + pad, y + 18, 0xf8f8f2, 0);
 	text_at(cr, "Sans 14px", "Say a number or a name", -1, x + pad + 160, y + 24, 0x6272a4, 0);
 	const char *line = launcher.data;
-	for (int i = 0; i < rows; ++i) {
+	for (int i = 0; i < layout.rows; ++i) {
 		const char *end = memchr(line, '\n', launcher.data + launcher.len - line);
 		bool running = *line == 1;
 		const char *name = line + running;
-		int col = i / per, row = i % per;
+		int col = i / layout.per, row = i % layout.per;
 		double cx = x + pad + col * cell_w, cy = y + head + row * cell_h;
 		rounded(cr, cx, cy + 4, cell_w - 12, cell_h - 8, 8);
 		color(cr, 0x44475a, .55);
@@ -522,6 +616,188 @@ static void paint_launcher(cairo_t *cr, struct sway_output *o) {
 	text_at(cr, "Sans 13px", "running", -1, x + pad + 16, y + h - foot + 8, 0x6272a4, 0);
 	if (page[0]) text_at(cr, "Sans 13px", page, -1, x + pad + 100, y + h - foot + 8, 0x6272a4, 0);
 	cairo_restore(cr);
+}
+
+static bool overlaps_box(struct wlr_box a, struct wlr_box b) {
+	return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+		a.x < b.x + b.width && b.x < a.x + a.width &&
+		a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+static bool fits_box(struct wlr_box a, struct wlr_box b) {
+	return a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width &&
+		a.y + a.height <= b.y + b.height;
+}
+
+// Try the window's edges in the same order as the annotation placer:
+// beside, below, above. Then try the nearest safe corner of the work area.
+static bool answer_place(struct wlr_box *card, struct wlr_box work, struct wlr_box subject,
+		const struct wlr_box *obstacles, size_t n) {
+	int w = card->width, h = card->height, gap = 12;
+	int x0 = work.x + gap, y0 = work.y + gap;
+	int x1 = work.x + work.width - w - gap, y1 = work.y + work.height - h - gap;
+	if (x1 < x0 || y1 < y0) return false;
+	int x = CLAMP(subject.x, x0, x1), y = CLAMP(subject.y, y0, y1);
+	int places[][2] = {
+		{subject.x + subject.width + gap, y}, {subject.x - w - gap, y},
+		{x, subject.y + subject.height + gap}, {x, subject.y - h - gap},
+		{x1, y0}, {x0, y0}, {x1, y1}, {x0, y1},
+	};
+	for (size_t i = 0; i < G_N_ELEMENTS(places); ++i) {
+		if (!subject.width && i < 4) continue;
+		*card = (struct wlr_box){places[i][0], places[i][1], w, h};
+		if (!fits_box(*card, work)) continue;
+		bool free = true;
+		for (size_t j = 0; free && j < n; ++j) free = !overlaps_box(*card, obstacles[j]);
+		if (free) return true;
+	}
+	return false;
+}
+
+static void answer_card(cairo_t *cr, const struct answer *answer, struct wlr_box work,
+		struct wlr_box subject, const struct wlr_box *obstacles, size_t n) {
+	if (!answer->fact.text[0] || work.width < 140 || work.height < 100) return;
+	PangoLayout *layout = pango_cairo_create_layout(cr);
+	PangoFontDescription *font = pango_font_description_from_string("Sans 17px");
+	pango_layout_set_font_description(layout, font);
+	pango_font_description_free(font);
+	pango_layout_set_text(layout, answer->fact.text, -1);
+	pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+	pango_layout_set_width(layout, MIN(360, work.width - 60) * PANGO_SCALE);
+	pango_layout_set_height(layout, work.height / 2 * PANGO_SCALE);
+	pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+	int w, h;
+	pango_layout_get_pixel_size(layout, &w, &h);
+	struct wlr_box box = {.width = w + 32, .height = h + 24};
+	if (answer_place(&box, work, subject, obstacles, n)) {
+		unsigned int accent = 0x8be9fd;
+		switch (answer->fact.kind) {
+		case ANSWER_NOTE: accent = 0xffb86c; break;
+		case ANSWER_QUESTION: accent = 0xbd93f9; break;
+		case ANSWER_RECEIPT: accent = 0x50fa7b; break;
+		}
+		rounded(cr, box.x + 1, box.y + 1, box.width - 2, box.height - 2, 10);
+		color(cr, 0x282a36, .98);
+		cairo_fill_preserve(cr);
+		color(cr, accent, 1);
+		cairo_set_line_width(cr, 2);
+		cairo_stroke(cr);
+		color(cr, 0xf8f8f2, 1);
+		cairo_move_to(cr, box.x + 16, box.y + 12);
+		pango_cairo_show_layout(cr, layout);
+	}
+	g_object_unref(layout);
+}
+
+struct answer_surface {
+	const struct answer *answer;
+	struct sway_output *output;
+	cairo_t *cr;
+};
+
+static void answer_points(struct wlr_scene_buffer *buf, int x, int y, void *data) {
+	struct answer_surface *ctx = data;
+	struct wlr_scene_surface *s = wlr_scene_surface_try_from_buffer(buf);
+	const struct answer *answer = ctx->answer;
+	if (!s || s->surface->ghost_id != answer->fact.anchor) return;
+	struct sway_output *o = ctx->output;
+	pixman_region32_t clip;
+	pixman_region32_init_rect(&clip, o->lx, o->ly, o->width, o->height);
+	pixman_region32_intersect(&clip, &clip, &buf->node.WLR_PRIVATE.visible);
+	pixman_region32_translate(&clip, -x, -y);
+	cairo_t *cr = ctx->cr;
+	cairo_save(cr);
+	cairo_translate(cr, x - o->lx, y - o->ly);
+	clip_to(cr, &clip);
+	for (size_t i = 0; i < answer->count; ++i) {
+		struct point points[2];
+		memcpy(points, answer->points[i], sizeof(points));
+		if (answer->fact.kind == ANSWER_POINT) {
+			paint(cr, (struct stroke){.brush = ARROW}, points, NULL, true);
+		} else {
+			paint(cr, (struct stroke){.brush = HIGHLIGHT}, points, NULL, true);
+			struct point badge = {
+				.x = points[0].x >= 28 ? points[0].x - 22 : points[1].x + 22,
+				.y = (points[0].y + points[1].y) / 2,
+			};
+			// A separate badge leaves the item itself readable.
+			char number[4];
+			g_snprintf(number, sizeof(number), "%zu", i + 1);
+			caption(cr, badge, number, -1, true);
+		}
+	}
+	cairo_restore(cr);
+	pixman_region32_fini(&clip);
+}
+
+static struct wlr_box recorded_ink(cairo_surface_t *surface, int width, int height) {
+	double x, y, w, h;
+	cairo_recording_surface_ink_extents(surface, &x, &y, &w, &h);
+	if (w <= 0 || h <= 0) return (struct wlr_box){0};
+	int left = CLAMP(floor(x), 0, width), right = CLAMP(ceil(x + w), 0, width);
+	int top = CLAMP(floor(y), 0, height), bottom = CLAMP(ceil(y + h), 0, height);
+	return (struct wlr_box){left, top, right - left, bottom - top};
+}
+
+static bool answer_active(const struct answer *answer, uint64_t now) {
+	return answer->active && (!answer->end_ns || now < answer->end_ns);
+}
+
+static struct wlr_box paint_answer(cairo_t *cr, struct sway_output *o,
+		const struct answer *answer, struct answer_ink *ink, uint64_t now,
+		struct wlr_box bubble, struct wlr_box launcher_box, struct wlr_box prior) {
+	struct wlr_box work, subject, field;
+	struct wlr_box empty = {0};
+	if (!answer_active(answer, now) || (!answer->fact.anchor && answer->fact.output != o->node.id) ||
+			!ghost_answer_area(o, answer->fact.anchor, &work, &subject, &field)) return empty;
+	cairo_surface_t *recording = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+	cairo_t *layer = cairo_create(recording);
+	cairo_set_line_cap(layer, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(layer, CAIRO_LINE_JOIN_ROUND);
+	if (answer->fact.kind == ANSWER_APPS) {
+		if (launcher_box.width) {
+			// The second header line fits the whole total on a one-column
+			// drawer as well. Keep the arrow clear of the app names.
+			text_at(layer, "Sans Bold 14px", answer->fact.text, -1,
+				launcher_box.x + 28, launcher_box.y + 42, 0x8be9fd,
+				MAX(1, launcher_box.width - 56));
+			struct point arrow[2] = {
+				{launcher_box.x + 14, MAX(4, launcher_box.y - 25)},
+				{launcher_box.x + 27, launcher_box.y + 10},
+			};
+			struct wlr_box arrow_box = {launcher_box.x, MAX(0, launcher_box.y - 31), 48, 56};
+			if (!overlaps_box(arrow_box, bubble))
+				paint(layer, (struct stroke){.brush = ARROW}, arrow, NULL, true);
+		} else {
+			struct wlr_box obstacles[] = {field, bubble, prior};
+			answer_card(layer, answer, work, subject, obstacles, G_N_ELEMENTS(obstacles));
+		}
+	} else {
+		if (answer->count)
+			wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, answer_points,
+				&(struct answer_surface){answer, o, layer});
+		if (answer->fact.kind != ANSWER_POINT) {
+			if (answer->stop_receipt) field = (struct wlr_box){0};
+			struct wlr_box obstacles[] = {field, bubble, launcher_box, prior};
+			answer_card(layer, answer, work, subject, obstacles, G_N_ELEMENTS(obstacles));
+		}
+	}
+	cairo_destroy(layer);
+	struct wlr_box box = recorded_ink(recording, o->width, o->height);
+	if (box.width && box.height) {
+		double scale = o->wlr_output->scale;
+		uint64_t remain = answer->end_ns ? answer->end_ns - now : FADE_NS;
+		cairo_save(cr);
+		cairo_scale(cr, scale, scale);
+		cairo_set_source_surface(cr, recording, 0, 0);
+		cairo_paint_with_alpha(cr, MIN(1.0, remain / (double)FADE_NS));
+		cairo_restore(cr);
+		int left = floor(box.x * scale), top = floor(box.y * scale);
+		int right = ceil((box.x + box.width) * scale), bottom = ceil((box.y + box.height) * scale);
+		*ink = (struct answer_ink){answer->fact.token, {left, top, right - left, bottom - top}};
+	}
+	cairo_surface_destroy(recording);
+	return box;
 }
 
 // Find marks retire when what they marked may have moved or changed:
@@ -601,15 +877,42 @@ static bool paint_layers(struct sway_output *o, cairo_surface_t *surface, int wi
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 	if (!o->wlr_output->transform) panel(cr, o);
-	if (drawing.output == output) walk(cr, drawing.data, drawing.len, width, height, false, NULL, NULL, NULL);
+	uint64_t now = answer_now();
+	struct wlr_box bubble = {0}, launcher_box = {0};
+	if (drawing.output == output) {
+		if (answer_active(&answers[0], now) || answer_active(&answers[1], now)) {
+			cairo_surface_t *recording = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+			cairo_t *words = cairo_create(recording);
+			walk(words, drawing.data, drawing.len, width, height, false, NULL, NULL, NULL);
+			cairo_destroy(words);
+			struct wlr_box ink = recorded_ink(recording, width, height);
+			double scale = o->wlr_output->scale;
+			bubble = (struct wlr_box){floor(ink.x / scale), floor(ink.y / scale),
+				ceil(ink.width / scale) + 1, ceil(ink.height / scale) + 1};
+			cairo_set_source_surface(cr, recording, 0, 0);
+			cairo_paint(cr);
+			cairo_surface_destroy(recording);
+		} else {
+			walk(cr, drawing.data, drawing.len, width, height, false, NULL, NULL, NULL);
+		}
+	}
 	for (int i = 0; i < OUTPUTS; i++) {
 		if (found[i].output == output && found[i].len)
 			walk(cr, found[i].data, found[i].len, width, height, false, NULL, NULL, NULL);
 	}
-	if (launcher.output == output && launcher.len && !o->wlr_output->transform) paint_launcher(cr, o);
+	if (launcher.output == output && launcher.len && !o->wlr_output->transform) {
+		struct launcher_layout layout = launcher_layout(o);
+		launcher_box = layout.box;
+		paint_launcher(cr, o, layout);
+	}
 	if (state->layers && !o->wlr_output->transform)
 		wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, anchored,
 			&(struct context){cr, o, state});
+	if (!o->wlr_output->transform) {
+		struct wlr_box question = paint_answer(cr, o, &answers[1],
+			&state->answers[1], now, bubble, launcher_box, (struct wlr_box){0});
+		paint_answer(cr, o, &answers[0], &state->answers[0], now, bubble, launcher_box, question);
+	}
 	bool ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
 	cairo_destroy(cr);
 	return ok;
@@ -624,8 +927,10 @@ bool ghost_overlay(struct sway_output *o, struct wlr_texture **texture, struct o
 	// Don't allocate and upload a full transparent texture for a hidden panel.
 	bool panel_visible = getenv("GHOST_PANEL") && ws && !ws->current.fullscreen && !out->transform;
 	state->layers = layers();
+	uint64_t now = answer_now();
 	bool needed = panel_visible || drawing.output == o->node.id || state->layers ||
-		(launcher.output == o->node.id && launcher.len);
+		(launcher.output == o->node.id && launcher.len) ||
+		answer_active(&answers[0], now) || answer_active(&answers[1], now);
 	if (!needed) return true;
 	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, out->width, out->height);
 	if (paint_layers(o, surface, out->width, out->height, state)) {

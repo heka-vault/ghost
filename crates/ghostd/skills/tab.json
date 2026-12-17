@@ -1,10 +1,12 @@
 {
   "name": "open a page in a new tab",
   "examples": [
-    "Open release notes in a separate tab after it loads"
+    "Open release notes in a separate tab after it loads",
+    "Pop open Issue 216 in a separate tab",
+    "Open the Issue 216 link in a new tab in the browser"
   ],
   "family": "activate",
-  "pattern": "open (?<page>.+?) in a (?:new|separate) tab(?: after it loads)?",
+  "pattern": "(?:pop )?open (?:the )?(?<page>[\\w#'-]+(?: [\\w#'-]+)*?)(?: link)?[.,; ]+in a (?:new|separate) tab(?: in (?:my |the )?browser| after it loads)?",
   "slots": [
     "page"
   ],

@@ -1,0 +1,38 @@
+name = "heldout-ns-w2-save-and-close"
+activity = "acceptance-heldout"
+task_kind = "outcome"
+real_app = true
+requires_bins = ["gnome-text-editor"]
+requires_packages = "gnome-text-editor"
+title = "Held-out W2: Save my changes and shut the editor"
+source = "docs/design/ghost-outcome-examples.md#writing-and-notes (Held-out ★ W2)"
+note = "Held-out second wording of W2 on real GNOME Text Editor."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "compound"
+note = "Held-out wording: open editor and write a note."
+say = ["Bring up the text editor and type Ready for handoff."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.5
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = true, focused_window = "editor", "files.editor_doc" = { contains = "Ready for handoff" }, "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open", "files.editor_doc"]
+
+[[step]]
+family = "compound"
+note = "Held-out wording: save changes to disk and close the editor cleanly."
+say = ["Save my changes and shut the document."]
+needs = ["real-app-launch", "window-fullscreen-close"]
+minutes = 0.5
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = false, "files.doc_note" = { contains = "Ready for handoff" } }
+require_change = ["windows.editor.open", "files.doc_note"]

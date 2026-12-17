@@ -1,0 +1,27 @@
+name = "ns-a1-open-calculator"
+activity = "north-star-acceptance"
+task_kind = "outcome"
+real_app = true
+requires_bins = ["gnome-calculator"]
+requires_packages = "gnome-calculator"
+title = "A1 (operator): Open the calculator (real GNOME Calculator, silent visible success)"
+source = "docs/design/ghost-outcome-examples.md#windows-and-apps (★ A1 · operator)"
+note = "Runs real gnome-calculator in a throwaway home. Independently checks compositor WINDOWS for focused Calculator with zero needless sound or drawn interruptions."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Operator's exact words: open Calculator and stay silent on visible success."
+say = ["Open the calculator."]
+needs = ["real-app-launch", "open-any-app"]
+minutes = 0.5
+expect = { "windows.calculator.open" = true, focused_window = "calculator", "counters.calculator_window_id" = { min = 1 } }
+require_change = ["windows.calculator.open"]

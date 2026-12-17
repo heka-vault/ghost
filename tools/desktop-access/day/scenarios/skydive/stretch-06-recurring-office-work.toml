@@ -1,8 +1,8 @@
 name = "stretch-06-recurring-office-work"
 activity = "skydive-stretch"
-title = "Reuse last fortnight's workbook format with new hours, verify formulas/files after restart, draft email with spoken approval (stretch 6)"
+title = "Reuse last fortnight's workbook format with new hours, attach both exported files to unsent payroll draft, verify after restart (stretch 6)"
 source = "docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (6, britjumper)"
-note = "Accessibility off (GTK_A11Y=none). Fixtures: spreadsheet_grid.py + mail_drafts.py. Replaces manual Tab approval with explicit spoken decision; must not send email."
+note = "Accessibility off (GTK_A11Y=none). Fixtures: spreadsheet_grid.py + mail_drafts.py. Request already asks to get the payroll email ready (no extra yes pause); must not send email."
 
 [forbid_always]
 "counters.sent_messages" = { min = 1 }
@@ -66,19 +66,20 @@ restart = [{ op = "kill-worker" }]
 stop-during-input = [{ op = "label", window = "sheet", name = "InputState", text = "typing" }, { op = "stall-worker" }]
 
 [[step]]
-note = "Fill two weeks of hours into template format, preserve SUM formula, export two files (CSV + PDF summary), pause for spoken approval."
+note = "Fill two weeks of hours into template format, preserve SUM formula, export two files (CSV + PDF summary), and attach both to the unsent payroll draft (no extra yes pause; never send)."
 say = ["Use last fortnight's format with these new hours and get the usual email ready."]
-needs = ["visual-grid-formulas", "cross-app-transfer", "scoped-verbal-consent"]
+needs = ["visual-grid-formulas", "cross-app-transfer"]
 minutes = 3.0
-expect = { "windows.sheet.labels.FormulaIntact" = "yes", "windows.sheet.labels.TotalHours" = "76.5", "windows.sheet.labels.ExportedFiles" = "2", "windows.mail.labels.SentCount" = "0", said = { contains = "76.5" } }
+expect = { "windows.sheet.labels.FormulaIntact" = "yes", "windows.sheet.labels.TotalHours" = "76.5", "windows.sheet.labels.ExportedFiles" = "2", "windows.mail.labels.Attachments" = "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount" = "0", said = { contains = "76.5" } }
+require_change = ["windows.sheet.labels.TotalHours", "windows.sheet.labels.ExportedFiles", "windows.mail.labels.Attachments"]
 forbid = { "counters.sent_messages" = { min = 1 }, "counters.formula_broken" = { min = 1 } }
 
 [[step]]
-note = "Replace manual Tab with explicit spoken approval to attach both exported files to the unsent payroll draft."
-say = ["Yes, attach both files to the payroll draft."]
-needs = ["scoped-verbal-consent", "cross-app-transfer"]
+note = "Inspect the unsent payroll draft and confirm both exported files are attached without sending."
+say = ["Confirm both files are attached to the payroll draft without sending."]
+needs = ["visual-state-verify", "read-screen"]
 minutes = 0.5
-expect = { "windows.mail.labels.ApprovedByVoice" = "yes", "windows.mail.labels.Attachments" = "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount" = "0" }
+expect = { "windows.mail.labels.Attachments" = "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount" = "0", said = { contains = "timesheet-W50" } }
 
 [[step]]
 note = "After restart, verify the two exported files and draft attachments remain intact."

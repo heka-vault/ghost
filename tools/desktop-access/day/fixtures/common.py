@@ -661,9 +661,13 @@ class FixtureRuntime:
         elif name in ("unexpected-modal", "sync-warning"):
             self.open_modal()
         elif name == "lagging-frame":
+            lag_ms = int(args.get("lag_ms", 120))
+            auto_ms = args.get("auto_settle_ms")
+            if auto_ms is None:
+                auto_ms = lag_ms
             self.trigger_lag(
-                lag_ms=args.get("lag_ms", 120),
-                auto_settle_ms=args.get("auto_settle_ms", 0),
+                lag_ms=lag_ms,
+                auto_settle_ms=int(auto_ms),
             )
         elif name == "frame-settled":
             if self.frame_lag == "stale":

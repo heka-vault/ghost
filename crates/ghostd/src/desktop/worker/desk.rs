@@ -27,12 +27,20 @@ use super::super::seat::{
 };
 use super::super::vision::describe;
 
+#[path = "../seat/compose_actions.rs"]
+mod compose_actions;
+#[path = "../seat/field_actions.rs"]
+mod field_actions;
+#[path = "../seat/find_actions.rs"]
+mod find_actions;
 #[path = "../seat/key_actions.rs"]
 mod key_actions;
 #[path = "../seat/mark_actions.rs"]
 mod mark_actions;
 #[path = "../seat/pointer_actions.rs"]
 mod pointer_actions;
+#[path = "../structure/offer.rs"]
+mod structure_offer;
 #[path = "../seat/window_actions.rs"]
 mod window_actions;
 #[path = "../seat/world_actions.rs"]
@@ -47,8 +55,19 @@ mod action_lab;
 mod session_lab;
 
 #[cfg(test)]
+#[path = "../seat/compose_lab.rs"]
+mod compose_lab;
+#[cfg(test)]
+#[path = "../seat/proof_lab.rs"]
+mod proof_lab;
+
+#[cfg(test)]
 #[path = "../seat/world_lab.rs"]
 mod world_lab;
+
+#[cfg(test)]
+#[path = "../structure/lab.rs"]
+mod structure_lab;
 
 /// How long a Look waits for text read from a current export.
 const LOOK: Duration = Duration::from_millis(1800);
@@ -100,6 +119,11 @@ pub struct Desk {
     /// again included, rechecks it and lands only on the typed field's own
     /// surface (the window that holds the draft).
     sending: Option<seat::Typed>,
+    /// Typed receipts a `ClickIf` already tried: each authorises one press.
+    spent: Spent,
+    /// A live-text passage in progress (`seat::Request::Compose`).
+    passage: Option<compose_actions::Passage>,
+    search: Option<find_actions::Scan>,
     /// The live desktop model, read from the compositor on every change.
     pub(super) live: crate::desktop::world::Live,
 }
@@ -189,7 +213,7 @@ impl Desk {
             None
         };
         let live = crate::desktop::world::Live::start(client.clone(), world, line)?;
-        Ok(Self {
+        let desk = Self {
             live,
             client,
             permit,
@@ -210,7 +234,30 @@ impl Desk {
             pace_ns: AtomicU64::new(0),
             reply_ns,
             sending: None,
-        })
+            spent: Spent::default(),
+            passage: None,
+            search: None,
+        };
+        desk.warm();
+        Ok(desk)
+    }
+
+    /// What the first Look would otherwise do cold, done as the worker
+    /// attaches and off the request path: the plain view paired with every
+    /// output's next frame (the first Look waited a frame cycle or two for
+    /// it, 2.6 s under slow frames), and the recognizer started once.
+    fn warm(&self) {
+        let began = Instant::now();
+        self.sample_on(None);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                crate::desktop::perception::warm().await;
+                debug(format_args!(
+                    "warm: recognizer ready {} ms after attach",
+                    began.elapsed().as_millis()
+                ));
+            });
+        }
     }
 
     /// Attach on renewed endpoints (`compositor::renew`). The compositor
@@ -288,6 +335,7 @@ impl Desk {
         let kind = match &request {
             Request::Look | Request::LookFocused | Request::LookWindow(_) => "look",
             Request::Bubble(_) => "bubble",
+            Request::Answer(_) => "answer",
             Request::Click { .. } | Request::ClickIf { .. } => "click",
             Request::Type(..) => "type",
             Request::Window(_) | Request::ManageWindow(_) => "window",
@@ -296,11 +344,14 @@ impl Desk {
             Request::Scroll(_) => "scroll",
             Request::Annotate(_) => "annotate",
             Request::Launch(_) => "launch",
-            Request::Find(_) => "find",
+            Request::Find(_) | Request::FindNext(_) => "find",
             Request::Desktop => "desktop",
             Request::Open(_) => "open",
             Request::Apps(_) => "apps",
             Request::Keys { .. } => "keys",
+            Request::FocusField { .. } => "field",
+            Request::FieldHolds(_) => "holds",
+            Request::Compose(_) => "compose",
         };
         let began = Instant::now();
         let reply = self.dispatch(request).await;
@@ -342,6 +393,11 @@ impl Desk {
             Request::Desktop => Reply::Desktop(self.desktop().await.map(Box::new)),
             // Feedback only: no permit, no view consumed.
             Request::Bubble(text) => Reply::Done(self.bubble(text.as_ref().map(|t| t.0.as_str()))),
+            // A question to the compositor: no permit, no input, no view consumed.
+            Request::FieldHolds(text) => Reply::Done(self.field_holds(&text.0).await),
+            // Live text binds to its field by identity: no view consumed.
+            Request::Compose(step) => Reply::Composed(self.compose(step).await),
+            Request::Answer(command) => Reply::Done(self.draw_answer(command).await),
             other => {
                 // Any action consumes the announced view, whatever its outcome.
                 self.sending = None;
@@ -361,7 +417,19 @@ impl Desk {
                         view,
                         number,
                         typed,
-                    } => (Request::Click { view, number }, Some(typed)),
+                    } => {
+                        // One send attempt per receipt, delivered or not: a
+                        // receipt kept for verification never authorises a
+                        // second press.
+                        if !self.spent.spend(typed) {
+                            debug(format_args!("click: that typed receipt was already used"));
+                            return Reply::Done(Done::because(
+                                Outcome::Refused,
+                                Reason::DraftChanged,
+                            ));
+                        }
+                        (Request::Click { view, number }, Some(typed))
+                    }
                     other => (other, None),
                 };
                 self.sending = typed;
@@ -441,7 +509,7 @@ impl Desk {
                     Request::Scroll(action) => {
                         let seen = self.seen_for(action.view, None);
                         let done = self.scroll_page(action.clone()).await;
-                        match (done.outcome, seen) {
+                        let done = match (done.outcome, seen) {
                             (Outcome::Changed, Some(seen)) => {
                                 match self.scroll_again(&seen, &action).await {
                                     Some(again) => self.scroll_page(again).await,
@@ -449,7 +517,8 @@ impl Desk {
                                 }
                             }
                             _ => done,
-                        }
+                        };
+                        find_actions::scrolled(&mut self.search, &action, done)
                     }
                     // Marks are in the window's own coordinates: a changed
                     // screen needs only a fresh scene (and a fresh view for
@@ -476,30 +545,25 @@ impl Desk {
                         })
                         .await
                     }
-                    Request::Find(words) => {
-                        let done = self.find(&words).await;
-                        // The recognizer often hears a plural ("ghosts"); try the
-                        // singular once when the plural marks nothing.
-                        match words.strip_suffix('s') {
-                            Some(one)
-                                if done.count == 0
-                                    && done.outcome != Outcome::Uncertain
-                                    && one.len() > 2 =>
-                            {
-                                self.find(one).await
-                            }
-                            _ => done,
-                        }
-                    }
+                    Request::Find(words) => self.find(&words).await,
+                    Request::FindNext(words) => self.find_next(&words).await,
                     Request::Open(open) => self.open(open).await,
                     Request::Apps(action) => self.apps(action).await,
                     Request::Keys { window, chord } => self.keys(window, chord).await,
+                    Request::FocusField {
+                        window,
+                        near,
+                        exclude,
+                    } => self.focus_field(window, near, exclude).await,
                     Request::Look
                     | Request::LookFocused
                     | Request::LookWindow(_)
                     | Request::Bubble(_)
+                    | Request::Answer(_)
                     | Request::ActionView(_)
                     | Request::Desktop
+                    | Request::FieldHolds(_)
+                    | Request::Compose(_)
                     | Request::ClickIf { .. } => unreachable!(),
                 })
             }
@@ -1413,15 +1477,48 @@ impl Desk {
     /// is bound to the surface the target resolved to, and the press to the
     /// target's box: the compositor refuses rather than redirects.
     async fn click(&mut self, ticket: Ticket, words: &str) -> Done {
-        let mut times = Times::default();
+        let began = Instant::now();
+        let mut stages = ClickStages::default();
+        let done = self.click_staged(ticket, words, &mut stages).await;
+        debug(format_args!(
+            "click stages: current_ms={} named_ms={} inspect_ms={} hover_ms={} settle_ms={} effect_ms={} total_ms={} outcome={:?}",
+            stages.current,
+            stages.named,
+            stages.inspect,
+            stages.hover,
+            stages.settle,
+            stages.effect,
+            began.elapsed().as_millis(),
+            done.outcome
+        ));
+        done
+    }
+
+    async fn click_staged(
+        &mut self,
+        ticket: Ticket,
+        words: &str,
+        stages: &mut ClickStages,
+    ) -> Done {
+        let times = Times::default();
         let node = ticket.node;
-        let Some((ticket, rect)) = self.current(ticket, words).await else {
+        let mut mark = Instant::now();
+        let lap = |m: &mut Instant| {
+            let ms = m.elapsed().as_millis();
+            *m = Instant::now();
+            ms
+        };
+        let current = self.current(ticket, words).await;
+        stages.current = lap(&mut mark);
+        let Some((ticket, rect)) = current else {
             return Done::refused(Outcome::Changed);
         };
         // A control with the same name drawn since the view was taken (a
         // lagging redraw) makes the target one of two: nothing is pressed,
         // and the coordinator looks again and asks which one.
-        if self.same_named(node, words).await > 1 {
+        let named = self.same_named(node, words).await;
+        stages.named = lap(&mut mark);
+        if named > 1 {
             debug(format_args!("click: the target is no longer the only one"));
             return Done::refused(Outcome::Changed);
         }
@@ -1436,21 +1533,78 @@ impl Desk {
                 "click: no effect test; pressing, judged by pixels"
             ));
         }
+        // The control's own words: where to press when the rectangle was
+        // read merged with the focused field beside it.
+        let label = self
+            .reader
+            .snapshot(node)
+            .and_then(|s| s.candidates.iter().find(|c| c.ticket == ticket)?.label);
+        self.press_rect(
+            node,
+            PressTarget { rect, label },
+            effect,
+            stages,
+            times,
+            mark,
+        )
+        .await
+    }
+
+    /// Press the middle of `rect` on `node` once and judge it: the model
+    /// first (`evidence::model`), then the prepared `effect` test, then the
+    /// window's own pixels. For a numbered control after its ticket was
+    /// checked, or for an area found by other means (`FocusField`'s
+    /// outlined boxes), which has no ticket and no effect test.
+    pub(super) async fn press_rect(
+        &mut self,
+        node: u32,
+        PressTarget { rect, label }: PressTarget,
+        effect: Option<evidence::Effect>,
+        stages: &mut ClickStages,
+        mut times: Times,
+        mut mark: Instant,
+    ) -> Done {
+        let lap = |m: &mut Instant| {
+            let ms = m.elapsed().as_millis();
+            *m = Instant::now();
+            ms
+        };
         let Some(before) = self.capture.observe(node) else {
             return Done::refused(Outcome::Unavailable);
         };
         let before = (before.frame, before.arrival.pts as u64);
-        let Some(interior @ [x, y, w, h]) = evidence::map::interior(rect) else {
+        // Where Sway says the target is now: the topmost surface there, on
+        // a current export (the evidence above says the target is current).
+        let inspected = self.inspect(node).await;
+        stages.inspect = lap(&mut mark);
+        let Some((stamp, receipt)) = inspected else {
+            debug(format_args!("click: no current export to inspect"));
+            return Done::refused(Outcome::Changed);
+        };
+        // The field that has the keyboard, on that export: a press meant
+        // for a control beside it must not land in it, and its caret
+        // blinking is never the press's effect.
+        let field = lock(&self.client)
+            .fields_at(stamp)
+            .ok()
+            .and_then(|f| focused_field(&stamp, receipt.keyboard, &f));
+        let Ok(pressed_box) = press_box(rect, label, field.map(|f| f.visible)) else {
+            debug(format_args!(
+                "click: the press point is in the focused field and the control's own words are too; nothing pressed"
+            ));
+            return Done::refused(Outcome::Changed);
+        };
+        if pressed_box != rect {
+            debug(format_args!(
+                "click: the press point was in the focused field; pressing the control's own words instead"
+            ));
+        }
+        let Some(interior @ [x, y, w, h]) = evidence::map::interior(pressed_box) else {
             debug(format_args!("click: no safe interior"));
             return Done::refused(Outcome::Changed);
         };
         let pixel = [x + w / 2, y + h / 2];
-        // Where Sway says the target is now: the topmost surface there, on
-        // a current export (the evidence above says the target is current).
-        let Some((stamp, receipt)) = self.inspect(node).await else {
-            debug(format_args!("click: no current export to inspect"));
-            return Done::refused(Outcome::Changed);
-        };
+        let caret: Vec<[u32; 4]> = field.and_then(|f| f.caret).into_iter().collect();
         let target = logical(&stamp, pixel);
         let surface = receipt
             .stack
@@ -1527,6 +1681,7 @@ impl Desk {
             debug(format_args!("click: hover not seen on a committed export"));
             return Done::refused(Outcome::Changed);
         };
+        stages.hover = lap(&mut mark);
         // Recheck after hover: the same surface owns the point, and the
         // pointer is where the target was seen.
         match lock(&self.client).inspect_stamp(hovered) {
@@ -1553,6 +1708,7 @@ impl Desk {
             })
             .unwrap_or(before);
         times.evidence_ns = sampled;
+        stages.settle = lap(&mut mark);
         if let Some(typed) = self.sending
             && !self.still_typed(node, typed).await
         {
@@ -1561,6 +1717,9 @@ impl Desk {
         let at_target = |s: &Stamp| {
             (s.pointer[0] - target[0]).abs() < 1.0 && (s.pointer[1] - target[1]).abs() < 1.0
         };
+        // The compositor's own model just before the press: what it shows
+        // changed after is proof before any pixel (`evidence::model`).
+        let model_before = self.live.refresh(&self.client);
         match self
             .submit(node, hovered.sample_ns.saturating_sub(1), at_target, |c| {
                 c.click(bind)
@@ -1580,6 +1739,7 @@ impl Desk {
         let mut changed = false;
         let mut observed = None;
         let mut closed_dialog = false;
+        let mut proof = None;
         let mut after_ns = pressed;
         while Instant::now() < end {
             let Some(stamp) = self
@@ -1598,6 +1758,20 @@ impl Desk {
             {
                 times.fresh_ns = stamp.sample_ns;
                 closed_dialog = true;
+                break;
+            }
+            // The model the live thread already pushed (on WORLD_CHANGED): no
+            // compositor round trip per pass, which on a slow machine cost a
+            // reply each time and starved the wait for exports.
+            if let Some(old) = &model_before
+                && stamp.generation == hovered.generation
+                && let Some(now) = self.live.current()
+                && now.taken_ns > pressed
+                && let Some(found) = super::super::evidence::model::pressed(old, &now, expected)
+            {
+                debug(format_args!("click: the model shows {found:?}"));
+                times.fresh_ns = now.taken_ns;
+                proof = Some(found);
                 break;
             }
             if let Some(effect) = &effect {
@@ -1622,14 +1796,20 @@ impl Desk {
             // Exclude the button itself when finding a result elsewhere in
             // the window. A pressed or highlighted button alone may not be
             // an application effect.
-            changed = differs(&before, &now, window, Some(rect)) > 0;
+            // Not the pressed control, and not the focused field's caret
+            // (blinking is no effect of a press).
+            let skip: Vec<[u32; 4]> = std::iter::once(rect)
+                .chain(std::iter::once(pressed_box))
+                .chain(caret.iter().copied())
+                .collect();
+            changed = differs_outside(&before, &now, window, &skip) > 0;
             times.fresh_ns = sampled;
             observed = Some(now);
             if changed || matches!(seen, Seen::Expected | Seen::Conflict) {
                 break;
             }
         }
-        let crops = if !closed_dialog && self.sending.is_none() {
+        let crops = if !closed_dialog && proof.is_none() && self.sending.is_none() {
             match observed {
                 Some(after) => self.crops(&before, window, &after, window).await,
                 None => None,
@@ -1638,11 +1818,25 @@ impl Desk {
             None
         };
         times.verified_ns = now_ns();
+        stages.effect = lap(&mut mark);
         Done {
-            outcome: pressed_outcome(seen, changed || closed_dialog),
+            outcome: pressed_outcome(seen, changed || closed_dialog || proof.is_some()),
             times,
             crops,
             closed_dialog,
+            proof,
+            // A send carries the receipt it pressed on, for its own proof
+            // (the draft field emptied) and nothing else; and only when the
+            // field reported text just before the press. Chrome reports its
+            // text one edit behind (it may still say empty after Ghost's
+            // commit), and an empty report then is no evidence of a send.
+            typed: self.sending.filter(|typed| {
+                model_before.as_ref().is_some_and(|m| {
+                    m.field.is_some_and(|f| {
+                        f.surface == typed.field.surface && f.nonempty == Some(true)
+                    })
+                })
+            }),
             ..Done::refused(Outcome::Unverified)
         }
     }
@@ -1961,6 +2155,9 @@ impl Desk {
             reason: None,
             typed,
             closed_dialog: false,
+            proof: None,
+            field_source: None,
+            first_run: None,
         }
     }
 
@@ -2133,102 +2330,43 @@ impl Desk {
             &crop_png_masked(after, a, &masks[1])?,
         ))
     }
-
-    /// Number every visible occurrence of the words on every output, from
-    /// OCR of current exports, and check the pixels again before showing.
-    async fn find(&mut self, words: &str) -> Done {
-        let mut times = Times::default();
-        let mut first = 1u32;
-        let mut shown = 0u32;
-        let mut indexes: HashMap<u32, Index> = HashMap::new();
-        let start = now_ns();
-        for node in self.capture.nodes() {
-            let Some(mut search) = Search::new(words) else {
-                return Done::refused(Outcome::Refused);
-            };
-            let Some(stamp) = self.export(node, start, HOVER, |s| s.commit != 0).await else {
-                continue;
-            };
-            let Some(frame) = self.frame(node) else {
-                continue;
-            };
-            times.evidence_ns = times.evidence_ns.max(stamp.sample_ns);
-            let index = indexes.entry(node).or_default();
-            if index.update(frame.clone()).await.is_none() {
-                continue;
-            }
-            let Some(lines) = index.lines(&frame) else {
-                continue;
-            };
-            let Ok(hits) = search.page(frame.stamp().unwrap_or(stamp), lines) else {
-                debug(format_args!("find: page refused on output {node}"));
-                continue;
-            };
-            debug(format_args!(
-                "find: {} lines, {} hits on output {node}",
-                lines.len(),
-                hits.len()
-            ));
-            if hits.is_empty() {
-                continue;
-            }
-            // Compare pixels again: the export the marks go on must equal
-            // the one that was read.
-            // Only the marked text matters: a caret blinking elsewhere does not.
-            let Some(now) = self.frame(node) else {
-                continue;
-            };
-            if !Arc::ptr_eq(&now, &frame)
-                && now
-                    .changed_since(&frame)
-                    .is_some_and(|c| hits.iter().any(|h| overlaps(c, h.rect)))
-            {
-                continue;
-            }
-            if times.permit_ns == 0 {
-                times.permit_ns = now_ns();
-            }
-            let Ok(first_number) = u8::try_from(first) else {
-                break;
-            };
-            let read = frame.stamp().map_or(0, |s| s.sample_ns.saturating_sub(1));
-            match self
-                .submit(node, read, |_| true, |c| c.show_matches(first_number, hits))
-                .await
-            {
-                Ok(_) => {
-                    times.input_ns = now_ns();
-                    shown += hits.len() as u32;
-                    first += hits.len() as u32;
-                }
-                Err(Failure::Uncertain) => return uncertain(times),
-                Err(e) => {
-                    debug(format_args!("find: marks refused {e:?}"));
-                    return Done::refused(Outcome::Changed);
-                }
-            }
-        }
-        times.verified_ns = now_ns();
-        Done {
-            outcome: if shown > 0 {
-                Outcome::Verified
-            } else {
-                Outcome::Unverified
-            },
-            times,
-            crops: None,
-            count: shown,
-            reason: None,
-            typed: None,
-            closed_dialog: false,
-        }
-    }
 }
 
 /// A diagnostic line for a disposable session: kinds and numbers only.
 /// A send's press lands on the typed field's own surface: in Wayland a
 /// window's controls and its fields share its surface, so another window's
 /// Send is another surface.
+/// Where one click's time went, for the seat's debug log only.
+#[derive(Default)]
+pub(super) struct ClickStages {
+    current: u128,
+    named: u128,
+    inspect: u128,
+    hover: u128,
+    settle: u128,
+    effect: u128,
+}
+
+/// The typed receipts a send has tried, newest last, bounded. A receipt is
+/// its field, commit serial and generation: the same text typed again makes
+/// a new one.
+#[derive(Default)]
+struct Spent(std::collections::VecDeque<seat::Typed>);
+
+impl Spent {
+    /// True the first time a receipt is offered, false ever after.
+    fn spend(&mut self, typed: seat::Typed) -> bool {
+        if self.0.contains(&typed) {
+            return false;
+        }
+        if self.0.len() >= 64 {
+            self.0.pop_front();
+        }
+        self.0.push_back(typed);
+        true
+    }
+}
+
 fn send_target(typed: seat::Typed, surface: u64) -> bool {
     surface != 0 && surface == typed.field.surface
 }
@@ -2281,6 +2419,9 @@ fn uncertain(times: Times) -> Done {
         reason: None,
         typed: None,
         closed_dialog: false,
+        proof: None,
+        field_source: None,
+        first_run: None,
     }
 }
 
@@ -2298,7 +2439,71 @@ fn judge(protected: Option<&[[u32; 4]]>, target: [u32; 4]) -> Result<Vec<[u32; 4
 
 /// Pixels of `rect` (buffer pixels, plain views of one output) that differ
 /// between two frames, outside `skip`. Different mappings count as all.
+/// What a press aims at: the control's rectangle and, when known, the box
+/// of its own read words (where to press when the rectangle was read merged
+/// with the focused field beside it).
+pub(super) struct PressTarget {
+    pub(super) rect: [u32; 4],
+    pub(super) label: Option<[u32; 4]>,
+}
+
+/// The keyboard field on an export, in its buffer pixels: where it is
+/// (`visible`) and its caret padded by 2 pixels, when the editor reports
+/// one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FocusedRects {
+    visible: [u32; 4],
+    caret: Option<[u32; 4]>,
+}
+
+fn focused_field(stamp: &Stamp, keyboard: u64, fields: &[Field]) -> Option<FocusedRects> {
+    let f = fields
+        .iter()
+        .find(|f| keyboard != 0 && f.surface == keyboard && f.flags & Field::TEXT_ENABLED != 0)?;
+    let [l, t, r, b] = f.visible;
+    let visible = buffer_rect(stamp, [l, t, r - l, b - t])?;
+    let [cx, cy, cw, ch] = f.cursor;
+    let caret = (cw > 0 || ch > 0)
+        .then(|| buffer_rect(stamp, [cx - 2, cy - 2, cw.max(1) + 4, ch.max(1) + 4]))
+        .flatten();
+    Some(FocusedRects { visible, caret })
+}
+
+/// Where to press a control at `rect` whose read words are at `label`,
+/// given the focused field's `visible` rectangle. A press point in the
+/// field is meant for the field only when the control is the field (its
+/// rectangle within the field's, a few pixels allowed); otherwise the
+/// control was read merged with the field beside it, and the press goes to
+/// the middle of its own words, or nowhere when they are in the field too.
+fn press_box(
+    rect: [u32; 4],
+    label: Option<[u32; 4]>,
+    field: Option<[u32; 4]>,
+) -> Result<[u32; 4], ()> {
+    let Some(field) = field else {
+        return Ok(rect);
+    };
+    let middle = |[x, y, w, h]: [u32; 4]| [x + w / 2, y + h / 2];
+    let inside =
+        |[px, py]: [u32; 2], [x, y, w, h]: [u32; 4]| px >= x && py >= y && px < x + w && py < y + h;
+    let [fx, fy, fw, fh] = field;
+    let [x, y, w, h] = rect;
+    let is_field = x + 4 >= fx && y + 4 >= fy && x + w <= fx + fw + 4 && y + h <= fy + fh + 4;
+    if is_field || !inside(middle(rect), field) {
+        return Ok(rect);
+    }
+    match label {
+        Some(l) if !inside(middle(l), field) => Ok(l),
+        _ => Err(()),
+    }
+}
+
 fn differs(before: &Frame, after: &Frame, rect: [u32; 4], skip: Option<[u32; 4]>) -> usize {
+    differs_outside(before, after, rect, &skip.into_iter().collect::<Vec<_>>())
+}
+
+/// Pixels that changed in `rect` outside every `skip` rectangle.
+fn differs_outside(before: &Frame, after: &Frame, rect: [u32; 4], skips: &[[u32; 4]]) -> usize {
     let [w, h] = after.size();
     if before.size() != [w, h] {
         return (rect[2] * rect[3]) as usize;
@@ -2310,9 +2515,10 @@ fn differs(before: &Frame, after: &Frame, rect: [u32; 4], skip: Option<[u32; 4]>
     let mut n = 0;
     for row in y..y1 {
         for col in x..x1 {
-            if skip.is_some_and(|[sx, sy, sw, sh]| {
-                col >= sx && col < sx + sw && row >= sy && row < sy + sh
-            }) {
+            if skips
+                .iter()
+                .any(|&[sx, sy, sw, sh]| col >= sx && col < sx + sw && row >= sy && row < sy + sh)
+            {
                 continue;
             }
             let p = row as usize * stride + col as usize * 4;
@@ -2524,6 +2730,33 @@ mod tests {
     /// "Send" in another window's composer. Two windows each with a Send:
     /// only the typed field's own surface takes the press.
     #[test]
+    fn a_typed_receipt_authorises_one_send_attempt() {
+        let typed = |serial| seat::Typed {
+            field: seat::FieldRef {
+                surface: 9,
+                protected: false,
+            },
+            serial,
+            nonempty: true,
+            generation: 1,
+        };
+        let mut spent = Spent::default();
+        for (name, receipt, allowed) in [
+            ("first attempt", typed(3), true),
+            ("the same receipt again", typed(3), false),
+            ("a new commit of the field", typed(4), true),
+            ("the first receipt a third time", typed(3), false),
+        ] {
+            assert_eq!(spent.spend(receipt), allowed, "{name}");
+        }
+        // Bounded: old receipts fall out only after 64 newer ones.
+        for s in 100..164 {
+            assert!(spent.spend(typed(s)));
+        }
+        assert!(!spent.spend(typed(163)), "the newest is still spent");
+    }
+
+    #[test]
     fn a_send_lands_only_in_the_typed_fields_window() {
         let typed = seat::Typed {
             field: seat::FieldRef {
@@ -2693,6 +2926,93 @@ mod tests {
             ([50, 0, 50, 50], None, 0),
         ] {
             assert_eq!(differs(&a, &b, rect, skip), n, "{rect:?} {skip:?}");
+        }
+    }
+
+    /// ns-m1 (run 20261217T082159Z): the only change after a press on
+    /// "Send Reply" was the reply textarea's one-pixel caret blinking at
+    /// x 109, y 311 to 324. That is no effect of the press.
+    #[test]
+    fn a_caret_blinking_in_the_focused_field_is_not_a_press_effect() {
+        let (w, h) = (200u32, 100u32);
+        let a = Frame::for_test(stamp([w, h]), vec![255; (w * h * 4) as usize], vec![]);
+        let with = |cells: &[(u32, u32)]| {
+            let mut px = vec![255; (w * h * 4) as usize];
+            for &(x, y) in cells {
+                let p = ((y * w + x) * 4) as usize;
+                px[p..p + 3].copy_from_slice(&[0, 0, 0]);
+            }
+            Frame::for_test(stamp([w, h]), px, vec![])
+        };
+        let caret_cells: Vec<(u32, u32)> = (11..25).map(|y| (109 % w, y)).collect();
+        let caret = with(&caret_cells);
+        let mut both_cells = caret_cells.clone();
+        both_cells.extend((60..70).map(|x| (x, 80)));
+        let both = with(&both_cells);
+        let window = [0, 0, w, h];
+        let button = [150, 10, 40, 20];
+        let caret_box = [107, 9, 5, 18];
+        for (name, after, skips, n) in [
+            ("the caret, counted today", &caret, vec![button], 14),
+            ("the caret, skipped", &caret, vec![button, caret_box], 0),
+            (
+                "a real change elsewhere still counts",
+                &both,
+                vec![button, caret_box],
+                10,
+            ),
+        ] {
+            assert_eq!(differs_outside(&a, after, window, &skips), n, "{name}");
+        }
+    }
+
+    /// ns-m1: the control read for "Send Reply" spanned the focused reply
+    /// textarea and the button that touches it, and its middle was in the
+    /// textarea. Its own words are on the button.
+    #[test]
+    fn a_press_meant_for_a_control_beside_the_focused_field_lands_on_the_control() {
+        let field = Some([34, 292, 181, 34]);
+        let merged = [34, 291, 267, 42];
+        let words = Some([224, 316, 69, 13]);
+        for (name, rect, label, field, want) in [
+            (
+                "merged with the field: the control's own words",
+                merged,
+                words,
+                field,
+                Ok([224, 316, 69, 13]),
+            ),
+            (
+                "the words are in the field too: nothing pressed",
+                merged,
+                Some([40, 300, 60, 13]),
+                field,
+                Err(()),
+            ),
+            (
+                "no words read: nothing pressed",
+                merged,
+                None,
+                field,
+                Err(()),
+            ),
+            (
+                "the target IS the focused field: pressed as it is",
+                [35, 293, 179, 32],
+                None,
+                field,
+                Ok([35, 293, 179, 32]),
+            ),
+            (
+                "a button away from the field",
+                [216, 313, 85, 20],
+                words,
+                field,
+                Ok([216, 313, 85, 20]),
+            ),
+            ("no field has the keyboard", merged, words, None, Ok(merged)),
+        ] {
+            assert_eq!(press_box(rect, label, field), want, "{name}");
         }
     }
 

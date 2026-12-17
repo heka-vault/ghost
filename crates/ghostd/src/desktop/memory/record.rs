@@ -204,3 +204,38 @@ pub fn seat(
     }
     r
 }
+
+/// One namespace per explicit application shorthand. Forgetting an alias
+/// must never delete the application's activity or any other shorthand.
+impl super::Memory {
+    fn shorthand(words: &str) -> Option<(ghost_core::desktop_memory::App, Cue)> {
+        use sha2::{Digest, Sha256};
+        let cue = Cue::new(words)?;
+        let id = format!("ghost.role.{:x}", Sha256::digest(cue.as_str().as_bytes()));
+        Some((
+            ghost_core::desktop_memory::App::new(&id, cue.as_str(), None)?,
+            cue,
+        ))
+    }
+
+    pub(crate) fn application(&self, words: &str) -> Option<String> {
+        let (scope, cue) = Self::shorthand(words)?;
+        let target = self.store()?.desktop_alias(&scope.id, &cue).ok()??.target;
+        (target.role == "application").then_some(target.name)?
+    }
+
+    pub(crate) fn name_application(&self, words: &str, desktop_id: &str) -> Option<()> {
+        let (scope, cue) = Self::shorthand(words)?;
+        let target = Target::new("application", desktop_id)?;
+        self.store()?
+            .adopt_desktop_alias(self.session(), &scope, &cue, &target, self.now())
+            .ok()?;
+        Some(())
+    }
+
+    pub(crate) fn forget_application(&self, words: &str) -> Option<()> {
+        let (scope, _) = Self::shorthand(words)?;
+        self.store()?.forget_desktop_app(&scope.id).ok()?;
+        Some(())
+    }
+}

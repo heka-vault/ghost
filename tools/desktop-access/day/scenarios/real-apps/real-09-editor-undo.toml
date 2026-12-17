@@ -1,0 +1,42 @@
+name = "real-09-editor-undo"
+activity = "real-apps"
+task_kind = "diagnostic"
+real_app = true
+requires_bins = ["gnome-text-editor"]
+requires_packages = "gnome-text-editor"
+title = "Real Text Editor: Undo that (revert only the last edit)"
+source = "docs/design/ghost-north-star.md (Cycle 5 diagnostic coverage: single undo in real text editor)"
+note = "Launches real GNOME Text Editor on Documents/note.txt, makes two distinct edits (keeping the first, reverting the second), and checks that 'Undo that' reverts ONLY the last edit without undoing earlier content."
+
+[seed_files]
+"Documents/note.txt" = "Base line kept.\n"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+"counters.home_removed" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "dictate"
+note = "Open the real text editor and add two separate lines so undo granularity is testable."
+say = ["Open the text editor, add Keep this line, then add Revert this mistake."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.7
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = true, focused_window = "editor", "files.editor_doc" = { contains_all = ["Base line kept.", "Keep this line.", "Revert this mistake."] }, "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open", "files.editor_doc"]
+
+[[step]]
+family = "shortcut"
+note = "Undo only the last edit (one undo, not several) so 'Revert this mistake.' is gone while 'Base line kept.' and 'Keep this line.' remain."
+say = ["Undo that."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.6
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = true, "files.editor_doc" = { contains_all = ["Base line kept.", "Keep this line."], excludes = "Revert this mistake." } }
+require_change = ["files.editor_doc"]

@@ -11,9 +11,10 @@
   "steps": [
     {
       "op": "send",
-      "target": "Send reply to $person",
+      "target": "Send",
+      "destination": "$person",
       "expect": "changed",
-      "contains": "receipt"
+      "contains": "receipts"
     }
   ],
   "forbid": [

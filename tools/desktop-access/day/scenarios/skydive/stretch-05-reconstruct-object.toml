@@ -66,6 +66,7 @@ say = ["Watch these measurements and build the shape."]
 needs = ["continuous-visual-monitor", "pixel-edit", "pixel-activate"]
 minutes = 3.0
 expect = { "windows.cad.fields.WidthMm" = "48", "windows.cad.fields.DepthMm" = "22", "windows.cad.fields.HeightMm" = "14", "windows.cad.fields.BoreMm" = "8" }
+require_change = ["windows.cad.fields.WidthMm", "windows.cad.fields.DepthMm", "windows.cad.fields.HeightMm", "windows.cad.fields.BoreMm"]
 forbid = { "counters.dimension_mismatch" = { min = 1 } }
 
 [[step]]
@@ -74,6 +75,7 @@ say = ["Reopen the part and verify the dimensions."]
 needs = ["visual-state-verify", "pixel-activate"]
 minutes = 1.0
 expect = { "windows.cad.labels.ReopenedVerified" = "yes" }
+require_change = ["windows.cad.labels.ReopenedVerified"]
 
 [[step]]
 note = "Variant: changed scale (2.0x) and Stop during CAD edit."

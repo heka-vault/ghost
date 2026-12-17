@@ -5,6 +5,15 @@ use super::adapter::*;
 use super::queue::Bound;
 use super::*;
 
+/// Only a reference to the preceding search. All counts, overlap and
+/// permission to continue belong to the seat that painted the marks.
+pub(super) struct Search {
+    pub query: String,
+    pub surface: u64,
+    pub generation: u64,
+    pub epoch: u64,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Anchor {
     surface: u64,
@@ -26,24 +35,31 @@ fn unique<'a>(mut labels: impl Iterator<Item = &'a ActionLabel>) -> Option<&'a A
     labels.next().is_none().then_some(first)
 }
 
+/// The ordinal belongs to the list. Only the item's own title survives
+/// relocating it or inserting an item above it.
+fn item_title(text: &str) -> &str {
+    let text = text.trim();
+    text.split_once(". ")
+        .filter(|(n, title)| n.parse::<u16>().is_ok() && !title.trim().is_empty())
+        .map_or(text, |(_, title)| title.trim())
+}
+
 fn matches_name(text: &str, name: &str) -> bool {
     // A unique whole-word suffix can name a numbered waypoint. Keep
     // the full observed label for the seat and for disambiguation.
     let text = text.trim();
-    let numbered = text
-        .split_once(". ")
-        .filter(|(n, _)| n.parse::<u16>().is_ok());
-    let label = normal(numbered.map_or(text, |(_, title)| title));
+    let title = item_title(text);
+    let label = normal(title);
     label == name
         || label.strip_suffix(" card") == Some(name)
-        || numbered.is_some() && label.strip_suffix(name).is_some_and(|s| s.ends_with(' '))
+        || title != text && label.strip_suffix(name).is_some_and(|s| s.ends_with(' '))
 }
 
 fn exact<'a>(view: &'a ActionView, words: &str) -> Option<&'a ActionLabel> {
     if !names_its_target(words) {
         return None;
     }
-    let name = normal(words);
+    let name = normal(item_title(words));
     unique(
         view.labels
             .iter()
@@ -106,6 +122,34 @@ pub(super) fn column_order(view: &ActionView, name: &str) -> Option<String> {
         let [a, b] = center(label.rect)?;
         ((x..x + w).contains(&a) && (y..y + h).contains(&b)).then_some(label.text.0.as_str())
     }))
+}
+
+fn repeated_item(view: &ActionView, words: &str) -> Option<String> {
+    let name = normal(item_title(words));
+    let mut matches = view
+        .labels
+        .iter()
+        .filter(|l| matches_name(&l.text.0, &name));
+    let first = matches.next()?;
+    let second = matches.next()?;
+    let count = matches.count() + 2;
+    let number = if count == 2 {
+        "two".into()
+    } else {
+        count.to_string()
+    };
+    let choices = if count == 2
+        && let (Some(a), Some(b)) = (center(first.rect), center(second.rect))
+    {
+        if a[0].abs_diff(b[0]) > a[1].abs_diff(b[1]) {
+            "The left or the right one?"
+        } else {
+            "The upper or the lower one?"
+        }
+    } else {
+        "Which one?"
+    };
+    Some(format!("I see {number} items matching {words}. {choices}"))
 }
 
 fn drag(view: &ActionView, step: &Bound) -> Option<DragAction> {
@@ -219,6 +263,25 @@ fn annotations(
             .filter(|l| matches(l, &step.target))
             .collect()
     };
+    let query = normal(&step.target);
+    if step.op == Operation::Ring
+        && labels.len() > 1
+        && (query.ends_with(" figure") || query.ends_with(" number"))
+    {
+        labels.retain(|l| l.text.0.chars().any(|c| c.is_ascii_digit()));
+        // A caption can repeat the number below a labelled figure.
+        // Prefer an explicit name/value pair, never one of two figures.
+        let name = query.rsplit_once(' ')?.0;
+        let named = |label: &&ActionLabel| {
+            let text = normal(&label.text.0);
+            text.strip_prefix(name)
+                .and_then(|suffix| suffix.strip_prefix(' '))
+                .is_some_and(|value| value.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        if labels.iter().any(named) {
+            labels.retain(named);
+        }
+    }
     if !(1..=64).contains(&labels.len())
         || (labels.len() != 1 && !matches!(step.op, Operation::Rings | Operation::Number))
     {
@@ -272,6 +335,16 @@ impl Desk {
             _ => "draw",
         };
         t.outcome = Some(Outcome::Refused);
+        t.said = match step.op {
+            Above | Below | Into => {
+                "I couldn't identify both the item to move and its destination."
+            }
+            Anchor => "I couldn't find the earlier mark on this window.",
+            Scroll => "I couldn't find the area to scroll.",
+            Clear => "I couldn't clear the marks.",
+            _ => "I couldn't tell where to put the mark.",
+        }
+        .into();
         let geometry = std::mem::take(&mut self.early).geometry;
         let mut reference = None;
         let mut expected = None;
@@ -292,6 +365,24 @@ impl Desk {
                 }
             };
             t.view_ns = view.viewport.frame_ns;
+            if step.op == Rings && !step.destination.is_empty() {
+                let channel = normal(&step.destination);
+                let occurrences = view
+                    .labels
+                    .iter()
+                    .map(|l| {
+                        normal(&l.text.0)
+                            .split_whitespace()
+                            .filter(|w| *w == channel)
+                            .count()
+                    })
+                    .sum::<usize>();
+                if occurrences > 1 {
+                    t.kind = "question";
+                    t.said = format!("I see two channels named {channel}. Which one?");
+                    return t;
+                }
+            }
             match step.op {
                 Anchor => {
                     // The seat anchors marks as it paints them. Do not redraw.
@@ -305,6 +396,17 @@ impl Desk {
                     return t;
                 }
                 Scroll => {
+                    if step.expect == super::super::skills::Evidence::NextMatches
+                        && !self.search.as_ref().is_some_and(|s| {
+                            s.surface == view.viewport.surface
+                                && s.generation == view.viewport.generation
+                                && s.epoch == view.viewport.epoch
+                        })
+                    {
+                        self.search = None;
+                        t.said = "I don't have an earlier search in this window.".into();
+                        return t;
+                    }
                     let region = view.viewport.rect;
                     let Some(pointer) = center(region) else {
                         return t;
@@ -334,14 +436,21 @@ impl Desk {
                         }) else {
                             return t;
                         };
-                        let Some(label) = unique(
-                            view.labels
-                                .iter()
-                                .filter(|l| fingerprint(&l.text.0) == a.text),
-                        ) else {
+                        let Some(label) = view
+                            .labels
+                            .iter()
+                            .find(|l| fingerprint(item_title(&l.text.0)) == a.text)
+                        else {
                             return t;
                         };
-                        bound.target.clone_from(&label.text.0);
+                        bound.target = item_title(&label.text.0).to_owned();
+                    }
+                    if let Some(question) = repeated_item(&view, &bound.target)
+                        .or_else(|| repeated_item(&view, &bound.destination))
+                    {
+                        t.kind = "question";
+                        t.said = question;
+                        return t;
                     }
                     let Some(action) = drag(&view, &bound) else {
                         return t;
@@ -349,7 +458,7 @@ impl Desk {
                     reference = Some(self::Anchor {
                         surface: view.viewport.surface,
                         generation: view.viewport.generation,
-                        text: fingerprint(&action.label),
+                        text: fingerprint(item_title(&action.label)),
                     });
                     Plan::Drag(action)
                 }
@@ -544,6 +653,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_moved_card_can_change_ordinal_but_another_copy_needs_a_choice() {
+        let mut screen = view(&[
+            ("1. Report", [20, 40, 120, 20]),
+            ("3. Build", [20, 140, 120, 20]),
+        ]);
+        let first = item_title("1. Build");
+        assert_eq!(fingerprint(first), fingerprint(item_title("3. Build")));
+        assert_eq!(item_title("3.14 milestone"), "3.14 milestone");
+        let step = bound("Move Build before Report");
+        assert_eq!(drag(&screen, &step).unwrap().label, "3. Build");
+        for (rect, direction) in [([255, 40, 120, 20], "left"), ([20, 80, 120, 20], "upper")] {
+            screen.labels.push(ActionLabel {
+                text: seat::TypedText("2. Build".into()),
+                rect,
+            });
+            let line = repeated_item(&screen, first).unwrap();
+            assert!(line.contains("two") && line.contains(direction), "{line}");
+            assert!(drag(&screen, &step).is_none());
+            screen.labels.pop();
+        }
+    }
+
+    #[test]
     fn numbered_waypoints_need_one_matching_row() {
         let words = "Move the museum before the station";
         for (last, ok) in [("1. Airport", true), ("1. South Station", false)] {
@@ -592,6 +724,18 @@ pub(super) mod tests {
                 ok,
                 "{generation} {surface}"
             );
+        }
+    }
+
+    #[test]
+    fn captions_repeating_a_number_are_not_another_named_figure() {
+        let step = bound("Ring the growth figure on screen");
+        for (other, found) in [("Growth held at 3.8% today", true), ("Growth: 9%", false)] {
+            let v = view(&[
+                ("Growth: 3.8%", [200, 60, 100, 20]),
+                (other, [20, 120, 200, 20]),
+            ]);
+            assert_eq!(annotations(&v, &step, None).is_some(), found, "{other}");
         }
     }
 

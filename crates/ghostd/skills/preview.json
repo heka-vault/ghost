@@ -4,7 +4,7 @@
     "Render previews"
   ],
   "family": "activate",
-  "pattern": "render (?:all )?(?:five )?previews?",
+  "pattern": "(?:then )?render (?:a )?previews?",
   "slots": [],
   "steps": [
     {

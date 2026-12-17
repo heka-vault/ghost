@@ -8,6 +8,9 @@ use crate::desktop::world::{self, App, AppsAction, Desktop, Launcher, Open, Open
 
 /// How long an application may take to map its first window.
 const OPENING: Duration = Duration::from_secs(8);
+/// How long a browser's own new window stands before it is looked at as
+/// a possible first-run window (a page usually titles itself sooner).
+const FIRST_RUN_LOOK: Duration = Duration::from_millis(1500);
 /// Rows of the application list per page.
 pub(super) const PAGE: usize = 24;
 
@@ -96,6 +99,76 @@ fn opened(expect: &Expect, before: &Desktop, after: &Desktop) -> Option<u64> {
     }
     let raised = after.focused_window()?;
     (expect.matches(after, raised) && before.focused != Some(raised.id)).then_some(raised.id)
+}
+
+/// Whether Enter may press an unreadable window's default button: only
+/// inside Ghost's own launch of the browser, within its opening bound, for
+/// a window that is not a page and belongs to a browser's process, before
+/// any page window appeared, and once per launch. Any other dialog Ghost
+/// cannot read gets no key: the request it interrupts ends there.
+fn may_enter(in_bound: bool, dialog: bool, browser: bool, page_seen: bool, used: bool) -> bool {
+    in_bound && dialog && browser && !page_seen && !used
+}
+
+/// A window's process is a web browser's (Chromium, Chrome, Firefox), by
+/// the program it runs.
+pub(super) fn browser_process(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .is_some_and(|n| {
+            [
+                "chrome",
+                "chromium",
+                "chromium-browser",
+                "firefox",
+                "firefox-bin",
+            ]
+            .contains(&n.as_str())
+        })
+}
+
+/// The one button that gets a browser past a first-run window, by its own
+/// label: a question it may ask later is declined ("Not now"), terms and a
+/// welcome are accepted ("Accept", "Continue"), as a person setting up the
+/// browser to reach a page would. None when no label is one of these, or
+/// when the chosen label is on more than one button.
+fn first_run_button(labels: &[(u64, &str)]) -> Option<u64> {
+    const DECLINE: [&str; 5] = ["not now", "no thanks", "maybe later", "skip", "no, thanks"];
+    const ACCEPT: [&str; 9] = [
+        "accept and continue",
+        "accept",
+        "i agree",
+        "agree",
+        "continue",
+        "get started",
+        "start browsing",
+        "got it",
+        "ok",
+    ];
+    let norm = |s: &str| {
+        s.split(|c: char| !(c.is_alphanumeric() || c == ','))
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    for wanted in DECLINE.iter().chain(ACCEPT.iter()) {
+        let found: Vec<u64> = labels
+            .iter()
+            .filter(|(_, w)| norm(w) == *wanted)
+            .map(|(n, _)| *n)
+            .collect();
+        match found.as_slice() {
+            [one] => return Some(*one),
+            [] => continue,
+            _ => return None,
+        }
+    }
+    None
 }
 
 impl Desk {
@@ -209,7 +282,10 @@ impl Desk {
     /// An address in the person's browser (the browser role, else the
     /// system's default), verified by a browser window whose title shows
     /// the site's name or the search words: the model knows titles, not
-    /// addresses (Wayland gives no URL).
+    /// addresses (Wayland gives no URL). A window the browser opened that
+    /// does not show the page (first run, terms, the default-browser
+    /// question) is pressed past once each, up to three, by its own
+    /// first-run button; the page's title is still the only proof.
     async fn browse(
         &mut self,
         before: &Desktop,
@@ -221,33 +297,83 @@ impl Desk {
             Some(app) => compositor::Launch::AppUri(&app.desktop_id, url),
             None => compositor::Launch::BrowserWindow(url),
         };
-        let done = self
-            .launch_and_wait(before, began, launch, Expect::Browser)
-            .await;
-        let Some(hint) = hint.filter(|_| done.outcome == Outcome::Verified) else {
-            return done;
+        let mut times = Times {
+            permit_ns: began,
+            ..Times::default()
         };
+        if let Err(done) = self.send_launch(before, began, launch, &mut times) {
+            return *done;
+        }
         let end = Instant::now() + self.patient(OPENING);
+        // A first-run window is looked at once it has stood a moment.
+        let mut look_at = Instant::now() + self.patient(FIRST_RUN_LOOK);
+        let mut pressed = 0;
+        // The one Enter this launch may send, and to which window.
+        let mut entered: Option<u64> = None;
+        let record = |entered: Option<u64>, page: bool| {
+            entered.map(|window| seat::FirstRun {
+                window,
+                enter: true,
+                page,
+            })
+        };
         loop {
             if let Some(now) = self.live.current()
-                && let Some(w) = now.windows.iter().find(|w| {
-                    Expect::Browser.matches(&now, w) && w.title.to_lowercase().contains(&hint)
-                })
+                && now.taken_ns > times.input_ns
             {
-                self.live.refer(Some(w.id));
-                let mut times = done.times;
-                times.fresh_ns = now.taken_ns.max(times.fresh_ns);
-                times.verified_ns = now_ns().max(times.fresh_ns);
-                return Done {
-                    times,
-                    ..Done::refused(Outcome::Verified)
-                };
+                let page = now.windows.iter().find(|w| {
+                    !w.minimized
+                        && Expect::Browser.matches(&now, w)
+                        && match &hint {
+                            Some(h) => w.title.to_lowercase().contains(h),
+                            None => before.window(w.id).is_none() || now.focused == Some(w.id),
+                        }
+                });
+                if let Some(w) = page {
+                    let id = w.id;
+                    times.fresh_ns = now.taken_ns;
+                    times.verified_ns = now_ns().max(times.fresh_ns);
+                    self.window_reference = Some((now.generation, id));
+                    self.live.refer(Some(id));
+                    debug(format_args!(
+                        "browse: {} ms from request to the page, {pressed} pressed past",
+                        (times.verified_ns - began) / 1_000_000
+                    ));
+                    return Done {
+                        times,
+                        first_run: record(entered, true),
+                        ..Done::refused(Outcome::Verified)
+                    };
+                }
+                if pressed < 3
+                    && Instant::now() >= look_at
+                    && let Some((id, dialog, pid)) = now
+                        .focused_window()
+                        .filter(|w| before.window(w.id).is_none())
+                        .map(|w| (w.id, !Expect::Browser.matches(&now, w), w.pid))
+                {
+                    let enter = may_enter(
+                        Instant::now() < end,
+                        dialog,
+                        browser_process(pid),
+                        false,
+                        entered.is_some(),
+                    );
+                    if self.past_first_run(id, enter).await {
+                        if enter {
+                            entered = Some(id);
+                        }
+                        pressed += 1;
+                    }
+                    look_at = Instant::now() + self.patient(FIRST_RUN_LOOK);
+                }
             }
             if Instant::now() >= end {
-                // A browser window opened but never showed the page.
+                debug(format_args!("browse: no window showed the page"));
                 return Done {
-                    times: done.times,
-                    ..Done::refused(Outcome::Unverified)
+                    times,
+                    first_run: record(entered, false),
+                    ..Done::because(Outcome::Unverified, Reason::NoPage)
                 };
             }
             sleep(Duration::from_millis(20)).await;
@@ -268,29 +394,9 @@ impl Desk {
             permit_ns: began,
             ..Times::default()
         };
-        // On the model's own epoch: no export, no frame wait. A launch
-        // touches nothing on screen; a changed scene refuses it (nothing
-        // sent), and it is sent once more on a fresh read.
-        let generation = before.generation;
-        let mut sent = lock(&self.client).launch_on(before.epoch, generation, launch);
-        if sent == Err(Failure::Changed)
-            && let Some(now) = self.model_now()
-            && now.generation == generation
-        {
-            sent = lock(&self.client).launch_on(now.epoch, generation, launch);
+        if let Err(done) = self.send_launch(before, began, launch, &mut times) {
+            return *done;
         }
-        match sent {
-            Ok(()) => {
-                times.evidence_ns = before.taken_ns;
-                times.input_ns = now_ns();
-            }
-            Err(Failure::Uncertain) => return uncertain(times),
-            Err(_) => return Done::refused(Outcome::Changed),
-        }
-        debug(format_args!(
-            "open: {} us from request to launch",
-            (times.input_ns - began) / 1000
-        ));
         let end = Instant::now() + self.patient(OPENING);
         loop {
             if let Some(after) = self.live.current()
@@ -319,6 +425,81 @@ impl Desk {
             }
             sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    /// Send one launch on the model's own epoch: no export, no frame wait.
+    /// A launch touches nothing on screen; a changed scene refuses it
+    /// (nothing sent), and it is sent once more on a fresh read.
+    fn send_launch(
+        &mut self,
+        before: &Desktop,
+        began: u64,
+        launch: compositor::Launch<'_>,
+        times: &mut Times,
+    ) -> Result<(), Box<Done>> {
+        let generation = before.generation;
+        let mut sent = lock(&self.client).launch_on(before.epoch, generation, launch);
+        if sent == Err(Failure::Changed)
+            && let Some(now) = self.model_now()
+            && now.generation == generation
+        {
+            sent = lock(&self.client).launch_on(now.epoch, generation, launch);
+        }
+        match sent {
+            Ok(()) => {
+                times.evidence_ns = before.taken_ns;
+                times.input_ns = now_ns();
+            }
+            Err(Failure::Uncertain) => return Err(Box::new(uncertain(*times))),
+            Err(_) => return Err(Box::new(Done::refused(Outcome::Changed))),
+        }
+        debug(format_args!(
+            "open: {} us from request to launch",
+            (times.input_ns - began) / 1000
+        ));
+        Ok(())
+    }
+
+    /// A window that opened since `before` and is not showing the page: a
+    /// browser's first-run, terms or default-browser window. Look at it and
+    /// press its one first-run button (`first_run_button`), once. True when
+    /// something was pressed.
+    ///
+    /// `dialog`: the window is not a page of the browser (Chrome's terms
+    /// window has no application id of its own). When none of its buttons
+    /// can be read as a first-run button, Enter presses its default button
+    /// once (Accept on Chrome's terms): the person asked for a page, and the
+    /// browser asks this before any page.
+    pub(super) async fn past_first_run(&mut self, id: u64, dialog: bool) -> bool {
+        let looked = self.look(LookScope::Window(id)).await.is_some();
+        let tickets = self.view.take().map(|(_, t)| t).unwrap_or_default();
+        let labels: Vec<(u64, &str)> = tickets.iter().map(|(n, _, w)| (*n, w.as_str())).collect();
+        let Some(number) = first_run_button(&labels).filter(|_| looked) else {
+            if !dialog {
+                debug(format_args!("browse: window {id} has no first-run button"));
+                return false;
+            }
+            let done = self
+                .keys(
+                    seat::WindowTarget::Id(id),
+                    crate::desktop::world::Chord::Submit,
+                )
+                .await;
+            debug(format_args!(
+                "browse: pressed Enter on a first-run dialog with no readable button: {:?}",
+                done.outcome
+            ));
+            return matches!(done.outcome, Outcome::Verified | Outcome::Unverified);
+        };
+        let Some((_, ticket, words)) = tickets.into_iter().find(|(n, _, _)| *n == number) else {
+            return false;
+        };
+        let done = self.click(ticket, &words).await;
+        debug(format_args!(
+            "browse: pressed past a first-run window: {:?} proof {:?}",
+            done.outcome, done.proof
+        ));
+        matches!(done.outcome, Outcome::Verified | Outcome::Unverified)
     }
 
     /// Show, page or hide the application list.
@@ -355,17 +536,42 @@ impl Desk {
         );
         match drawn {
             Ok(()) => {
+                let input_ns = now_ns();
                 self.live
                     .show_launcher(Some(Launcher { page, pages, shown }));
-                Done {
-                    times: Times {
-                        permit_ns: began,
-                        input_ns: now_ns(),
-                        verified_ns: now_ns(),
-                        ..Times::default()
-                    },
-                    count: names.len() as u32,
-                    ..Done::refused(Outcome::Verified)
+                // Proof is the compositor's own word that it painted these
+                // rows on this page (WORLD's list), not that it accepted the
+                // request: an accepted list nobody can see is not shown.
+                let want = [names.len() as u32, page, pages];
+                let end = Instant::now() + self.patient(EFFECT);
+                let mut times = Times {
+                    permit_ns: began,
+                    evidence_ns: began,
+                    input_ns,
+                    ..Times::default()
+                };
+                loop {
+                    if let Some(d) = self.live.refresh(&self.client)
+                        && d.taken_ns > input_ns
+                        && launcher_painted(&d, want)
+                    {
+                        times.fresh_ns = d.taken_ns;
+                        times.verified_ns = now_ns().max(d.taken_ns);
+                        break Done {
+                            times,
+                            count: names.len() as u32,
+                            ..Done::refused(Outcome::Verified)
+                        };
+                    }
+                    if Instant::now() >= end {
+                        debug(format_args!("apps: the list was not reported painted"));
+                        break Done {
+                            times,
+                            count: names.len() as u32,
+                            ..Done::refused(Outcome::Unverified)
+                        };
+                    }
+                    sleep(Duration::from_millis(5)).await;
                 }
             }
             Err(Failure::Uncertain) => uncertain(Times::default()),
@@ -377,6 +583,12 @@ impl Desk {
         let _ = lock(&self.client).show_launcher(&[], 0, 0, &[]);
         self.live.show_launcher(None);
     }
+}
+
+/// The compositor painted the application list as asked: these many rows,
+/// on this page of these pages.
+fn launcher_painted(d: &Desktop, want: [u32; 3]) -> bool {
+    d.list_drawn == Some(want) || (want[0] == 0 && d.list_drawn.is_none())
 }
 
 /// Names of the applications with a window, for the list's marks.
@@ -555,5 +767,130 @@ mod tests {
         // Already focused before: nothing shows the request did anything.
         let still = model(vec![win(1, "foot", false), win(2, "firefox", true)]);
         assert_eq!(opened(&Expect::Browser, &still, &still), None);
+    }
+
+    #[test]
+    fn the_list_is_shown_only_when_the_compositor_painted_it() {
+        for (drawn, want, ok) in [
+            (Some([4, 0, 1]), [4, 0, 1], true),
+            (None, [4, 0, 1], false),
+            (Some([3, 0, 1]), [4, 0, 1], false),
+            (Some([4, 1, 2]), [4, 0, 2], false),
+        ] {
+            let d = Desktop {
+                list_drawn: drawn,
+                ..Desktop::default()
+            };
+            assert_eq!(launcher_painted(&d, want), ok, "{drawn:?} for {want:?}");
+        }
+    }
+
+    #[test]
+    fn enter_is_sent_only_inside_ghosts_own_launch_once_before_a_page() {
+        for (name, in_bound, dialog, browser, page_seen, used, want) in [
+            (
+                "the terms window of the launched browser",
+                true,
+                true,
+                true,
+                false,
+                false,
+                true,
+            ),
+            (
+                "a second unreadable window in the same launch",
+                true,
+                true,
+                true,
+                false,
+                true,
+                false,
+            ),
+            (
+                "after the launch's bound (any later dialog)",
+                false,
+                true,
+                true,
+                false,
+                false,
+                false,
+            ),
+            (
+                "after a page window appeared",
+                true,
+                true,
+                true,
+                true,
+                false,
+                false,
+            ),
+            (
+                "a window of another program",
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                "a page of the browser",
+                true,
+                false,
+                true,
+                false,
+                false,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                may_enter(in_bound, dialog, browser, page_seen, used),
+                want,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_browsers_process_counts() {
+        assert!(!browser_process(0), "no process");
+        assert!(
+            !browser_process(std::process::id()),
+            "this test is no browser"
+        );
+    }
+
+    #[test]
+    fn a_first_run_window_is_pressed_past_by_its_own_button() {
+        for (name, labels, want) in [
+            (
+                "Chrome's terms",
+                vec![(1, "Cancel"), (2, "Accept")],
+                Some(2),
+            ),
+            (
+                "Firefox's welcome",
+                vec![(4, "Continue"), (5, "Privacy Notice")],
+                Some(4),
+            ),
+            (
+                "the default-browser question is declined",
+                vec![(1, "Set as default"), (2, "Not now")],
+                Some(2),
+            ),
+            (
+                "a page's own buttons",
+                vec![(1, "Search"), (2, "Sign in")],
+                None,
+            ),
+            (
+                "two of the same",
+                vec![(1, "Continue"), (2, "Continue")],
+                None,
+            ),
+            ("nothing", vec![], None),
+        ] {
+            assert_eq!(first_run_button(&labels), want, "{name}");
+        }
     }
 }

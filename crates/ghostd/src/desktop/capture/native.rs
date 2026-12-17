@@ -290,6 +290,7 @@ impl Feed {
                     hotspot: [h.x, h.y],
                     pts,
                     received,
+                    text: false,
                 },
             );
         }

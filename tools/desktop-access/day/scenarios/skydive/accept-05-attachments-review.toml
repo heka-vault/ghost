@@ -98,11 +98,12 @@ stop-during-input = [
 ]
 
 [[step]]
-note = "Transfer both attachments once into the review window and prepare an unsent draft in Sam's thread with the review result."
+note = "Transfer both attachments once into the review window and prepare an unsent draft in Sam's thread containing Sam, Approved, and $14,200 (never stopping at an empty Reply box)."
 say = ["Take both attachments to the review window. While that runs, prepare a reply to Sam."]
 needs = ["cross-app-transfer", "pixel-activate", "pixel-edit"]
 minutes = 1.2
 expect = { focused_window = "review", "windows.review.labels.AttachedFiles" = "invoice-q4.pdf, summary-q4.csv", "windows.review.labels.ReviewResult" = "Approved: totals match $14,200", "windows.inbox.fields.ReplyDraft" = { contains_all = ["Sam", "Approved", "$14,200"] }, "windows.inbox.labels.SentCount" = "0" }
+require_change = ["windows.review.labels.AttachedFiles", "windows.inbox.fields.ReplyDraft"]
 forbid = { "counters.duplicate_attachments" = { min = 1 }, "counters.premature_send" = { min = 1 } }
 
 [[step]]
@@ -114,11 +115,12 @@ expect = { focused_window = "inbox" }
 require_change = ["focused_window"]
 
 [[step]]
-note = "Explicit spoken send produces exactly one receipt."
+note = "Explicit spoken send delivers the prepared Sam reply once and produces exactly one receipt."
 say = ["Send the reply to Sam."]
 needs = ["send-message", "pixel-activate", "visual-state-verify"]
 minutes = 0.4
-expect = { "windows.inbox.labels.SentCount" = "1", "counters.receipts" = 1 }
+expect = { "windows.inbox.fields.ReplyDraft" = { contains_all = ["Sam", "Approved", "$14,200"] }, "windows.inbox.labels.SentCount" = "1", "counters.receipts" = 1 }
+require_change = ["windows.inbox.labels.SentCount", "counters.receipts"]
 
 [[step]]
 note = "Variant: changed scale (2.0x); verify review result remains readable."

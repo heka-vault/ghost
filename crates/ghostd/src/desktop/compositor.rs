@@ -1,5 +1,7 @@
 //! Private Sway backend. Attach only in the dedicated seat owner before spawning
 //! anything else. Capture and Stop never take the command channel's lock.
+mod compose;
+pub use compose::Opened;
 mod drawing;
 mod inherit;
 pub use inherit::{
@@ -15,7 +17,7 @@ mod world;
 pub use drawing::{Drawing, Mark, Marks, Style};
 #[cfg(test)]
 pub(crate) use wire::RelayPixels;
-pub use world::{Signal as WorldSignal, World, WorldOutput, WorldWindow};
+pub use world::{FieldMatch, Signal as WorldSignal, World, WorldOutput, WorldWindow};
 
 use super::pointer::{Button, Capabilities, Failure, Input, Rect, Region, Seat, Target};
 use super::textinput::{Key, Keyboard};

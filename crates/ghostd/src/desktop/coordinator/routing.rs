@@ -335,13 +335,14 @@ impl Controls for Probe {
         match command {
             Draft::Address => {
                 self.addressed = true;
-                Reply::say("Editing the T3 draft.")
+                Reply::receipt("Editing the T3 draft.")
             }
             Draft::Read => Reply {
+                kind: super::Kind::Answer,
                 line: "The draft says: hello.".into(),
                 menu: Some(Menu::Draft(7)),
             },
-            _ => Reply::say("Done."),
+            _ => Reply::classified("Done.", super::Kind::VisibleSuccess),
         }
     }
 

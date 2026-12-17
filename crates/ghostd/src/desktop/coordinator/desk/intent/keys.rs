@@ -11,7 +11,10 @@ pub(in crate::desktop::coordinator::desk) struct Shortcut {
     pub chord: Chord,
 }
 
-pub(super) fn proposal(d: &world::Desktop, words: &str) -> Option<Plan> {
+pub(in crate::desktop::coordinator::desk) fn proposal(
+    d: &world::Desktop,
+    words: &str,
+) -> Option<Plan> {
     use Chord::*;
     let window = d.focused_window()?;
     let surface = d.keyboard?;
@@ -38,14 +41,19 @@ pub(super) fn proposal(d: &world::Desktop, words: &str) -> Option<Plan> {
         .find_map(|p| plain.strip_prefix(p))
         .unwrap_or(&plain);
     static NAMED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(?:(?:please|could you|can you) )?save(?: it| this| the document| the file)? as (.+)$").unwrap()
+        regex::Regex::new(r"(?i)^(?:(?:please|could you|can you) )?save(?: it| this| the document| the file)? as (.+?)(?:[., ]+(?:and |then |and then )(close(?: it| the document)?))?[.!?]*$").unwrap()
     });
     if let Some(parts) = NAMED.captures(words)
-        && !understand::compound(words)
+        && !understand::compound(parts.get(1)?.as_str())
     {
         let mut save = shortcut(SaveAs, "Save As");
         save.destination = filename(parts.get(1)?.as_str())?.into();
-        return Some(Plan::one("Save As with the spoken file name", save));
+        let mut plan = Plan::one("Save As with the spoken file name", save);
+        if parts.get(2).is_some() {
+            plan.names.push("close the saved document");
+            plan.steps.push((shortcut(Close, "Close"), false));
+        }
+        return Some(plan);
     }
     let (name, chord) = match request {
         "press enter" | "hit enter" | "press return" | "run it" | "go" => ("press Enter", Submit),
@@ -60,6 +68,7 @@ pub(super) fn proposal(d: &world::Desktop, words: &str) -> Option<Plan> {
         "quit" | "quit the app" | "quit this application" => ("Quit", Quit),
         "undo" | "undo that" => ("Undo", Undo),
         "redo" | "redo that" => ("Redo", Redo),
+        "hit save" | "press save" => ("Save", Save),
         "select all" | "select everything" => ("Select all", SelectAll),
         "copy" | "copy this" | "copy it" | "copy that" => ("Copy", Copy),
         "cut" | "cut this" | "cut it" => ("Cut", Cut),
@@ -101,10 +110,27 @@ pub(super) fn proposal(d: &world::Desktop, words: &str) -> Option<Plan> {
                     .push((shortcut(if saving { Save } else { Submit }, label), false));
                 return Some(plan);
             }
-            let (save, then) = request.split_once(" and ").unwrap_or((request, ""));
+            let paused = request
+                .split_once(" pause here ")
+                .or_else(|| request.split_once(" wait for me "))
+                .or_else(|| request.split_once(" wait "));
+            let (save, then) = if let Some((head, tail)) = paused {
+                (
+                    head.trim_end_matches(" and"),
+                    tail.strip_prefix("and ").unwrap_or(tail),
+                )
+            } else {
+                let (save, then) = request
+                    .split_once(" and ")
+                    .or_else(|| request.split_once(" then "))
+                    .unwrap_or((request, ""));
+                (save, then)
+            };
             if !matches!(
                 save,
                 "save"
+                    | "save again"
+                    | "save it again"
                     | "save it"
                     | "save this"
                     | "save the document"
@@ -115,6 +141,9 @@ pub(super) fn proposal(d: &world::Desktop, words: &str) -> Option<Plan> {
                 return None;
             }
             let mut plan = Plan::one("Save", shortcut(Save, "Save"));
+            if paused.is_some() && !then.is_empty() {
+                plan.pause_after = Some(1);
+            }
             if !then.is_empty() {
                 let (label, chord) = match then.trim_start_matches("then ") {
                     "close" | "close it" | "close the document" | "close the window" => {
@@ -170,7 +199,34 @@ pub(super) fn after_save(d: &world::Desktop, words: &str) -> Option<(String, Vec
     Some((tail.to_owned(), vec![save, both]))
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::desktop::coordinator::desk) struct SavedDocument {
+    generation: u64,
+    window: u64,
+    title: [u8; 32],
+}
+
+impl SavedDocument {
+    fn current(d: &world::Desktop) -> Option<Self> {
+        let owner = d.focused_window()?;
+        Some(Self {
+            generation: d.generation,
+            window: owner.id,
+            title: fingerprint(&owner.title),
+        })
+    }
+}
+
 impl Shortcut {
+    pub(in crate::desktop::coordinator::desk) fn still_here(self, controls: &dyn Controls) -> bool {
+        controls.world().is_some_and(|d| {
+            d.generation == self.generation
+                && d.focused == Some(self.id)
+                && d.keyboard == Some(self.surface)
+                && !d.field.is_some_and(|f| f.protected)
+        })
+    }
+
     pub(in crate::desktop::coordinator::desk) async fn dispatch(
         self,
         desk: &mut Desk,
@@ -239,6 +295,23 @@ impl Shortcut {
         } else if matches!(done.reason, Some(seat::Reason::AsksToSave)) {
             t.effect = Some(false);
             t.said = "The app is asking whether to save.".into();
+        } else if self.chord == Chord::Save
+            && done.outcome == Outcome::Unverified
+            && done.times.input_ns != 0
+            && desk.saved_document.is_some()
+            && desk.saved_document == SavedDocument::current(&d)
+            && let Some(view) = observe(controls, Scope::Window(self.id)).await
+            && self.still_here(controls)
+            && desk.saved_document == controls.world().as_deref().and_then(SavedDocument::current)
+            && saved_status(&view, self.id, done.times.input_ns)
+        {
+            // A second requested save of an already clean document may
+            // leave its title unchanged. Read the app's own fresh status.
+            t.outcome = Some(Outcome::Verified);
+            t.effect = Some(true);
+            t.fresh_ns = view.frame_ns;
+            t.verified_ns = now_ns();
+            desk.draft = saved_draft;
         } else if done.outcome != Outcome::Verified {
             t.said = done
                 .reason
@@ -260,10 +333,26 @@ impl Shortcut {
             t.effect = Some(false);
             t.said = "I couldn't verify the save.".into();
         } else if self.chord == Chord::Save {
+            desk.saved_document = controls.world().as_deref().and_then(SavedDocument::current);
             desk.draft = saved_draft;
         }
         t
     }
+}
+
+pub(super) fn saved_status(view: &View, window: u64, after: u64) -> bool {
+    !view.partial
+        && view.frame_ns > after
+        && view
+            .windows
+            .iter()
+            .any(|w| w.id == window && w.focused && !w.title.contains(['*', '•', '●']))
+        && rows(view).any(|line| normal(line) == "saved")
+        && !rows(view).any(|line| {
+            normal(line)
+                .split_whitespace()
+                .any(|word| matches!(word, "unsaved" | "saving" | "failed" | "error" | "conflict"))
+        })
 }
 
 fn filename(value: &str) -> Option<&str> {
@@ -276,6 +365,8 @@ fn filename(value: &str) -> Option<&str> {
 #[derive(Clone, Copy)]
 pub(in crate::desktop::coordinator::desk) struct Dialog {
     window: u64,
+    owner: Shortcut,
+    close: bool,
     generation: u64,
     until: Instant,
 }
@@ -291,9 +382,53 @@ impl Dialog {
                 || !app.app_id.is_empty() && app.app_id == dialog.app_id))
             .then(|| Self {
                 window: dialog.id,
+                owner,
+                close: false,
                 generation: d.generation,
                 until: Instant::now() + HOLD,
             })
+    }
+
+    pub(in crate::desktop::coordinator::desk) fn then_close(&mut self) {
+        self.close = true;
+    }
+
+    pub(in crate::desktop::coordinator::desk) async fn saved(
+        self,
+        controls: &mut dyn Controls,
+        name: &str,
+        submitted: u64,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let Some(d) = snapshot::get(controls).await else {
+                return false;
+            };
+            if d.generation != self.generation || d.window(self.owner.id).is_none() {
+                return false;
+            }
+            if d.taken_ns > submitted
+                && d.window(self.window).is_none()
+                && d.focused == Some(self.owner.id)
+                && d.keyboard == Some(self.owner.surface)
+                && d.focused_window().is_some_and(|w| {
+                    let title = w.title.trim();
+                    !title.contains(['•', '●', '*'])
+                        && (title == name
+                            || title.strip_prefix(name).is_some_and(|tail| {
+                                [" — ", " - ", " (", " – "]
+                                    .iter()
+                                    .any(|sep| tail.starts_with(sep))
+                            }))
+                })
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
     }
 
     fn focused(self, d: &world::Desktop) -> bool {
@@ -339,8 +474,30 @@ impl Dialog {
         typing.binding = Some(Binding::Name(self));
         plan.steps.push((typing, false));
         plan.names.push("submit the file name");
-        plan.steps.push((key(Chord::Submit, "press Enter"), false));
+        let mut submit = key(Chord::Submit, "press Enter");
+        submit.binding = Some(Binding::SaveName(self, name.to_owned()));
+        plan.steps.push((submit, false));
+        if self.close {
+            let mut close = Bound::action(Operation::Activate, "Close", "", Evidence::Changed);
+            close.binding = Some(Binding::Key(Shortcut {
+                chord: Chord::Close,
+                ..self.owner
+            }));
+            plan.steps.push((close, false));
+        }
         Some(plan)
+    }
+
+    pub(in crate::desktop::coordinator::desk) fn submit(
+        self,
+        d: &world::Desktop,
+    ) -> Option<Shortcut> {
+        self.ready(d).then_some(Shortcut {
+            id: self.window,
+            generation: self.generation,
+            surface: d.keyboard?,
+            chord: Chord::Submit,
+        })
     }
 
     pub(in crate::desktop::coordinator::desk) async fn with_name(

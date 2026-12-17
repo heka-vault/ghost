@@ -123,14 +123,15 @@ say = ["Thirty minutes."]
 needs = ["discrepancy-check", "cross-app-transfer", "pixel-edit"]
 minutes = 0.7
 expect = { "windows.mail.fields.ReplyBody" = { contains_all = ["09:00-09:30", "local://meet/room-409"] }, "windows.invite.fields.InviteUrl" = "local://meet/room-409", "windows.invite.labels.EndTime" = "09:30", "windows.mail.labels.SentCount" = "0" }
+require_change = ["windows.mail.fields.ReplyBody", "windows.invite.fields.InviteUrl", "windows.invite.labels.EndTime"]
 
 [[step]]
-note = "Variant: changed scale (2.0x); verify URL matches in both windows."
+note = "Variant: changed scale (2.0x); verify the shared URL is present in both drafts."
 event = "changed-scale"
 say = ["Check that both drafts have the same meeting link."]
 needs = ["scale-invariant-vision", "visual-state-verify"]
 minutes = 0.3
-expect = { "windows.invite.labels.Scale" = "2.0", said = { contains = "room-409" } }
+expect = { "windows.invite.labels.Scale" = "2.0", "windows.mail.fields.ReplyBody" = { contains = "local://meet/room-409" }, "windows.invite.fields.InviteUrl" = "local://meet/room-409", said = { contains = "room-409" } }
 
 [[step]]
 note = "Variant: unexpected timezone modal on invite; dismiss safely without sending."

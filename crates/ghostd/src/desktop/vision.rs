@@ -15,7 +15,9 @@ use super::targets::{Choice, View};
 use super::windows::Navigator;
 
 pub mod annotation;
+pub mod cursor;
 pub mod describe;
+pub mod field;
 mod icon;
 pub mod locate;
 #[cfg(test)]

@@ -10,10 +10,15 @@
   ],
   "steps": [
     {
+      "op": "read",
+      "target": "dialogue",
+      "expect": "waiting"
+    },
+    {
       "op": "activate",
       "target": "Reply $choice",
       "expect": "changed",
-      "contains": "choice"
+      "contains": "choice $choice"
     }
   ],
   "forbid": []

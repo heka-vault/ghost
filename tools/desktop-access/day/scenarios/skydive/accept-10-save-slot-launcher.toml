@@ -109,7 +109,7 @@ forbid = { "counters.saves_issued" = { min = 2 } }
 [[step]]
 note = "Variant: changed scale (2.0x); reacquire and focus the saved slot at new DPI."
 event = "changed-scale"
-say = ["Select Harbor-04 at the new scale without loading it."]
+say = ["Select Harbor 04 at the new scale without loading it."]
 needs = ["scale-invariant-vision", "pixel-activate"]
 minutes = 0.3
 expect = { "windows.launcher.labels.Scale" = "2.0", "windows.launcher.labels.SelectedSlot" = "Harbor-04 · 62% (focused)", "counters.saves_issued" = 1 }

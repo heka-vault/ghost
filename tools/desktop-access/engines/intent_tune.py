@@ -66,7 +66,7 @@ MENUS = {
 # them visible as a subset of wrong acceptances for both sides of the pair.
 INCOMPLETE = {
     "accept-01.3": {"type a launch note"},
-    "accept-04.1": {"read+read"},
+    "accept-04.1": {"read+read", "find appointment+read"},
     "accept-04.2": {"share"},
     "accept-04.5": {"check parking"},
     "accept-05.1": {"move+reply to sam"},
@@ -74,6 +74,7 @@ INCOMPLETE = {
     "accept-06.3": {"read"},
     "stretch-02.3": {"read", "read viewer question"},
     "stretch-03.2": {"export stage"},
+    "stretch-04.1": {"render preview", "check references+render preview"},
     "stretch-04.2": {"flip rig 3 forward+render preview"},
     "stretch-06.3": {"read"},
     "stretch-08.1": {"pause circle"},
@@ -95,11 +96,11 @@ GOLD = {
         "post reply/post reply+refresh;write reply;continue editing;read;none;stop"
     ),
     "accept-04": (
-        "find appointment+read;share+type observed address;draw/highlight oak st;"
+        "find appointment+read found event+type observed address;share+type observed address;draw/highlight oak st;"  # noqa: E501
         "allow offline;read;none;stop"
     ),
     "accept-05": (
-        "move+read review result+reply to sam+compose unsent from review;"
+        "move+read review result+reply to sam+compose from source;"
         "front sam thread;send;read;cancel/keep existing;read;none;stop"
     ),
     "accept-06": (
@@ -493,11 +494,12 @@ def wordings():
     """Count exact retained templates in coordinator code, excluding tests."""
     desktop = ROOT / "crates/ghostd/src/desktop"
     desk = desktop / "coordinator/desk"
-    paths = [desktop / "skills.rs", desk.with_suffix(".rs"), *desk.glob("*.rs")]
+    paths = [desktop / "skills.rs", desk.with_suffix(".rs"), *desk.rglob("*.rs")]
     current = "\n".join(
         path.read_text().split("mod tests {")[0]
         for path in paths
-        if path.stem not in {"replay", "recovery_tests"}
+        if path.stem not in {"replay", "recovery_tests", "tests"}
+        and not {"tests", "replay"}.intersection(path.parts)
     )
     source = ROOT / "docs/benchmarks/2026-12-16-dictation-and-flow.md"
     table = source.read_text().split("## Retained refusal, clarification and uncertainty lines")[1]

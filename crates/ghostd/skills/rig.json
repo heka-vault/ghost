@@ -4,20 +4,21 @@
     "Match each rig to its reference"
   ],
   "family": "edit",
-  "pattern": "match (?:each|every) rig to its reference",
+  "pattern": "(?:match (?:each|every) rig to its reference(?:[.,; ]+(?:and )?)?)?(?:check|verify) (?:the )?playback direction|match (?:each|every) rig to its reference",
   "slots": [],
   "steps": [
     {
-      "op": "read",
-      "target": "reference",
-      "expect": "visible"
+      "op": "activate",
+      "target": "Check references",
+      "expect": "changed",
+      "contains": "reference"
     },
     {
-      "op": "edit",
-      "target": "Match references",
-      "expect": "changed",
-      "contains": "matched"
+      "op": "read",
+      "target": "playback direction",
+      "expect": "playback"
     }
   ],
-  "forbid": []
+  "forbid": [],
+  "compound": true
 }

@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 
 mod actions;
 pub use actions::*;
+mod compose;
+pub use compose::*;
+pub mod correct;
 
 #[cfg(test)]
 mod tests;
@@ -35,7 +38,7 @@ pub enum Task {
 }
 
 /// Literal text. Redacted in Debug; never logged.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct TypedText(pub String);
 
@@ -114,8 +117,12 @@ pub enum Request {
     Window(Placement),
     Launch(String),
     Find(String),
+    /// Continue numbering after one verified scroll of the same window.
+    FindNext(String),
     /// The words heard so far, in a bubble at the pointer; None hides it.
     Bubble(Option<TypedText>),
+    /// Draw or retire answer feedback. This never grants input.
+    Answer(super::output::Drawing),
     /// Named or referenced window management with fresh scene verification.
     ManageWindow(WindowAction),
     /// Resolve a window and return the coordinates of its clean current view.
@@ -158,6 +165,42 @@ pub enum Request {
         window: WindowTarget,
         chord: super::world::Chord,
     },
+    /// Put the keyboard in the window's place to type when no field has it:
+    /// the window brought forward, its one editable area (an entry or a
+    /// document body, never a button; the one whose words share `near`,
+    /// the person's own name for it, else the largest) pressed once.
+    /// Verified, with `proof` FieldFocused, `count` the presses it took
+    /// (0 when a field of that window already had the keyboard) and
+    /// `field_source` where the pressed place came from, only when the
+    /// model shows a text field of that window taking the keyboard;
+    /// otherwise `Reason::NoField`. At most two presses, the second only
+    /// when the first focused nothing.
+    /// Nothing is typed.
+    FocusField {
+        window: WindowTarget,
+        near: Option<String>,
+        /// Controls that must never be pressed to find the field: every
+        /// submitting control (Send, Submit, Post) the caller's last Look
+        /// saw in that window. A candidate overlapping one is dropped before
+        /// any hover; if the window changed size since they were read, the
+        /// answer is `Reason::StaleExclusions` and nothing is pressed.
+        #[serde(default)]
+        exclude: Vec<ControlEvidence>,
+    },
+    /// Whether the keyboard field holds exactly this text, asked of the
+    /// compositor by its SHA-256 (FIELD_MATCHES): the text never comes
+    /// back. Verified with `count` 1 when equal, 3 when equal only after
+    /// a refresh (one empty `done`, for a client that reports one edit
+    /// behind, as Chrome does); Unverified with `count` 2 when not equal, 0
+    /// when unknown (protected, no surrounding text from the client, a
+    /// Firefox field, or no field). Bounded at 4000 bytes by
+    /// text-input-v3: a longer text is proved by the saved file instead.
+    FieldHolds(TypedText),
+    /// Live text into the focused field (`seat::Compose`): provisional
+    /// words shown inline and replaced as they settle, each settled stretch
+    /// committed once, bound to the field the passage began in. Answers
+    /// `Reply::Composed`; consumes no view.
+    Compose(Compose),
 }
 
 /// A text field by the compositor's opaque identity: its surface, and
@@ -321,6 +364,30 @@ pub struct Done {
     /// The pressed dialog closed and its parent regained focus.
     #[serde(default)]
     pub closed_dialog: bool,
+    /// What the compositor's own model shows the press did, when it shows
+    /// anything: proof before pixels and before any question.
+    #[serde(default)]
+    pub proof: Option<super::evidence::model::ModelProof>,
+    /// FocusField: where the pressed place to type came from (pixels, an
+    /// offered area, or both agreeing), for the two-arm scorecard.
+    #[serde(default)]
+    pub field_source: Option<super::vision::field::FieldSource>,
+    /// Open of a site or search: the browser's own first-run window that
+    /// Ghost pressed Enter on (once, inside its own launch), and whether the
+    /// page then appeared. For the journal: one entry of its own.
+    #[serde(default)]
+    pub first_run: Option<FirstRun>,
+}
+
+/// One Enter sent to a browser's unreadable first-run window during Ghost's
+/// own launch of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstRun {
+    /// The window that got Enter.
+    pub window: u64,
+    pub enter: bool,
+    /// A page window appeared after it.
+    pub page: bool,
 }
 
 impl Done {
@@ -333,6 +400,9 @@ impl Done {
             reason: None,
             typed: None,
             closed_dialog: false,
+            proof: None,
+            field_source: None,
+            first_run: None,
         }
     }
 
@@ -354,6 +424,12 @@ pub enum Reason {
     SeveralWindows(String, u32),
     /// The named window has no text field in focus.
     NoField(String),
+    /// The window changed size since the controls not to press were read:
+    /// Ghost can no longer say where they are, so it pressed nothing.
+    StaleExclusions,
+    /// A browser opened and no window showed the page asked for: something
+    /// of the browser's own may be in the way (shown, never pressed blind).
+    NoPage,
     /// The field in focus is protected (a password or PIN): nothing typed.
     Protected,
     /// Focus moved off the field between finding it and typing: nothing typed.
@@ -399,6 +475,12 @@ impl Reason {
                 "That window can't be made that narrow. Its minimum width is {width} pixels, so I left it {width} wide."
             ),
             Self::NoField(name) => format!("There's no text field in focus in {name}."),
+            Self::StaleExclusions => {
+                "The window changed while I was looking for the place to type. I didn't press anything.".into()
+            }
+            Self::NoPage => {
+                "The browser opened, but something of its own is in the way of the page.".into()
+            }
             Self::Protected => "That's a password field. I won't type into it.".into(),
             Self::FocusMoved => "The focus moved before I could type, so I didn't.".into(),
             Self::ChangedElsewhere => {
@@ -714,6 +796,8 @@ pub enum Reply {
     ActionView(Option<ActionView>),
     /// The model, or None without a session.
     Desktop(Option<Box<super::world::Desktop>>),
+    /// Where a live-text passage stands (`Request::Compose`).
+    Composed(Composed),
 }
 
 /// CLOCK_MONOTONIC nanoseconds, the clock the compositor stamps with.

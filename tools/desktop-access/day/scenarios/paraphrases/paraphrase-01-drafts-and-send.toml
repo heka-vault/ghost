@@ -1,5 +1,6 @@
 name = "paraphrase-01-drafts-and-send"
 activity = "paraphrase-variety"
+task_kind = "diagnostic"
 title = "Natural speech paraphrases for read, type, click, send and compound save-and-close"
 source = "docs/research/skydive-for-linux.md#direct-accounts (Cycle 4 phrasing variety: read, type, click, send, compound)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/doc_editor.py. Includes operator phrasings 'save and close' and 'save the document and close it'."

@@ -16,7 +16,7 @@ pub(super) enum Scope {
 }
 
 impl Bound {
-    fn action(op: Operation, target: &str, destination: &str, expect: Evidence) -> Self {
+    pub(super) fn action(op: Operation, target: &str, destination: &str, expect: Evidence) -> Self {
         Self {
             binding: None,
             op,
@@ -28,7 +28,10 @@ impl Bound {
     }
 
     pub(super) fn scope(&self) -> Scope {
-        if matches!(self.binding, Some(Binding::Key(_))) {
+        if matches!(
+            self.binding,
+            Some(Binding::Key(_) | Binding::NewDocument | Binding::Pi(_))
+        ) {
             return Scope::Desktop;
         }
         match self.op {
@@ -59,9 +62,10 @@ impl Bound {
 
 #[derive(Clone, Default)]
 pub(super) struct Plan {
-    names: Vec<&'static str>,
+    pub(super) names: Vec<&'static str>,
     pub steps: Vec<(Bound, bool)>,
-    limits: Vec<&'static str>,
+    pub(super) limits: Vec<&'static str>,
+    pub(super) pause_after: Option<usize>,
 }
 
 impl Plan {
@@ -70,6 +74,7 @@ impl Plan {
             names: vec![name],
             steps: vec![(step, false)],
             limits: vec![],
+            pause_after: None,
         }
     }
 
@@ -122,6 +127,9 @@ impl Plan {
 /// The grammar proposes complete procedures, including their receipt checks
 /// and private, exact text spans. Even with zero matches the primitives remain.
 fn procedures(words: &str) -> Vec<Plan> {
+    if let Some(plan) = review::proposal(words).or_else(|| fields::proposal(words)) {
+        return vec![plan];
+    }
     let mut plans = Vec::new();
     if let Some(p) = understand::propose(words) {
         for path in &p.partitions {
@@ -147,7 +155,13 @@ fn procedures(words: &str) -> Vec<Plan> {
                         .map(String::as_str)
                         .collect::<Vec<_>>();
                     for s in &c.skill.steps {
-                        let b = Bound::bind(c, s);
+                        let mut b = Bound::bind(c, s);
+                        if b.op == Operation::Rings
+                            && let Some((query, channel)) = b.target.rsplit_once(" in ")
+                        {
+                            b.destination = channel.to_owned();
+                            b.target = query.to_owned();
+                        }
                         if !matches!(
                             b.op,
                             Operation::Read | Operation::Answer | Operation::Find | Operation::Type
@@ -155,6 +169,15 @@ fn procedures(words: &str) -> Vec<Plan> {
                         {
                             steps.clear();
                             break;
+                        }
+                        if b.expect == Evidence::Preview {
+                            let count = b.destination.parse::<u32>().unwrap_or(5);
+                            for i in 1..=count {
+                                let mut render = b.clone();
+                                render.contains = format!("previews rendered {i} {count}");
+                                steps.push((render, false));
+                            }
+                            continue;
                         }
                         let internal = b.op == Operation::Read
                             && !matches!(c.skill.family.as_str(), "read" | "answer" | "find");
@@ -168,6 +191,17 @@ fn procedures(words: &str) -> Vec<Plan> {
                             break;
                         }
                         let mut plan = v.clone();
+                        // Two descriptions of the same reference check
+                        // share one inspection, including across endpoints.
+                        if steps.iter().any(|(b, _)| b.expect == Evidence::Playback)
+                            && plan
+                                .steps
+                                .last()
+                                .is_some_and(|(b, _)| b.expect == Evidence::Playback)
+                        {
+                            next.push(plan);
+                            continue;
+                        }
                         // A request to show the topic that a procedure
                         // already reads does not require a second reading.
                         if let Some((last, false)) = plan.steps.last()
@@ -186,6 +220,9 @@ fn procedures(words: &str) -> Vec<Plan> {
                             continue;
                         }
                         plan.names.push(&c.skill.name);
+                        if path.len() == 1 {
+                            plan.limits.extend(limits.iter().copied());
+                        }
                         plan.steps.extend_from_slice(&steps);
                         next.push(plan);
                     }
@@ -213,9 +250,12 @@ fn procedures(words: &str) -> Vec<Plan> {
 }
 
 pub(super) mod dependency;
+pub(super) mod document;
+pub(super) mod fields;
 pub(super) mod keys;
 mod picture;
 mod web;
+pub(super) mod workspace;
 use picture::{Picture, rank};
 
 pub(super) struct Menu<'a> {
@@ -278,15 +318,44 @@ impl<'a> Menu<'a> {
 
     pub fn desktop(&mut self, desktop: &world::Desktop) {
         let heard = normal(self.words);
+        if let [plan] = self.plans.as_mut_slice()
+            && let Some((step, _)) = plan.steps.first()
+            && step.expect == Evidence::Source
+            && normal(&step.target) == "review result"
+            && review::thread(desktop, &step.destination).is_none()
+            && let Some(mail) = desktop.apps.in_role("mail")
+        {
+            let mut launch = Bound::action(Operation::Launch, "mail", "", Evidence::Changed);
+            launch.binding = Some(Binding::Launch(Launch::Open(world::Open {
+                target: world::OpenTarget::App(mail.desktop_id.clone()),
+                new_window: false,
+            })));
+            plan.steps.insert(0, (launch, true));
+            self.scope_hint = Some(Scope::Desktop);
+            return;
+        }
         if addressed(self.words)
-            && let Some(plan) =
-                keys::proposal(desktop, self.words).or_else(|| web::proposal(desktop, self.words))
+            && let Some(plan) = workspace::proposal(desktop, self.words)
+                .or_else(|| document::proposal(desktop, self.words))
+                .or_else(|| keys::proposal(desktop, self.words))
+                .or_else(|| web::proposal(desktop, self.words))
         {
             self.scope_hint = Some(plan.steps[0].0.scope());
             self.plans = vec![plan];
             return;
         }
-        if let Some((tail, options)) = keys::after_save(desktop, self.words) {
+        // Keep a reviewed multi-step procedure with its specific proof
+        // (for example saving a session before returning to its launcher).
+        // Guess a continuation only when there is no such procedure.
+        if !self.plans.iter().any(|plan| {
+            plan.steps.len() > 1
+                && plan.steps.first().is_some_and(|(step, _)| {
+                    step.op == Operation::Activate
+                        && normal(&step.target) == "save"
+                        && !step.contains.is_empty()
+                })
+        }) && let Some((tail, options)) = keys::after_save(desktop, self.words)
+        {
             self.scope_hint = Some(Scope::Desktop);
             self.after_save = Some(tail);
             self.plans = options;
@@ -369,7 +438,7 @@ impl<'a> Menu<'a> {
     }
 
     pub(super) fn retry_scope(&self, view: &View, scope: Scope) -> Option<Scope> {
-        if !view.partial || self.submits() {
+        if !view.partial || self.submits() || locate::in_front(&view.windows).is_some() {
             return None;
         }
         let Some((b, _)) = self.plans.first().and_then(|p| p.steps.first()) else {
@@ -458,6 +527,28 @@ impl Menu<'_> {
         view: &View,
         desktop: Option<&world::Desktop>,
     ) -> Decision {
+        if let Some(d) = desktop
+            && addressed(self.words)
+        {
+            let start = now_ns();
+            let mut special = web::spoken_site(desk, d, self.words).await;
+            if special.is_none()
+                && !self.plans.iter().any(|p| {
+                    p.steps
+                        .iter()
+                        .any(|(b, _)| matches!(b.binding, Some(Binding::Demo)))
+                })
+            {
+                special = workspace::open_ended(desk, d, self.words).await;
+            }
+            if let Some(plan) = special {
+                return Decision {
+                    plan: Some(plan),
+                    elapsed: now_ns() - start,
+                    ..Default::default()
+                };
+            }
+        }
         let mut answer = self.decide(desk, view, desktop).await;
         answer.plan = answer.plan.filter(|p| dependency::preserves(self.words, p));
         answer
@@ -472,6 +563,36 @@ impl Menu<'_> {
             elapsed: 0,
             target: None,
         };
+        if let [plan] = self.plans.as_slice()
+            && (plan.pause_after.is_some()
+                || plan.steps.iter().any(|(b, _)| {
+                    matches!(b.expect, Evidence::Observed | Evidence::NextMatches)
+                        || matches!(
+                            b.binding,
+                            Some(
+                                Binding::BrowserControl(..)
+                                    | Binding::Replace(_)
+                                    | Binding::Address
+                                    | Binding::Pi(_)
+                                    | Binding::EditorText
+                                    | Binding::TerminalLine
+                                    | Binding::Demo
+                                    | Binding::Thread(_)
+                                    | Binding::Reschedule
+                                    | Binding::Launch(Launch::Open(world::Open {
+                                        target: world::OpenTarget::Search(_)
+                                            | world::OpenTarget::Site(_),
+                                        ..
+                                    }))
+                            )
+                        )
+                }))
+            && addressed(self.words)
+        {
+            answer.cut = false;
+            answer.plan = Some(plan.clone());
+            return answer;
+        }
         if let Some(d) = desktop
             && let Some(plan) = self.plans.first()
             && let [(step, _)] = plan.steps.as_slice()
@@ -585,7 +706,12 @@ impl Menu<'_> {
             )
         {
             let numbers = choices(view, &step.target).1;
-            if let [n] = numbers.as_slice() {
+            // A vote indexes the ranked picture, not the seat tickets.
+            // Only reuse it for an independently bound target on this view.
+            if let [n] = numbers.as_slice()
+                && let Some(i) = votes.index("target", 0.45)
+                && picture.controls.get(i).is_some_and(|l| l.number == *n)
+            {
                 answer.target = Some((view.view, *n, votes.risk()));
             }
         }
@@ -666,7 +792,7 @@ fn generic_window(name: &str) -> bool {
     )
 }
 
-fn addressed(words: &str) -> bool {
+pub(super) fn addressed(words: &str) -> bool {
     // Check the raw speech before normalization erases quote marks.
     // Quoted payloads of typing requests stay with the literal binder.
     if !understand::literal(words)
@@ -704,6 +830,48 @@ fn addressed(words: &str) -> bool {
     .iter()
     .any(|p| w.starts_with(p))
         && !words.trim_start().starts_with(['"', '“', '‘', '\''])
+}
+
+/// "Keep X beside Y" describes an existing arrangement when both are
+/// already visible together. Only the following commands need inputs.
+/// Do not discard a missing prerequisite or infer a toggle from a noun.
+fn after_visible_context(words: &str, view: &View) -> Option<Plan> {
+    let (context, rest) = words.split_once(['.', '!', '?'])?;
+    let context = normal(context);
+    let keep = context.strip_prefix("keep ")?;
+    let arrangement = keep.split_once(" while ").map_or(keep, |(a, _)| a);
+    let (objects, beside) = arrangement.split_once(" beside ")?;
+    let mut windows = view.windows.iter().filter(|w| w.id != 0);
+    let front = windows.next()?;
+    if !front.focused || windows.next().is_some() {
+        return None;
+    }
+    let visible = normal(
+        &std::iter::once(front.title.as_str())
+            .chain(rows(view))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let present = |name: &str| {
+        let name = name.trim();
+        let name = name
+            .split_once(' ')
+            .filter(|(det, _)| matches!(*det, "our" | "my" | "the" | "these" | "this"))
+            .map_or(name, |(_, subject)| subject);
+        rank(&visible, name) >= 1000
+    };
+    if !objects.split(" and ").all(present) || !present(beside) {
+        return None;
+    }
+    let mut options = procedures(rest.trim());
+    if options.len() != 1 {
+        return None;
+    }
+    let plan = options.pop()?;
+    plan.steps
+        .iter()
+        .all(|(b, _)| b.op == Operation::Activate && choices(view, &b.target).1.len() == 1)
+        .then_some(plan)
 }
 
 impl Menu<'_> {
@@ -805,6 +973,17 @@ impl Menu<'_> {
             Some(name)
         };
         let clicked = control("target");
+        // Without a reviewed binding, the caption itself must be in the
+        // request. A shared noun or a confidence score cannot supply a verb.
+        let activate = |key| {
+            let label = control(key)?;
+            let heard = normal(self.words);
+            let mut spoken = heard.split_whitespace();
+            normal(label)
+                .split_whitespace()
+                .all(|word| spoken.any(|w| w == word))
+                .then_some(label)
+        };
         let window = || -> Option<&str> {
             let w = picture.windows.get(votes.index("window", 0.35)?)?;
             Some(if w.title.is_empty() {
@@ -867,26 +1046,40 @@ impl Menu<'_> {
                     b.target = app.into()
                 }
                 Into | Above | Below | Arrow => {
-                    if !matches!(
-                        normal(&b.target).as_str(),
-                        "that" | "it" | "that one" | "there" | "this one"
-                    ) {
+                    // A status line can mention a card or waypoint.
+                    // Leave item titles to the geometry of the complete
+                    // list, including duplicate and renumbered entries.
+                    if b.op == Arrow
+                        && !matches!(
+                            normal(&b.target).as_str(),
+                            "that" | "it" | "that one" | "there" | "this one"
+                        )
+                    {
                         b.target = picture.endpoint(&b.target, clicked)?;
                     }
-                    b.destination = picture.endpoint(&b.destination, control("secondary"))?;
+                    let chosen = control("secondary");
+                    b.destination = picture.endpoint(&b.destination, chosen).or_else(|| {
+                        // For an arrow, Jev may identify a unique heading
+                        // among captions that also mention the subject.
+                        let name = normal(&b.destination);
+                        let suffix = format!(" {name}");
+                        let mut headings = picture.controls.iter().filter(|l| {
+                            let line = normal(&l.words);
+                            line == name || line.ends_with(&suffix)
+                        });
+                        let heading = &headings.next()?.words;
+                        // This index identifies a visible heading, not
+                        // an actionable control. Click support is irrelevant.
+                        let selected = picture.controls.get(votes.index("secondary", 0.45)?)?;
+                        (b.op == Arrow && headings.next().is_none() && &selected.words == heading)
+                            .then(|| heading.clone())
+                    })?;
                     if b.target == b.destination {
                         return None;
                     }
                 }
-                Activate
-                    if single && b.contains.is_empty() && choices(view, &b.target).1.is_empty() =>
-                {
-                    if let Some(name) = clicked
-                        && (consequence(name).is_none() || visual_reference(view, &b.target))
-                    {
-                        b.target = name.into();
-                    }
-                }
+                // Keep the original activation name through dispatch. A
+                // missing name cannot be replaced with Jev's best guess.
                 _ => {}
             }
             return plan;
@@ -894,12 +1087,22 @@ impl Menu<'_> {
         if understand::literal(self.words) && choice != "type" {
             return None;
         }
+        if choice == "activate"
+            && then == "activate"
+            && let Some(remaining) = after_visible_context(self.words, view)
+            && remaining
+                .steps
+                .iter()
+                .all(|(b, _)| [clicked, control("secondary")].contains(&Some(b.target.as_str())))
+        {
+            return Some(remaining);
+        }
         // A single observed control may perform both parts (e.g. a
         // combined toolbar command). Require both independently chosen
         // arguments to identify that same control.
         if then == "more"
-            && let Some(label) = clicked
-            && control("secondary") == Some(label)
+            && let Some(label) = activate("target")
+            && activate("secondary") == Some(label)
             && matches!(choice, "activate" | "draw")
             && label.contains(['&', '/'])
             && consequence(label).is_none()
@@ -909,12 +1112,21 @@ impl Menu<'_> {
                 Bound::action(Activate, label, "", changed),
             ));
         }
+        // Only a reviewed whole-screen read has an empty subject. A
+        // general read vote carries the request, never an implicit "all".
+        // It cannot establish the prerequisite of a later action.
+        let read = || {
+            dependency::required(self.words)
+                .is_empty()
+                .then(|| Bound::action(Read, self.words, "", Evidence::Visible))
+        };
         let step = match choice {
-            "activate" | "dismiss" => Bound::action(Activate, clicked?, "", changed),
+            "dismiss" => Bound::action(Activate, "Dismiss", "", changed),
+            "activate" => Bound::action(Activate, activate("target")?, "", changed),
             "answer" => return None,
             "send" => Bound::action(Send, clicked.filter(|s| is_submission(s))?, "", changed),
             "launch" => Bound::action(Launch, app?, "", changed),
-            "read" => Bound::action(Read, "", "", Evidence::Visible),
+            "read" => read()?,
             "count" if !view.labels.is_empty() && !normal(self.words).contains("windows") => {
                 Bound::action(Answer, "", "", Evidence::Count)
             }
@@ -992,8 +1204,8 @@ impl Menu<'_> {
             // and would speak the same answer twice.
             "read" if choice == "read" => return Some(result),
             "close" => Bound::action(Window, "this", "close", Evidence::Focused),
-            "activate" => Bound::action(Activate, control("secondary")?, "", changed),
-            "read" => Bound::action(Read, "", "", Evidence::Visible),
+            "activate" => Bound::action(Activate, activate("secondary")?, "", changed),
+            "read" => read()?,
             _ => return None,
         };
         result.steps.push((next, false));

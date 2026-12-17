@@ -51,6 +51,9 @@ fn step_name(view: &View, step: &Bound) -> Option<String> {
     let dest = normal(&step.destination);
     Some(match step.op {
         Activate | Send | Edit => return click(view, &step.target),
+        Read if step.expect == Evidence::Source => format!("read {name}"),
+        Read if step.expect == Evidence::Waiting && name == "choice" => "stop".into(),
+        Read if step.expect == Evidence::Progress => "watch progress".into(),
         Read => "read".into(),
         Answer => "answer".into(),
         ShowSave => "show".into(),
@@ -89,6 +92,19 @@ fn step_name(view: &View, step: &Bound) -> Option<String> {
             format!("{dest} {name}")
         }
         Pair => format!("pair {name} {dest}"),
+        Type if matches!(
+            step.binding,
+            Some(snapshot::Binding::Meeting(meeting::Part::Reply))
+        ) =>
+        {
+            "fill reply and invite with meeting link".into()
+        }
+        Type if step.expect == Evidence::Observed
+            && matches!(step.binding, Some(snapshot::Binding::Address)) =>
+        {
+            "type observed address".into()
+        }
+        Type if step.expect == Evidence::Observed => format!("reply to {name}+compose from source"),
         Type => format!("type {}", understand::unquote(&step.target)),
         Launch => match &step.binding {
             Some(snapshot::Binding::Launch(snapshot::Launch::Open(world::Open {
@@ -97,7 +113,13 @@ fn step_name(view: &View, step: &Bound) -> Option<String> {
             }))) => format!("launch {}", normal(id.strip_suffix(".desktop")?)),
             _ => return None,
         },
+        Find if step.expect == Evidence::NextMatches => "find new rows".into(),
         Find => "find".into(),
+        Move if step.expect == Evidence::Transfer
+            && !review::consistent_recipient(view, &step.target) =>
+        {
+            return None;
+        }
         Move => "move".into(),
         Scroll => "scroll".into(),
         Above => "above".into(),
@@ -148,14 +170,31 @@ async fn plan(
         menu.pending_duration(one, two);
     }
     menu.desktop(&desktop);
-    let d = menu.choose(desk, view, Some(&desktop)).await;
+    let mut d = menu.choose(desk, view, Some(&desktop)).await;
+    if let Some((one, two, _)) = desk.durations
+        && [one, two]
+            .iter()
+            .any(|m| normal(words) == format!("{m} minutes"))
+        && let Some((prior, range)) = prior_choice(case)
+        && let Some(mut meeting) = meeting::Meeting::new(&desktop, prior, &range.destination)
+    {
+        d.plan = meeting.plan(&desktop, &normal(words), true);
+        d.outside = false;
+        d.cut = false;
+    }
     *elapsed = d.elapsed;
     if d.outside || d.cut {
         return None;
     }
     let mut actions = Vec::new();
     for (b, internal) in d.plan?.steps {
-        if !internal {
+        if !internal
+            || b.expect == Evidence::Waiting && b.target == "choice"
+            || matches!(
+                b.expect,
+                Evidence::Progress | Evidence::Source | Evidence::Playback
+            )
+        {
             if !probe.permits(&b) {
                 return None;
             }
@@ -163,6 +202,20 @@ async fn plan(
         }
     }
     (!actions.is_empty()).then(|| actions.join("+"))
+}
+
+fn prior_choice(case: &Value) -> Option<(&str, Bound)> {
+    let prior = case["previous"].as_str()?;
+    for (_, choices) in understand::propose(prior)?.choices {
+        for c in choices {
+            for step in &c.skill.steps {
+                if step.op == Operation::Answer && step.expect == Evidence::Choice {
+                    return Some((prior, Bound::bind(&c, step)));
+                }
+            }
+        }
+    }
+    None
 }
 
 #[tokio::test]
@@ -188,21 +241,10 @@ async fn fixture_intent_replay() {
                 hear::join(&mut words, more);
             }
         }
-        desk.durations = case["previous"].as_str().and_then(|prior| {
-            let proposal = understand::propose(prior)?;
-            for (_, choices) in proposal.choices {
-                for c in choices {
-                    for step in &c.skill.steps {
-                        if step.op == Operation::Answer && step.expect == Evidence::Choice {
-                            let b = Bound::bind(&c, step);
-                            let one = b.target.parse().ok()?;
-                            let two = queue::duration(&b.destination)?;
-                            return (one != two).then(|| (one, two, Instant::now() + HOLD));
-                        }
-                    }
-                }
-            }
-            None
+        desk.durations = prior_choice(&case).and_then(|(_, b)| {
+            let one = b.target.parse().ok()?;
+            let two = queue::duration(&b.destination)?;
+            (one != two).then(|| (one, two, Instant::now() + HOLD))
         });
         let view = fixture(&case);
         let start = Instant::now();

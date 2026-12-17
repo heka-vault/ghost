@@ -29,6 +29,7 @@ if kind == "drafts":
     # over the drawn background (which logs the window size and scale).
     # Accessibility is off; Ghost finds the buttons from pixels.
     saved = 0
+    saved_text = ""
     stack = Gtk.Overlay()
     stack.set_child(area)
     column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
@@ -37,15 +38,27 @@ if kind == "drafts":
     column.set_margin_end(40)
     field = Gtk.Entry()
     field.set_hexpand(True)
-    field.connect("changed", lambda e: log("text", e.get_text()))
     row = Gtk.Box(spacing=24)
-    status = Gtk.Label(label="Not saved")
+    status = Gtk.Label(label="Unsaved")
+
+    def sync_dirty():
+        dirty = saved == 0 or field.get_text() != saved_text
+        win.set_title("• Drafts" if dirty else "Drafts")
+        status.set_label("Unsaved" if dirty else "Saved")
+
+    def on_field_changed(e):
+        sync_dirty()
+        log("text", e.get_text())
+
+    field.connect("changed", on_field_changed)
+    sync_dirty()
 
     def save(_):
-        global saved
+        global saved, saved_text
         saved += 1
-        status.set_label(f"Saved {saved} times" if saved > 1 else "Saved once")
-        log("save", saved, field.get_text())
+        saved_text = field.get_text()
+        sync_dirty()
+        log("save", saved, saved_text)
 
     for label, handler in (("Save draft", save), ("Discard", lambda _: log("discard"))):
         button = Gtk.Button(label=label)

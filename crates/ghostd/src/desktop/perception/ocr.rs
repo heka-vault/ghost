@@ -137,6 +137,9 @@ fn enlarge(grey: &[u8], w: usize, h: usize, k: usize) -> Vec<u8> {
 
 /// A flat background darker than this is a dark surface (a Dracula button).
 const DARK: u8 = 96;
+/// A mid-tone surface (a primary button: white on blue is about 120 here)
+/// is turned only when its strokes are lighter than it.
+const MID: u8 = 176;
 /// A surface continues this many rows above or below; a glyph's bar does not.
 const REACH: usize = 8;
 /// Surfaces may shade slightly from row to row.
@@ -232,7 +235,7 @@ fn islands(grey: &mut [u8], w: usize) {
     let mut stack = Vec::new();
     let mut found = Vec::new();
     for start in 0..w * h {
-        if grey[start] >= DARK || label[start] != u32::MAX {
+        if grey[start] >= MID || label[start] != u32::MAX {
             continue;
         }
         let id = found.len() as u32;
@@ -249,7 +252,7 @@ fn islands(grey: &mut [u8], w: usize) {
             y0 = y0.min(y);
             y1 = y1.max(y);
             let mut visit = |j: usize| {
-                if label[j] == u32::MAX && grey[j] < DARK && grey[j].abs_diff(base) <= SHADE {
+                if label[j] == u32::MAX && grey[j] < MID && grey[j].abs_diff(base) <= SHADE {
                     label[j] = id;
                     stack.push(j);
                 }
@@ -283,6 +286,31 @@ fn islands(grey: &mut [u8], w: usize) {
             || grey[cy * w + x1 + 1] < DARK
         {
             continue;
+        }
+        // A mid-tone surface: only with lighter paper beside it and strokes
+        // lighter than it (light text on a coloured button). Dark text on a
+        // grey selection or a pale button is already ink on paper.
+        if base >= DARK {
+            let paper = base.saturating_add(24);
+            if grey[cy * w + x0 - 1] < paper || grey[cy * w + x1 + 1] < paper {
+                continue;
+            }
+            let (mut lighter, mut darker) = (0usize, 0usize);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let v = grey[y * w + x];
+                    if label[y * w + x] != id as u32 {
+                        if v > base.saturating_add(SHADE) {
+                            lighter += 1;
+                        } else if v + SHADE < base {
+                            darker += 1;
+                        }
+                    }
+                }
+            }
+            if lighter == 0 || lighter < darker * 2 {
+                continue;
+            }
         }
         for y in y0..=y1 {
             for x in x0..=x1 {
@@ -462,4 +490,53 @@ fn segments(line: Line) -> Vec<Line> {
     }
     out.sort_by_key(|l| l.rect[0]);
     out
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::islands;
+
+    /// A page of `paper` with a button of `surface` from (10, 8) to (49, 21)
+    /// holding a stroke of `ink` from (20, 12) to (39, 16).
+    fn page(paper: u8, surface: u8, ink: u8) -> Vec<u8> {
+        let (w, h) = (60usize, 30usize);
+        let mut g = vec![paper; w * h];
+        for y in 8..22 {
+            for x in 10..50 {
+                g[y * w + x] = if (12..17).contains(&y) && (20..40).contains(&x) {
+                    ink
+                } else {
+                    surface
+                };
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn light_text_on_a_coloured_button_becomes_dark_ink_on_paper() {
+        let w = 60;
+        for (name, paper, surface, ink, turned) in [
+            ("white on blue (Chrome's Accept)", 245, 121, 255, true),
+            ("light on Dracula purple", 245, 70, 240, true),
+            ("dark text on a grey selection", 245, 150, 20, false),
+            ("dark text on a pale button", 245, 200, 20, false),
+            ("a blue button on a dark page", 40, 121, 255, false),
+        ] {
+            let mut g = page(paper, surface, ink);
+            islands(&mut g, w);
+            let (bg, stroke) = (g[9 * w + 12], g[14 * w + 30]);
+            if turned {
+                assert!(
+                    bg == 255 && stroke < 64,
+                    "{name}: surface {bg}, stroke {stroke}"
+                );
+            } else {
+                assert!(
+                    bg == surface && stroke == ink,
+                    "{name}: surface {bg}, stroke {stroke}"
+                );
+            }
+        }
+    }
 }

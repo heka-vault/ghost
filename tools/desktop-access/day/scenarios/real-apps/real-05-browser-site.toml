@@ -1,5 +1,6 @@
 name = "real-05-browser-site"
 activity = "real-apps"
+task_kind = "diagnostic"
 real_app = true
 requires_any_bin = ["google-chrome", "chromium", "firefox"]
 requires_packages = "google-chrome-stable, chromium, or firefox (not yet in ghost-desktop Recommends; recommend adding firefox | chromium)"

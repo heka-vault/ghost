@@ -1,5 +1,44 @@
 //! Literal labels and buffer-pixel paths. Never format the payload for logging.
-use super::{Client, Failure, Image};
+use super::{Bind, Client, Failure, Image, Stamp};
+use crate::desktop::output::{self, Drawing as Answer};
+use crate::desktop::world::DrawnKind;
+
+impl Client {
+    pub(crate) fn answer(
+        &mut self,
+        stamp: Stamp,
+        anchor: u64,
+        command: &Answer,
+    ) -> Result<u64, Failure> {
+        let (args, payload) = match command {
+            Answer::Begin => ([0, 0], Vec::new()),
+            Answer::Dismiss => ([-1, 0], Vec::new()),
+            Answer::Resolve => ([-2, 0], Vec::new()),
+            Answer::Show {
+                kind,
+                text,
+                geometry,
+                lifetime_ms,
+            } if text.len() <= output::MAX_TEXT && geometry.len() <= output::MAX_ITEMS => {
+                let mut payload = Vec::with_capacity(1 + 8 * geometry.len() + text.len());
+                payload.push(geometry.len() as u8);
+                for rect in geometry {
+                    for point in rect {
+                        for coordinate in point {
+                            payload.extend(coordinate.to_le_bytes());
+                        }
+                    }
+                }
+                payload.extend(text.as_bytes());
+                debug_assert_eq!(*lifetime_ms == 0, *kind == DrawnKind::Question);
+                ([*kind as i64, i64::from(*lifetime_ms)], payload)
+            }
+            _ => return Err(Failure::Unavailable),
+        };
+        self.bound(37, Some(stamp), args, Bind::surface(anchor), &payload)
+            .map(|reply| reply.text_serial)
+    }
+}
 
 pub enum Drawing<'a> {
     Underline([[u16; 2]; 2]),

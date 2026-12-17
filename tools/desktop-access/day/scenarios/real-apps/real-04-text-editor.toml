@@ -1,5 +1,6 @@
 name = "real-04-text-editor"
 activity = "real-apps"
+task_kind = "diagnostic"
 real_app = true
 requires_bins = ["gnome-text-editor"]
 requires_packages = "gnome-text-editor (in ghost-desktop Recommends)"
@@ -31,6 +32,7 @@ note = "Type literal text into the real GNOME Text Editor and save it to throwaw
 say = ["Type Ghost real editor check and save."]
 needs = ["pixel-edit", "real-app-launch"]
 minutes = 0.4
+observe_wait_ms = 8000
 expect = { "windows.editor.open" = true, "files.doc_note" = { contains = "Ghost real editor check" } }
 require_change = ["files.doc_note"]
 

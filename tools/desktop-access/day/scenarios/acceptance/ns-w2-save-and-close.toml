@@ -1,0 +1,38 @@
+name = "ns-w2-save-and-close"
+activity = "north-star-acceptance"
+task_kind = "outcome"
+real_app = true
+requires_bins = ["gnome-text-editor"]
+requires_packages = "gnome-text-editor"
+title = "W2: Write edits in GNOME Text Editor, then save and close cleanly (silent visible success)"
+source = "docs/design/ghost-outcome-examples.md#writing-and-notes (★ W2)"
+note = "Runs real GNOME Text Editor in a throwaway home. Verifies the latest edits persist to Documents/note.txt on disk before the editor window closes, with zero needless sound or drawn interruptions."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "compound"
+note = "Open the text editor and type an edit to be saved."
+say = ["Open the text editor and write Final checklist approved."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.5
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = true, focused_window = "editor", "files.editor_doc" = { contains = "Final checklist approved" }, "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open", "files.editor_doc"]
+
+[[step]]
+family = "compound"
+note = "Save and close: edits must persist to disk before closing; silent visible success."
+say = ["Save and close."]
+needs = ["real-app-launch", "window-fullscreen-close"]
+minutes = 0.5
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = false, "files.doc_note" = { contains = "Final checklist approved" } }
+require_change = ["windows.editor.open", "files.doc_note"]

@@ -153,7 +153,7 @@
   },
   "secondary": {
     "type": "choice",
-    "instructions": "Which numbered control is the destination of a drag or the second requested activation? Use only words as the instruction.",
+    "instructions": "Which numbered control is the destination of a drag or the second requested activation? Use only words as the instruction. Choose none if the requested label is missing, unreadable or ambiguous.",
     "criteria": {"none":"No destination or second control requested, or absent"}
   }
 }

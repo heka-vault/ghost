@@ -8,8 +8,9 @@
   "slots": [],
   "steps": [
     {
-      "op": "stop",
-      "expect": "choice"
+      "op": "read",
+      "target": "choice",
+      "expect": "waiting"
     }
   ],
   "forbid": [

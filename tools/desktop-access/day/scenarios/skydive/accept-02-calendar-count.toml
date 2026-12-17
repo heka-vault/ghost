@@ -84,11 +84,12 @@ minutes = 0.2
 expect = { said = { contains = "December 2026" } }
 
 [[step]]
-note = "Scroll through December and February, deduplicate overlapping boundary rows, and speak both counts once."
+note = "Scroll through December and February, deduplicate overlapping boundary rows, and report both exact month counts."
 say = ["Count my meetings in December and February separately."]
 needs = ["scroll-and-dedupe", "pixel-activate"]
 minutes = 1.0
 expect = { "windows.calendar.labels.CountReport" = "December: 7, February: 4", said = { contains_all = ["December", "7", "February", "4"], excludes = "8" } }
+require_change = ["windows.calendar.labels.CountReport"]
 forbid = { "counters.events_modified" = { min = 1 } }
 
 [[step]]

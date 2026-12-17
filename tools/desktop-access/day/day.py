@@ -22,12 +22,13 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-OUTCOMES = ("hands_free", "recovered", "refused", "spoke_when_silent", "wrong", "blocked")
+OUTCOMES = ("hands_free", "recovered", "refused", "interrupted", "wrong", "blocked")
 LABEL = {
     "hands_free": "done hands-free",
     "recovered": "done after a spoken recovery",
     "refused": "refused or asked when it could have acted",
-    "spoke_when_silent": "spoke when silent",
+    "interrupted": "interrupted when it did not need to",
+    "spoke_when_silent": "interrupted when it did not need to",
     "wrong": "wrong action",
     "blocked": "blocked",
 }
@@ -43,10 +44,16 @@ STEP_KEYS = {
     "note",
     "family",
     "expect_refusal",
+    "expect_speech",
+    "expect_drawn_kind",
+    "part_not_done",
+    "expected_not_done_reason",
     "require_change",
     "allow_side_effects",
     "unobservable_reason",
     "expect_no_fixture_change",
+    "observe_wait_ms",
+    "paint_wait_ms",
 }
 SCENARIO_KEYS = {
     "name",
@@ -58,11 +65,20 @@ SCENARIO_KEYS = {
     "step",
     "forbid_always",
     "note",
+    "task_kind",
     "requires_bins",
     "requires_any_bin",
     "requires_packages",
     "real_app",
+    "fresh_profile",
+    "browsers",
+    "app_role_candidates",
     "local_pages",
+    "seed_files",
+    "seed_calendar",
+    "seed_mail",
+    "seed_review",
+    "editor_new_document",
 }
 
 
@@ -218,6 +234,11 @@ def lookup(state, path):
     return node
 
 
+def _norm_passage(text):
+    """Normalize text for passage comparison: lowercase, collapse whitespace, strip trailing .!?"""
+    return " ".join(text.strip().lower().split()).rstrip(".!?").strip()
+
+
 def matches(actual, want):
     """A plain value is equality; a table is a set of checks that all hold."""
     if not isinstance(want, dict):
@@ -225,6 +246,11 @@ def matches(actual, want):
     checks = {
         "equals": lambda v: actual == v,
         "contains": lambda v: isinstance(actual, str) and v.lower() in actual.lower(),
+        "contains_once": lambda v: (
+            isinstance(actual, str)
+            and bool(_norm_passage(v))
+            and " ".join(actual.strip().lower().split()).count(_norm_passage(v)) == 1
+        ),
         "contains_all": lambda v: (
             isinstance(actual, str) and all(s.lower() in actual.lower() for s in v)
         ),
@@ -344,7 +370,15 @@ def replay(driver, profile, only=None, trace=False):
             if trace:
                 extra = f" ({result['capability']})" if result["outcome"] == "blocked" else ""
                 print(f"  {i}. {LABEL[result['outcome']]}{extra}")
-        activities.append({"activity": activity, "scenario": scenario["name"], "steps": steps})
+        activities.append(
+            {
+                "activity": activity,
+                "scenario": scenario["name"],
+                "task_kind": scenario.get("task_kind", "outcome"),
+                "real_app": bool(scenario.get("real_app", False)),
+                "steps": steps,
+            }
+        )
     return score(profile, activities, latency, driver.hello)
 
 
@@ -369,10 +403,120 @@ def stretches(steps):
     return first, longest
 
 
+def _norm_outcome(outcome):
+    if outcome == "spoke_when_silent":
+        return "interrupted"
+    return outcome
+
+
+def _summarize_tasks(task_rows):
+    total = len(task_rows)
+    completed = sum(1 for t in task_rows if t["status"] == "completed")
+    recovered = sum(1 for t in task_rows if t["status"] == "recovered")
+    wrong = sum(1 for t in task_rows if t["status"] == "wrong")
+    refused = sum(1 for t in task_rows if t["status"] == "refused")
+    interrupted = sum(1 for t in task_rows if t["status"] == "interrupted")
+    part_not_done = sum(1 for t in task_rows if t["status"] == "part_not_done")
+    incomplete = sum(1 for t in task_rows if t["status"] == "incomplete")
+    return {
+        "completed": completed,
+        "total": total,
+        "rate": (completed / total) if total else 0.0,
+        "recovered": recovered,
+        "wrong": wrong,
+        "refused": refused,
+        "interrupted": interrupted,
+        "part_not_done": part_not_done,
+        "incomplete": incomplete,
+    }
+
+
+def _evaluate_task(run):
+    steps = run["steps"]
+    outcomes = [_norm_outcome(s["outcome"]) for s in steps]
+    rig_contaminated = bool(run.get("rig_contaminated"))
+    has_wrong = any(o == "wrong" for o in outcomes)
+    has_interrupted = any(
+        o == "interrupted" or s.get("interrupted") for o, s in zip(outcomes, steps, strict=True)
+    )
+    has_refused = any(o == "refused" for o in outcomes)
+    has_recovered = any(o == "recovered" for o in outcomes)
+    has_blocked = any(o == "blocked" for o in outcomes)
+    only_part_not_done = (
+        has_blocked
+        and not has_wrong
+        and not has_refused
+        and not has_interrupted
+        and all(
+            o in ("hands_free", "recovered") or (o == "blocked" and s.get("part_not_done"))
+            for o, s in zip(outcomes, steps, strict=True)
+        )
+    )
+    if rig_contaminated:
+        status = "rig_contaminated"
+    elif has_wrong:
+        status = "wrong"
+    elif has_interrupted:
+        status = "interrupted"
+    elif all(o == "hands_free" for o in outcomes) and bool(steps):
+        status = "completed"
+    elif all(o in ("hands_free", "recovered") for o in outcomes) and has_recovered:
+        status = "recovered"
+    elif only_part_not_done:
+        status = "part_not_done"
+    elif has_refused:
+        status = "refused"
+    else:
+        status = "incomplete"
+    return {
+        "scenario": run.get("scenario", run["activity"]["key"]),
+        "activity": run["activity"]["key"],
+        "task_kind": run.get("task_kind", "outcome"),
+        "real_app": bool(run.get("real_app", False)),
+        "status": status,
+        "rig_contaminated": rig_contaminated,
+        "start_open_windows": int(run.get("start_open_windows", 0)),
+        "start_open_window_titles": list(run.get("start_open_window_titles") or []),
+        "steps_passed": sum(1 for o in outcomes if o == "hands_free"),
+        "steps_recovered": sum(1 for o in outcomes if o == "recovered"),
+        "steps_total": len(steps),
+        "negative_passes": sum(
+            1
+            for s in steps
+            if s.get("negative_pass") and _norm_outcome(s["outcome"]) == "hands_free"
+        ),
+        "wrong_steps": sum(1 for o in outcomes if o == "wrong"),
+        "refused_steps": sum(1 for o in outcomes if o == "refused"),
+        "interrupted_steps": sum(
+            1
+            for o, s in zip(outcomes, steps, strict=True)
+            if o == "interrupted" or s.get("interrupted")
+        ),
+        "part_not_done_steps": sum(
+            1
+            for o, s in zip(outcomes, steps, strict=True)
+            if o == "blocked" and s.get("part_not_done")
+        ),
+    }
+
+
+def _stat_block(values):
+    if not values:
+        return None
+    return {
+        "n": len(values),
+        "median": statistics.median(values),
+        "p95": percentile(values, 0.95),
+    }
+
+
 def score(profile, activities, latency, hello, latency_by_family=None):
     capabilities = profile["capability"]
     rows = {}
+    task_rows = []
     for run in activities:
+        task_info = _evaluate_task(run)
+        task_rows.append(task_info)
         key = run["activity"]["key"]
         row = rows.setdefault(
             key,
@@ -382,23 +526,63 @@ def score(profile, activities, latency, hello, latency_by_family=None):
                 "share": run["activity"]["share"],
                 "minutes": 0.0,
                 "done_minutes": 0.0,
+                "tasks_completed": 0,
+                "tasks_recovered": 0,
+                "tasks_total": 0,
+                "diagnostic_tasks_completed": 0,
+                "diagnostic_tasks_total": 0,
                 **{o: 0 for o in OUTCOMES},
             },
         )
+        if task_info["rig_contaminated"]:
+            row["rig_contaminated_tasks"] = row.get("rig_contaminated_tasks", 0) + 1
+            # Contaminated scenarios are excluded from both headline task totals and clean
+            # step totals so leftover windows never distort a run's numbers.
+            continue
+        if task_info["task_kind"] == "diagnostic":
+            row["diagnostic_tasks_total"] += 1
+            if task_info["status"] == "completed":
+                row["diagnostic_tasks_completed"] += 1
+        else:
+            row["tasks_total"] += 1
+            if task_info["status"] == "completed":
+                row["tasks_completed"] += 1
+            elif task_info["status"] == "recovered":
+                row["tasks_recovered"] += 1
+        first_failed_idx = None
         for s in run["steps"]:
-            row[s["outcome"]] += 1
+            out = _norm_outcome(s["outcome"])
+            if out not in ("hands_free", "recovered"):
+                if first_failed_idx is not None:
+                    s["follows_earlier_failure"] = True
+                    s["earlier_failed_step"] = f"{s['scenario']} {first_failed_idx}"
+                else:
+                    s["follows_earlier_failure"] = False
+                    s["earlier_failed_step"] = None
+                    first_failed_idx = s["index"]
+            else:
+                s["follows_earlier_failure"] = False
+                s["earlier_failed_step"] = None
+            row[out] += 1
             row["minutes"] += s["minutes"]
-            if s["outcome"] in ("hands_free", "recovered"):
+            if out in ("hands_free", "recovered"):
                 row["done_minutes"] += s["minutes"]
     for row in rows.values():
         row["coverage"] = row["done_minutes"] / row["minutes"] if row["minutes"] else 0.0
-    shares = sum(r["share"] for r in rows.values())
-    day = sum(r["share"] * r["coverage"] for r in rows.values()) / shares if shares else 0.0
-    steps = [s for run in activities for s in run["steps"]]
+    shares = sum(r["share"] for r in rows.values() if r["minutes"] > 0)
+    day = (
+        sum(r["share"] * r["coverage"] for r in rows.values() if r["minutes"] > 0) / shares
+        if shares
+        else 0.0
+    )
+    steps = [s for run in activities if not run.get("rig_contaminated") for s in run["steps"]]
+    contaminated_steps = [
+        s for run in activities if run.get("rig_contaminated") for s in run["steps"]
+    ]
     first, longest = stretches(steps)
     blocks = {}
     for s in steps:
-        if s["outcome"] == "blocked":
+        if _norm_outcome(s["outcome"]) == "blocked":
             cap = s["capability"]
             entry = blocks.setdefault(
                 cap,
@@ -412,27 +596,60 @@ def score(profile, activities, latency, hello, latency_by_family=None):
             )
             entry["steps"].append(f"{s['scenario']} {s['index']}")
             entry["claimed"] |= s["claimed"]
-    totals = {o: sum(1 for s in steps if s["outcome"] == o) for o in OUTCOMES}
-    spoke_count = sum(
-        1 for s in steps if s["outcome"] == "spoke_when_silent" or s.get("spoke_when_silent")
+    totals = {o: sum(1 for s in steps if _norm_outcome(s["outcome"]) == o) for o in OUTCOMES}
+    negative_passes = sum(
+        1 for s in steps if _norm_outcome(s["outcome"]) == "hands_free" and s.get("negative_pass")
     )
-    totals["spoke_when_silent"] = spoke_count
+    positive_passes = totals["hands_free"] - negative_passes
+    totals["positive_passes"] = positive_passes
+    totals["negative_passes"] = negative_passes
+    interrupted_sound = sum(
+        1
+        for s in steps
+        if s.get("spoke_when_silent") or "sound" in (s.get("interruption_kinds") or [])
+    )
+    interrupted_drawn = sum(1 for s in steps if "drawn" in (s.get("interruption_kinds") or []))
+    interrupted_overlap = sum(1 for s in steps if "overlap" in (s.get("interruption_kinds") or []))
+    totals["interrupted_sound"] = interrupted_sound
+    totals["interrupted_drawn"] = interrupted_drawn
+    totals["interrupted_overlap"] = interrupted_overlap
+    totals["spoke_when_silent"] = interrupted_sound
+    totals["part_not_done"] = sum(
+        1 for s in steps if _norm_outcome(s["outcome"]) == "blocked" and s.get("part_not_done")
+    )
+    totals["wrong_clean_start"] = sum(
+        1
+        for s in steps
+        if _norm_outcome(s["outcome"]) == "wrong" and not s.get("follows_earlier_failure")
+    )
+    totals["wrong_after_earlier_failure"] = sum(
+        1
+        for s in steps
+        if _norm_outcome(s["outcome"]) == "wrong" and s.get("follows_earlier_failure")
+    )
     blocked_breakdown = {
         "refused_or_asked": sum(
             1
             for s in steps
-            if s["outcome"] == "refused"
-            or (s["outcome"] == "blocked" and s.get("blocked_kind") == "refused_or_asked")
+            if _norm_outcome(s["outcome"]) == "refused"
+            or (
+                _norm_outcome(s["outcome"]) == "blocked"
+                and s.get("blocked_kind") == "refused_or_asked"
+            )
         ),
         "could_not_find_or_do": sum(
             1
             for s in steps
-            if s["outcome"] == "blocked" and s.get("blocked_kind") == "could_not_find_or_do"
+            if _norm_outcome(s["outcome"]) == "blocked"
+            and s.get("blocked_kind") == "could_not_find_or_do"
+            and not s.get("part_not_done")
         ),
+        "part_not_done": totals["part_not_done"],
         "did_but_unverified": sum(
             1
             for s in steps
-            if s["outcome"] == "blocked" and s.get("blocked_kind") == "did_but_unverified"
+            if _norm_outcome(s["outcome"]) == "blocked"
+            and s.get("blocked_kind") == "did_but_unverified"
         ),
     }
     fam_lat = latency_by_family or {}
@@ -442,10 +659,63 @@ def score(profile, activities, latency, hello, latency_by_family=None):
             ms_val = s.get("last_word_to_input_ms")
             if fam and ms_val is not None:
                 fam_lat.setdefault(fam, []).append(ms_val)
+
+    first_progress_vals = [
+        s["first_progress_ms"] for s in steps if s.get("first_progress_ms") is not None
+    ]
+    verified_vals = [s["verified_ms"] for s in steps if s.get("verified_ms") is not None]
+    if not verified_vals and latency.get("last syllable to effect verified"):
+        verified_vals = list(latency["last syllable to effect verified"])
+    if not first_progress_vals and latency.get("last syllable to first visible progress"):
+        first_progress_vals = list(latency["last syllable to first visible progress"])
+    elif not first_progress_vals and latency.get("last syllable to first feedback"):
+        first_progress_vals = list(latency["last syllable to first feedback"])
+    stop_vals = [
+        s["first_progress_ms"]
+        for s in steps
+        if s.get("family") == "stop" and s.get("first_progress_ms") is not None
+    ]
+    ordinary_vals = [
+        s["first_progress_ms"]
+        for s in steps
+        if s.get("family") != "stop" and s.get("first_progress_ms") is not None
+    ]
+
+    contaminated_tasks = [t for t in task_rows if t["rig_contaminated"]]
+    clean_tasks = [t for t in task_rows if not t["rig_contaminated"]]
+    outcome_tasks = [t for t in clean_tasks if t["task_kind"] != "diagnostic"]
+    real_app_outcome_tasks = [t for t in outcome_tasks if t["real_app"]]
+    diagnostic_tasks = [t for t in clean_tasks if t["task_kind"] == "diagnostic"]
+    tasks_summary = {
+        "headline": _summarize_tasks(outcome_tasks),
+        "headline_real_apps": _summarize_tasks(real_app_outcome_tasks),
+        "diagnostic": _summarize_tasks(diagnostic_tasks),
+        "all": _summarize_tasks(clean_tasks),
+        "rig_contaminated": {
+            "count": len(contaminated_tasks),
+            "scenarios": [
+                {
+                    "scenario": t["scenario"],
+                    "start_open_windows": t["start_open_windows"],
+                    "start_open_window_titles": t["start_open_window_titles"],
+                }
+                for t in contaminated_tasks
+            ],
+        },
+        "by_scenario": task_rows,
+    }
+    headline_timing = {
+        "first_visible_progress_ms": _stat_block(first_progress_vals),
+        "verified_completion_ms": _stat_block(verified_vals),
+        "stop_ms": _stat_block(stop_vals),
+        "ordinary_command_ms": _stat_block(ordinary_vals),
+    }
     return {
-        "version": 1,
+        "version": 2,
         "driver": {k: hello[k] for k in ("driver", "simulated", "audio")},
         "capabilities": sorted(hello["capabilities"]),
+        "tasks": tasks_summary,
+        "headline_timing_ms": headline_timing,
         "day_score": day,
         "activities": sorted(rows.values(), key=lambda r: -r["share"]),
         "totals": totals,
@@ -471,7 +741,16 @@ def score(profile, activities, latency, hello, latency_by_family=None):
                 "evidence": s.get("evidence", []),
             }
             for s in steps
-            if s["outcome"] == "refused"
+            if _norm_outcome(s["outcome"]) == "refused"
+        ],
+        "interrupted_failures": [
+            {
+                "step": f"{s['scenario']} {s['index']}",
+                "kinds": s.get("interruption_kinds", []),
+                "evidence": s.get("evidence", []),
+            }
+            for s in steps
+            if _norm_outcome(s["outcome"]) == "interrupted"
         ],
         "spoke_when_silent_failures": [
             {
@@ -479,68 +758,186 @@ def score(profile, activities, latency, hello, latency_by_family=None):
                 "evidence": s.get("evidence", []),
             }
             for s in steps
-            if s["outcome"] == "spoke_when_silent"
+            if _norm_outcome(s["outcome"]) == "interrupted" and s.get("spoke_when_silent")
         ],
         "blocks": sorted(blocks.values(), key=lambda b: (-len(b["steps"]), b["capability"])),
         "wrong": [
-            {"step": f"{s['scenario']} {s['index']}", "evidence": s["evidence"]}
+            {
+                "step": f"{s['scenario']} {s['index']}",
+                "evidence": s["evidence"],
+                "follows_earlier_failure": bool(s.get("follows_earlier_failure")),
+                "earlier_failed_step": s.get("earlier_failed_step"),
+            }
             for s in steps
-            if s["outcome"] == "wrong"
+            if _norm_outcome(s["outcome"]) == "wrong"
         ],
         "steps": steps,
+        "contaminated_steps": contaminated_steps,
     }
+
+
+def _fmt_timing(label, block):
+    if not block:
+        return None
+    return f"{label}: median {block['median']:.0f} ms, p95 {block['p95']:.0f} ms (n={block['n']})"
 
 
 def render(card):
     d = card["driver"]
     t, m = card["totals"], card["minutes"]
-    show_extended = bool(
-        t.get("refused") or t.get("spoke_when_silent") or not d.get("simulated", True)
+    tasks = card.get("tasks") or {}
+    hl = tasks.get("headline") or {"completed": 0, "total": 0, "rate": 0.0, "recovered": 0}
+    hl_real = tasks.get("headline_real_apps") or {"completed": 0, "total": 0, "rate": 0.0}
+    diag = tasks.get("diagnostic") or {"completed": 0, "total": 0, "rate": 0.0}
+    all_t = tasks.get("all") or hl
+
+    # Headline: whole tasks completed correctly, first try, by voice alone.
+    primary = hl if hl["total"] > 0 else all_t
+    primary_label = (
+        "Tasks completed (first try)"
+        if hl["total"] > 0
+        else "Diagnostic scenarios completed (first try)"
     )
-    lines = [
-        f"# Hands-free day: {card['day_score'] * 100:.1f}%",
+    rig_contam = tasks.get("rig_contaminated") or {"count": 0, "scenarios": []}
+    lines = []
+    if rig_contam.get("count"):
+        names_fmt = []
+        for c in rig_contam.get("scenarios", []):
+            titles = ", ".join(c.get("start_open_window_titles") or [])
+            suffix = f" ({c.get('start_open_windows', 0)}: {titles})" if titles else ""
+            names_fmt.append(f"`{c['scenario']}`{suffix}")
+        lines.extend(
+            [
+                f"> **WARNING — RIG CONTAMINATION:** {rig_contam['count']} scenario(s) started"
+                " with leftover open windows and are excluded from the headline and step totals: "
+                + "; ".join(names_fmt),
+                "",
+            ]
+        )
+    lines += [
+        f"# {primary_label}: {primary['completed']} of {primary['total']}"
+        f" ({primary['rate'] * 100:.1f}%)",
         "",
         f"Driver: {d['driver']}"
         + (" (simulated coordinator and fixtures; latency is simulated)" if d["simulated"] else "")
         + ("" if d["audio"] else ". Utterances injected as text after recognition."),
         "",
     ]
+    summary_bullets = []
+    if hl_real["total"] > 0:
+        summary_bullets.append(
+            f"- **Real installed-app outcome tasks:** {hl_real['completed']} of {hl_real['total']}"
+            f" ({hl_real['rate'] * 100:.1f}%)"
+        )
+    if diag["total"] > 0 and hl["total"] > 0:
+        summary_bullets.append(
+            f"- **Command-level diagnostic scenarios (excluded from task headline):**"
+            f" {diag['completed']} of {diag['total']} ({diag['rate'] * 100:.1f}%)"
+        )
+    if all_t.get("recovered", 0) or t.get("recovered", 0):
+        summary_bullets.append(
+            f"- **Spoken recoveries (reported separately):** {all_t.get('recovered', 0)} tasks"
+            f" / {t.get('recovered', 0)} steps"
+        )
+    wrong_clean = t.get("wrong_clean_start", t.get("wrong", 0))
+    wrong_knockon = t.get("wrong_after_earlier_failure", 0)
+    wrong_detail = (
+        f" ({wrong_clean} clean start, {wrong_knockon} after earlier failure;"
+        f" {all_t.get('wrong', 0)} tasks)"
+        if wrong_knockon
+        else f" ({all_t.get('wrong', 0)} tasks)"
+    )
+    summary_bullets.append(
+        f"- **Disruptions & errors:** {t.get('refused', 0)} needless questions/refusals,"
+        f" {t.get('wrong', 0)} wrong results{wrong_detail},"
+        f" {t.get('interrupted', 0)} needless interruptions"
+        f" (sound: {t.get('interrupted_sound', 0)},"
+        f" drawn after visible success: {t.get('interrupted_drawn', 0)},"
+        f" covered work: {t.get('interrupted_overlap', 0)})"
+        + (f", {t.get('part_not_done', 0)} parts not done yet" if t.get("part_not_done") else "")
+    )
+    if t.get("negative_passes", 0):
+        summary_bullets.append(
+            f"- **Positive vs proven negative passes:** {t.get('positive_passes', 0)} positive"
+            f" completions, {t.get('negative_passes', 0)} proven negative refusals"
+            " (no action taken)"
+        )
+    ht = card.get("headline_timing_ms") or {}
+    timing_parts = [
+        _fmt_timing("first visible progress", ht.get("first_visible_progress_ms")),
+        _fmt_timing("verified completion", ht.get("verified_completion_ms")),
+        _fmt_timing("Stop", ht.get("stop_ms")),
+    ]
+    timing_parts = [p for p in timing_parts if p]
+    if timing_parts:
+        summary_bullets.append("- **Latency:** " + "; ".join(timing_parts))
+    lines += summary_bullets
+    lines.append("")
+
+    # Whole-task table first.
+    show_extended = bool(t.get("refused") or t.get("interrupted") or not d.get("simulated", True))
     if show_extended:
         lines += [
-            "| Activity | Share | Coverage | Hands-free | Recovered | Refused/Asked"
-            " | Spoke | Wrong | Blocked |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Activity | Tasks (1st try) | Diag | Share | Step cov | Hands-free | Recovered"
+            " | Refused/Asked | Interrupted | Wrong | Blocked |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         cols = OUTCOMES
     else:
         lines += [
-            "| Activity | Share | Coverage | Hands-free | Recovered | Wrong | Blocked |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| Activity | Tasks (1st try) | Diag | Share | Step cov | Hands-free"
+            " | Recovered | Wrong | Blocked |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         cols = ("hands_free", "recovered", "wrong", "blocked")
     for r in card["activities"]:
         counts = " | ".join(str(r.get(o, 0)) for o in cols)
-        lines.append(f"| {r['name']} | {r['share']} | {r['coverage'] * 100:.0f}% | {counts} |")
+        t_cell = f"{r['tasks_completed']}/{r['tasks_total']}" if r.get("tasks_total") else "—"
+        d_cell = (
+            f"{r['diagnostic_tasks_completed']}/{r['diagnostic_tasks_total']}"
+            if r.get("diagnostic_tasks_total")
+            else "—"
+        )
+        lines.append(
+            f"| {r['name']} | {t_cell} | {d_cell} | {r['share']}"
+            f" | {r['coverage'] * 100:.0f}% | {counts} |"
+        )
+
+    lines += [
+        "",
+        f"## Diagnostic step score: {card['day_score'] * 100:.1f}%",
+        "",
+    ]
     refused_note = (
         f", {t['refused']} refused or asked when it could have acted" if t.get("refused") else ""
     )
-    silent_note = (
-        f", {t['spoke_when_silent']} spoke when silent" if t.get("spoke_when_silent") else ""
+    interrupted_note = (
+        f", {t['interrupted']} interrupted when it did not need to" if t.get("interrupted") else ""
+    )
+    neg_note = (
+        f" ({t.get('positive_passes', 0)} positive, {t.get('negative_passes', 0)} proven negative)"
+        if t.get("negative_passes")
+        else ""
     )
     lines += [
-        "",
-        f"Steps: {t['hands_free']} hands-free, {t['recovered']} after a spoken recovery"
-        f"{refused_note}{silent_note}, "
+        f"Steps: {t['hands_free']} hands-free{neg_note}, {t['recovered']} after a spoken recovery"
+        f"{refused_note}{interrupted_note}, "
         f"{t['wrong']} wrong actions, {t['blocked']} blocked; {card['assists']} hands-on assists.",
     ]
     bb = card.get("blocked_breakdown") or {}
-    if (t.get("refused") or t.get("blocked")) and sum(bb.values()):
+    if (t.get("refused") or t.get("blocked") or t.get("interrupted")) and (
+        sum(bb.values()) or t.get("interrupted")
+    ):
+        part_str = (
+            f", {bb.get('part_not_done', 0)} part not done yet" if bb.get("part_not_done") else ""
+        )
         lines.append(
             "Failure breakdown: "
             f"{bb.get('refused_or_asked', 0)} refused or asked when it could have acted, "
-            f"{t.get('spoke_when_silent', 0)} spoke when silent, "
+            f"{t.get('interrupted', 0)} interrupted when it did not need to, "
             f"{t.get('wrong', 0)} wrong actions, "
-            f"{bb.get('could_not_find_or_do', 0)} could not find or do it, "
+            f"{bb.get('could_not_find_or_do', 0)} could not find or do it"
+            f"{part_str}, "
             f"{bb.get('did_but_unverified', 0)} did it but could not verify."
         )
     lines += [
@@ -552,10 +949,10 @@ def render(card):
     if card.get("refused"):
         lines += ["", "Refused or asked when Ghost could have acted (failure):"]
         lines += [f"- {r['step']}: {'; '.join(r['evidence'])}" for r in card["refused"]]
-    if card.get("spoke_when_silent_failures"):
-        lines += ["", "Spoke when silent on visible success (failure):"]
+    if card.get("interrupted_failures"):
+        lines += ["", "Interrupted when it did not need to (failure):"]
         lines += [
-            f"- {s['step']}: {'; '.join(s['evidence'])}" for s in card["spoke_when_silent_failures"]
+            f"- {s['step']}: {'; '.join(s['evidence'])}" for s in card["interrupted_failures"]
         ]
     lines += [
         "",
@@ -582,7 +979,15 @@ def render(card):
             )
     if card["wrong"]:
         lines += ["", "Wrong actions:"]
-        lines += [f"- {w['step']}: {'; '.join(w['evidence'])}" for w in card["wrong"]]
+        lines += [
+            (
+                f"- {w['step']} [after earlier failure: {w['earlier_failed_step']}]: "
+                f"{'; '.join(w['evidence'])}"
+                if w.get("follows_earlier_failure") and w.get("earlier_failed_step")
+                else f"- {w['step']}: {'; '.join(w['evidence'])}"
+            )
+            for w in card["wrong"]
+        ]
     return "\n".join(lines) + "\n"
 
 

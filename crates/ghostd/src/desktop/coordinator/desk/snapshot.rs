@@ -241,7 +241,10 @@ impl Launch {
         t.kind = "open";
         let request = match self {
             Self::Open(open) => Request::Open(open),
-            Self::List(action) => Request::Apps(action),
+            Self::List(action) => {
+                t.kind = "applications";
+                Request::Apps(action)
+            }
             Self::ReadList => {
                 t.kind = "read";
                 if let Some(d) = get(controls).await {
@@ -259,6 +262,13 @@ impl Launch {
             return journal::blocked(t);
         };
         t.record(&done);
+        if done.reason == Some(seat::Reason::NoPage) {
+            // The compositor anchors the note to the window in front.
+            // This open has ended, even if it revealed a browser dialog.
+            t.effect = Some(false);
+            t.said = seat::Reason::NoPage.spoken();
+            return t;
+        }
         t.said = match done.outcome {
             Outcome::Verified => "Opened.".into(),
             Outcome::Uncertain | Outcome::Unverified => "I couldn't confirm that it opened.".into(),
@@ -273,8 +283,22 @@ impl Launch {
 
 #[derive(Clone)]
 pub(super) enum Binding {
+    BrowserControl(u64, u64),
+    TerminalLine,
+    Demo,
+    RunDemo,
+    PlanTurn,
+    Meeting(meeting::Part),
+    Reschedule,
+    Thread(usize),
+    Address,
+    Replace(String),
+    NewDocument,
+    EditorText,
+    Pi(usize),
     Key(intent::keys::Shortcut),
     Name(intent::keys::Dialog),
+    SaveName(intent::keys::Dialog, String),
     Window(u64),
     Pair(u64, u64),
     Launch(Launch),

@@ -57,10 +57,10 @@ fn name(p: &Place) -> String {
 pub(super) async fn handle(controls: &mut dyn Controls, command: Window) -> Reply {
     let (id, menu) = match controls.windows().await {
         Ok(pair) => pair,
-        Err(e) => return Reply::say(e.spoken()),
+        Err(e) => return Reply::note(e.spoken()),
     };
     match command {
-        Window::List if menu.places.is_empty() => Reply::say("I found no windows."),
+        Window::List if menu.places.is_empty() => Reply::answer("I found no windows."),
         Window::List => Reply::offer(super::Menu::Windows(id, menu, 0)),
         Window::Previous => {
             let Some(place) = menu
@@ -68,9 +68,9 @@ pub(super) async fn handle(controls: &mut dyn Controls, command: Window) -> Repl
                 .iter()
                 .find(|p| Some(&p.handle) == menu.previous.as_ref())
             else {
-                return Reply::say(Failure::NoPrevious.spoken());
+                return Reply::note(Failure::NoPrevious.spoken());
             };
-            Reply::say(format!(
+            Reply::answer(format!(
                 "You were in {}. Say go back to return.",
                 name(place)
             ))
@@ -110,12 +110,12 @@ pub(super) async fn run(
     };
     let result = controls.navigate(id, command).await;
     let mut reply = match &result {
-        Ok(()) => Reply::say("Done."),
+        Ok(()) => Reply::classified("Done.", super::Kind::VisibleSuccess),
         Err(Failure::Uncertain) => {
             controls.cancel();
-            Reply::say(Failure::Uncertain.spoken())
+            Reply::note(Failure::Uncertain.spoken())
         }
-        Err(e) => Reply::say(e.spoken()),
+        Err(e) => Reply::note(e.spoken()),
     };
     let kept = crate::desktop::memory::record::window(&kind, &result, started.elapsed());
     super::remember::keep(controls, &mut reply, kept).await;

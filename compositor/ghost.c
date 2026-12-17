@@ -45,6 +45,7 @@ _Static_assert(sizeof(struct surface) == 80, "surface ABI");
 
 static struct sway_seat *seat;
 static void world_soon(void);
+static void repaint(void);
 static struct sway_output *slots[OUTPUTS];
 static struct {
 	uint64_t seq;
@@ -420,6 +421,8 @@ bool ghost_render(struct sway_output *o, struct wlr_output_state *state) {
 	if (!ok) o->ghost_seq = 0;
 	for (int i = 0; ok && o->ghost_seq && i < OUTPUTS; ++i) {
 		if (slots[i] != o) continue;
+		if (memcmp(rendered[i].overlay.answers, overlay_state.answers,
+				sizeof(overlay_state.answers))) world_soon();
 		rendered[i].seq = o->ghost_seq;
 		rendered[i].commit = out->commit_seq + 1;
 		rendered[i].overlay = overlay_state;
@@ -483,6 +486,8 @@ static bool protected_app(struct wlr_surface *surface) {
 	return found;
 }
 
+#include "compose.inc"
+
 struct field_walk {
 	struct field *out;
 	size_t max, n;
@@ -526,10 +531,83 @@ static void field_of(struct wlr_scene_buffer *buf, int x, int y, void *data) {
 	if (!w->flagged || f.flags) w->out[w->n++] = f;
 }
 
+// FIELD_MATCHES: compare the keyboard field's surrounding text with the
+// expected text's digest. Only the answer leaves; never the text, its
+// length or its digest.
+static uint64_t field_matches(uint64_t surface, const char *digest, size_t n) {
+	struct wlr_surface *focus = seat->wlr_seat->keyboard_state.focused_surface;
+	if (n != 32 || !focus || identity(focus) != surface || protected_app(focus)) {
+		return FIELD_UNKNOWN;
+	}
+	// A composition in progress is not in the surrounding text until it is
+	// committed: never read that state as not equal.
+	struct wlr_input_method_v2 *im = seat->im_relay.input_method;
+	if (im && im->current.preedit.text && im->current.preedit.text[0]) return FIELD_UNKNOWN;
+	struct sway_text_input *t;
+	wl_list_for_each(t, &seat->im_relay.text_inputs, link) {
+		struct wlr_text_input_v3 *in = t->input;
+		if (in->focused_surface != focus || !in->current_enabled) continue;
+		uint32_t purpose = in->current.content_type.purpose;
+		uint32_t hint = in->current.content_type.hint;
+		// Ghost's own live text is shown as pre-edit, not yet committed.
+		if (purpose == 8 || purpose == 9 || (hint & (64 | 128)) || !in->current.surrounding.text ||
+				ghost_composing(in)) {
+			return FIELD_UNKNOWN;
+		}
+		const char *text = in->current.surrounding.text;
+		guint8 got[32];
+		gsize len = sizeof(got);
+		GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
+		g_checksum_update(sum, (const guchar *)text, strlen(text));
+		g_checksum_get_digest(sum, got, &len);
+		g_checksum_free(sum);
+		return len == 32 && memcmp(got, digest, 32) == 0 ? FIELD_EQUAL : FIELD_DIFFERENT;
+	}
+	return FIELD_UNKNOWN;
+}
+
 static size_t walk_fields(struct field *out, size_t max, bool flagged) {
 	struct field_walk walk = {out, max, 0, flagged};
 	wlr_scene_node_for_each_buffer(&root->root_scene->tree.node, field_of, &walk);
 	return walk.n;
+}
+
+// All rectangles here are in output-local logical units. Resolve the
+// anchor on every paint so the answer follows the window across outputs.
+bool ghost_answer_area(struct sway_output *o, uint64_t anchor, struct wlr_box *work,
+		struct wlr_box *subject, struct wlr_box *field) {
+	*work = work_area(o);
+	work->x -= o->lx;
+	work->y -= o->ly;
+	*subject = (struct wlr_box){0};
+	*field = (struct wlr_box){0};
+	if (anchor) {
+		struct sway_container *c = root_find_container(by_id, &anchor);
+		struct sway_workspace *ws = o->current.active_workspace;
+		struct sway_container *full = root->fullscreen_global ?: (ws ? ws->current.fullscreen : NULL);
+		if (!c || !ws || c->current.workspace != ws || (full && full != c)) return false;
+		*subject = bounds(c);
+		subject->x -= o->lx;
+		subject->y -= o->ly;
+	}
+	struct wlr_surface *focused = seat->wlr_seat->keyboard_state.focused_surface;
+	if (!focused) return true;
+	uint64_t keyboard = identity(focused);
+	struct field fields[MAX_FIELDS];
+	size_t n = walk_fields(fields, MAX_FIELDS, true);
+	for (size_t i = 0; i < n; ++i) {
+		const struct field *f = &fields[i];
+		if (f->surface != keyboard || !(f->flags & TEXT_ENABLED)) continue;
+		if (f->cursor[2] > 0 || f->cursor[3] > 0) {
+			*field = (struct wlr_box){f->visible[0] - o->lx, f->cursor[1] - o->ly - 30,
+				f->visible[2] - f->visible[0], f->cursor[3] + 60};
+		} else {
+			*field = (struct wlr_box){f->visible[0] - o->lx, f->visible[1] - o->ly,
+				f->visible[2] - f->visible[0], f->visible[3] - f->visible[1]};
+		}
+		break;
+	}
+	return true;
 }
 
 #ifdef GHOST_FX
@@ -630,6 +708,7 @@ static void observe(void) {
 	world_soon();
 }
 
+
 static bool in_transition, pending_loss;
 static void revoke_seat(void);
 
@@ -681,6 +760,8 @@ static void revoke_seat(void) {
 	deadline = 0;
 	mark.output = 0;
 	ghost_clear();
+	ghost_revoke_answers();
+	world_soon();
 	// Ending a data-device grab cancels the protocol drop. A gesture in
 	// the app may still act on release, so always keep the uncertain receipt.
 	if (owned_data_drag(seat->wlr_seat)) {
@@ -740,12 +821,20 @@ static bool expiry(void) {
 }
 
 static bool cancelled(void) {
-	uint64_t value;
-	if (read(STOP, &value, sizeof(value)) == sizeof(value) || expiry()) {
-		revoke_seat();
-		return true;
+	uint64_t value = 0;
+	bool signalled = read(STOP, &value, sizeof(value)) == sizeof(value);
+	if (!signalled && !expiry()) return false;
+	compose_drop();
+	revoke_seat();
+	if (signalled && value >= SPOKEN_STOP && !server.session_lock.lock) {
+		struct sway_workspace *ws = seat_get_focused_workspace(seat);
+		if (ws && ws->output) {
+			ghost_stopped(ws->output->node.id, now());
+			answer_schedule();
+			world_soon();
+		}
 	}
-	return false;
+	return true;
 }
 
 static int on_stop(int fd, uint32_t mask, void *data) {
@@ -1182,6 +1271,9 @@ static int command(int fd, uint32_t mask, void *data) {
 	} else if (r.op == WORLD) {
 		result.count = 0;
 		extra = world_reply();
+	} else if (r.op == FIELD_MATCHES) {
+		result.count = 0;
+		result.hit = field_matches(r.surface, r.literal, len - HEAD);
 	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS ||
 			r.op == FIELDS || r.op == WORK_AREA || r.op == OVERLAY_RENDER) {
 		struct export_record *e = named(&r, o);
@@ -1235,6 +1327,27 @@ static int command(int fd, uint32_t mask, void *data) {
 				extra = (struct iovec){counts, sizeof(counts)};
 			}
 		}
+	} else if (r.op == ANSWER) {
+		struct sway_workspace *ws = seat_get_focused_workspace(seat);
+		struct sway_output *at = ws ? ws->output : o;
+		uint64_t anchor = r.surface;
+		if (!anchor && r.a > 0 && r.a != ANSWER_APPS && r.a != ANSWER_RECEIPT) {
+			struct wlr_surface *focus = seat->wlr_seat->keyboard_state.focused_surface;
+			focus = focus ? wlr_surface_get_root_surface(focus) : NULL;
+			uint64_t id = identity(focus);
+			if (id && window_exists(id)) anchor = id;
+		}
+		if (r.generation != generation || r.a < -2 || r.a > ANSWER_APPS ||
+				r.b < 0 || r.b > 18000 ||
+				!ghost_answer(r.a, r.b, at ? at->node.id : 0, anchor,
+					r.literal, len - HEAD, now())) {
+			result.status = CHANGED;
+		} else {
+			result.text_serial = ghost_answer_token(r.a);
+			answer_schedule();
+			repaint();
+			world_soon();
+		}
 	} else if (r.op == LAUNCHER) {
 		struct sway_workspace *ws = seat_get_focused_workspace(seat);
 		struct sway_output *at = o ?: (ws ? ws->output : NULL);
@@ -1278,9 +1391,27 @@ static int command(int fd, uint32_t mask, void *data) {
 				result.status = CHANGED;
 			}
 		}
-		if (r.op == CLEAR) { mark.output = 0; ghost_clear(); }
+		if (r.op == CLEAR) {
+			mark.output = 0;
+			ghost_clear();
+			ghost_answer(-1, 0, 0, 0, NULL, 0, now());
+			world_soon();
+		}
 		if (r.op == HIDE_DRAWING) ghost_clear_drawing();
 		repaint();
+	} else if (r.op == COMPOSE) {
+		// Live text (protocol.h): bound by the keyboard destination and the
+		// field's token, so it names no export and no epoch, only the
+		// generation. A permit like any input; refused with nothing sent.
+		result.status = CHANGED;
+		if (r.permit > last_permit) {
+			last_permit = r.permit;
+			struct pollfd owner = {.fd = fd, .events = POLLRDHUP};
+			if (poll(&owner, 1, 0) == 0 && !view.status && authorized &&
+					r.generation == generation && !cancelled()) {
+				result.status = compose(&r, len - HEAD, &result);
+			}
+		}
 	} else if (r.op == HEARTBEAT) {
 		if (uncertain) {
 			result.status = UNCERTAIN;

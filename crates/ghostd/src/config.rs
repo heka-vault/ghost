@@ -71,6 +71,8 @@ pub enum ConfigError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GhostdSettings {
     pub data_dir: PathBuf,
+    /// Read Ghost Desktop's answers aloud as well as drawing them.
+    pub desktop_read_answers_aloud: bool,
 
     /// Autonomy (ADR 0011): the operator's per-operation levels. Missing file = every
     /// operation falls back to its declared risk (labels/comments announce, close
@@ -199,6 +201,7 @@ impl Default for GhostdSettings {
         let home = home();
         Self {
             data_dir: home.join(".local/share/ghost"),
+            desktop_read_answers_aloud: false,
             policy_path: home.join(".config/ghost/policy.toml"),
             jev: "auto".into(),
             jev_threshold: 0.95,
@@ -416,6 +419,10 @@ impl GhostdSettings {
         let env = Env::new(env);
         let mut s = Self::default();
         env.path("GHOST_DATA_DIR", &mut s.data_dir);
+        env.bool(
+            crate::desktop::output::READ_ANSWERS_ALOUD,
+            &mut s.desktop_read_answers_aloud,
+        )?;
         env.path("GHOST_POLICY_PATH", &mut s.policy_path);
         env.string("GHOST_JEV", &mut s.jev);
         env.float("GHOST_JEV_THRESHOLD", &mut s.jev_threshold)?;

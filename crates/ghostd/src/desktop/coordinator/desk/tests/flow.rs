@@ -351,6 +351,10 @@ async fn actual_label_in_feedback_even_when_the_result_is_uncertain() {
     for outcome in [Outcome::Verified, Outcome::Unverified] {
         let mut seat = Seat::default();
         let mut view = queue::tests::view(&["Close"]);
+        view.controls.push(seat::ControlEvidence {
+            window: Some(2),
+            ..button(1)
+        });
         for (id, size) in [(1, 500), (2, 200)] {
             view.windows.push(seat::WindowInfo {
                 id,
@@ -756,10 +760,13 @@ async fn a_unique_visual_alternative_uses_the_checked_target() {
         ("Pay", None, true),
         ("Send", Some(("ordinary", 0.99)), false),
     ] {
-        let mut seat = Seat {
-            label: label.into(),
-            ..Default::default()
-        };
+        let mut seat = Seat::default();
+        let mut view = queue::tests::view(&[label]);
+        view.controls.push(seat::ControlEvidence {
+            colour: Some(seat::ControlColour::Red),
+            ..button(1)
+        });
+        seat.script.push_back(Some(SeatReply::Look(Some(view))));
         let mut desk = Desk::new(Some(Arc::new(Judge(risk))));
         let (reply, _) = desk
             .run(

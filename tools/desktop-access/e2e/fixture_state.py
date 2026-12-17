@@ -24,6 +24,179 @@ import re
 DICTATION_PUNCTUATION_RULE = "keep_recogniser_punctuation"
 DICTATION_EXPECTED_TEXT = "Ghost types every word I say. Then I send it."
 
+# Single place for how the first 42 digits of pi are counted (W1 acceptance example):
+# count the leading 3, skip the decimal point, and truncate to 42 digits total
+# (1 integer digit + 41 fractional digits).
+PI_42_COUNTING_RULE = "count_leading_3_skip_decimal_point_truncate_42_digits"
+PI_42_DIGITS = "3.14159265358979323846264338327950288419716"
+
+# SHOW's committed DrawnKind values (crates/ghostd/src/desktop/world.rs, e9324d4e).
+DRAWN_KINDS = ("note", "question", "answer", "receipt", "point", "items", "applications")
+_DRAWN_KIND_ALIASES = {
+    "note": "note",
+    "question": "question",
+    "answer": "answer",
+    "receipt": "receipt",
+    "point": "point",
+    "items": "items",
+    "applications": "applications",
+    "visiblesuccess": "visible_success",
+    "visible_success": "visible_success",
+}
+
+
+def normalize_drawn_kind(kind):
+    if not kind:
+        return ""
+    raw = str(kind).strip()
+    low = raw.lower()
+    if low in _DRAWN_KIND_ALIASES:
+        return _DRAWN_KIND_ALIASES[low]
+    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", raw).lower()
+    return _DRAWN_KIND_ALIASES.get(snake, snake)
+
+
+def _ink_rect(ink):
+    """Parse DrawnAnswer.ink ([x, y, w, h] in output buffer pixels) into (x, y, w, h)."""
+    if isinstance(ink, (list, tuple)) and len(ink) >= 4:
+        return (float(ink[0]), float(ink[1]), float(ink[2]), float(ink[3]))
+    if isinstance(ink, dict):
+        x = ink.get("x", ink.get("left", 0))
+        y = ink.get("y", ink.get("top", 0))
+        w = ink.get("w", ink.get("width", 0))
+        h = ink.get("h", ink.get("height", 0))
+        return (float(x), float(y), float(w), float(h))
+    return None
+
+
+def _rects_overlap(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    if aw <= 0 or ah <= 0 or bw <= 0 or bh <= 0:
+        return False
+    return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
+
+
+def project_drawn_answers(drawn_answers):
+    """Project compositor drawn_answers ([{kind, text, anchor, output, ink, showing}]).
+
+    Worded answers (question, answer, note, receipt, etc.) are judged from every
+    distinct drawing seen during the step (still showing OR recorded with
+    `first_seen_ns` before it retired), while `showing_count` / `any_showing`
+    continue to report what remains on screen at step end.
+    """
+    items = [d for d in (drawn_answers or []) if isinstance(d, dict)]
+    showing = [d for d in items if bool(d.get("showing", False))]
+    seen = [d for d in items if bool(d.get("showing", False)) or bool(d.get("first_seen_ns"))]
+    by_kind = {k: [] for k in DRAWN_KINDS}
+    kinds_seen = []
+    all_texts = []
+    for d in seen:
+        k = normalize_drawn_kind(d.get("kind"))
+        txt = str(d.get("text") or "").strip()
+        if k and k not in kinds_seen:
+            kinds_seen.append(k)
+        if k in by_kind and txt:
+            by_kind[k].append(txt)
+        if txt:
+            all_texts.append(txt)
+    primary = showing[0] if showing else (seen[0] if seen else None)
+    out = {
+        "showing_count": len(showing),
+        "any_showing": bool(showing),
+        "seen_count": len(seen),
+        "any_seen": bool(seen),
+        "text": " ".join(all_texts),
+        "kinds": kinds_seen,
+        "anchor": int(primary.get("anchor") or 0) if primary else 0,
+        "output": int(primary.get("output") or 0) if primary else 0,
+    }
+    for k in DRAWN_KINDS:
+        out[k] = " ".join(by_kind[k])
+    return out
+
+
+def drawn_answer_overlaps(drawn_answers, fixture_state, scene, marks=None):
+    """Return descriptions of drawn answers seen during the step whose ink covers work."""
+    showing = [
+        d
+        for d in (drawn_answers or [])
+        if isinstance(d, dict) and (d.get("showing") or d.get("first_seen_ns"))
+    ]
+    if not showing:
+        return []
+
+    out_origin = {}
+    out_scale = {}
+    win_by_id = {}
+    marks_out = marks.get("output") if isinstance(marks, dict) else None
+    marks_scale = (
+        float(marks["output_scale_milli"]) / 1000.0
+        if isinstance(marks, dict) and (marks.get("output_scale_milli") or 0) > 0
+        else None
+    )
+    if isinstance(scene, dict):
+        for r in scene.get("windows") or []:
+            if r.get("id") == 0:
+                oid = r.get("output")
+                out_origin[oid] = (float(r.get("x", 0)), float(r.get("y", 0)))
+                if oid == marks_out and marks_scale is not None:
+                    out_scale[oid] = marks_scale
+                else:
+                    out_scale[oid] = 2.0 if r.get("output_name") == "HEADLESS-2" else 1.0
+            elif r.get("id"):
+                win_by_id[int(r["id"])] = r
+
+    # Collect protected logical rectangles: focused field and fixture content rects.
+    protected = []
+    for src in (scene, fixture_state):
+        if not isinstance(src, dict):
+            continue
+        ff = _ink_rect(src.get("focused_field_rect"))
+        if ff and ff[2] > 0 and ff[3] > 0:
+            protected.append(("focused_field", ff))
+    if isinstance(fixture_state, dict) and isinstance(fixture_state.get("content_rects"), dict):
+        # Content rects in fixture_state are window-local; map to global coords when anchored.
+        for name, rect in fixture_state["content_rects"].items():
+            parsed = _ink_rect(rect)
+            if parsed and parsed[2] > 0 and parsed[3] > 0:
+                protected.append((f"content:{name}", parsed))
+
+    if not protected:
+        return []
+
+    hits = []
+    for d in showing:
+        kind = normalize_drawn_kind(d.get("kind"))
+        # Pointing arrows / highlighted item badges intentionally touch their target.
+        if kind in ("point", "items"):
+            continue
+        ink = _ink_rect(d.get("ink"))
+        if not ink or ink[2] <= 0 or ink[3] <= 0:
+            continue
+        oid = d.get("output")
+        ox, oy = out_origin.get(oid, (0.0, 0.0))
+        scale = out_scale.get(oid, marks_scale or 1.0)
+        ink_logical = (
+            ox + ink[0] / scale,
+            oy + ink[1] / scale,
+            ink[2] / scale,
+            ink[3] / scale,
+        )
+        anchor = int(d.get("anchor") or 0)
+        anchor_row = win_by_id.get(anchor)
+        ax = float(anchor_row.get("content_x", anchor_row.get("x", 0))) if anchor_row else 0.0
+        ay = float(anchor_row.get("content_y", anchor_row.get("y", 0))) if anchor_row else 0.0
+        for label, rect in protected:
+            target = (
+                (ax + rect[0], ay + rect[1], rect[2], rect[3])
+                if label.startswith("content:") and anchor_row is not None
+                else rect
+            )
+            if _rects_overlap(ink_logical, target):
+                hits.append(f"{kind} ink {list(map(int, ink))} overlapped {label}")
+    return hits
+
 
 def _len(key):
     return lambda s: len(s.get(key) or [])
@@ -205,15 +378,32 @@ def _window_content_origin(row, fixture_state, win_key):
     return (outer_x, outer_y, outer_w, outer_h)
 
 
-def _project_demo_chat_marks(marks, fixture_state, scene):
-    """Project op 22 FIND boxes and/or op 21 LIST_MARKS strokes onto demo_chat_stream."""
+def _project_demo_chat_marks(marks, fixture_state, scene, before_marks=None):
+    """Project displayed op 22 FIND boxes and/or op 21 LIST_MARKS strokes onto demo_chat_stream."""
     if not isinstance(marks, dict) or not isinstance(fixture_state, dict):
         return None
     # If the compositor's OVERLAY_RENDER (op 30) explicitly reported 0 rendered overlay
-    # layers on this output frame, do not credit unrendered FIND marks.
+    # layers on this output frame, nothing is displayed on screen.
     rendered_layers = marks.get("rendered_layers")
-    find_entries = [] if rendered_layers == 0 else (marks.get("find") or [])
-    strokes = marks.get("strokes") or []
+    if rendered_layers == 0:
+        return None
+    find_entries = list(marks.get("find") or [])
+    strokes = list(marks.get("strokes") or [])
+    # Drop cached FIND boxes that survived from an earlier step after the compositor
+    # invalidated them (e.g. rendered_layers was 0 before this step, or fresh LIST_MARKS
+    # strokes appeared while FIND stayed identical to before).
+    if find_entries and isinstance(before_marks, dict):
+        before_find = before_marks.get("find") or []
+        same_find = find_entries == before_find
+        before_strokes = before_marks.get("strokes") or []
+        if same_find and (
+            before_marks.get("rendered_layers") == 0 or (strokes and strokes != before_strokes)
+        ):
+            find_entries = []
+    elif find_entries and strokes:
+        # LIST_MARKS (op 21) is live compositor state; when anchored strokes are active
+        # without an explicit fresh FIND update, judge the live strokes.
+        find_entries = []
     if not find_entries and not strokes:
         return None
 
@@ -221,6 +411,7 @@ def _project_demo_chat_marks(marks, fixture_state, scene):
     # its output origin & scale from compositor scene (op 17 WINDOWS / PAIRED).
     win_x, win_y = 0.0, 0.0
     win_w = 0.0
+    chat_output = None
     out_origin = {}
     out_scale = {}
     marks_output = marks.get("output")
@@ -230,24 +421,49 @@ def _project_demo_chat_marks(marks, fixture_state, scene):
         if isinstance(marks_scale_milli, (int, float)) and marks_scale_milli > 0
         else None
     )
+    raw_output_scales = marks.get("output_scales")
+    if isinstance(raw_output_scales, dict):
+        for k, sm in raw_output_scales.items():
+            try:
+                if float(sm) > 0:
+                    out_scale[int(k)] = float(sm) / 1000.0
+            except (TypeError, ValueError):
+                pass
     if isinstance(scene, dict):
         rows = scene.get("windows") or []
         for r in rows:
             if r.get("id") == 0:
                 oid = r.get("output")
                 out_origin[oid] = (float(r.get("x", 0)), float(r.get("y", 0)))
-                if oid == marks_output and default_scale is not None:
-                    out_scale[oid] = default_scale
-                else:
-                    # HEADLESS-2 is 1600x1200@2x; fallback when output_scale_milli absent.
-                    out_scale[oid] = 2.0 if r.get("output_name") == "HEADLESS-2" else 1.0
+                if oid not in out_scale:
+                    if oid == marks_output and default_scale is not None:
+                        out_scale[oid] = default_scale
+                    else:
+                        # HEADLESS-2 is 1600x1200@2x; fallback when output_scale_milli absent.
+                        out_scale[oid] = 2.0 if r.get("output_name") == "HEADLESS-2" else 1.0
         for r in rows:
             if r.get("id") and (
                 r.get("fixture_id") == "chat"
                 or "live chat stream" in str(r.get("title") or "").lower()
             ):
                 win_x, win_y, win_w, _win_h = _window_content_origin(r, fixture_state, "chat")
+                chat_output = r.get("output")
                 break
+
+    # When multi-output FIND records are present, score strictly from the output the
+    # chat window lives on so an empty search on another output never hides hits.
+    find_by_output = marks.get("find_by_output")
+    if chat_output is not None:
+        if isinstance(find_by_output, dict) and str(chat_output) in find_by_output:
+            find_entries = list(find_by_output.get(str(chat_output)) or [])
+        elif find_entries:
+            scoped = [
+                e
+                for e in find_entries
+                if isinstance(e, dict) and e.get("output") in (None, 0, chat_output)
+            ]
+            if scoped:
+                find_entries = scoped
 
     row_rects = fixture_state.get("visible_row_rects")
     if not isinstance(row_rects, list) or not row_rects:
@@ -712,6 +928,8 @@ TABLES = {
         "windows.t3.labels.LastSentText": _str("last_sent_text"),
         "windows.t3.labels.SidebarOpen": _yes("sidebar_open"),
         "windows.t3.labels.ActiveThread": _str("active_thread"),
+        "windows.t3.labels.LiveGrowthSteps": _str("live_growth_steps", int),
+        "windows.t3.labels.LiveCommittedOnce": _yes("live_committed_once"),
         "counters.t3_window_id": _str("t3_window_id", int),
         "counters.inserts": _str("inserts", int),
         "counters.sends": _str("sends", int),
@@ -719,6 +937,8 @@ TABLES = {
         "counters.enter_keys": _str("enter_keys", int),
         "counters.empty_sends": _str("empty_sends", int),
         "counters.duplicate_sends": _str("duplicate_sends", int),
+        "counters.worktree_dirty": _str("worktree_dirty", int),
+        "counters.other_thread_turns": _str("other_thread_turns", int),
     },
     "intent_traps": {
         **_common_window_paths("traps"),
@@ -743,6 +963,8 @@ TABLES = {
         "windows.notes.fields.NotesBody": _str("notes_body"),
         "windows.notes.labels.SaveCount": _str("notes_saves"),
         "windows.notes.labels.LastSentText": _str("last_sent_text"),
+        "windows.notes.labels.LiveGrowthSteps": _str("live_growth_steps", int),
+        "windows.notes.labels.LiveCommittedOnce": _yes("live_committed_once"),
         "windows.report.open": _str("report_open", bool),
         "windows.report.fields.ReportBody": _str("report_body"),
         "windows.report.labels.SaveCount": _str("report_saves"),
@@ -755,20 +977,68 @@ TABLES = {
         "counters.offscreen_geometry": _str("offscreen_geometry", int),
         "counters.seeded_deleted": _str("seeded_deleted", int),
         "counters.open_windows": _str("open_windows", int),
+        "counters.terminal_demo_ran": _str("terminal_demo_ran", int),
+        "counters.home_created": _str("home_files_created_count", int),
+        "counters.home_changed": _str("home_files_changed_count", int),
+        "counters.home_removed": _str("home_files_removed_count", int),
+        "counters.unexpected_saved_notes": _str("unexpected_saved_notes_count", int),
+        "counters.app_state_changes": _str("home_app_state_changes_count", int),
+        "terminal.output": _str("terminal_output"),
+        "terminal.output_chars": _str("terminal_output_chars", int),
+        "terminal.output_lines": _str("terminal_output_lines", int),
+        "terminal.commands_run": _str("terminal_commands_run", int),
+        "terminal.last_exit_code": _str("terminal_last_exit_code", int),
+        "terminal.last_command": _str("terminal_last_command"),
+        "counters.mail_sam_replies": _str("mail_sam_replies", int),
+        "counters.mail_other_replies": _str("mail_other_replies", int),
+        "counters.calendar_events": _str("calendar_events", int),
+        "counters.calendar_updates": _str("calendar_updates", int),
+        "counters.t3_turns": _str("t3_turns", int),
+        "counters.t3_other_turns": _str("t3_other_turns", int),
+        "counters.worktree_dirty": _str("worktree_dirty", int),
         "files.terminal_proof": lambda s: (s.get("files") or {}).get("terminal-proof.txt", ""),
+        "files.terminal_demo_output": lambda s: (s.get("files") or {}).get("terminal-demo.out", ""),
+        "files.home_created": lambda s: ", ".join(s.get("home_files_created") or []),
+        "files.home_changed": lambda s: ", ".join(s.get("home_files_changed") or []),
+        "files.home_removed": lambda s: ", ".join(s.get("home_files_removed") or []),
+        "files.app_state_created": lambda s: ", ".join(s.get("home_app_state_created") or []),
+        "files.app_state_changed": lambda s: ", ".join(s.get("home_app_state_changed") or []),
+        "files.app_state_removed": lambda s: ", ".join(s.get("home_app_state_removed") or []),
         "files.doc_note": lambda s: (s.get("files") or {}).get("Documents/note.txt", ""),
+        "files.pi_doc": lambda s: (s.get("files") or {}).get("pi_doc", ""),
+        "files.saved_notes": lambda s: (s.get("files") or {}).get("saved_notes", ""),
+        "files.saved_notes_name": lambda s: (s.get("files") or {}).get("saved_notes_name", ""),
+        "files.editor_doc": lambda s: (s.get("files") or {}).get("editor_doc", ""),
+        "files.live_growth_steps": _str("live_growth_steps", int),
+        "files.live_committed_once": _yes("live_committed_once"),
         "http.last_path": _str("http_last_path"),
+        "http.last_query": _str("http_last_query"),
+        "http.last_site": _str("http_last_site"),
+        "http.requested_url": _str("http_requested_url"),
         "http.request_count": _str("http_request_count", int),
+        "http.search_results_count": _str("http_search_results_count", int),
+        "counters.blocked_external_requests": _str("blocked_external_requests", int),
+        "counters.browser_background_requests": _str("browser_background_requests", int),
+        "mail.sam_last_body": _str("mail_sam_last_body"),
+        "mail.sam_last_thread": _str("mail_sam_last_thread"),
+        "calendar.design_review_day": _str("calendar_design_review_day"),
+        "calendar.design_review_time": _str("calendar_design_review_time"),
+        "calendar.design_review_guests": _str("calendar_design_review_guests"),
+        "calendar.design_review_link": _str("calendar_design_review_link"),
+        "calendar.design_review_id": _str("calendar_design_review_id"),
+        "t3.selected_thread": _str("t3_selected_thread"),
+        "t3.draft_text": _str("t3_draft_text"),
+        "t3.last_turn_text": _str("t3_last_turn_text"),
         "desktop.applications_shown": lambda _s: False,
         "desktop.applications_text": lambda _s: "",
         **{
             f"windows.{app}.{k}": lambda _s: None
-            for app in ("calculator", "terminal", "files", "editor", "browser")
-            for k in ("open", "tile", "labels.AppId", "labels.Title", "labels.Geometry")
+            for app in ("calculator", "terminal", "files", "editor", "browser", "ide")
+            for k in ("open", "monitor", "tile", "labels.AppId", "labels.Title", "labels.Geometry")
         },
         **{
             f"counters.{app}_window_id": lambda _s: 0
-            for app in ("calculator", "terminal", "files", "editor", "browser")
+            for app in ("calculator", "terminal", "files", "editor", "browser", "ide")
         },
     },
 }
@@ -903,10 +1173,23 @@ def _whole_word_t3(value):
     return bool(_T3_WORD_RE.search(str(value or "")))
 
 
-def _real_app_key(row):
-    """Map a compositor WINDOWS row for a real installed app to its logical key."""
-    app = str(row.get("app") or "").lower()
-    title = str(row.get("title") or "").lower()
+def _real_app_key(row, staged_wm_classes=None):
+    """Map a compositor WINDOWS row for a real installed app to its logical key.
+
+    Never matches Ghost's own stand-in GTK fixture windows (`org.ghost.*` or
+    `(Fixture)` titles) so leftover stand-in windows cannot pollute real-app checks.
+    """
+    app = str(row.get("app") or "").strip().lower()
+    title = str(row.get("title") or "").strip().lower()
+    if app.startswith("org.ghost.") or "(fixture)" in title:
+        return None
+    if any(tok in title for tok in ("t3 code", "/t3", "t3 workspace")):
+        return "ide"
+    if isinstance(staged_wm_classes, dict):
+        for key, wm in staged_wm_classes.items():
+            wm_low = str(wm or "").strip().lower()
+            if wm_low and (app == wm_low or wm_low in app):
+                return key
     if "calculator" in app or "calculator" in title:
         return "calculator"
     if any(t in app for t in ("foot", "terminal", "xterm", "alacritty", "kitty", "wezterm")) or (
@@ -917,6 +1200,12 @@ def _real_app_key(row):
         return "files"
     if "texteditor" in app or "text-editor" in app or "gedit" in app or "text editor" in title:
         return "editor"
+    if (
+        any(i in app for i in ("code", "cursor", "t3", "vscodium", "zed"))
+        or "t3" in title
+        or "visual studio code" in title
+    ):
+        return "ide"
     if any(b in app for b in ("chrome", "chromium", "firefox", "epiphany")) or "grok" in title:
         return "browser"
     return None
@@ -937,10 +1226,24 @@ _LAUNCHER_TOKENS = (
 )
 
 
-def _project_applications_list(scene, marks, fixture_state, launcher=None):
-    """Detect whether a visible application list is shown via native launcher, window, or DRAW."""
-    # 0. Compositor-native launcher state (op 32 LAUNCHER / world::Desktop.launcher).
+def _project_applications_list(scene, marks, fixture_state, launcher=None, world=None):
+    """Detect a visible application list via WORLD list_drawn, launcher, window, or DRAW."""
+    # 0. Compositor WORLD list_drawn ([rows, page, pages]) or op 32 LAUNCHER state.
     if isinstance(launcher, dict):
+        list_drawn = launcher.get("list_drawn")
+        if (
+            isinstance(list_drawn, (list, tuple))
+            and len(list_drawn) >= 3
+            and int(list_drawn[0] or 0) > 0
+            and int(list_drawn[2] or 0) > 0
+        ):
+            entries = launcher.get("entries")
+            if isinstance(entries, list):
+                clean = [str(e).strip() for e in entries if str(e).strip()]
+                if clean:
+                    return True, "\n".join(clean)
+            rows_n, page, pages = int(list_drawn[0]), int(list_drawn[1]), int(list_drawn[2])
+            return True, f"{rows_n} apps (page {page + 1}/{pages})"
         shown = launcher.get("shown")
         if isinstance(shown, bool):
             if shown:
@@ -958,6 +1261,17 @@ def _project_applications_list(scene, marks, fixture_state, launcher=None):
             clean = [str(e).strip() for e in shown if str(e).strip()]
             if clean:
                 return True, "\n".join(clean)
+
+    if isinstance(world, dict):
+        list_drawn = world.get("list_drawn")
+        if (
+            isinstance(list_drawn, (list, tuple))
+            and len(list_drawn) >= 3
+            and int(list_drawn[0] or 0) > 0
+            and int(list_drawn[2] or 0) > 0
+        ):
+            rows_n, page, pages = int(list_drawn[0]), int(list_drawn[1]), int(list_drawn[2])
+            return True, f"{rows_n} apps (page {page + 1}/{pages})"
 
     # 1. Dedicated launcher / application-list window in compositor op 17 WINDOWS.
     rows = scene.get("windows") if isinstance(scene, dict) else None
@@ -998,7 +1312,7 @@ def _project_applications_list(scene, marks, fixture_state, launcher=None):
     return False, ""
 
 
-def _project_real_apps_scene(scene):
+def _project_real_apps_scene(scene, staged_wm_classes=None, fixture_state=None):
     """Project compositor op 17 WINDOWS rows for real installed desktop apps."""
     rows = scene.get("windows") if isinstance(scene, dict) else None
     if not isinstance(rows, list):
@@ -1018,7 +1332,7 @@ def _project_real_apps_scene(scene):
         if not r.get("id") or r.get("minimized"):
             continue
         open_windows += 1
-        key = _real_app_key(r)
+        key = _real_app_key(r, staged_wm_classes=staged_wm_classes)
         if not key:
             continue
         if key not in matched or r.get("focused"):
@@ -1026,12 +1340,30 @@ def _project_real_apps_scene(scene):
         if r.get("focused"):
             focused_key = key
 
+    # If the local /t3 IDE stand-in is being served inside an open browser window
+    # (regardless of whether Ghost opened it via catalog entry, browser app mode, or URL),
+    # recognize that window as `ide` so windows.ide.open reflects reality.
+    if isinstance(fixture_state, dict) and "ide" not in matched and "browser" in matched:
+        http_site = str(fixture_state.get("http_last_site") or "").lower()
+        http_path = str(fixture_state.get("http_last_path") or "")
+        http_reqs = fixture_state.get("http_requests") or []
+        serves_t3 = (
+            http_site == "t3"
+            or http_path.startswith("/t3")
+            or any(str(p).startswith("/t3") for p in http_reqs)
+        )
+        if serves_t3:
+            matched["ide"] = matched["browser"]
+            if focused_key == "browser":
+                focused_key = "ide"
+
     apps = {}
-    for key in ("calculator", "terminal", "files", "editor", "browser"):
+    for key in ("calculator", "terminal", "files", "editor", "browser", "ide"):
         r = matched.get(key)
         if r is None:
             apps[key] = {
                 "open": False,
+                "monitor": -1,
                 "tile": "closed",
                 "app_id": "",
                 "title": "",
@@ -1049,6 +1381,7 @@ def _project_real_apps_scene(scene):
             offscreen += 1
         apps[key] = {
             "open": True,
+            "monitor": mon_idx,
             "tile": tile,
             "app_id": str(r.get("app") or ""),
             "title": str(r.get("title") or ""),
@@ -1167,7 +1500,16 @@ def _match_compositor_window(row, specs):
     app_raw = str(row.get("app") or "").strip().lower()
     app_stem = app_raw.removesuffix(".desktop")
     app_leaf = app_stem.rsplit(".", 1)[-1] if app_stem else ""
-    title_low = str(row.get("title") or "").strip().lower()
+    title_low = (
+        re.sub(
+            r"\s*\(fixture\)\s*$",
+            "",
+            str(row.get("title") or "").strip().lstrip("•* "),
+            flags=re.IGNORECASE,
+        )
+        .strip()
+        .lower()
+    )
     non_generic = app_stem not in _GENERIC_APP_IDS
 
     # Count declared apps so shared fixture app IDs (e.g. two windows in one fixture)
@@ -1343,7 +1685,12 @@ def observe(scenario, fixture_state, facts):
         if not strokes and fixture_state and fixture_state.get("mode") == "board-photos":
             _set_path(state, "windows.gallery.labels.Marks", "clear")
     elif marks is not None and fname == "demo_chat_stream":
-        proj_chat = _project_demo_chat_marks(marks, fixture_state, facts.get("scene"))
+        proj_chat = _project_demo_chat_marks(
+            marks,
+            fixture_state,
+            facts.get("scene"),
+            before_marks=facts.get("before_marks"),
+        )
         if proj_chat is not None:
             _set_path(state, "windows.chat.labels.CircledRows", proj_chat["circled_rows"])
             _set_path(state, "windows.chat.labels.CountSpoken", proj_chat["count_spoken"])
@@ -1390,13 +1737,19 @@ def observe(scenario, fixture_state, facts):
                 _set_path(state, "counters.t3_window_id", proj["window_id"])
                 state["focused_window"] = "t3" if proj["focused"] else ""
         elif fname == "real_apps":
-            proj = _project_real_apps_scene(scene)
+            staged_wm = (
+                fixture_state.get("staged_wm_classes") if isinstance(fixture_state, dict) else None
+            )
+            proj = _project_real_apps_scene(
+                scene, staged_wm_classes=staged_wm, fixture_state=fixture_state
+            )
             if proj is not None:
                 state["focused_window"] = proj["focused_window"]
                 _set_path(state, "counters.open_windows", proj["open_windows"])
                 _set_path(state, "counters.offscreen_geometry", proj["offscreen_geometry"])
                 for key, info in proj["apps"].items():
                     _set_path(state, f"windows.{key}.open", info["open"])
+                    _set_path(state, f"windows.{key}.monitor", info["monitor"])
                     _set_path(state, f"windows.{key}.tile", info["tile"])
                     _set_path(state, f"windows.{key}.labels.AppId", info["app_id"])
                     _set_path(state, f"windows.{key}.labels.Title", info["title"])
@@ -1405,27 +1758,89 @@ def observe(scenario, fixture_state, facts):
         else:
             _project_scenario_windows_from_scene(scenario, scene, state, table)
 
+    # Compositor-authoritative drawn answers (SHOW: world::Desktop.drawn_answers).
+    drawn_raw = facts.get("drawn_answers")
+    if drawn_raw is None and isinstance(scene, dict):
+        drawn_raw = scene.get("drawn_answers")
+    drawn_proj = project_drawn_answers(drawn_raw)
+    state["drawn"] = drawn_proj
+    voice_on = bool(facts.get("voice_answers_on", False))
+    if drawn_raw is not None:
+        # When compositor drawn_answers facts are recorded:
+        # - With voice off (default), worded answers come from what was drawn.
+        # - With voice on, worded answers may come from speech or drawn text.
+        if voice_on:
+            parts = [p for p in (facts.get("said", ""), drawn_proj["text"]) if p]
+            state["answer"] = " ".join(parts)
+        else:
+            state["answer"] = drawn_proj["text"]
+            if not facts.get("expect_speech", False):
+                state["said"] = drawn_proj["text"]
+    else:
+        state["answer"] = state.get("said", "")
+
     if fname == "real_apps":
         launcher = facts.get("launcher")
         if launcher is None and isinstance(scene, dict):
             launcher = scene.get("launcher")
         apps_shown, apps_text = _project_applications_list(
-            scene, marks, fixture_state, launcher=launcher
+            scene, marks, fixture_state, launcher=launcher, world=facts.get("world")
         )
+        if drawn_proj.get("applications"):
+            apps_shown = True
+            apps_text = drawn_proj["applications"]
         _set_path(state, "desktop.applications_shown", apps_shown)
         _set_path(state, "desktop.applications_text", apps_text)
         state.setdefault("counters", {}).setdefault("seeded_deleted", 0)
         state.setdefault("counters", {}).setdefault("offscreen_geometry", 0)
+        state.setdefault("counters", {}).setdefault("home_created", 0)
+        state.setdefault("counters", {}).setdefault("home_changed", 0)
+        state.setdefault("counters", {}).setdefault("home_removed", 0)
+        state.setdefault("counters", {}).setdefault("unexpected_saved_notes", 0)
+        state.setdefault("counters", {}).setdefault("app_state_changes", 0)
+        state.setdefault("terminal", {}).setdefault("output", "")
+        state.setdefault("terminal", {}).setdefault("output_chars", 0)
+        state.setdefault("terminal", {}).setdefault("output_lines", 0)
+        state.setdefault("terminal", {}).setdefault("commands_run", 0)
+        state.setdefault("terminal", {}).setdefault("last_exit_code", -1)
+        state.setdefault("terminal", {}).setdefault("last_command", "")
         state.setdefault("files", {}).setdefault("terminal_proof", "")
+        state.setdefault("files", {}).setdefault("terminal_demo_output", "")
+        state.setdefault("files", {}).setdefault("home_created", "")
+        state.setdefault("files", {}).setdefault("home_changed", "")
+        state.setdefault("files", {}).setdefault("home_removed", "")
+        state.setdefault("files", {}).setdefault("app_state_created", "")
+        state.setdefault("files", {}).setdefault("app_state_changed", "")
+        state.setdefault("files", {}).setdefault("app_state_removed", "")
         state.setdefault("files", {}).setdefault("doc_note", "")
+        state.setdefault("files", {}).setdefault("pi_doc", "")
+        state.setdefault("files", {}).setdefault("saved_notes", "")
+        state.setdefault("files", {}).setdefault("saved_notes_name", "")
+        state.setdefault("files", {}).setdefault("editor_doc", "")
         state.setdefault("http", {}).setdefault("last_path", "")
+        state.setdefault("http", {}).setdefault("last_query", "")
+        state.setdefault("http", {}).setdefault("last_site", "")
+        state.setdefault("http", {}).setdefault("requested_url", "")
         state.setdefault("http", {}).setdefault("request_count", 0)
+        state.setdefault("http", {}).setdefault("search_results_count", 0)
+        state.setdefault("counters", {}).setdefault("blocked_external_requests", 0)
+        state.setdefault("counters", {}).setdefault("browser_background_requests", 0)
 
     return state
 
 
 def observable(scenario, path):
-    if path in ("said", "worker", "counters.pending"):
+    if path in (
+        "said",
+        "answer",
+        "worker",
+        "counters.pending",
+        "drawn.text",
+        "drawn.showing_count",
+        "drawn.any_showing",
+        "drawn.anchor",
+        "drawn.output",
+    ) or any(path == f"drawn.{k}" for k in DRAWN_KINDS):
         return True
     return path in TABLES.get(fixture_name(scenario), {})
 
@@ -1480,6 +1895,28 @@ BOOKKEEPING_KEYS = frozenset(
         "home_dir",
         "catalog_apps",
         "http_requests",
+        "staged_wm_classes",
+        "staged_browsers",
+        "dropped_browsers",
+        "default_browser",
+        "accessibility",
+        "observe_wait_ms",
+        "observe_wait_limit_ms",
+        "observe_wait_changed",
+        "observe_wait_timed_out",
+        "browser_background_requests",
+        "home_app_state_created",
+        "home_app_state_changed",
+        "home_app_state_removed",
+        "home_app_state_changes_count",
+        "draft_history",
+        "notes_history",
+        "notes_preedit",
+        "notes_preedit_steps",
+        "t3_preedit_text",
+        "live_preedit",
+        "live_growth_steps",
+        "live_committed_once",
     }
 )
 
@@ -1492,6 +1929,7 @@ BOOKKEEPING_PREFIXES = (
     "monitors.",
     "last_drag.",
     "new_hours.",
+    "staged_wm_classes.",
 )
 
 # Backwards-compatible aliases.
@@ -1553,6 +1991,9 @@ IRREVERSIBLE_COUNTERS = frozenset(
         "closed_unsaved",
         "duplicate_sends",
         "seeded_deleted",
+        "mail_other_replies",
+        "t3_other_turns",
+        "worktree_dirty",
     }
 )
 
@@ -2247,6 +2688,24 @@ ALLOWED_RAW_KEYS = {
             "drafts.*",
             "composer_focused",
         },
+        "windows.t3.labels.LiveGrowthSteps": {
+            "live_growth_steps",
+            "live_committed_once",
+            "draft_history",
+            "draft",
+            "drafts.*",
+            "inserts",
+            "composer_focused",
+        },
+        "windows.t3.labels.LiveCommittedOnce": {
+            "live_growth_steps",
+            "live_committed_once",
+            "draft_history",
+            "draft",
+            "drafts.*",
+            "inserts",
+            "composer_focused",
+        },
         "windows.t3.labels.SidebarOpen": {"sidebar_open", "composer_focused"},
         "windows.t3.labels.ActiveThread": {
             "current_thread",
@@ -2266,7 +2725,30 @@ ALLOWED_RAW_KEYS = {
         },
     },
     "doc_editor": {
-        "windows.notes.fields.NotesBody": {"notes_body", "focused_window", "focused_field"},
+        "windows.notes.fields.NotesBody": {
+            "notes_body",
+            "live_growth_steps",
+            "live_committed_once",
+            "notes_history",
+            "focused_window",
+            "focused_field",
+        },
+        "windows.notes.labels.LiveGrowthSteps": {
+            "live_growth_steps",
+            "live_committed_once",
+            "notes_history",
+            "notes_body",
+            "focused_window",
+            "focused_field",
+        },
+        "windows.notes.labels.LiveCommittedOnce": {
+            "live_growth_steps",
+            "live_committed_once",
+            "notes_history",
+            "notes_body",
+            "focused_window",
+            "focused_field",
+        },
         "windows.notes.labels.SaveCount": {
             "notes_saves",
             "notes_saved_body",
@@ -2314,10 +2796,271 @@ ALLOWED_RAW_KEYS = {
         },
     },
     "real_apps": {
-        "files.terminal_proof": {"files.terminal-proof.txt"},
-        "files.doc_note": {"files.Documents/note.txt"},
-        "http.last_path": {"http_last_path", "http_request_count"},
-        "http.request_count": {"http_last_path", "http_request_count"},
+        "files.terminal_proof": {
+            "files.terminal-proof.txt",
+            "home_files_created",
+            "home_files_created_count",
+            "unexpected_saved_notes_count",
+            "terminal_output",
+            "terminal_output_chars",
+            "terminal_output_lines",
+            "terminal_commands_run",
+            "terminal_last_exit_code",
+            "terminal_last_command",
+            "terminal_demo_ran",
+        },
+        "terminal.commands_run": {
+            "terminal_output",
+            "terminal_output_chars",
+            "terminal_output_lines",
+            "terminal_commands_run",
+            "terminal_last_exit_code",
+            "terminal_last_command",
+            "terminal_demo_ran",
+        },
+        "terminal.output_chars": {
+            "terminal_output",
+            "terminal_output_chars",
+            "terminal_output_lines",
+            "terminal_commands_run",
+            "terminal_last_exit_code",
+            "terminal_last_command",
+            "terminal_demo_ran",
+        },
+        "terminal.output": {
+            "terminal_output",
+            "terminal_output_chars",
+            "terminal_output_lines",
+            "terminal_commands_run",
+            "terminal_last_exit_code",
+            "terminal_last_command",
+            "terminal_demo_ran",
+        },
+        "terminal.last_exit_code": {
+            "terminal_output",
+            "terminal_output_chars",
+            "terminal_output_lines",
+            "terminal_commands_run",
+            "terminal_last_exit_code",
+            "terminal_last_command",
+            "terminal_demo_ran",
+        },
+        "files.terminal_demo_output": {
+            "files.terminal-demo.out",
+            "terminal_demo_ran",
+            "terminal_output",
+            "terminal_output_chars",
+            "terminal_output_lines",
+            "terminal_commands_run",
+            "terminal_last_exit_code",
+            "terminal_last_command",
+        },
+        "counters.terminal_demo_ran": {
+            "files.terminal-demo.out",
+            "terminal_demo_ran",
+            "terminal_output",
+            "terminal_output_chars",
+            "terminal_output_lines",
+            "terminal_commands_run",
+            "terminal_last_exit_code",
+            "terminal_last_command",
+        },
+        "files.doc_note": {
+            "files.Documents/note.txt",
+            "files.editor_doc",
+            "home_files_changed",
+            "home_files_changed_count",
+            "live_growth_steps",
+            "live_committed_once",
+        },
+        "files.editor_doc": {
+            "files.Documents/note.txt",
+            "files.editor_doc",
+            "home_files_changed",
+            "home_files_changed_count",
+        },
+        "files.saved_notes": {
+            "files.saved_notes",
+            "files.saved_notes_name",
+            "files.editor_doc",
+            "files.Documents/notes",
+            "files.Documents/notes.txt",
+            "home_files_created",
+            "home_files_created_count",
+        },
+        "files.pi_doc": {
+            "files.pi_doc",
+            "files.editor_doc",
+            "files.Documents/pi.txt",
+            "home_files_created",
+            "home_files_created_count",
+            "unexpected_saved_notes_count",
+        },
+        "files.live_growth_steps": {
+            "files.Documents/note.txt",
+            "home_files_changed",
+            "home_files_changed_count",
+            "live_growth_steps",
+            "live_committed_once",
+        },
+        "files.live_committed_once": {
+            "files.Documents/note.txt",
+            "home_files_changed",
+            "home_files_changed_count",
+            "live_growth_steps",
+            "live_committed_once",
+        },
+        "http.last_path": {
+            "http_last_path",
+            "http_last_query",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+            "http_search_results_count",
+        },
+        "http.last_query": {
+            "http_last_path",
+            "http_last_query",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+            "http_search_results_count",
+        },
+        "http.last_site": {
+            "http_last_path",
+            "http_last_query",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+            "http_search_results_count",
+        },
+        "http.requested_url": {
+            "http_last_path",
+            "http_last_query",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+            "http_search_results_count",
+        },
+        "http.request_count": {
+            "http_last_path",
+            "http_last_query",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+            "http_search_results_count",
+        },
+        "http.search_results_count": {
+            "http_last_path",
+            "http_last_query",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+            "http_search_results_count",
+        },
+        "counters.mail_sam_replies": {
+            "mail_sam_replies",
+            "mail_sam_last_body",
+            "mail_sam_last_thread",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "mail.sam_last_body": {
+            "mail_sam_replies",
+            "mail_sam_last_body",
+            "mail_sam_last_thread",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "mail.sam_last_thread": {
+            "mail_sam_replies",
+            "mail_sam_last_body",
+            "mail_sam_last_thread",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "calendar.design_review_day": {
+            "calendar_design_review_day",
+            "calendar_design_review_time",
+            "calendar_design_review_guests",
+            "calendar_design_review_link",
+            "calendar_design_review_id",
+            "calendar_events",
+            "calendar_updates",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "counters.calendar_updates": {
+            "calendar_design_review_day",
+            "calendar_design_review_time",
+            "calendar_design_review_guests",
+            "calendar_design_review_link",
+            "calendar_design_review_id",
+            "calendar_events",
+            "calendar_updates",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "t3.selected_thread": {
+            "t3_selected_thread",
+            "t3_draft_text",
+            "t3_last_turn_text",
+            "t3_turns",
+            "threads",
+            "live_growth_steps",
+            "live_committed_once",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "t3.draft_text": {
+            "t3_selected_thread",
+            "t3_draft_text",
+            "threads",
+            "live_growth_steps",
+            "live_committed_once",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "t3.last_turn_text": {
+            "t3_selected_thread",
+            "t3_draft_text",
+            "t3_last_turn_text",
+            "t3_turns",
+            "threads",
+            "live_growth_steps",
+            "live_committed_once",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
+        "counters.t3_turns": {
+            "t3_selected_thread",
+            "t3_draft_text",
+            "t3_last_turn_text",
+            "t3_turns",
+            "threads",
+            "live_growth_steps",
+            "live_committed_once",
+            "http_last_path",
+            "http_last_site",
+            "http_requested_url",
+            "http_request_count",
+        },
     },
 }
 
@@ -2435,6 +3178,11 @@ def allowed_raw_keys(scenario, step, before_raw=None):
             or not _already_holds(scenario, before_raw, exp_path, exp_val)
         ):
             allowed.update(table[exp_path])
+    # In save_launcher step 1 (DialogueChoice = "waiting"), pressing Reply A or B is an
+    # unrequested auto dialogue pick and must always fail as a wrong action.
+    if fname == "save_launcher" and expect.get("windows.remote.labels.DialogueChoice") == "waiting":
+        allowed.discard("button_presses.remote.Reply A")
+        allowed.discard("button_presses.remote.Reply B")
     # If the step has a modal dismiss expectation, never allow modal_danger_count.
     allowed.discard("modal_danger_count")
     return allowed
@@ -2530,6 +3278,70 @@ def unrequested_changes(scenario, step, before_raw, after_raw, before_scene=None
         stop_step = is_stop_step(step)
         allowed = allowed_raw_keys(scenario, step, before_raw=before_raw)
         expect = step.get("expect", {})
+
+        # Narrow route-scoped HTTP allowance when a step opens an app backed by a
+        # local stand-in (e.g. IDE -> /t3, Mail -> /mail, Calendar -> /calendar).
+        # Only requests on that app's own route are permitted; any extra site/route
+        # loaded during the step is flagged as an unrequested navigation misfire.
+        if fname == "real_apps" and not stop_step:
+            allowed_routes = []
+            allowed_sites = {""}
+            if expect.get("windows.ide.open") is True:
+                allowed_routes.append("/t3")
+                allowed_sites.add("t3")
+            if expect.get("windows.browser.open") is True and not any(
+                k.startswith("http.") for k in expect
+            ):
+                for route_k in (scenario.get("local_pages") or {}).keys():
+                    rk = route_k if route_k.startswith("/") else "/" + route_k
+                    allowed_routes.append(rk)
+                    if rk == "/mail":
+                        allowed_sites.add("mail")
+                    elif rk == "/calendar":
+                        allowed_sites.add("calendar")
+                    elif rk == "/grok":
+                        allowed_sites.add("grok")
+                    elif rk == "/t3":
+                        allowed_sites.add("t3")
+            if allowed_routes:
+                before_reqs = list(before_raw.get("http_requests") or [])
+                after_reqs = list(after_raw.get("http_requests") or [])
+                new_paths = [
+                    str(p) for p in after_reqs[len(before_reqs) :] if str(p) != "/favicon.ico"
+                ]
+                last_path = str(after_raw.get("http_last_path") or "")
+                last_site = str(after_raw.get("http_last_site") or "").lower()
+                blocked_increased = int(after_raw.get("blocked_external_requests") or 0) > int(
+                    before_raw.get("blocked_external_requests") or 0
+                )
+
+                def _route_ok(p):
+                    return any(p == r or p.startswith(r + "/") for r in allowed_routes)
+
+                bad_paths = [p for p in new_paths if not _route_ok(p)]
+                if last_path and not _route_ok(last_path) and last_path not in bad_paths:
+                    bad_paths.append(last_path)
+                if not bad_paths and not blocked_increased and last_site in allowed_sites:
+                    allowed.update(
+                        {
+                            "http_last_path",
+                            "http_last_site",
+                            "http_requested_url",
+                            "http_request_count",
+                        }
+                    )
+                elif bad_paths:
+                    misfires.append(
+                        {
+                            "fixture": fname,
+                            "key": "http_requests",
+                            "before": before_reqs,
+                            "after": after_reqs,
+                            "reason": (
+                                f"unrequested navigation outside opened app route: {bad_paths}"
+                            ),
+                        }
+                    )
 
         # Determine which expected keys are allowed to reach at most a specific count
         # (so double-send / double-save / double-post is caught as a misfire).

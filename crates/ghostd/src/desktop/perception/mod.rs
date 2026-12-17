@@ -59,6 +59,22 @@ pub async fn strip(frame: Arc<Frame>, rect: Rect) -> Option<Vec<Line>> {
     strip_at(frame, rect, scale).await
 }
 
+/// Run the recognizer once on a blank page, so the first real read does
+/// not pay for starting it cold (its program and language data read from
+/// disk: about 500 ms on the first crop read of a session under slow
+/// frames, 70 ms after). Off the request path: the worker starts it as it
+/// attaches, and a read that arrives first simply waits its turn.
+pub async fn warm() {
+    let Ok(_permit) = ENGINE.acquire().await else {
+        return;
+    };
+    let page = ocr::pgm(&[255u8; 64 * 32], 64, 32);
+    let Ok(Some(child)) = spawn_blocking(|| ocr::start("/usr/bin/tesseract")).await else {
+        return;
+    };
+    let _ = timeout(Duration::from_secs(5), ocr::collect(child, page)).await;
+}
+
 /// [strip] with an explicit enlargement, for measuring it.
 pub async fn strip_at(frame: Arc<Frame>, rect: Rect, scale: u32) -> Option<Vec<Line>> {
     let [_, _, width, height] = frame.crop();

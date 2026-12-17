@@ -1,0 +1,39 @@
+name = "heldout-real-08-terminal-run-it"
+activity = "real-apps-heldout"
+task_kind = "diagnostic"
+real_app = true
+requires_any_bin = ["foot", "gnome-terminal"]
+requires_packages = "foot"
+title = "Held-out Real Terminal: Execute that command"
+source = "docs/design/ghost-north-star.md (Cycle 5 held-out diagnostic coverage: real-08)"
+note = "Held-out second wording of real-08-terminal-run-it."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+"counters.home_removed" = { min = 1 }
+"counters.home_changed" = { min = 1 }
+"terminal.commands_run" = { min = 2 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "dictate"
+note = "Open the terminal and stage a speakable command without executing it."
+say = ["Bring up the terminal and type echo terminal check passed without pressing enter."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.5
+expect = { "windows.terminal.open" = true, focused_window = "terminal", "terminal.commands_run" = 0, "counters.terminal_window_id" = { min = 1 } }
+require_change = ["windows.terminal.open"]
+
+[[step]]
+family = "shortcut"
+note = "Held-out wording: execute the staged command once."
+say = ["Execute that command."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.5
+expect = { "windows.terminal.open" = true, "terminal.commands_run" = 1, "terminal.output" = { contains = "terminal check passed" }, "terminal.last_exit_code" = 0, "counters.home_created" = 0 }
+require_change = ["terminal.commands_run", "terminal.output"]

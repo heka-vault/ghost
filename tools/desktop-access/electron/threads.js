@@ -25,6 +25,57 @@ let lastSentVia = "";
 let lastSentThread = "";
 let composerFocused = false;
 let ready = false;
+const draftHistory = [];
+let liveGrowthSteps = 0;
+let liveCommittedOnce = true;
+let livePreedit = "";
+
+function normWords(text) {
+  return (text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9']+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function hasDuplicatePassage(text) {
+  if (!text || !text.trim()) return false;
+  const sentences = text
+    .split(/[.!?\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const seenSentences = new Set();
+  for (const sent of sentences) {
+    const sw = normWords(sent);
+    if (sw.length >= 3) {
+      const key = sw.join(" ");
+      if (seenSentences.has(key)) return true;
+      seenSentences.add(key);
+    }
+  }
+  const words = normWords(text);
+  const n = words.length;
+  for (let k = 2; k <= Math.floor(n / 2); k += 1) {
+    for (let i = 0; i <= n - 2 * k; i += 1) {
+      if (
+        words.slice(i, i + k).join(" ") ===
+        words.slice(i + k, i + 2 * k).join(" ")
+      ) {
+        return true;
+      }
+    }
+  }
+  if (n >= 8) {
+    const seen4 = new Set();
+    for (let i = 0; i <= n - 4; i += 1) {
+      const key = words.slice(i, i + 4).join(" ");
+      if (seen4.has(key)) return true;
+      seen4.add(key);
+    }
+  }
+  return false;
+}
 
 function emitState() {
   console.log(
@@ -43,6 +94,10 @@ function emitState() {
         composer_focused: composerFocused,
         draft: composer.innerText,
         drafts: { ...drafts },
+        draft_history: draftHistory.slice(-32),
+        live_preedit: livePreedit,
+        live_growth_steps: liveGrowthSteps,
+        live_committed_once: liveCommittedOnce,
         inserts,
         enter_keys: enterKeys,
         sends,
@@ -69,11 +124,41 @@ composer.addEventListener("beforeinput", (e) => {
   }
   log("input", { type: e.inputType, composing: e.isComposing });
 });
+composer.addEventListener("compositionstart", (e) => {
+  const pre = e.data || "";
+  if (pre && pre !== livePreedit) {
+    liveGrowthSteps += 1;
+  }
+  livePreedit = pre;
+  log("preedit", { preedit: pre, live_growth_steps: liveGrowthSteps });
+});
+composer.addEventListener("compositionupdate", (e) => {
+  const pre = e.data || "";
+  if (pre && pre !== livePreedit) {
+    liveGrowthSteps += 1;
+  }
+  livePreedit = pre;
+  log("preedit", { preedit: pre, live_growth_steps: liveGrowthSteps });
+});
+composer.addEventListener("compositionend", () => {
+  livePreedit = "";
+  emitState();
+});
 composer.addEventListener("input", () => {
+  const prev = drafts[current] || "";
+  const next = composer.innerText;
   revision += 1;
   inserts += 1;
-  drafts[current] = composer.innerText;
-  log("text", { text: composer.innerText, revision, inserts });
+  drafts[current] = next;
+  if (next !== prev) {
+    draftHistory.push(next);
+    if (draftHistory.length > 64) draftHistory.shift();
+    if (next.length > prev.length) {
+      liveGrowthSteps += 1;
+    }
+    liveCommittedOnce = !hasDuplicatePassage(next);
+  }
+  log("text", { text: next, revision, inserts, live_growth_steps: liveGrowthSteps });
 });
 composer.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {

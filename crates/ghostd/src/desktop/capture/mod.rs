@@ -114,6 +114,9 @@ pub struct Cursor {
     pub hotspot: [i32; 2],
     pub pts: i64,
     pub received: i64,
+    /// The cursor as drawn is the text cursor (an I-beam,
+    /// `vision::cursor::is_text`); false when not, unknown or not drawn.
+    pub text: bool,
 }
 
 /// The newest accepted buffer of one monitor, for the evidence recorder.

@@ -1,5 +1,6 @@
 name = "accept-03-comment-reply"
 activity = "skydive-acceptance"
+task_kind = "diagnostic"
 title = "Read the next comment, draft a reply, read it back, and post exactly once (source B)"
 source = "docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (3 · B, brandonp0)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/comment_thread.py. Chosen thread must show exactly one reply after refresh; neighboring thread must never change."

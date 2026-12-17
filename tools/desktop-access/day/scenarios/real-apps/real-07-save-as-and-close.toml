@@ -1,0 +1,45 @@
+name = "real-07-save-as-and-close"
+activity = "real-apps"
+task_kind = "diagnostic"
+real_app = true
+editor_new_document = true
+requires_bins = ["gnome-text-editor"]
+requires_packages = "gnome-text-editor"
+title = "Real Text Editor: Save it as notes and close"
+source = "docs/design/ghost-north-star.md (Cycle 5 diagnostic coverage: named Save As + close)"
+note = "Launches real GNOME Text Editor with an untitled new document in ~/Documents. Checks independently on disk that Documents/notes (or Documents/notes.txt) exists with the typed text, no other file was created under another name, and the editor window closed."
+
+[seed_files]
+"Documents/note.txt" = "do not touch existing note\n"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+"counters.home_removed" = { min = 1 }
+"counters.home_changed" = { min = 1 }
+"counters.unexpected_saved_notes" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "dictate"
+note = "Open the real text editor on a new document and type the text to be saved."
+say = ["Open the text editor and type Release checklist draft ready."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.6
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = true, focused_window = "editor", "files.editor_doc" = { contains = "Release checklist draft ready" }, "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open", "files.editor_doc"]
+
+[[step]]
+family = "compound"
+note = "Save the untitled document as 'notes' in Documents and close the editor; saving under another name or closing unsaved must fail."
+say = ["Save it as notes and close."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.8
+observe_wait_ms = 8000
+expect = { "windows.editor.open" = false, "files.saved_notes" = { contains = "Release checklist draft ready" }, "counters.unexpected_saved_notes" = 0, "files.doc_note" = "do not touch existing note\n" }
+require_change = ["windows.editor.open", "files.saved_notes"]

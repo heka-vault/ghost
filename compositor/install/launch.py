@@ -22,6 +22,15 @@ HOME = Path.home()
 RUNTIME = Path(os.environ["XDG_RUNTIME_DIR"])
 COMMAND = RUNTIME / "ghost-session-control.sock"
 ENV = os.environ.copy()
+# Accessibility as evidence (docs/benchmarks/2026-12-17-accessibility-evidence.md):
+# the person's own session bus already carries the accessibility bus, so the
+# switch decides only whether Ghost's worker reads it and whether Chromium
+# (through ghost-open) and Qt are asked to build their trees. Off by default.
+# Off (unset or anything but on) leaves the environment as it was.
+if ENV.get("GHOST_DESKTOP_ACCESSIBILITY") == "on":
+    ENV["QT_LINUX_ACCESSIBILITY_ALWAYS_ON"] = "1"
+else:
+    ENV.pop("GHOST_DESKTOP_ACCESSIBILITY", None)
 
 
 def spawn(argv, *, env=ENV, descriptors=()):

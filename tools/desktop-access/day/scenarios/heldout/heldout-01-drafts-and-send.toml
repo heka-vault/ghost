@@ -1,5 +1,6 @@
 name = "heldout-01-drafts-and-send"
 activity = "paraphrase-heldout"
+task_kind = "diagnostic"
 title = "Held-out paraphrases for read, type, click, send and compound save-and-close"
 source = "docs/research/skydive-for-linux.md#direct-accounts (Cycle 4 held-out phrasing variety: read, type, click, send, compound)"
 note = "Held-out (coordinator only). Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/doc_editor.py."

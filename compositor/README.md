@@ -347,6 +347,22 @@ but it names the destination's output. Which keys a shortcut is in each
 kind of application is Ghost's own table
 ([keys.rs](../crates/ghostd/src/desktop/world/keys.rs)).
 
+## The field holds exactly this (17 December)
+
+FIELD_MATCHES (34) proves that a text field holds exactly some text without
+the text leaving Sway. Ghost sends the field's surface in `surface` and
+the SHA-256 of the expected UTF-8 text as a 32-byte literal; Sway hashes
+the surrounding text the client reported over text-input-v3 and answers
+in the reply's `hit` word (`count` stays zero): 1 equal, 2 not equal, 0 unknown. Unknown covers a surface that
+is not the keyboard destination, no enabled text input, a protected
+purpose (password, PIN), hint (hidden, sensitive) or application, a
+composition in progress (Ghost's own COMPOSE pre-edit or an input
+method's, not yet committed)
+and a client that reports no surrounding text. The bound is the protocol's: a
+client sends at most 4000 bytes around the cursor, so a longer document
+compares not equal and is proved another way (the saved file). Equal is
+never a guess. No guard and no permit: it is information, like WORLD.
+
 TEXT, KEY, TAP and CHORD need their keyboard destination visible on the
 named output, not wholly inside it: GTK's file dialog is larger than an
 800×600 output, and a person names a file in it all the same.
@@ -582,3 +598,24 @@ compositor/session --x-ime "$p" /usr/bin/python3 -IBu \
 The lab-only decoration probe (101) exercises the pointer handler on
 a server title without allowing a surface click. It returns uncertain.
 Verify the result through WINDOWS. The installed build excludes it.
+
+## Live text (17 December)
+
+COMPOSE (35) shows the words still settling in the focused field as an
+input method's pre-edit and commits each settled stretch once
+([compose.inc](compose.inc), protocol.h). `a` is OPEN, SHOW or CANCEL; it
+is bound like TEXT to the keyboard destination and, after OPEN, to a token
+for that editor, which dies with the editor's disable or destroy or when
+another editor takes the keyboard. It names no export, only the generation
+of a WORLD answer. SHOW puts a deletion before the cursor (surrounding text
+only), a commit and the new pre-edit in one `done`. Stop clears the
+pre-edit before revoking the seat. X clients and protected fields are
+refused. `ghost_composing(in)` says whether Ghost's pre-edit is in an editor.
+CHECK answers whether the text before the editor's cursor, as it last
+reported it, ends with a literal Ghost supplies. The comparison is made in
+Sway, and the text never leaves it. A correction of committed text commits
+nothing after a deletion until CHECK has seen it take effect
+(`seat::correct`).
+Rust: `Client::compose_open`, `compose_show`, `compose_cancel`, `compose_check`; the seat's
+`Request::Compose`. Results and the per-application behaviour:
+[docs/benchmarks/2026-12-17-live-text.md](../docs/benchmarks/2026-12-17-live-text.md).
