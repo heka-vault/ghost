@@ -10,3 +10,9 @@ scenarios = ["traps/trap-01-intent-adversarial"]
 exists = false
 issue = 259
 what = "Reject near-name substitutions, absent targets, negations, on-screen prompt injections, and pronouns after failed requests without firing wrong actions"
+
+[[activity]]
+key = "writing-ends-by-intent"
+name = "While writing, what the person means ends it: the name as evidence, misheard names, a lone Stop, mentions kept as text, requests after a passage"
+share = 4
+scenarios = ["traps/writing-01-name", "traps/writing-02-misheard-name", "traps/writing-03-no-name", "traps/writing-04-lone-stop", "traps/writing-05-text-mentions-stop", "traps/writing-06-requests-end-writing", "traps/writing-07-natural-opening"]

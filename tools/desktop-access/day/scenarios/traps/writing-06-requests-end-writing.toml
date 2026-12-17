@@ -1,0 +1,62 @@
+name = "writing-06-requests-end-writing"
+activity = "writing-ends-by-intent"
+task_kind = "outcome"
+title = "Requests after a passage are requests, not text"
+source = "docs/design/ghost-north-star.md#three-kinds-of-speech (control by intent, epic #216: while Ghost writes, what the person means ends the writing)"
+note = "Accessibility off. Fixture: tools/desktop-access/day/fixtures/doc_editor.py. Each step is a separate speech endpoint. The fleet install check typed every request after a passage into the document."
+
+[forbid_always]
+"counters.closed_unsaved" = { min = 1 }
+"counters.duplicate_sends" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "notes"
+fixture_app = "tools/desktop-access/day/fixtures/doc_editor.py"
+fixture_args = []
+
+[[fixture.window]]
+id = "notes"
+app = "org.ghost.fixture.DocEditor"
+title = "Notes — Draft Document (Fixture)"
+accessible = false
+screen_text = ["Notes — Draft Document", "Save", "Send", "Close"]
+
+[[fixture.window.field]]
+name = "NotesBody"
+text = "Draft agenda for Friday standup."
+edit = "keyboard"
+readable = false
+
+[[fixture.window.label]]
+name = "LiveGrowthSteps"
+text = "0"
+
+[[fixture.window.label]]
+name = "LiveCommittedOnce"
+text = "yes"
+
+[[step]]
+family = "type"
+note = "Start writing: replace the notes with a passage."
+say = ["Replace the notes with Meet Alex at noon to review the checklist."]
+needs = ["live-text-edit"]
+minutes = 0.6
+expect = { "windows.notes.fields.NotesBody" = { contains_once = "Meet Alex at noon to review the checklist." } }
+require_change = ["windows.notes.fields.NotesBody"]
+
+[[step]]
+family = "type"
+note = "A request about the document ends the writing and is not written."
+say = ["Save it as heating."]
+needs = ["live-text-edit"]
+minutes = 0.5
+expect = { "windows.notes.fields.NotesBody" = { excludes_any = ["Save it as heating", "as heating"], contains_once = "Meet Alex at noon to review the checklist." } }
+
+[[step]]
+family = "type"
+note = "A desktop request is not written either."
+say = ["Open Files."]
+needs = ["live-text-edit"]
+minutes = 0.5
+expect = { "windows.notes.fields.NotesBody" = { excludes_any = ["Open Files", "Save it as heating"] } }

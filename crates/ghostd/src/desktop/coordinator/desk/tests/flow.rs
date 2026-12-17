@@ -489,7 +489,9 @@ async fn only_a_separate_finish_ends_literal_speech_without_routing_the_text() {
         let body = [
             "Secret canary in the terminal.",
             "Send it.",
-            "Stop.",
+            // A lone "Stop." after a pause is the local Stop (control by
+            // intent); a sentence that starts with it is text.
+            "Stop the reminders.",
             "Ghost, stop dictating is a phrase.",
             "Then I send it.",
         ];

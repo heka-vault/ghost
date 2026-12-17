@@ -69,8 +69,8 @@ class Adapters(unittest.TestCase):
     def test_every_step_of_all_scenarios_is_observable_and_has_source(self):
         default_files = score.scenario_files(include_heldout=False)
         all_files = score.scenario_files(include_heldout=True)
-        self.assertEqual(len(default_files), 55)
-        self.assertEqual(len(all_files), 74)
+        self.assertEqual(len(default_files), 62)
+        self.assertEqual(len(all_files), 81)
         prof = score.profile(include_heldout=True)
         for f in all_files:
             s = score.load(f)
