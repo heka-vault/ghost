@@ -56,3 +56,11 @@ not something said aloud.
 - With a question pending, "hold on" holds rather than denies; the question is still there
   when Ghost is addressed again.
 - The hold timeout is `GHOST_HOLD_TIMEOUT_SECS` (1800).
+
+## Amendment, 2026-12-17: hold in a Ghost Desktop session (ADR 0082)
+
+In a Ghost Desktop session “stop listening” and “hang on, Ghost” are one pause: the
+microphone stays on locally only to hear the person come back, by the name or a plain
+request to resume, with no time limit and nothing heard on hold shown, sent, sampled, logged
+or kept ([ADR 0082](0082-local-desktop-access-by-voice.md), amended the same day). Not built
+yet. Outside that session this record stands as written.

@@ -475,3 +475,13 @@ command starts. It also gives dictation its own floating switch under ADR 0059.
 - The tray can finish or cancel a recording. Escape can use GNOME’s saved grant.
   The bubble uses the caret or pointer at dictation start, subject to the sharing
   policy. The optional GNOME helper reads positions without screen capture or text.
+
+## Amendment, 2026-12-17. Writing in a Ghost Desktop session (ADR 0082)
+
+This record's private dictation (the key, `ghostd dictate`, the message box) is unchanged:
+its words go only to the composer. Text written by voice in a Ghost Desktop session is a
+different path. There each utterance is judged for what the person meant, so an ordinary
+draft's words may be part of a bounded segment sent to the chosen decision provider, and a
+separate "Ghost, stop dictating" is no longer the only way out: the name is evidence, never
+required ([ADR 0082](0082-local-desktop-access-by-voice.md), amended the same day). An
+explicit private recording there still sends no words to any provider.
