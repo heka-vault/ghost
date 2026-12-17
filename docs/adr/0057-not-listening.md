@@ -112,3 +112,12 @@ isn't listening"; the dictation scene shows when the microphone is open for the 
 
 Ctrl+Shift+M works in Ghost's window only (a key of the window, not a global one): the
 desktop and the docs say "in the app". Making it global is #188.
+
+## Amendment, 2026-12-17: in a Ghost Desktop session (ADR 0082)
+
+A person with no hands cannot turn listening back on once the microphone is closed. In a
+Ghost Desktop session “stop listening” therefore pauses with local resume, and closing the
+microphone is its own request with a return time agreed by voice, after which Ghost returns
+to the local pause; an indefinite off is never reopened by Ghost
+([ADR 0082](0082-local-desktop-access-by-voice.md), amended the same day). Not built yet.
+Outside that session this record stands as written.

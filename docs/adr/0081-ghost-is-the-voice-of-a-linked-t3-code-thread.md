@@ -67,3 +67,12 @@ The implementation plan is [docs/design/ghost-voice-refactor.md](../design/ghost
   has to be reconnected through `ghostd voice serve`. The plan documents that path.
 - Rolling back to a release from before the cutovers runs the old features again on the
   preserved data. That includes schedules whose runs are still inside their grace window.
+
+## Amendment, 2026-12-17. Ghost Desktop (ADR 0082)
+
+In a Ghost Desktop session every spoken word is for Ghost, with no wake word, and a bounded
+segment of speech may go to the chosen decision provider before Ghost knows whom it was for
+([ADR 0082](0082-local-desktop-access-by-voice.md), amended the same day). §9 holds there
+too: dictation and unsent drafts never enter memory. The operator's trial trace is a
+separate local store and is not memory. The linked coding thread receives only an intended
+instruction or answer, never an aside.
