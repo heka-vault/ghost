@@ -54,6 +54,16 @@ tools/desktop-access/e2e/run.sh /tmp/ghost-e2e-prefix --release --clicks 3  # sh
 No microphone, speaker, accessibility bus, operator session or real account
 is touched. The session has its own HOME, runtime directory and displays.
 
+## On several machines
+
+[`fleet/`](fleet/README.md) runs the same scenarios in containers on the
+fleet's machines at once, one session per machine, and scores the shards
+together with `score.py`. `run.sh` takes prebuilt binaries for it
+(`GHOST_E2E_TEST_BIN`, `GHOST_E2E_GHOSTD`), a key already in its
+environment for `--live`, `GHOST_E2E_COMMIT` where there is no git, and
+`GHOST_E2E_SCORE=0` to leave a shard unscored. What a container run gives
+against a native one: [docs/benchmarks/2026-12-17-fleet-rig.md](../../../docs/benchmarks/2026-12-17-fleet-rig.md).
+
 ## What one run does
 
 1. Outside the session, the test starts `compositor/session --demo` with
