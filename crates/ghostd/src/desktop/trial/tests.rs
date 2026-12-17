@@ -150,11 +150,12 @@ fn a_protected_field_withholds_words_and_frames_and_passwords_are_redacted() {
             "vault-value-8c1f9d27".to_string(),
         )],
     );
-    // The worker's marker for a frame it did not keep, inside the second request.
+    // The worker's marker for a look it did not keep a picture of: the second
+    // request used that view (taken while the person was still speaking).
     std::fs::write(
         t.session_dir()
             .join(FRAMES)
-            .join(format!("look-4-1-150.{WITHHELD}")),
+            .join(format!("look-4-1-5.{WITHHELD}")),
         "a password or PIN field had the keyboard",
     )
     .unwrap();

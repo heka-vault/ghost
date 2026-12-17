@@ -445,12 +445,11 @@ impl Trial {
     /// Hand a finished record to the writer: nothing is written on the
     /// request's path. Returns its id.
     pub fn write(&mut self, mut draft: Draft) -> Option<u64> {
-        let on = self.on.clone()?;
+        self.on.as_ref()?;
         let writer = self.writer.as_ref()?;
         draft.id = self.next_id;
         self.next_id += 1;
         let id = draft.id;
-        let _ = on;
         writer.send(Job::Record(Box::new(draft))).ok()?;
         self.last = Some(id);
         Some(id)
@@ -519,7 +518,12 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
 /// (the worker's markers say so too), then redacted against the vault.
 fn finish(dir: &Path, mut draft: Draft) -> Value {
     if draft.withheld.is_none() {
-        draft.withheld = withheld_marker(&dir.join(FRAMES), draft.start_ns, draft.end_ns);
+        let views: Vec<u64> = draft
+            .seen
+            .iter()
+            .filter_map(|s| s.get("view")?.as_u64())
+            .collect();
+        draft.withheld = withheld_marker(&dir.join(FRAMES), draft.start_ns, draft.end_ns, &views);
     }
     let mut value = serde_json::to_value(&draft).unwrap_or(Value::Null);
     if draft.withheld.is_some() {
@@ -534,17 +538,26 @@ pub fn frame_ns(name: &str) -> Option<u64> {
     stem.rsplit('-').next()?.parse().ok()
 }
 
-fn withheld_marker(frames: &Path, start: u64, end: u64) -> Option<String> {
+/// The view a look's frame was read for (`look-<view>-<node>-<ns>`).
+pub fn frame_view(name: &str) -> Option<u64> {
+    name.strip_prefix("look-")?.split('-').next()?.parse().ok()
+}
+
+/// A worker's marker for a frame withheld during the request, or for a look
+/// the request used (one taken while the person was still speaking).
+fn withheld_marker(frames: &Path, start: u64, end: u64, views: &[u64]) -> Option<String> {
     std::fs::read_dir(frames)
         .ok()?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            name.ends_with(WITHHELD)
-                .then_some(())
-                .and_then(|_| frame_ns(&name))
-                .filter(|ns| (start..=end).contains(ns))
-                .and_then(|_| std::fs::read_to_string(e.path()).ok())
+            let mine = frame_view(&name).map_or_else(
+                || frame_ns(&name).is_some_and(|ns| (start..=end).contains(&ns)),
+                |v| views.contains(&v),
+            );
+            (name.ends_with(WITHHELD) && mine)
+                .then(|| std::fs::read_to_string(e.path()).ok())
+                .flatten()
         })
         .next()
 }

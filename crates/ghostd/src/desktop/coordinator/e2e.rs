@@ -75,6 +75,7 @@ fn spoken_requests_travel_the_whole_loop() {
             "LIBGL_ALWAYS_SOFTWARE",
             "GALLIUM_DRIVER",
             "TYPESAFE_API_KEY",
+            "GHOST_E2E_DESKTOP_TRACE",
         ] {
             keep.extend(["--keep-env".to_owned(), name.to_owned()]);
         }
@@ -97,6 +98,24 @@ fn spoken_requests_travel_the_whole_loop() {
     }
     let seat = compositor::inherited().expect("the launcher's descriptors at 80-83");
     compositor::install(seat);
+    // The lab's trial trace: fixture content only, into the folder named.
+    // The seat worker started below inherits the state folder and keeps
+    // its frames there too.
+    let trace_lab = std::env::var_os("GHOST_E2E_DESKTOP_TRACE").map(PathBuf::from);
+    if let Some(state) = &trace_lab {
+        // SAFETY: before the runtime and the seat worker start, on the
+        // test's only thread of work (--test-threads=1).
+        unsafe { std::env::set_var("XDG_STATE_HOME", state) };
+        let root = crate::desktop::trial::root().unwrap();
+        crate::desktop::trial::write_switch(
+            &root,
+            &crate::desktop::trial::Switch {
+                on_at: chrono::Utc::now(),
+                max_mb: crate::desktop::trial::DEFAULT_MAX_MB,
+            },
+        )
+        .expect("the lab's trace folder");
+    }
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -574,6 +593,10 @@ async fn inside() {
     let mut desk = Desk::new(Some(jev));
     let (traces, mut traced) = mpsc::unbounded_channel();
     desk.traces = Some(traces);
+    if std::env::var_os("GHOST_E2E_DESKTOP_TRACE").is_some() {
+        desk.trial = super::desk::trace::Recorder::start();
+        eprintln!("e2e: desktop trace on");
+    }
 
     // Act: the seat worker, attached to this session's descriptors.
     let ghostd = std::env::var("GHOST_E2E_GHOSTD")

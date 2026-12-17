@@ -187,9 +187,7 @@ fn frames_for(dir: &Path, r: &Value) -> Vec<String> {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let ns = frame_ns(&name)?;
-            let look = name
-                .strip_prefix("look-")
-                .and_then(|r| r.split('-').next()?.parse::<u64>().ok());
+            let look = super::frame_view(&name);
             let mine = look.map_or((start..=end).contains(&ns), |v| views.contains(&v));
             mine.then(|| format!("{FRAMES}/{name}"))
         })
