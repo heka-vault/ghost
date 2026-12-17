@@ -1,0 +1,112 @@
+{
+  "name": "real_terminal_open",
+  "text": "Open the terminal.",
+  "expected": "A new foot process",
+  "passed": true,
+  "ms": 2386,
+  "first_event_ms": null,
+  "played": "Open the terminal.",
+  "quiet_wait_ms": 7,
+  "settle_ms": 3181,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try open",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ]
+  ],
+  "lines": [
+    "seat: open: 40247 us from request to launch",
+    "seat: open: 454 ms from request to its window",
+    "seat: open took 454 ms"
+  ],
+  "attached": false,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 1,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 10
+    },
+    "windows": {
+      "TextEditor": 1,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "chrome": [
+      [
+        "/opt/google/chrome/chrome",
+        "--ozone-platform=wayland",
+        "--enable-wayland-ime",
+        "--wayland-text-input-version=3",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        "[url]
+      ]
+    ],
+    "chrome_profile": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 10
+    },
+    "windows": {
+      "TextEditor": 1,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "chrome": [
+      [
+        "/opt/google/chrome/chrome",
+        "--ozone-platform=wayland",
+        "--enable-wayland-ime",
+        "--wayland-text-input-version=3",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        "[url]
+      ]
+    ],
+    "chrome_profile": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "said": []
+}

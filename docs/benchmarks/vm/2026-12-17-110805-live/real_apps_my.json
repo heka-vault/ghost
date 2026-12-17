@@ -1,0 +1,120 @@
+{
+  "name": "real_apps_my",
+  "text": "Show my applications.",
+  "expected": "The application list drawn on screen",
+  "passed": true,
+  "ms": 7554,
+  "first_event_ms": null,
+  "played": "Show my applications.",
+  "quiet_wait_ms": 6,
+  "settle_ms": 3212,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "show applications",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ]
+  ],
+  "lines": [
+    "seat: apps took 140 ms",
+    "seat: answer took 91 ms"
+  ],
+  "attached": false,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 1,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 10
+    },
+    "windows": {
+      "TextEditor": 1,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "chrome": [
+      [
+        "/opt/google/chrome/chrome",
+        "--ozone-platform=wayland",
+        "--enable-wayland-ime",
+        "--wayland-text-input-version=3",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        "[url]
+      ]
+    ],
+    "chrome_profile": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 1,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 10
+    },
+    "windows": {
+      "TextEditor": 1,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "chrome": [
+      [
+        "/opt/google/chrome/chrome",
+        "--ozone-platform=wayland",
+        "--enable-wayland-ime",
+        "--wayland-text-input-version=3",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        "[url]
+      ]
+    ],
+    "chrome_profile": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "shown": [
+    221,
+    172,
+    1059,
+    628
+  ],
+  "drawn": [
+    "=o *)\n\n19 installed applications\n\n\u00a9 Advanced Network...\n\n6) Bluetooth Manager\n\n\u00a9 catculator\n\u00ae Displays\n@ fies\n\n\u00a9 Firefox\n@ Foot\n\n@ running\n\nications saya number ora name\n\n\u00a9\u00ae Foot ctient\n\u00a9 Foot server\nGhost\n\n@ Google Chrome\n\n\u00ae Htop\n\n\u00ae Kvantum Manager\n\nLanguage Support\n\n\u00ae Software Updater\n\nTeXinfo\n\n@) rext Esitor \u00b0\nVim\n\nVolume Control\n\n"
+  ],
+  "said": []
+}

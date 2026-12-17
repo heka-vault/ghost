@@ -1,0 +1,9 @@
+{
+  "name": "real_stop_files",
+  "text": "Open files.",
+  "expected": "(Played so that Stop has something to stop; not scored on its own)",
+  "passed": true,
+  "unscored": true,
+  "played": "Open files.",
+  "said": []
+}

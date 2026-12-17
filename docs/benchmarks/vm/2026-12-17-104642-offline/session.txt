@@ -1,0 +1,84 @@
+OpenGL ES profile renderer: virgl (Mesa Intel(R) Graphics (ADL-N))
+182a44c5df9bb14a05693f5cf82884d4bad53e24c092463d0312261ab3db9cec  ghost-desktop_2026.12.7_amd64.deb
+a774fc6e463757b99a5e9a654dd28cd04136e372556389a2f80230ef5316f94c  heka-ghost-desktop_2026.12.7_amd64.deb
+pulls: firefox
+pulls: foot
+pulls: libeditorconfig0
+pulls: gnome-text-editor
+pulls: gnome-calculator
+pulls: nm-connection-editor
+ghost-desktop	2026.12.7
+heka-ghost-desktop	2026.12.7
+dep: foot 1.25.0-1 ii
+dep: gnome-text-editor 50.1-0ubuntu0.1 ii
+dep: nautilus 1:50.2.2-0ubuntu0.2 ii
+dep: gnome-calculator 1:50.0-1ubuntu1 ii
+dep: firefox 1:1snap1-0ubuntu9.1 ii
+dep: firefox-esr  un
+dep: chromium  un
+dep: chromium-browser  un
+snap: firefox 162.0.1-1
+Name=tester
+Service=gdm-autologin
+Type=wayland
+State=active
+Type=wayland
+State=active
+Service=gdm-autologin
+Name=tester
+swayfx
+XDG_SESSION_DESKTOP=ghost
+GHOST_THEME=dracula
+WLR_RENDERER=gles2
+10673 waybar -c /usr/share/ghost-desktop/desktop/waybar/config.jsonc -s /usr/share/ghost-desktop/desktop/waybar/style.css
+ghostd: attached to Ghost's desktop session
+ghostd desktop-session-abi=2
+u_seq ESTAB 0      0                                                          * 51996            * 51997 users:(("ghostd",pid=10688,fd=80))
+u_seq ESTAB 6912   0                                                          * 51998            * 51999 users:(("ghostd",pid=10688,fd=81))
+55	alsa_output.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	SUSPENDED
+56	alsa_input.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	RUNNING
+eng
+11716 fuzzel
+ghostd: attached to Ghost's desktop session
+2026-12-17T15:54:06.466593Z ERROR llm: ANTHROPIC_API_KEY is not set
+2026-12-17T15:54:06.466618Z  INFO confirmation classifier: jev via typesafe, regex fallback
+(nm-applet:10669): libayatana-appindicator-WARNING **: 15:54:06.822: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.
+(nm-applet:10669): Gtk-CRITICAL **: 15:54:07.600: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed
+blueman-applet 15.54.07 WARNING  PluginManager:93 load_plugin: Failed to start plugin GameControllerWakelock: Only X11 platform is supported
+blueman-applet 15.54.08 WARNING  PluginManager:153 __load_plugin: Not loading PPPSupport because its conflict has higher priority
+blueman-applet 15.54.08 WARNING  TransferService:212 _make_share_path: Failed to get Download dir from XDG
+blueman-applet 15.54.08 WARNING  PluginManager:153 __load_plugin: Not loading DhcpClient because its conflict has higher priority
+2026-12-17T15:54:22.013014Z  INFO models ready
+2026-12-17T15:54:22.404079Z  INFO audio in: streaming
+blueman-applet 15.54.33 WARNING  DiscvManager:122 update_menuitems: warning: Adapter is None
+2026-12-17T15:54:37.768556Z  INFO audio in: streaming
+(gnome-calculator:14451): Adwaita-WARNING **: 15:55:53.246: The resource style-dark.css is deprecated and shouldn't be used anymore. Use style.css with media queries instead.
+(gnome-calculator:14451): Adwaita-WARNING **: 15:55:53.246: The resource style-hc.css is deprecated and shouldn't be used anymore. Use style.css with media queries instead.
+** (gnome-calculator:14451): WARNING **: 15:55:53.347: imf-provider.vala:100: Failed to read exchange rates: Failed to open file “/home/tester/.cache/gnome-calculator/rms_five.xls”: No such file or directory
+** (gnome-calculator:14451): WARNING **: 15:55:53.347: currency-provider.vala:105: Cannot use United Nations Treasury rates as we don't have USD rate yet, retrying
+** (gnome-calculator:14451): WARNING **: 15:55:53.347: currency-provider.vala:105: Cannot use European Central Bank rates as we don't have EUR rate yet, retrying
+** (gnome-calculator:14451): WARNING **: 15:55:53.347: currency-provider.vala:105: Cannot use Bank of Canada rates as we don't have CAD rate yet, retrying
+(gnome-calculator:14451): Gtk-WARNING **: 16:00:14.952: Invalid text buffer iterator: either the iterator is uninitialized, or the characters/paintables/widgets in the buffer have been modified since the iterator was created.
+[28724:28724:1217/160118.593844:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /org/freedesktop/portal/desktop: org.freedesktop.DBus.Error.InvalidArgs: No such interface “org.freedesktop.portal.GlobalShortcuts”
+[28724:28724:1217/160119.101798:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /org/freedesktop/portal/desktop: org.freedesktop.DBus.Error.InvalidArgs: No such interface “org.freedesktop.portal.Secret”
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+[37268:37268:1217/160417.879099:ERROR:services/on_device_model/ml/chrome_ml.cc:101] Terminating On-Device Model Service: Failed creation: Failed to create device:
+[28724:28724:1217/160417.889651:ERROR:services/on_device_model/public/cpp/service_client.cc:37] Unexpected on_device_model service disconnect; reason: 0, description:
+Gdm: GdmDisplay: Session never registered, failing
+Gdm: GdmDisplay: Session never registered, failing
+gkr-pam: no password is available for user
+gkr-pam: couldn't unlock the login keyring.
+fixture Jev addressed:0.95 complete:finished cut:0.05 mode:command
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:1 then:none window:none
+fixture Jev effect:observed
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:none then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:close window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:none then:none window:none
+fixture Jev complete:finished cut:0.05 intent:none limit:none risk:ordinary secondary:none supported:0.95 target:none then:none window:none
+fixture Jev complete:finished cut:0.05 intent:none limit:none risk:ordinary secondary:none supported:0.95 target:none then:none window:none
+fixture Jev complete:finished cut:0.05 intent:none limit:none risk:ordinary then:none window:none
+fixture Jev complete:finished cut:0.05 intent:none limit:none risk:ordinary then:none window:none

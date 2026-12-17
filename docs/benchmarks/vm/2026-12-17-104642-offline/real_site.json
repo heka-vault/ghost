@@ -1,0 +1,129 @@
+{
+  "name": "real_site",
+  "text": "Go to the shoe shop.",
+  "expected": "The stand-in shoe shop page served (a site named in Ghost's site list)",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Go to the shoe shop.",
+  "quiet_wait_ms": 7,
+  "settle_ms": 3133,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "click",
+      "shoe shop,",
+      "not_found",
+      "unverified",
+      13
+    ]
+  ],
+  "lines": [
+    "seat: pairs: plain view on",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 wait_ms=2246 no readable frame",
+    "seat: look stages: view_ms=2246 field_ms=0",
+    "seat: look took 2246 ms",
+    "seat: OCR output=3 page_ms=1782 crop_ms=718 new_crops=1",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 wait_ms=1913 no readable frame",
+    "seat: look stages: view_ms=1914 field_ms=0",
+    "seat: look took 1914 ms",
+    "seat: OCR output=3 page_ms=819 crop_ms=153 new_crops=2",
+    "seat: look: 6 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 22 shapes, 7 named",
+    "seat: look stages: windows_ms=91 scope_wait_ms=0 first_frame_ms=199 wait_ms=1172 assemble_ms=13",
+    "seat: look stages: view_ms=1276 field_ms=0",
+    "seat: look took 1276 ms",
+    "seat: look: 6 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 22 shapes, 7 named",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 first_frame_ms=0 wait_ms=0 assemble_ms=10",
+    "seat: look stages: view_ms=11 field_ms=0",
+    "seat: look took 11 ms",
+    "seat: answer took 27 ms"
+  ],
+  "attached": false,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 0,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 14
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "chrome": [
+      [
+        "/opt/google/chrome/chrome",
+        "--ozone-platform=wayland",
+        "--enable-wayland-ime",
+        "--wayland-text-input-version=3",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        "[url]
+      ]
+    ],
+    "chrome_profile": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 0,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 15
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "chrome": [
+      [
+        "/opt/google/chrome/chrome",
+        "--ozone-platform=wayland",
+        "--enable-wayland-ime",
+        "--wayland-text-input-version=3",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        "[url]
+      ]
+    ],
+    "chrome_profile": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "said": []
+}

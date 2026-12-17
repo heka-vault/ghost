@@ -1,0 +1,107 @@
+{
+  "name": "save",
+  "text": "Click Save draft",
+  "expected": "One Save draft click and no discard",
+  "passed": true,
+  "ms": 6822,
+  "first_event_ms": 6822,
+  "played": "Click Save Draft.",
+  "quiet_wait_ms": 9,
+  "settle_ms": null,
+  "events": {
+    "drafts": [
+      [
+        "save",
+        1,
+        ""
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try click",
+      "Save draft",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "click",
+      "Save draft",
+      "done",
+      "effect",
+      1017
+    ]
+  ],
+  "lines": [
+    "seat: desktop took 0 ms",
+    "seat: pairs: plain view on",
+    "seat: warm: recognizer ready 703 ms after attach",
+    "seat: look stages: windows_ms=22 scope_wait_ms=0 wait_ms=1859 no readable frame",
+    "seat: look stages: view_ms=1882 field_ms=0",
+    "seat: look took 1882 ms",
+    "seat: OCR output=3 page_ms=1839 crop_ms=560 new_crops=1",
+    "seat: look stages: windows_ms=2 scope_wait_ms=0 wait_ms=1901 no readable frame",
+    "seat: look stages: view_ms=1903 field_ms=0",
+    "seat: look took 1903 ms",
+    "seat: OCR output=3 page_ms=1486 crop_ms=144 new_crops=4",
+    "seat: OCR output=3 page_ms=217 crop_ms=0 new_crops=0",
+    "seat: look: 3 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 19 shapes, 13 named",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 first_frame_ms=0 wait_ms=545 assemble_ms=10",
+    "seat: look stages: view_ms=555 field_ms=0",
+    "seat: look took 555 ms",
+    "seat: click stages: current_ms=0 named_ms=0 inspect_ms=0 hover_ms=22 settle_ms=34 effect_ms=863 total_ms=920 outcome=Verified",
+    "seat: click took 920 ms"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 0,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "chrome": [],
+    "chrome_profile": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 0,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0,
+      "chrome": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "chrome": [],
+    "chrome_profile": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": []
+}
