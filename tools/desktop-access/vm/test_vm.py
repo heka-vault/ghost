@@ -39,6 +39,22 @@ class VoiceChecks(unittest.TestCase):
         with self.assertRaises(KeyError):
             answer("unexpected", {})
 
+    def test_fixture_reads_what_the_person_meant_while_writing(self):
+        # The fleet check's recogniser outputs and the requests it typed.
+        base = dict(quoted=False, continues_sentence=False, name_like_first=False)
+        for words, pause, named, want in [
+            ("Go stop dictating.", 1.5, True, "finish"),
+            ("Stapen!", 1.5, False, "stop"),
+            ("Save it as heating.", 1.6, False, "request"),
+            ("Open Files.", 1.6, False, "request"),
+            ("I told him to stop dictating terms.", 0.4, False, "text"),
+        ]:
+            state = dict(base, words=words, pause_seconds=pause, name_like_first=named)
+            with self.subTest(words=words):
+                self.assertEqual(answer("writing", state)["choice"], want)
+        opening = {"words": "I'm going to write a short note about the heating."}
+        self.assertEqual(answer("passage", opening)["choice"], "intro")
+
     def test_fixture_accepts_only_faithful_proposals(self):
         words = "open the sidebar and switch to release notes"
         for key, state, expected in [

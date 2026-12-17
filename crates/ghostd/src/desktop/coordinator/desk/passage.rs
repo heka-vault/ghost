@@ -20,6 +20,19 @@ pub(super) struct Passage {
     quiet_since: Option<Instant>,
     settled: bool,
     continued: bool,
+    /// When the last piece ended: the pause before the next one.
+    ended: Option<Instant>,
+}
+
+/// What the endpoint did with the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Endpoint {
+    /// Written, or the writing ended; nothing else to do.
+    Consumed,
+    /// Not the passage's: hand the words to normal routing.
+    Route,
+    /// The local Stop.
+    Stop,
 }
 
 const QUIET: Duration = Duration::from_secs(2);
@@ -55,6 +68,24 @@ fn join(left: &str, right: &str) -> String {
         };
         format!("{left} {right}")
     }
+}
+
+#[cfg(test)]
+/// The rig's fixture engine: a confident engine's answer to whether a
+/// sentence of the rig's fixture speech opens a passage to be written.
+pub(in crate::desktop::coordinator) fn fixture_intro(words: &str) -> bool {
+    let plain = normal(words);
+    [
+        "going to write",
+        "going to dictate",
+        "want to write",
+        "jot down for me",
+        "words i say next",
+        "what i want you to put",
+        "let me dictate",
+    ]
+    .iter()
+    .any(|p| plain.contains(p))
 }
 
 impl Passage {
@@ -117,6 +148,7 @@ impl Passage {
             quiet_since: None,
             settled: false,
             continued: false,
+            ended: None,
         })
     }
 
@@ -232,12 +264,17 @@ impl Desk {
 
     /// Report progress for silent draft endpoints too. The field receipt
     /// describes a change in this passage, not completion of the whole task.
-    pub(super) fn passage_progress(&self, heard: &Utterance, error: Option<&str>) {
+    pub(super) fn passage_progress(&mut self, heard: &Utterance, error: Option<&str>) {
+        let decided = self.decided.take();
         let Some(traces) = &self.traces else { return };
         let mut trace = Trace {
             kind: "compose",
             endpoint_ns: mono(heard.endpoint),
             final_ns: mono(heard.recognized),
+            understand_ns: decided.map_or(0, |d| d.at_ns),
+            jev: decided
+                .map(|d| vec![format!("writing={:?} by={:?}", d.meaning, d.by)])
+                .unwrap_or_default(),
             feedback_ns: now_ns(),
             ..Default::default()
         };
@@ -253,26 +290,12 @@ impl Desk {
         let _ = traces.send(trace);
     }
 
-    async fn passage_kind(&self, words: &str, d: &world::Desktop, active: bool) -> Option<String> {
-        // The unambiguous, isolated delivery command is the same one used
-        // outside a passage. No prefix match on an instruction to a recipient.
-        if active
-            && matches!(
-                normal(words).as_str(),
-                "send it" | "send it now" | "send this draft" | "send the draft"
-            )
-        {
-            return Some("request".into());
-        }
+    /// Whether this sentence introduces a passage to be written next.
+    async fn passage_kind(&self, words: &str, d: &world::Desktop) -> Option<String> {
         let make = || self.observation(d.serial, u64::MAX);
-        let criteria = if active {
-            json!({"words":"Message content including a statement, a correction or an instruction to the recipient about the subject of the message.",
-                "request":"A command to the desktop about this draft or application itself, for example to save and close, read it back, undo that, or send it now."})
-        } else {
-            json!({"intro":"The speaker is introducing a passage they will speak NEXT to be written in a text box. This sentence itself supplies no content.",
-            "request":"All other speech, including requests containing the text to write, literal text, descriptions, commands and ordinary conversation."})
-        };
-        make().select(self.jev.as_deref()?,json!({"words":words,"in_draft":active,"field":d.field.is_some()}),
+        let criteria = json!({"intro":"The speaker is introducing a passage they will speak NEXT to be written in a text box. This sentence itself supplies no content.",
+            "request":"All other speech, including requests containing the text to write, literal text, descriptions, commands and ordinary conversation."});
+        make().select(self.jev.as_deref()?,json!({"words":words,"in_draft":false,"field":d.field.is_some()}),
             "passage","Decide whether this is dictation or a desktop request. A short standalone editing, window or delivery command after a complete passage is a desktop request. Quoted sentences and directions to a recipient remain message content.",criteria,make).await
     }
 
@@ -355,38 +378,38 @@ impl Desk {
         Ok(())
     }
 
-    /// True consumes this endpoint. False hands only a new request back to
+    /// Consumed keeps the endpoint. Route hands only a new request back to
     /// normal routing, never a piece that was passed to the editor.
     pub(super) async fn passage_endpoint(
         &mut self,
         controls: &mut dyn Controls,
         heard: &Utterance,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<Endpoint, &'static str> {
         let words = heard.words.trim();
         if hear::immediate(words) && !dictation::finish(words) {
             if self.passage.take().is_some() {
                 controls.cancel();
                 let _ = journal::compose(controls, Compose::Cancel).await;
             }
-            return Ok(false);
+            return Ok(Endpoint::Route);
         }
         let Some(mut p) = self.passage.take() else {
             if dictation::opening(words).is_some() || !intent::addressed(words) {
-                return Ok(false);
+                return Ok(Endpoint::Route);
             }
             let Some(d) = controls
                 .world()
                 .filter(|d| d.focused.is_some() && !d.field.is_some_and(|f| f.protected))
             else {
-                return Ok(false);
+                return Ok(Endpoint::Route);
             };
             let payload = replacement(words);
             if payload.is_none()
                 && (words.split_whitespace().count() < 6
                     || fast(words).is_some()
-                    || self.passage_kind(words, &d, false).await.as_deref() != Some("intro"))
+                    || self.passage_kind(words, &d).await.as_deref() != Some("intro"))
             {
-                return Ok(false);
+                return Ok(Endpoint::Route);
             }
             if !controls.world().is_some_and(|now| {
                 now.generation == d.generation && now.focused == d.focused && now.field == d.field
@@ -398,34 +421,66 @@ impl Desk {
             if let Some(text) = payload {
                 p.update(controls, text, "", true).await?;
             }
+            p.ended = Some(heard.endpoint);
             self.passage = Some(p);
-            return Ok(true);
+            return Ok(Endpoint::Consumed);
         };
         if !p.current(controls) {
             return Err(p.failure.unwrap_or(MOVED));
         }
-        let finish = dictation::finish(words);
-        let new_request = !finish
-            && (p.settled || p.continued || !p.text.0.is_empty())
-            && intent::addressed(words)
-            && !words.starts_with(['"', '“', '‘'])
-            && self
-                .passage_kind(words, controls.world().as_deref().ok_or(MOVED)?, true)
-                .await
-                .as_deref()
-                == Some("request");
-        if finish || new_request {
-            // Retract a possible draft preview of the new request.
-            if !p.settled {
-                p.update(controls, "", "", true).await?;
-                self.close_passage(controls, &p, heard).await?;
+        // The first words after the opening were already shown as content
+        // while spoken; only a whole control can end the passage there.
+        let fresh = !p.settled && !p.continued && p.text.0.is_empty();
+        let meaning = if fresh {
+            if dictation::finish(words) {
+                control::Meaning::Finish
+            } else {
+                control::Meaning::Text
             }
-            return Ok(finish);
+        } else {
+            let said = control::Said {
+                words,
+                written: &p.text.0,
+                pause: p.ended.map(|at| heard.began.saturating_duration_since(at)),
+                literal: false,
+            };
+            let decided = self.writing(controls.world(), &said).await;
+            self.decided = Some(decided);
+            decided.meaning
+        };
+        match meaning {
+            control::Meaning::Text => {
+                self.draft = None;
+                p.update(controls, words, "", true).await?;
+                p.ended = Some(heard.endpoint);
+                self.passage = Some(p);
+                Ok(Endpoint::Consumed)
+            }
+            control::Meaning::Finish | control::Meaning::Request => {
+                // Withdraw the provisional words of the control or request.
+                if !p.settled {
+                    p.update(controls, "", "", true).await?;
+                    self.close_passage(controls, &p, heard).await?;
+                }
+                Ok(if meaning == control::Meaning::Finish {
+                    Endpoint::Consumed
+                } else {
+                    Endpoint::Route
+                })
+            }
+            control::Meaning::Cancel | control::Meaning::Stop => {
+                // Drop what is provisional. Committed text stays: there is no undo.
+                if p.token.is_some() && !p.settled {
+                    let _ = journal::compose(controls, Compose::Cancel).await;
+                }
+                self.draft = None;
+                Ok(if meaning == control::Meaning::Stop {
+                    Endpoint::Stop
+                } else {
+                    Endpoint::Consumed
+                })
+            }
         }
-        self.draft = None;
-        p.update(controls, words, "", true).await?;
-        self.passage = Some(p);
-        Ok(true)
     }
 }
 
@@ -485,13 +540,13 @@ mod tests {
         assert_eq!(
             desk.passage_endpoint(&mut seat, &heard("Please send this now."))
                 .await,
-            Ok(true)
+            Ok(Endpoint::Consumed)
         );
         assert!(desk.draft.is_none());
         assert_eq!(
             desk.passage_endpoint(&mut seat, &heard("Ghost, stop dictating."))
                 .await,
-            Ok(true)
+            Ok(Endpoint::Consumed)
         );
         assert_eq!(desk.draft.unwrap().typed, typed);
         assert!(seat.typed.is_empty());
@@ -547,7 +602,7 @@ mod tests {
         for words in ["Send that file.", "Tomorrow afternoon."] {
             assert_eq!(
                 desk.passage_endpoint(&mut seat, &heard(words)).await,
-                Ok(true),
+                Ok(Endpoint::Consumed),
                 "{words}"
             );
             assert!(desk.draft.is_none());
@@ -561,7 +616,7 @@ mod tests {
         assert_eq!(
             desk.passage_endpoint(&mut seat, &heard("Send it now."))
                 .await,
-            Ok(false)
+            Ok(Endpoint::Route)
         );
         assert!(desk.passage.is_none());
         assert!(desk.draft.is_some());
@@ -684,7 +739,7 @@ mod tests {
         desk.passage = Some(Passage::begin(&mut seat, false).await.unwrap());
         assert_eq!(
             desk.passage_endpoint(&mut seat, &heard("Tomorrow.")).await,
-            Ok(true)
+            Ok(Endpoint::Consumed)
         );
         assert!(desk.retire_moved_passage(&mut seat).await.is_none());
         Arc::make_mut(seat.desktop.as_mut().unwrap()).focused = Some(8);
@@ -694,7 +749,7 @@ mod tests {
         assert_eq!(
             desk.passage_endpoint(&mut seat, &heard("Reply to Sam."))
                 .await,
-            Ok(false)
+            Ok(Endpoint::Route)
         );
         assert!(seat.typed.is_empty());
         assert!(desk.draft.is_none());
@@ -712,47 +767,145 @@ mod tests {
         assert!(crate::dictation::cleanup::live(&text).ends_with("for new."));
     }
 
+    /// While a draft is being written, what the person meant decides each
+    /// utterance after the first: the engine when it is sure, else the
+    /// local rule. A control or request is withdrawn before it is committed.
+    #[tokio::test(start_paused = true)]
+    async fn each_utterance_in_a_draft_is_judged_for_what_it_means() {
+        use control::Meaning::*;
+        for (words, pause, answer, want, meaning) in [
+            ("Go stop dictating.", 1.5, None, Endpoint::Consumed, Finish),
+            ("Stop dictating.", 1.5, None, Endpoint::Consumed, Finish),
+            ("Okay, that's all.", 1.2, None, Endpoint::Consumed, Finish),
+            ("Open Files.", 1.6, None, Endpoint::Route, Request),
+            ("Save it as heating.", 1.6, Some(("request", 0.9)), Endpoint::Route, Request),
+            ("Stapen!", 1.5, Some(("stop", 0.8)), Endpoint::Stop, Stop),
+            ("Ghost, throw all of that away.", 1.3, Some(("cancel", 0.9)), Endpoint::Consumed, Cancel),
+            ("I told him to stop dictating terms.", 0.4, None, Endpoint::Consumed, Text),
+            ("Stapen!", 1.5, None, Endpoint::Consumed, Text),
+        ] {
+            let label = format!("{words:?} after {pause} s, engine {answer:?}");
+            let (mut seat, field) = editor();
+            let jev = answer.map(|a| super::super::control::tests::engine(Some(a), 90));
+            let mut desk = Desk::new(jev.clone().map(|j| j as Arc<dyn Jev>));
+            let report = Composed {
+                token: 13,
+                field: Some(field),
+                inline: true,
+                ..Default::default()
+            };
+            let typed = seat::Typed {
+                field,
+                serial: 10,
+                generation: 1,
+                nonempty: true,
+            };
+            let finished = Composed {
+                ended: true,
+                typed: Some(typed),
+                ..report
+            };
+            let tail: &[Composed] = match meaning {
+                Finish | Request => &[report, finished],
+                Stop | Cancel => &[Composed { ended: true, ..report }],
+                Text => &[report],
+            };
+            for r in [report, report].iter().chain(tail) {
+                seat.script.push_back(Some(SeatReply::Composed(*r)));
+            }
+            desk.passage = Some(Passage::begin(&mut seat, false).await.unwrap());
+            assert_eq!(
+                desk.passage_endpoint(&mut seat, &heard("Meet Alex at noon to review the checklist."))
+                    .await,
+                Ok(Endpoint::Consumed),
+                "{label}"
+            );
+            tokio::time::advance(Duration::from_secs_f64(pause)).await;
+            let got = desk.passage_endpoint(&mut seat, &heard(words)).await;
+            assert_eq!(got, Ok(want), "{label}");
+            assert_eq!(desk.decided.map(|d| d.meaning), Some(meaning), "{label}");
+            assert!(seat.script.is_empty(), "{label}: {} replies left", seat.script.len());
+            match meaning {
+                Text => {
+                    let p = desk.passage.as_ref().expect("still writing");
+                    assert!(p.text.0.ends_with(words), "{label}");
+                }
+                Finish | Request => {
+                    assert!(desk.passage.is_none(), "{label}");
+                    assert_eq!(desk.draft.as_ref().map(|d| d.typed), Some(typed), "{label}");
+                }
+                Stop | Cancel => {
+                    assert!(desk.passage.is_none() && desk.draft.is_none(), "{label}");
+                }
+            }
+            // The state sent holds the utterance, never the written text.
+            if let Some(jev) = jev {
+                let states = jev.states.lock().unwrap();
+                assert_eq!(states.len(), 1, "{label}");
+                assert_eq!(states[0]["words"], words, "{label}");
+                assert!(!states[0].to_string().contains("Alex"), "{label}");
+            }
+            assert!(seat.presses.lock().unwrap().is_empty(), "{label}");
+        }
+    }
+
+    /// A protected field never sends a word to the engine.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_sent_for_a_protected_field() {
+        let mut seat = Seat::default();
+        seat.desktop = Some(Arc::new(world::Desktop {
+            focused: Some(7),
+            generation: 1,
+            field: Some(world::FocusedField {
+                surface: 11,
+                window: Some(7),
+                protected: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        let jev = super::super::control::tests::engine(Some(("stop", 0.9)), 90);
+        let desk = Desk::new(Some(jev.clone()));
+        for words in ["Stapen!", "Go stop dictating.", "Hello there."] {
+            let said = control::Said {
+                words,
+                written: "a secret",
+                pause: Some(Duration::from_secs(2)),
+                literal: false,
+            };
+            let d = desk.writing(seat.world(), &said).await;
+            assert_eq!(d.by, control::By::Private, "{words}");
+        }
+        assert!(jev.states.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     #[ignore = "live Jev, synthetic speech and text field only"]
     async fn fixture_draft_boundaries() {
+        // The ends of a draft are measured with the writing decision
+        // (control_tests.rs); this asks only whether a passage begins.
         let (seat, _) = editor();
         let jev = decide::client(Some(&std::env::var("TYPESAFE_API_KEY").unwrap()), None).unwrap();
         let desk = Desk::new(Some(jev.into()));
         let mut errors = vec![];
-        for (words, active, want) in [
+        for (words, want) in [
             (
                 "I'm going to dictate what I want you to put in the text box",
-                false,
                 "intro",
             ),
-            ("Here's what I want you to jot down for me", false, "intro"),
+            ("Here's what I want you to jot down for me", "intro"),
+            ("Can you put the words I say next in this field?", "intro"),
             (
-                "Can you put the words I say next in this field?",
-                false,
+                "I'm going to write a short note about the heating.",
                 "intro",
             ),
             (
                 "Let's open our text editor, create a new document and write down the first 42 digits of pi.",
-                false,
                 "request",
             ),
-            ("Save and close.", true, "request"),
-            ("Send it now.", true, "request"),
-            ("Read back the draft.", true, "request"),
-            (
-                "Please send the invoice to Jordan when it is ready.",
-                true,
-                "words",
-            ),
-            (
-                "Um, schedule it for Thursday, actually Friday.",
-                true,
-                "words",
-            ),
-            ("To review the release checklist.", true, "words"),
         ] {
             let got = desk
-                .passage_kind(words, seat.desktop.as_deref().unwrap(), active)
+                .passage_kind(words, seat.desktop.as_deref().unwrap())
                 .await;
             if got.as_deref() != Some(want) {
                 errors.push((words, want, got));

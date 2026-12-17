@@ -13,6 +13,7 @@ mod apps;
 mod feedback;
 use crate::desktop::output::Kind;
 mod calendar;
+mod control;
 mod dictation;
 mod gestures;
 mod hear;
@@ -23,7 +24,11 @@ use crate::desktop::output as answers;
 use crate::desktop::world;
 use intent::Scope;
 #[cfg(test)]
+pub(super) use control::fixture_answer as fixture_writing;
+#[cfg(test)]
 pub(super) use intent::{fixture_intent, intent_key};
+#[cfg(test)]
+pub(super) use passage::fixture_intro;
 pub(super) mod journal;
 mod passage;
 mod proof;
@@ -166,6 +171,8 @@ pub(crate) struct Desk {
     /// The last natural request did not end in a verified window change, so
     /// "that one" no longer names a window the person just pointed at.
     reference_unsettled: bool,
+    /// The last decision taken while writing, for its trace only.
+    decided: Option<control::Decided>,
 }
 
 impl Desk {
@@ -208,6 +215,7 @@ impl Desk {
             meeting: None,
             opening_answer: None,
             reference_unsettled: false,
+            decided: None,
         }
     }
 
@@ -1488,11 +1496,15 @@ pub(super) async fn listen(
             )
             .await
             {
-                Ok(true) => {
+                Ok(passage::Endpoint::Consumed) => {
                     desk.passage_progress(&heard, None);
                     continue;
                 }
-                Ok(false) => (),
+                Ok(passage::Endpoint::Route) => desk.passage_progress(&heard, None),
+                Ok(passage::Endpoint::Stop) => {
+                    desk.passage_progress(&heard, None);
+                    literal_end = Some(desk.stopped(controls, &heard, false));
+                }
                 Err(line) => {
                     desk.passage_progress(&heard, Some(line));
                     let _ = journal::compose(controls, seat::Compose::Cancel).await;
@@ -1509,6 +1521,11 @@ pub(super) async fn listen(
             .await
             {
                 Some(dictation::Piece::More) => continue,
+                Some(dictation::Piece::Stop) => {
+                    desk.bubbles = 0;
+                    literal_end = Some(desk.stopped(controls, &heard, false));
+                    None
+                }
                 Some(dictation::Piece::End(line)) => {
                     desk.bubbles = 0;
                     literal_end = Some(Reply::classified(line, Kind::Note));

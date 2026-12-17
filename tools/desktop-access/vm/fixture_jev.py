@@ -11,6 +11,7 @@ Jev's judgement of it.
 """
 
 import json
+import re
 import ssl
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -104,8 +105,66 @@ def _plan_choice(state):
     return None
 
 
+def _normal(words):
+    return " ".join(re.findall(r"[^\W_]+", words.lower()))
+
+
+# The writing decision (crates/ghostd/src/desktop/coordinator/desk/control.rs,
+# `fixture_answer`): what a confident engine says for the rig's fixture speech.
+# Only an ordinary draft is ever asked; literal dictation is decided locally.
+FINISH = {
+    "stop dictating", "stop dictation", "done dictating", "end dictation", "end dictating",
+    "finish dictation", "finish dictating", "stop writing", "done writing", "finish writing",
+    "that s all", "thats all", "that is all", "i m done", "im done", "i am done", "i m finished",
+}
+CANCEL = {"cancel dictation", "cancel dictating", "cancel the dictation", "cancel writing",
+          "discard dictation"}
+STOP = {"stop", "stop stop", "stop now", "cancel"}
+VERBS = {"open", "save", "close", "send", "switch", "read", "undo", "scratch", "start", "show",
+         "make", "quit", "delete", "select", "copy", "paste", "submit"}
+INTRO = ("going to write", "going to dictate", "want to write", "jot down for me",
+         "words i say next", "what i want you to put", "let me dictate")
+
+
+def _table(rest):
+    if rest in FINISH:
+        return "finish"
+    if rest in CANCEL:
+        return "cancel"
+    if rest in STOP:
+        return "stop"
+    return None
+
+
+def writing(state):
+    plain = _normal(state.get("words", ""))
+    pause = state.get("pause_seconds")
+    paused = isinstance(pause, (int, float)) and pause >= 0.6
+    named = state.get("name_like_first") is True
+    if state.get("quoted") is True or (state.get("continues_sentence") is True and not named):
+        return "text"
+    rest = plain
+    first, _, tail = plain.partition(" ")
+    if tail and (named or len(first) <= 6) and _table(tail):
+        rest = tail
+    found = _table(rest)
+    if found:
+        return found
+    one = plain.split()
+    if paused and len(one) == 1 and one[0].startswith("st") and len(one[0]) <= 7 \
+            and any(c in one[0] for c in "oa") and one[0][-1] in "pn":
+        return "stop"
+    if paused and 0 < len(one) <= 8 and one[0] in VERBS:
+        return "request"
+    return "text"
+
+
 def answer(key, state):
     words = state.get("words", "")
+    if key == "writing":
+        return choice(writing(state))
+    if key == "passage":
+        return choice("intro" if any(p in _normal(words) for p in INTRO) else "request")
     if key == "intent":
         return choice("plan" if _plan_choice(state) is not None else "none")
     if key == "then":
