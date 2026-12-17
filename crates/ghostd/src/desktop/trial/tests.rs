@@ -8,12 +8,18 @@ fn session(started: DateTime<Utc>) -> SessionId {
     s
 }
 
+/// This test process's session key: every `session(..)` here shares it.
+fn key() -> String {
+    session(Utc::now()).key()
+}
+
 fn on(root: &Path) {
     write_switch(
         root,
         &Switch {
             on_at: Utc::now(),
             max_mb: DEFAULT_MAX_MB,
+            session: Some(key()),
         },
     )
     .unwrap();
@@ -67,21 +73,47 @@ fn the_switch_is_private_and_a_new_session_starts_with_it_off() {
     on(&root);
     assert_eq!(mode(&root), 0o700);
     assert_eq!(mode(&root.join(SWITCH)), 0o600);
-    // A session that began before the switch keeps it (a daemon restart).
+    // The session the switch names keeps it (a daemon restart), whatever the
+    // clocks say: here its start is stamped an hour after the switch.
     let mut t = Trial::new(
         root.clone(),
-        session(Utc::now() - chrono::Duration::hours(1)),
+        session(Utc::now() + chrono::Duration::hours(1)),
     );
     assert_eq!(t.poll(), Change::TurnedOn);
     assert_eq!(mode(&t.session_dir()), 0o700);
     assert_eq!(mode(&t.session_dir().join(FRAMES)), 0o700);
-    // A session that began after it: the switch was an ended session's.
-    let later = Trial::new(
-        root.clone(),
-        session(Utc::now() + chrono::Duration::hours(1)),
-    );
+    // Another session (another process, another boot) removes it, whatever
+    // the clocks say: here its start is stamped an hour before the switch.
+    for other in [
+        SessionId {
+            pid: 1,
+            ..session(Utc::now() - chrono::Duration::hours(1))
+        },
+        SessionId {
+            boot: "another-boot".into(),
+            ..session(Utc::now() - chrono::Duration::hours(1))
+        },
+    ] {
+        on(&root);
+        let later = Trial::new(root.clone(), other.clone());
+        assert!(read_switch(&root).is_none(), "{other:?}");
+        assert!(!later.active());
+    }
+    // A switch turned on with no session running names none: off next time.
+    write_switch(
+        &root,
+        &Switch {
+            on_at: Utc::now(),
+            max_mb: DEFAULT_MAX_MB,
+            session: None,
+        },
+    )
+    .unwrap();
+    let mut mine = Trial::new(root.clone(), session(Utc::now()));
     assert!(read_switch(&root).is_none());
-    assert!(!later.active());
+    assert_eq!(mine.poll(), Change::Same);
+    assert!(!SessionId::alive("another-boot:1:1"));
+    assert!(SessionId::alive(&key()));
 }
 
 #[test]
@@ -215,6 +247,7 @@ fn the_cap_drops_the_oldest_requests_and_their_frames_first() {
         &Switch {
             on_at: Utc::now(),
             max_mb: 1,
+            session: Some(key()),
         },
     )
     .unwrap();
@@ -311,7 +344,7 @@ fn the_command_turns_it_on_off_shows_and_clears() {
     let run = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = cli::run(&args, &root, true, &mut out, &mut err);
+        let code = cli::run(&args, &root, Some(key()), &mut out, &mut err);
         (
             code,
             String::from_utf8(out).unwrap(),

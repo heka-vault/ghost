@@ -112,6 +112,7 @@ fn spoken_requests_travel_the_whole_loop() {
             &crate::desktop::trial::Switch {
                 on_at: chrono::Utc::now(),
                 max_mb: crate::desktop::trial::DEFAULT_MAX_MB,
+                session: crate::desktop::trial::SessionId::detect().map(|s| s.key()),
             },
         )
         .expect("the lab's trace folder");

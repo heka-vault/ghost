@@ -99,7 +99,11 @@ impl Recorder {
     /// Ghost's own session: follow the operator's switch.
     pub(crate) fn start() -> Self {
         match (trial::root(), trial::SessionId::detect()) {
-            (Some(root), Some(session)) => Self::with(Trial::new(root, session)),
+            (Some(root), Some(session)) => {
+                let trial = Trial::new(root, session);
+                trial.announce();
+                Self::with(trial)
+            }
             _ => Self::default(),
         }
     }
@@ -153,7 +157,7 @@ impl Recorder {
                 inner.early.clear();
                 *traces = inner.forward.take();
             }
-            Change::Same => {}
+            Change::Same | Change::Restarted => {}
         }
         change
     }
@@ -419,16 +423,17 @@ impl Recorder {
         self.lock().abandoned = true;
     }
 
+    /// Discards the open record when desktop mode is left: the words that
+    /// left it are not a request, and the one before stays the last.
+    pub(super) fn closing(&self) -> Closing {
+        Closing(self.clone())
+    }
+
     /// The words were not a request (a dictation piece, live text, paused).
     pub(super) fn discard(&self) {
         let mut inner = self.lock();
         inner.draft = None;
         inner.drain();
-    }
-
-    /// Leaving desktop mode ([`Self::leave`]) when this is dropped.
-    pub(super) fn closing(&self) -> Closing {
-        Closing(self.clone())
     }
 
     /// Desktop mode is left: the open record is not a request, and held
@@ -1049,18 +1054,18 @@ mod tests {
         crate::daemon::lock(&d.cfg).desktop_read_answers_aloud = true;
         let mut bus = d.state.bus.tap();
         let root = tmp.path().join("state").join(trial::DIR);
+        let id = trial::SessionId::of(std::process::id()).unwrap();
         if on {
             trial::write_switch(
                 &root,
                 &trial::Switch {
                     on_at: chrono::Utc::now(),
                     max_mb: trial::DEFAULT_MAX_MB,
+                    session: Some(id.key()),
                 },
             )
             .unwrap();
         }
-        let mut id = trial::SessionId::of(std::process::id()).unwrap();
-        id.started = chrono::Utc::now() - chrono::Duration::minutes(1);
         let trial = Trial::new(root.clone(), id);
         let frames = trial.session_dir().join(trial::FRAMES);
         let logged = lines.0.lock().unwrap().len();

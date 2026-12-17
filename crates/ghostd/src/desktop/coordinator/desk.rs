@@ -1515,12 +1515,10 @@ pub(super) async fn listen(
             eprintln!("e2e heard: {:?}", heard.words.as_str());
             HEARD.lock().unwrap().push(heard.words.to_string());
         }
-        if rec.enabled() {
-            follow(desk, controls).await;
-            // Nothing heard while commands are paused is kept: that is hold.
-            if *mode == Mode::Navigation {
-                rec.begin(&heard, controls.world().as_deref());
-            }
+        // Nothing heard while commands are paused is kept: that is hold.
+        // The switch itself is followed by the tick above, off this path.
+        if rec.enabled() && *mode == Mode::Navigation {
+            rec.begin(&heard, controls.world().as_deref());
         }
         // Intercept even command-shaped sentences before the router,
         // confirmation classifier, clause gatherer or a remote question.
