@@ -1418,6 +1418,8 @@ pub(super) async fn listen(
 ) -> Option<PassiveWake> {
     // The trial trace records every seat request while its switch is on.
     let rec = desk.trial.clone();
+    // Leaving desktop mode closes nothing half-said into the trace.
+    let _close = rec.closing();
     let mut traced;
     let controls: &mut dyn Controls = if rec.enabled() {
         traced = trace::Traced {
@@ -1614,7 +1616,7 @@ pub(super) async fn listen(
         }
         if matches!(control, Some(answers::Control::Dismiss)) {
             rec.route("control");
-            rec.finish(controls.world().as_deref());
+            rec.close(controls).await;
             if answers::finish(answers.dismiss(controls), rx, &mut deferred, None).await {
                 desk.durations = None;
                 desk.naming = None;
@@ -1825,7 +1827,7 @@ pub(super) async fn listen(
         let delivery = answers.deliver(reply, turn, controls, output, d, &playback);
         answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
         // Written behind the answer, by the trace's own thread.
-        rec.finish(controls.world().as_deref());
+        rec.close(controls).await;
     }
 }
 

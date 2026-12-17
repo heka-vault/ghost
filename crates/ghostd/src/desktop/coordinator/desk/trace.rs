@@ -47,7 +47,12 @@ struct Inner {
     /// the worker has answered a later request (it answers in order), so a
     /// marker it writes for the cut-off one is on disk before the record.
     held: Vec<Draft>,
+    /// The request finished last is the newest held one (else it was written).
+    last_held: bool,
 }
+
+/// How long the end of a request waits for the worker's word on its moment.
+const MOMENT: std::time::Duration = std::time::Duration::from_millis(500);
 
 const PROTECTED_FOCUS: &str = "a password or PIN field had the keyboard";
 
@@ -139,7 +144,9 @@ impl Recorder {
             Change::TurnedOff => {
                 let mut inner = self.lock();
                 inner.draft = None;
+                // Held records are dropped, not written, when it turns off.
                 inner.held.clear();
+                inner.last_held = false;
                 inner.abandoned = false;
                 inner.drain();
                 inner.rx = None;
@@ -157,10 +164,17 @@ impl Recorder {
         if !inner.trial.as_ref().is_some_and(Trial::active) {
             return;
         }
-        if inner.draft.is_some() {
-            drop(inner);
-            self.finish(desktop);
-            inner = self.lock();
+        // A request still open (its end never came): held, with no word on
+        // its moment yet, until the worker answers a later one.
+        if let Some(mut open) = inner.draft.take() {
+            inner.drain();
+            open.end_ns = now_ns();
+            open.interrupted = true;
+            if protected_focus(desktop) {
+                open.withheld = Some(PROTECTED_FOCUS.into());
+            }
+            inner.held.push(open);
+            inner.last_held = true;
         }
         inner.drain();
         let address = super::strip_address(&heard.words);
@@ -332,38 +346,72 @@ impl Recorder {
         });
     }
 
-    /// The request is over: hand it to the writer, with the desktop as it
-    /// stands now. A record whose seat request was cut off waits for the
-    /// worker to answer a later one ([`Self::answered`]).
-    pub(super) fn finish(&self, desktop: Option<&world::Desktop>) {
+    /// The request is over and its answer delivered. Off the reply's path,
+    /// the worker is asked once about this moment (`TraceMoment`: protected,
+    /// digits or number field, password manager, or unknown withholds), so a
+    /// request that made no seat request of its own is judged too. The worker
+    /// answers it only after its trace work for everything before, so its
+    /// markers are on disk. Then the record goes to the writer.
+    pub(super) async fn close(&self, controls: &mut dyn Controls) {
+        let open = {
+            let inner = self.lock();
+            inner.trial.as_ref().is_some_and(Trial::active)
+                && (inner.draft.is_some() || !inner.held.is_empty())
+        };
+        if !open {
+            return;
+        }
+        let answer = tokio::time::timeout(MOMENT, controls.seat(Request::TraceMoment)).await;
+        let (answered, safe) = match &answer {
+            Ok(Some(SeatReply::Done(d))) if d.outcome == seat::Outcome::Verified => (true, true),
+            Ok(Some(SeatReply::Done(d))) if d.reason == Some(seat::Reason::Protected) => {
+                (true, false)
+            }
+            // Busy, stopped, timed out, no worker: no word on the moment.
+            _ => (false, false),
+        };
+        self.finish(controls.world().as_deref(), answered, safe);
+    }
+
+    /// Hand the open record to the writer. Unless the worker genuinely
+    /// answered this request's moment, with no seat request of it cut off,
+    /// the record is held (and counts the worker's markers until a later
+    /// genuine answer releases it). Held records go first when one does.
+    fn finish(&self, desktop: Option<&world::Desktop>, answered: bool, safe: bool) {
         let mut inner = self.lock();
         inner.drain();
+        let cut = std::mem::take(&mut inner.abandoned);
+        let release = answered && !cut;
+        if release {
+            let held = std::mem::take(&mut inner.held);
+            if let Some(t) = inner.trial.as_mut() {
+                for draft in held {
+                    t.write(draft);
+                }
+            }
+        }
         let Some(mut draft) = inner.draft.take() else {
             return;
         };
         draft.end_ns = now_ns();
-        if protected_focus(desktop) {
-            draft.withheld = Some(PROTECTED_FOCUS.into());
+        if protected_focus(desktop) || !safe {
+            draft.withheld.get_or_insert_with(|| {
+                if answered {
+                    PROTECTED_FOCUS.into()
+                } else {
+                    "the field records of the moment were unknown".into()
+                }
+            });
         }
-        if std::mem::take(&mut inner.abandoned) {
-            draft.interrupted = true;
-            inner.held.push(draft);
-            return;
-        }
-        if let Some(t) = inner.trial.as_mut() {
-            t.write(draft);
-        }
-    }
-
-    /// The worker answered a request: anything it was still doing for a
-    /// cut-off one is done, so the held records can go to the writer.
-    fn answered(&self) {
-        let mut inner = self.lock();
-        let held = std::mem::take(&mut inner.held);
-        if let Some(t) = inner.trial.as_mut() {
-            for draft in held {
+        if release {
+            if let Some(t) = inner.trial.as_mut() {
                 t.write(draft);
             }
+            inner.last_held = false;
+        } else {
+            draft.interrupted = true;
+            inner.held.push(draft);
+            inner.last_held = true;
         }
     }
 
@@ -378,12 +426,29 @@ impl Recorder {
         inner.drain();
     }
 
-    /// Mark the previous request wrong (a held one included).
+    /// Leaving desktop mode ([`Self::leave`]) when this is dropped.
+    pub(super) fn closing(&self) -> Closing {
+        Closing(self.clone())
+    }
+
+    /// Desktop mode is left: the open record is not a request, and held
+    /// records are dropped, not written (nothing more can release them).
+    fn leave(&self) {
+        let mut inner = self.lock();
+        inner.draft = None;
+        inner.held.clear();
+        inner.last_held = false;
+        inner.drain();
+    }
+
+    /// Mark the request finished last wrong, held or written.
     pub(super) fn flag(&self) -> Option<u64> {
         let mut inner = self.lock();
         inner.draft = None;
         inner.drain();
-        if let Some(held) = inner.held.last_mut() {
+        if inner.last_held
+            && let Some(held) = inner.held.last_mut()
+        {
             held.flagged = true;
             return Some(0);
         }
@@ -476,6 +541,7 @@ fn kind(request: &Request) -> &'static str {
         Request::FocusField { .. } => "focus field",
         Request::FieldHolds(_) => "field holds",
         Request::Compose(_) => "compose",
+        Request::TraceMoment => "trace moment",
     }
 }
 
@@ -483,7 +549,9 @@ fn kind(request: &Request) -> &'static str {
 /// step is recorded by kind and counts only.
 fn detail(request: &Request) -> Value {
     match request {
-        Request::Compose(_) | Request::Desktop | Request::FieldHolds(_) => Value::Null,
+        Request::Compose(_) | Request::Desktop | Request::FieldHolds(_) | Request::TraceMoment => {
+            Value::Null
+        }
         Request::Answer(crate::desktop::output::Drawing::Show { kind, text, .. }) => {
             json!({"kind": kind, "text": text})
         }
@@ -626,10 +694,18 @@ impl Controls for Traced<'_> {
         // Dropped before the answer (Stop): the record waits for the worker.
         let cut = Cut(Some(self.rec.clone()));
         let reply = self.inner.seat(request).await;
-        cut.answered();
+        cut.done();
         let protected = before || protected_focus(self.inner.world().as_deref());
         self.rec.seat(kind, detail, &reply, began, protected);
         reply
+    }
+}
+
+pub(super) struct Closing(Recorder);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.0.leave();
     }
 }
 
@@ -637,10 +713,9 @@ impl Controls for Traced<'_> {
 struct Cut(Option<Recorder>);
 
 impl Cut {
-    fn answered(mut self) {
-        if let Some(rec) = self.0.take() {
-            rec.answered();
-        }
+    /// The request came back (answered or not): nothing was cut off.
+    fn done(mut self) {
+        self.0 = None;
     }
 }
 

@@ -537,5 +537,10 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
         if desk.as_ref().is_some_and(|d| d.closed()) {
             return Ok(());
         }
+        // The trial trace's work for that request, after its reply was sent
+        // and before the next request is read.
+        if let Some(desk) = desk.as_mut() {
+            desk.after_reply().await;
+        }
     }
 }

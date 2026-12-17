@@ -206,6 +206,7 @@ pub fn fail_closed(frames: &Path) {
     if let Some(root) = frames.parent().and_then(Path::parent) {
         remove_switch(root);
     }
+    sweep_pending(frames);
 }
 
 /// The switch of the trace a frames folder belongs to is still there.
@@ -451,6 +452,7 @@ impl Trial {
             }
             (true, None) => {
                 self.on = None;
+                sweep_pending(&self.session_dir().join(FRAMES));
                 Change::TurnedOff
             }
             (true, Some(s)) => {
@@ -464,6 +466,8 @@ impl Trial {
     fn start(&mut self) -> std::io::Result<()> {
         let dir = self.session_dir();
         private_dir(&dir.join(FRAMES))?;
+        // Pictures left pending by an earlier run never get their record.
+        sweep_pending(&dir.join(FRAMES));
         private_file(
             &self.root.join(CURRENT),
             serde_json::to_string(&Current {
@@ -531,73 +535,118 @@ struct Placed {
     start: u64,
     end: u64,
     views: Vec<u64>,
-    withheld: bool,
+    /// Its pictures may be published: written whole, not withheld, not cut
+    /// off. Otherwise every picture of it is deleted, late ones too.
+    pictures: bool,
 }
 
 fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
     let mut placed: VecDeque<Placed> = VecDeque::new();
     loop {
-        let job = match rx.recv_timeout(std::time::Duration::from_millis(500)) {
-            Ok(job) => Some(job),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        // While the trace is off the writer only waits: no polling.
+        let on = root.join(SWITCH).exists();
+        let job = if on {
+            match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(job) => Some(job),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(job) => Some(job),
+                Err(_) => break,
+            }
         };
         match job {
             Some(Job::Record(mut draft)) => {
                 let Some(current) = read_current(&root) else {
                     continue;
                 };
-                // Turned off since (or a marker could not be written, which
-                // turns it off): the request is not kept.
-                let Some(switch) = read_switch(&root) else {
-                    continue;
-                };
                 let dir = root.join(&current.dir);
-                // A cut-off request counts the worker's markers up to now:
-                // it was held until the worker answered a later request.
-                if draft.interrupted {
+                let frames = dir.join(FRAMES);
+                let (start, end, views) = (draft.start_ns, draft.end_ns, look_views(&draft.seen));
+                // Turned off since (or a marker could not be written, which
+                // turns it off): the request is not kept, nor its pictures.
+                if read_switch(&root).is_none() {
+                    discard_pictures(&frames, start, end, &views);
+                    continue;
+                }
+                // A cut-off request counts the worker's markers up to now
+                // (it was held until the worker answered a later request);
+                // its pictures are not kept.
+                let cut = draft.interrupted;
+                if cut {
                     draft.end_ns = draft.end_ns.max(crate::desktop::seat::now_ns());
                 }
-                let (start, end, views) = (draft.start_ns, draft.end_ns, look_views(&draft.seen));
                 let (record, withheld) = finish(&dir, *draft);
+                let line = serde_json::to_string(&record).unwrap_or_default();
+                let appended =
+                    private_dir(&dir).is_ok() && append(&dir.join(RECORDS), &line).is_ok();
                 placed.push_back(Placed {
                     start,
                     end,
                     views,
-                    withheld,
+                    pictures: appended && !withheld && !cut,
                 });
                 while placed.len() > 32 {
                     placed.pop_front();
                 }
-                settle(&dir.join(FRAMES), &placed);
-                let line = serde_json::to_string(&record).unwrap_or_default();
-                if private_dir(&dir).is_ok() {
-                    let _ = append(&dir.join(RECORDS), &line);
+                settle(&frames, &placed);
+                if let Some(switch) = read_switch(&root) {
+                    prune(
+                        &root,
+                        &current.dir,
+                        switch.max_mb.saturating_mul(1024 * 1024),
+                    );
                 }
-                prune(
-                    &root,
-                    &current.dir,
-                    switch.max_mb.saturating_mul(1024 * 1024),
-                );
             }
             Some(Job::Flag(id, session)) => {
                 let dir = root.join(session);
                 let line = json!({"flag": id, "at": Utc::now().to_rfc3339()}).to_string();
-                if dir.is_dir() {
+                if read_switch(&root).is_some() && dir.is_dir() {
                     let _ = append(&dir.join(RECORDS), &line);
                 }
             }
             Some(Job::Sync(done)) => {
-                if let Some(current) = read_current(&root) {
+                if read_switch(&root).is_some()
+                    && let Some(current) = read_current(&root)
+                {
                     settle(&root.join(&current.dir).join(FRAMES), &placed);
                 }
                 let _ = done.send(());
             }
             None => {
-                if let Some(current) = read_current(&root) {
+                if read_switch(&root).is_some()
+                    && let Some(current) = read_current(&root)
+                {
                     settle(&root.join(&current.dir).join(FRAMES), &placed);
                 }
             }
+        }
+    }
+}
+
+/// Delete every picture, pending or published, of a request not kept.
+fn discard_pictures(frames: &Path, start: u64, end: u64, views: &[u64]) {
+    for e in std::fs::read_dir(frames).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if (name.ends_with(".png") || name.ends_with(&format!(".{PENDING}")))
+            && belongs(&name, start, end, views)
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Delete every pending picture in a frames folder: at a start, when the
+/// trace turns off, when the worker fails closed. Nothing pending outlives
+/// the request it was for.
+pub fn sweep_pending(frames: &Path) {
+    let pending = format!(".{PENDING}");
+    for e in std::fs::read_dir(frames).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(&pending) || name.ends_with(".tmp") {
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }
@@ -622,7 +671,7 @@ fn settle(frames: &Path, placed: &VecDeque<Placed>) {
             .iter()
             .filter(|p| belongs(&name, p.start, p.end, &p.views))
             .collect();
-        if owners.iter().any(|p| p.withheld) {
+        if owners.iter().any(|p| !p.pictures) {
             let _ = std::fs::remove_file(e.path());
         } else if pending && !owners.is_empty() {
             let png = e.path().with_extension("png");
@@ -694,9 +743,13 @@ fn withheld_marker(frames: &Path, start: u64, end: u64, views: &[u64]) -> Option
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            (name.ends_with(WITHHELD) && belongs(&name, start, end, views))
-                .then(|| std::fs::read_to_string(e.path()).ok())
-                .flatten()
+            // By the view a look returned, or by its time whatever its name
+            // says (a cut-off look's view never reached the record).
+            (name.ends_with(WITHHELD)
+                && (belongs(&name, start, end, views)
+                    || frame_ns(&name).is_some_and(|ns| (start..=end).contains(&ns))))
+            .then(|| std::fs::read_to_string(e.path()).ok())
+            .flatten()
         })
         .next()
 }

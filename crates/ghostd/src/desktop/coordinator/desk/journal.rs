@@ -44,6 +44,7 @@ fn reserve(controls: &mut dyn Controls, request: &Request, button: Option<&str>)
         | Request::Bubble(_)
         | Request::FieldHolds(_)
         | Request::Answer(_)
+        | Request::TraceMoment
         | Request::Desktop => {
             return None;
         }
