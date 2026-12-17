@@ -94,6 +94,22 @@ These are synthetic voices in a quiet scripted microphone, not a room. They meas
 
 ## Costs
 
-- **The note.** Building the line and checking the field are in-memory work. Drawing it is the same operation 37 as any note. The rig run below measures when it appears after the last syllable.
+- **The note.** Building the line and checking the field are in-memory work. Drawing it is the same operation 37 as any note: 16 to 59 ms per answer in the rig. Before this change the request drew nothing at all, so there is no earlier time to compare.
 - **The mark.** A change writes and renames one small file: 0.22 ms per change on `/tmp` (disk), measured over 400 changes (`a_change_of_state_costs_well_under_a_millisecond`). The runtime folder is tmpfs. An ordinary request makes three changes (Hearing, Working, Listening), under 1 ms in all, on the loop's own thread. The follower takes one stat and one small read every 100 ms.
 - **The pause.** A local test of one utterance's words while paused, plus one test per utterance while listening (`hold::pauses` in the router): string work in microseconds.
+
+## In the rig
+
+`GHOST_E2E_KNOW=1 tools/desktop-access/e2e/run.sh PREFIX --release` ([know.rs](../../crates/ghostd/src/desktop/coordinator/e2e/know.rs)) runs a fixed sequence. It uses the lab compositor, the drafts fixture and the offline fixture Jev. Kokoro speech is played in real time into Parakeet and the seat loop. `grim` takes the person's view after each step. Each step is timed from the last syllable to the mark's change. There were four runs, each built from a snapshot. Each of the first three runs found a fault, which was fixed before the next. Run 4, on the final code, held every step. The machine load stayed around 30 (other agents' builds).
+
+| Step | What it showed | When (ms after the last syllable) |
+|---|---|---|
+| “Make the purple elephant dance on the ceiling.” | [The note with the heard words](2026-12-17-always-know/unheard.png) | Working at 600–940. The note was drawn by 980–3,280, the spread coming from the first look of the session (1.4 s in the slowest run) |
+| “Stop listening.” | [The pause receipt](2026-12-17-always-know/paused.png). Run 1 drew nothing: the compositor's Stop wiped it. Fixed | Paused at 300–840 |
+| “Tell Sam I'm back in five minutes.” while paused | Nothing, and the mark did not change | none |
+| “Ghost, read me the letter about the budget.” while paused | [Nothing](2026-12-17-always-know/paused-name.png). In run 2 the recogniser split off “Ghost,” and the bare name resumed Ghost. Fixed: a bare name needs 0.9 s of silence after it | none |
+| “Ghost, I'm back.” | [I'm back. Listening.](2026-12-17-always-know/resumed.png) | Listening at 260–670 |
+| “Click Save draft.” | Pressed, one save, in runs 1 and 4. In runs 2 and 3 Ghost asked “I see two controls named Save Draft … which one?” and did not save. The look read the button twice; the cause was not found | Working at 170–600, done by 340–800 |
+| “Turn the microphone off.” | [The microphone-off note](2026-12-17-always-know/mic-off.png). Runs 1–3 drew nothing in view: the Stop signal again, fixed in run 4 | Mic off at 320–600 |
+
+The mark itself is not in these pictures. The lab's own panel is drawn by the compositor, and the Waybar the run starts (`GHOST_E2E_WAYBAR`, Waybar 0.15 unpacked from Ubuntu's package with its libraries) printed nothing and drew nothing, even with debug logging. The state file and its states are checked above (`know.json`: the mark's changes with their times). The bar's configuration has not been seen running in a real session.
