@@ -142,6 +142,7 @@ fn only_the_utterance_and_facts_about_the_draft_are_sent() {
             "nothing_written",
             "pause_seconds",
             "quoted",
+            "sounds_like_stop",
             "words",
         ]
     );
@@ -216,6 +217,8 @@ async fn the_engine_decides_and_the_local_rule_covers_its_absence() {
     let go = said("Go stop dictating.", "Hello.", 1.5, false);
     let literal = said("Go stop dictating.", "Hello.", 1.5, true);
     let stapen = said("Stapen!", "Hello.", 1.5, false);
+    let lone_go = said("Go.", "Hello.", 1.5, false);
+    let quick_stap = said("Stap.", "Hello.", 0.2, false);
     for (answer, delay, protected, s, want, by, asked) in [
         // The engine's reading wins when it is sure.
         (
@@ -238,10 +241,39 @@ async fn the_engine_decides_and_the_local_rule_covers_its_absence() {
         ),
         // Unsure, failed or late: the local rule.
         (
+            Some(("finish", 0.3)),
+            90,
+            false,
+            stapen,
+            Text,
+            By::Local,
+            true,
+        ),
+        // An unsure Stop counts only for a lone word shaped like "stop",
+        // after a pause.
+        (
             Some(("stop", 0.3)),
             90,
             false,
             stapen,
+            Stop,
+            By::Engine,
+            true,
+        ),
+        (
+            Some(("stop", 0.3)),
+            90,
+            false,
+            lone_go,
+            Text,
+            By::Local,
+            true,
+        ),
+        (
+            Some(("stop", 0.3)),
+            90,
+            false,
+            quick_stap,
             Text,
             By::Local,
             true,
@@ -593,11 +625,12 @@ async fn writing_set_live_engine() {
         answers.push(json!({"id": item.id, "choice": got.map(|g| format!("{:?}", g.0)), "confidence": got.map(|g| g.1)}));
         // Alone, an unsure or failed answer counts as text: no control.
         alone.push((item, item.want, engine.unwrap_or(Meaning::Text)));
-        let built = if item.literal {
-            local(&item.said())
-        } else {
-            engine.unwrap_or_else(|| local(&item.said()))
-        };
+        let built = choose(
+            if item.literal { None } else { got },
+            &item.said(),
+            item.literal,
+        )
+        .0;
         both.push((item, item.want(), built));
     }
     table("The engine alone, every item as a draft", &alone);

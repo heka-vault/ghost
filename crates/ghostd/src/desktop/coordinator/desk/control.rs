@@ -141,6 +141,9 @@ pub(super) struct Facts {
     /// needs more ("to", "the"). Worked out here; the text is never sent.
     pub ends_mid_sentence: bool,
     pub nothing_written: bool,
+    /// A lone word shaped like "stop" ("Stap", "Stapen", "Stomp"):
+    /// evidence for the engine, never a decision by itself.
+    pub sounds_like_stop: bool,
     /// Seconds of silence before, to a tenth; None for the first.
     pub pause_seconds: Option<f64>,
     /// The utterance after an optional name, lowercase, without punctuation.
@@ -219,6 +222,7 @@ pub(super) fn facts(said: &Said<'_>) -> Facts {
         continues_sentence: dangling || (short && (open || first_lower)),
         ends_mid_sentence: open || dangling,
         nothing_written: written.is_empty(),
+        sounds_like_stop: stop_shaped(&plain),
         pause_seconds: said
             .pause
             .map(|p| (p.as_secs_f64().min(30.0) * 10.0).round() / 10.0),
@@ -226,6 +230,21 @@ pub(super) fn facts(said: &Said<'_>) -> Facts {
         extra,
         control,
     }
+}
+
+/// One word whose consonants open like "stop" (s or z, then t or d, then
+/// a vowel): the recogniser's "Stap", "Stapen", "Stomp", "Zdoby".
+fn stop_shaped(plain: &str) -> bool {
+    let mut words = plain.split_whitespace();
+    let (Some(word), None) = (words.next(), words.next()) else {
+        return false;
+    };
+    let b = word.as_bytes();
+    word.len() <= 7
+        && b.len() >= 3
+        && matches!(b[0], b's' | b'z')
+        && matches!(b[1], b't' | b'd')
+        && matches!(b[2], b'a' | b'o' | b'u')
 }
 
 /// A control said as a whole, with or without the name and with no other
@@ -321,11 +340,12 @@ pub(super) fn state(said: &Said<'_>, f: &Facts) -> Option<Value> {
         "continues_sentence": f.continues_sentence,
         "ends_mid_sentence": f.ends_mid_sentence,
         "nothing_written": f.nothing_written,
+        "sounds_like_stop": f.sounds_like_stop,
         "pause_seconds": f.pause_seconds,
     }))
 }
 
-const INSTRUCTIONS: &str = "Ghost is writing what the person says into a text box. Every word is spoken to Ghost, and the speech recogniser often mishears it. What does words mean here? The text written so far is not shown: ends_mid_sentence says whether it stops in the middle of a sentence, continues_sentence whether words pick it up. A word that sounds like the name Ghost first (name_like_first) is evidence of a control, but the name is often misheard (Go, Coast, Ghosts) or left out. A short utterance standing alone after a pause that is a way of ending, discarding or halting the writing, even misheard, is that control. A sentence that says more after the ending words (That's all we know so far), quotes or reports what someone said, picks up an unfinished sentence, or is a short reply like Okay or Thanks is text.";
+const INSTRUCTIONS: &str = "Ghost is writing what the person says into a text box. Every word is spoken to Ghost, and the speech recogniser often mishears it. What does words mean here? The text written so far is not shown: ends_mid_sentence says whether it stops in the middle of a sentence, continues_sentence whether words pick it up, sounds_like_stop whether a lone word sounds like Stop (Stap, Stapen). A word that sounds like the name Ghost first (name_like_first) is evidence of a control, but the name is often misheard (Go, Coast, Ghosts) or left out. A short utterance standing alone after a pause that is a way of ending, discarding or halting the writing, even misheard, is that control. A sentence that says more after the ending words (That's all we know so far), quotes or reports what someone said, picks up an unfinished sentence, or is a short reply like Okay or Thanks is text.";
 
 pub(super) fn criteria(literal: bool) -> Value {
     let mut c = json!({
@@ -381,6 +401,32 @@ pub(super) async fn ask(jev: &dyn Jev, said: &Said<'_>) -> Option<(Meaning, f64)
 /// The engine's answer counts at this confidence or above.
 pub(super) const SURE: f64 = 0.5;
 
+/// The engine's answer when it is sure; an unsure Stop when the lone word
+/// is also shaped like "stop" after a pause; else the local rule. Literal
+/// dictation never becomes a request.
+pub(super) fn choose(
+    engine: Option<(Meaning, f64)>,
+    said: &Said<'_>,
+    private: bool,
+) -> (Meaning, By) {
+    let (meaning, by) = match engine {
+        Some((m, confidence)) if confidence >= SURE => (m, By::Engine),
+        // Two weak signals that agree: the engine leans to Stop and the
+        // lone word, after a pause, is shaped like "stop" ("Stap.").
+        Some((Meaning::Stop, _))
+            if facts(said).sounds_like_stop && said.pause.is_some_and(|p| p >= PAUSE) =>
+        {
+            (Meaning::Stop, By::Engine)
+        }
+        _ => (local(said), if private { By::Private } else { By::Local }),
+    };
+    if said.literal && meaning == Meaning::Request {
+        (Meaning::Text, by)
+    } else {
+        (meaning, by)
+    }
+}
+
 impl Desk {
     /// Decide one utterance while writing. A protected or unknown field
     /// sends nothing; the local rule decides there.
@@ -394,15 +440,7 @@ impl Desk {
             Some(jev) if !private => ask(jev, said).await,
             _ => None,
         };
-        let (meaning, by) = match engine {
-            Some((m, confidence)) if confidence >= SURE => (m, By::Engine),
-            _ => (local(said), if private { By::Private } else { By::Local }),
-        };
-        let meaning = if said.literal && meaning == Meaning::Request {
-            Meaning::Text
-        } else {
-            meaning
-        };
+        let (meaning, by) = choose(engine, said, private);
         Decided {
             meaning,
             by,
