@@ -31,7 +31,11 @@ if worker:
 lines = [
     s
     for s in log.read_text(errors="replace").splitlines()
-    if s.startswith("seat:") or "audio out:" in s or "wake phrase:" in s or "ERROR" in s
+    if s.startswith("seat:")
+    or "audio out:" in s
+    or "wake phrase:" in s
+    or "ERROR" in s
+    or (" session " in s and " start (" in s)
 ]
 # The real applications the package depends on, by process, and what the
 # real-install checks leave behind: saved text files, the terminal's file and
@@ -60,9 +64,22 @@ texts = {
     for p in saved
     if p.stat().st_size <= 4096
 }
+# A GTK application publishes each open window on the session bus
+# (/org/gnome/<App>/window/<n>). A process alone is not a window: a service
+# started over D-Bus may never show one. Never start a service to ask.
+windows = {}
+for app in ("TextEditor", "Nautilus"):
+    tree = subprocess.run(
+        ["busctl", "--user", "--auto-start=no", "--list", "tree", f"org.gnome.{app}"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    ).stdout.split()
+    windows[app] = sum(1 for p in tree if p.startswith(f"/org/gnome/{app}/window/"))
 sites = home / "sites.log"
 world = dict(
     procs=procs,
+    windows=windows,
     texts=texts,
     hello=(home / "hello").exists(),
     files=sorted(str(p.relative_to(home)) for p in saved),

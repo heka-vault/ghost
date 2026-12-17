@@ -107,6 +107,10 @@ reset)
     qemu-img create -f qcow2 -F qcow2 -b "$root/clean.qcow2" run.qcow2
     boot run.qcow2
     remote 'systemctl is-active gdm && sudo eglinfo -B 2>/dev/null | grep -m1 "OpenGL ES profile renderer" && test -c /dev/snd/pcmC0D0c && test -c /dev/snd/pcmC0D0p' ;;
+resume)
+    # Boot the last run's disk as it was left, to inspect it. The next run resets it.
+    stop
+    boot run.qcow2 ;;
 stop) stop ;;
 destroy)
     stop
@@ -116,5 +120,5 @@ key) monitor human-monitor-command "$2" ;;
 shot) python3 "$here/screenshot.py" "${2:?absolute png path}" ;;
 play) paplay -d mic "$2" ;;
 record) exec parec -d speaker.monitor --file-format=wav "$2" ;;
-*) echo 'vm create|reset|stop|destroy|ssh|shot|play|record' >&2; exit 2 ;;
+*) echo 'vm create|reset|resume|stop|destroy|ssh|shot|play|record' >&2; exit 2 ;;
 esac

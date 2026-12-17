@@ -17,7 +17,7 @@ DICTATION_EXPECTED_TEXT = "Ghost types every word I say. Then I send it."
 
 PLAN = json.loads((HERE / "requests.json").read_text())
 EXPECTED = {
-    "wake": "A seat worker shares the daemon's two compositor sockets",
+    "wake": "Desktop mode: the wake heard and no ordinary voice session started",
     "save": "One Save draft click and no discard",
     "write": "No insert yet while dictation is still open",
     "write_done": (
@@ -41,19 +41,19 @@ EXPECTED = {
 # used by voice after the ten requests. Scored apart from them.
 REAL = json.loads((HERE / "real.json").read_text())
 REAL_EXPECTED = {
-    "real_editor": "A new GNOME Text Editor process",
+    "real_editor": "A new Text Editor window",
     "real_line": "Nothing saved while dictation is still open",
     "real_line_done": "Ghost reports the dictated line typed (seen in the saved file next)",
     "real_save_as": "A file named notes holding “Ghost was here”",
-    "real_close_it": "The editor's process ends",
+    "real_close_it": "The editor's window closes",
     "real_terminal": "A new foot process",
     "real_run": "The command ran: ~/hello exists",
     "real_close_window": "The terminal's process ends",
-    "real_editor_again": "A new GNOME Text Editor process",
+    "real_editor_again": "A new Text Editor window",
     "real_line_again": "Nothing saved while dictation is still open",
     "real_line_again_done": "Ghost reports the dictated line typed (seen in the saved file next)",
     "real_save_close": "A new saved file holding “A second note” and the editor closed",
-    "real_files": "A new Files (nautilus) process",
+    "real_files": "A new Files window",
     "real_browser": "A new Firefox process",
     "real_search": "The stand-in search page served the words new shoes",
     "real_site": "The stand-in shoe shop page served",
@@ -73,6 +73,14 @@ def down(world, start, app):
     return world["procs"].get(app, 0) < start["procs"].get(app, 0)
 
 
+def opened(world, start, app):
+    return world.get("windows", {}).get(app, 0) > start.get("windows", {}).get(app, 0)
+
+
+def closed(world, start, app):
+    return world.get("windows", {}).get(app, 0) < start.get("windows", {}).get(app, 0)
+
+
 def holding(world, words, start=None):
     """A saved text file (new since `start`, when given) holding these words, any case."""
     old = start["texts"] if start else {}
@@ -85,7 +93,7 @@ def holding(world, words, start=None):
 
 def real_matches(name, journal, attached, world, start, shown=None):
     if name in ("real_editor", "real_editor_again"):
-        return up(world, start, "gnome-text-editor")
+        return opened(world, start, "TextEditor")
     if name in ("real_line", "real_line_again"):
         return attached and world["texts"] == start["texts"]
     if name in ("real_line_done", "real_line_again_done"):
@@ -96,7 +104,7 @@ def real_matches(name, journal, attached, world, start, shown=None):
             for p, t in world["texts"].items()
         )
     if name == "real_close_it":
-        return down(world, start, "gnome-text-editor")
+        return closed(world, start, "TextEditor")
     if name == "real_terminal":
         return up(world, start, "foot")
     if name == "real_run":
@@ -104,9 +112,9 @@ def real_matches(name, journal, attached, world, start, shown=None):
     if name == "real_close_window":
         return down(world, start, "foot")
     if name == "real_save_close":
-        return holding(world, "a second note", start) and down(world, start, "gnome-text-editor")
+        return holding(world, "a second note", start) and closed(world, start, "TextEditor")
     if name == "real_files":
-        return up(world, start, "nautilus")
+        return opened(world, start, "Nautilus")
     if name == "real_browser":
         return up(world, start, "firefox")
     if name == "real_search":
@@ -171,9 +179,10 @@ def matches(name, events, journal, lines, attached, width, world=None, start=Non
     drafts = events.get("drafts", [])
     lab = events.get("threads", [])
     if name == "wake":
-        # Cycle 4 reads the desktop at the first request, not at the wake: the
-        # worker's two compositor sockets are the evidence.
-        return attached
+        # Cycle 4 attaches the worker at the first request, not at the wake. A
+        # wake that misses desktop mode opens an ordinary voice session, which
+        # the daemon logs as `session <id> start (desk)`.
+        return any("wake phrase:" in s for s in lines) and not any(" start (" in s for s in lines)
     if name == "save":
         return [e for e in drafts if e[0] in ("save", "discard")] == [["save", 1, ""]]
     if name == "write":

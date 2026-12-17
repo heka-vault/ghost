@@ -334,14 +334,26 @@ class VoiceChecks(unittest.TestCase):
         )
 
         def world(**kw):
-            return dict(dict(procs=procs, texts={}, hello=False, files=[], sites=[]), **kw)
+            return dict(
+                dict(procs=procs, windows={}, texts={}, hello=False, files=[], sites=[]), **kw
+            )
 
         start = world()
-        editor = world(procs=dict(procs, **{"gnome-text-editor": 1}))
+        editor = world(windows={"TextEditor": 1})
         done = [["type", "", "done", "receipt", 5]]
         for name, journal, now, before, shown, expected in [
             ("real_editor", [], editor, start, None, True),
             ("real_editor", [], start, start, None, False),
+            # A process without a window is not an open editor.
+            (
+                "real_editor",
+                [],
+                world(procs=dict(procs, **{"gnome-text-editor": 1})),
+                start,
+                None,
+                False,
+            ),
+            ("real_files", [], world(windows={"Nautilus": 1}), start, None, True),
             ("real_line", [], editor, editor, None, True),
             ("real_line", [], world(texts={"notes": "x"}), editor, None, False),
             ("real_line_done", done, editor, editor, None, True),
@@ -369,3 +381,10 @@ class VoiceChecks(unittest.TestCase):
         now = dict(procs={"gnome-calculator": 1})
         self.assertTrue(matches("calculator", {}, [], [], True, 1280, world=now, start=start))
         self.assertFalse(matches("calculator", {}, [], [], True, 1280, world=start, start=start))
+
+    def test_wake_is_desktop_mode_not_an_ordinary_session(self):
+        heard = 'INFO wake phrase: "ghost"'
+        ordinary = "INFO session 0f start (desk)"
+        for lines, expected in [([heard], True), ([heard, ordinary], False), ([], False)]:
+            with self.subTest(lines=lines):
+                self.assertEqual(matches("wake", {}, [], lines, False, 1280), expected)
