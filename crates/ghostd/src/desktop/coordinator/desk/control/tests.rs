@@ -71,6 +71,7 @@ fn said(words: &str, written: &str, pause: f64, literal: bool) -> Said<'static> 
         written: Box::leak(written.to_owned().into_boxed_str()),
         pause: Some(Duration::from_secs_f64(pause)),
         literal,
+        named_before: false,
     }
 }
 
@@ -97,7 +98,13 @@ fn the_local_rule_reads_intent_from_the_words_and_their_context() {
         ("Stop.", T, 0.2, true, Text),
         // Quotation, continuation and mentions are text.
         ("He said, “stop dictating.”", T, 1.0, true, Text),
-        ("stop dictating the agenda.", "I told him to", 0.3, true, Text),
+        (
+            "stop dictating the agenda.",
+            "I told him to",
+            0.3,
+            true,
+            Text,
+        ),
         ("I told him to stop dictating terms.", T, 0.4, true, Text),
         ("Good news, the parts arrived.", T, 1.0, false, Text),
         ("Go.", T, 1.0, true, Text),
@@ -165,9 +172,7 @@ impl Jev for Engine {
             .push(serde_json::from_str(state[0].as_str().unwrap()).unwrap());
         tokio::time::sleep(self.delay).await;
         assert_eq!(questions.keys().collect::<Vec<_>>(), ["writing"]);
-        let (choice, p) = self
-            .answer
-            .ok_or(ghost_core::jev::JevError::Status(503))?;
+        let (choice, p) = self.answer.ok_or(ghost_core::jev::JevError::Status(503))?;
         Ok(
             json!({"answers":{"writing":{"type":"choice","choice":choice,"confidence":p,"probabilities":{choice:p}}}}),
         )
@@ -213,17 +218,73 @@ async fn the_engine_decides_and_the_local_rule_covers_its_absence() {
     let stapen = said("Stapen!", "Hello.", 1.5, false);
     for (answer, delay, protected, s, want, by, asked) in [
         // The engine's reading wins when it is sure.
-        (Some(("finish", 0.9)), 90, false, go, Finish, By::Engine, true),
-        (Some(("stop", 0.8)), 90, false, stapen, Stop, By::Engine, true),
+        (
+            Some(("finish", 0.9)),
+            90,
+            false,
+            go,
+            Finish,
+            By::Engine,
+            true,
+        ),
+        (
+            Some(("stop", 0.8)),
+            90,
+            false,
+            stapen,
+            Stop,
+            By::Engine,
+            true,
+        ),
         // Unsure, failed or late: the local rule.
-        (Some(("stop", 0.3)), 90, false, stapen, Text, By::Local, true),
+        (
+            Some(("stop", 0.3)),
+            90,
+            false,
+            stapen,
+            Text,
+            By::Local,
+            true,
+        ),
         (None, 90, false, go, Finish, By::Local, true),
-        (Some(("stop", 0.9)), 900, false, stapen, Text, By::Local, true),
+        (
+            Some(("stop", 0.9)),
+            900,
+            false,
+            stapen,
+            Text,
+            By::Local,
+            true,
+        ),
         // An explicit private recording is never sent; the local rule decides.
-        (Some(("text", 0.9)), 90, false, literal, Finish, By::Private, false),
+        (
+            Some(("text", 0.9)),
+            90,
+            false,
+            literal,
+            Finish,
+            By::Private,
+            false,
+        ),
         // A protected field sends nothing at all.
-        (Some(("stop", 0.9)), 90, true, stapen, Text, By::Private, false),
-        (Some(("text", 0.9)), 90, true, go, Finish, By::Private, false),
+        (
+            Some(("stop", 0.9)),
+            90,
+            true,
+            stapen,
+            Text,
+            By::Private,
+            false,
+        ),
+        (
+            Some(("text", 0.9)),
+            90,
+            true,
+            go,
+            Finish,
+            By::Private,
+            false,
+        ),
     ] {
         let jev = engine(answer, delay);
         let desk = Desk::new(Some(jev.clone()));
@@ -235,10 +296,7 @@ async fn the_engine_decides_and_the_local_rule_covers_its_absence() {
             s.words
         );
         assert_eq!((d.meaning, d.by), (want, by), "{label}");
-        assert!(
-            started.elapsed() <= Duration::from_millis(460),
-            "{label}"
-        );
+        assert!(started.elapsed() <= Duration::from_millis(460), "{label}");
         assert_eq!(!jev.states.lock().unwrap().is_empty(), asked, "{label}");
     }
 }
@@ -313,6 +371,7 @@ impl Item {
             written: &self.written,
             pause: Some(Duration::from_secs_f64(self.pause)),
             literal: self.literal,
+            named_before: false,
         }
     }
     /// In literal dictation a request is text by the standing rule.
@@ -355,7 +414,12 @@ fn table(name: &str, rows: &[(&Item, Meaning, Meaning)]) -> (usize, usize, usize
     for w in ORDER {
         let cells: Vec<String> = ORDER
             .iter()
-            .map(|g| m.get(&(w as u8, *g as u8)).copied().unwrap_or(0).to_string())
+            .map(|g| {
+                m.get(&(w as u8, *g as u8))
+                    .copied()
+                    .unwrap_or(0)
+                    .to_string()
+            })
             .collect();
         println!("| {w:?} | {} |", cells.join(" | "));
     }
@@ -456,10 +520,8 @@ fn hear_the_writing_set() {
         for item in plan["items"].as_array().unwrap() {
             let text = item["said"].as_str().unwrap();
             let pcm = speaker.render(text).unwrap().pcm;
-            let vad = VadAnalyzer::new(
-                Silero::load(&s.silero_model).unwrap(),
-                VadParams::default(),
-            );
+            let vad =
+                VadAnalyzer::new(Silero::load(&s.silero_model).unwrap(), VadParams::default());
             let mut stt = ParakeetStt::new(model.clone(), Some(vad), VadParams::default(), 0.0);
             let segments = rt.block_on(async {
                 let (o, mut rx) = Out::capture();
@@ -545,6 +607,21 @@ async fn writing_set_live_engine() {
         &both,
     );
     misses(&both);
+    // How often the engine is unsure and its top choice disagrees with the
+    // local rule about whether writing goes on: the "unclear" case.
+    let unclear = items
+        .iter()
+        .zip(&answers)
+        .filter(|(item, a)| {
+            let c = a["confidence"].as_f64().unwrap_or(1.0);
+            let top_text = a["choice"] == "Text";
+            !item.literal && c < SURE && top_text != (local(&item.said()) == Meaning::Text)
+        })
+        .count();
+    println!(
+        "\nUnsure, with the engine's top choice and the local rule on different sides of text or control: {unclear} of {}.",
+        items.len()
+    );
     times.sort_by(f64::total_cmp);
     let pct = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
     println!(

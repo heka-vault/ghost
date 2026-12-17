@@ -22,9 +22,9 @@ mod meeting;
 mod snapshot;
 use crate::desktop::output as answers;
 use crate::desktop::world;
-use intent::Scope;
 #[cfg(test)]
 pub(super) use control::fixture_answer as fixture_writing;
+use intent::Scope;
 #[cfg(test)]
 pub(super) use intent::{fixture_intent, intent_key};
 #[cfg(test)]

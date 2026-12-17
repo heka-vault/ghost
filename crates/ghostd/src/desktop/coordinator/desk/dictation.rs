@@ -230,7 +230,18 @@ fn suffix(words: &str) -> Option<(&str, Meaning)> {
                 i
             };
             let payload = words[..cut].trim_end();
-            return Some((if control::name_only(payload) { "" } else { payload }, end));
+            // A name, or a lead word before a comma ("Okay, that's all."),
+            // belongs to the control, not the text.
+            let lead =
+                c == ',' && ghost_infer::wake::OPENING_LEAD.contains(&normal(payload).as_str());
+            return Some((
+                if lead || control::name_only(payload) {
+                    ""
+                } else {
+                    payload
+                },
+                end,
+            ));
         }
     }
     None
@@ -244,9 +255,9 @@ pub(super) fn finish(words: &str) -> bool {
         written: "",
         pause: Some(control::PAUSE),
         literal: true,
+        named_before: false,
     };
-    control::local(&alone) == Meaning::Finish
-        || matches!(suffix(words), Some((_, Meaning::Finish)))
+    control::local(&alone) == Meaning::Finish || matches!(suffix(words), Some((_, Meaning::Finish)))
 }
 
 impl Dictation {
@@ -317,6 +328,7 @@ pub(super) fn replay_insert(segments: &[&str]) -> Option<String> {
                     written: d.written(),
                     pause: Some(control::PAUSE),
                     literal: true,
+                    named_before: false,
                 };
                 let m = control::local(&said);
                 d.settle(if m == Meaning::Text { piece } else { "" }, m, false)
@@ -418,6 +430,8 @@ impl Desk {
                     written: d.written(),
                     pause,
                     literal: true,
+                    named_before: quick
+                        && control::name_only(d.written().get(d.last..).unwrap_or_default()),
                 };
                 let decision = self.writing(controls.world(), &said).await;
                 self.decided = Some(decision);
@@ -564,13 +578,19 @@ mod tests {
         for (parts, expected) in [
             // The name, heard as its own piece just before the control,
             // goes with it however it was misheard.
-            (&[("Ghosts", Q), ("Stop dictating.", Q)][..], Insert("Hello.")),
+            (
+                &[("Ghosts", Q), ("Stop dictating.", Q)][..],
+                Insert("Hello."),
+            ),
             (&[("Goes.", Q), ("End dictation.", Q)], Insert("Hello.")),
             (&[("Coast.", Q), ("Done dictating.", Q)], Insert("Hello.")),
             (&[("Good.", Q), ("Stop dictating.", Q)], Insert("Hello.")),
             (&[("Go.", Q), ("Stop dictating.", Q)], Insert("Hello.")),
             // After a pause a short word is the person's own text.
-            (&[("Good.", Q), ("Stop dictating.", P)], Insert("Hello. Good.")),
+            (
+                &[("Good.", Q), ("Stop dictating.", P)],
+                Insert("Hello. Good."),
+            ),
             (&[("Go.", Q), ("Stop dictating.", P)], Insert("Hello. Go.")),
             // The name is evidence, never a requirement.
             (&[("Go stop dictating.", P)], Insert("Hello.")),
@@ -581,7 +601,10 @@ mod tests {
             (&[("That's all!", Q)], Insert("Hello.")),
             (&[("Hey Ghost, that’s all.", Q)], Insert("Hello.")),
             (&[("Okay, that's all.", P)], Insert("Hello.")),
-            (&[("Okay. Ghost, stop dictating.", Q)], Insert("Hello. Okay.")),
+            (
+                &[("Okay. Ghost, stop dictating.", Q)],
+                Insert("Hello. Okay."),
+            ),
             (
                 &[("Text with café. Ghost, stop dictating.", Q)],
                 Insert("Hello. Text with café."),
@@ -592,7 +615,10 @@ mod tests {
             ),
             // Mentions, quotations and continuations are text.
             (
-                &[("I told him to stop dictating terms.", Q), ("End dictation.", P)],
+                &[
+                    ("I told him to stop dictating terms.", Q),
+                    ("End dictation.", P),
+                ],
                 Insert("Hello. I told him to stop dictating terms."),
             ),
             (
@@ -600,7 +626,11 @@ mod tests {
                 Insert("Hello. I told him to stop dictating."),
             ),
             (
-                &[("Ghosts", Q), ("are stories.", Q), ("Ghost, stop dictating.", P)],
+                &[
+                    ("Ghosts", Q),
+                    ("are stories.", Q),
+                    ("Ghost, stop dictating.", P),
+                ],
                 Insert("Hello. Ghosts are stories."),
             ),
             (

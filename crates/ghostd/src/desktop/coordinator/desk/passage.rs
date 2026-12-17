@@ -293,7 +293,7 @@ impl Desk {
     /// Whether this sentence introduces a passage to be written next.
     async fn passage_kind(&self, words: &str, d: &world::Desktop) -> Option<String> {
         let make = || self.observation(d.serial, u64::MAX);
-        let criteria = json!({"intro":"The speaker is introducing a passage they will speak NEXT to be written in a text box. This sentence itself supplies no content.",
+        let criteria = json!({"intro":"The speaker is introducing a passage they will speak NEXT to be written in a text box, for example announcing what they are about to write. This sentence itself supplies no content.",
             "request":"All other speech, including requests containing the text to write, literal text, descriptions, commands and ordinary conversation."});
         make().select(self.jev.as_deref()?,json!({"words":words,"in_draft":false,"field":d.field.is_some()}),
             "passage","Decide whether this is dictation or a desktop request. A short standalone editing, window or delivery command after a complete passage is a desktop request. Quoted sentences and directions to a recipient remain message content.",criteria,make).await
@@ -443,6 +443,7 @@ impl Desk {
                 written: &p.text.0,
                 pause: p.ended.map(|at| heard.began.saturating_duration_since(at)),
                 literal: false,
+                named_before: false,
             };
             let decided = self.writing(controls.world(), &said).await;
             self.decided = Some(decided);
@@ -778,10 +779,28 @@ mod tests {
             ("Stop dictating.", 1.5, None, Endpoint::Consumed, Finish),
             ("Okay, that's all.", 1.2, None, Endpoint::Consumed, Finish),
             ("Open Files.", 1.6, None, Endpoint::Route, Request),
-            ("Save it as heating.", 1.6, Some(("request", 0.9)), Endpoint::Route, Request),
+            (
+                "Save it as heating.",
+                1.6,
+                Some(("request", 0.9)),
+                Endpoint::Route,
+                Request,
+            ),
             ("Stapen!", 1.5, Some(("stop", 0.8)), Endpoint::Stop, Stop),
-            ("Ghost, throw all of that away.", 1.3, Some(("cancel", 0.9)), Endpoint::Consumed, Cancel),
-            ("I told him to stop dictating terms.", 0.4, None, Endpoint::Consumed, Text),
+            (
+                "Ghost, throw all of that away.",
+                1.3,
+                Some(("cancel", 0.9)),
+                Endpoint::Consumed,
+                Cancel,
+            ),
+            (
+                "I told him to stop dictating terms.",
+                0.4,
+                None,
+                Endpoint::Consumed,
+                Text,
+            ),
             ("Stapen!", 1.5, None, Endpoint::Consumed, Text),
         ] {
             let label = format!("{words:?} after {pause} s, engine {answer:?}");
@@ -807,7 +826,10 @@ mod tests {
             };
             let tail: &[Composed] = match meaning {
                 Finish | Request => &[report, finished],
-                Stop | Cancel => &[Composed { ended: true, ..report }],
+                Stop | Cancel => &[Composed {
+                    ended: true,
+                    ..report
+                }],
                 Text => &[report],
             };
             for r in [report, report].iter().chain(tail) {
@@ -815,8 +837,11 @@ mod tests {
             }
             desk.passage = Some(Passage::begin(&mut seat, false).await.unwrap());
             assert_eq!(
-                desk.passage_endpoint(&mut seat, &heard("Meet Alex at noon to review the checklist."))
-                    .await,
+                desk.passage_endpoint(
+                    &mut seat,
+                    &heard("Meet Alex at noon to review the checklist.")
+                )
+                .await,
                 Ok(Endpoint::Consumed),
                 "{label}"
             );
@@ -824,7 +849,11 @@ mod tests {
             let got = desk.passage_endpoint(&mut seat, &heard(words)).await;
             assert_eq!(got, Ok(want), "{label}");
             assert_eq!(desk.decided.map(|d| d.meaning), Some(meaning), "{label}");
-            assert!(seat.script.is_empty(), "{label}: {} replies left", seat.script.len());
+            assert!(
+                seat.script.is_empty(),
+                "{label}: {} replies left",
+                seat.script.len()
+            );
             match meaning {
                 Text => {
                     let p = desk.passage.as_ref().expect("still writing");
@@ -872,6 +901,7 @@ mod tests {
                 written: "a secret",
                 pause: Some(Duration::from_secs(2)),
                 literal: false,
+                named_before: false,
             };
             let d = desk.writing(seat.world(), &said).await;
             assert_eq!(d.by, control::By::Private, "{words}");

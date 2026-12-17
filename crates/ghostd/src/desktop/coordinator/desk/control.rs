@@ -57,6 +57,8 @@ pub(super) struct Said<'a> {
     pub pause: Option<Duration>,
     /// Explicit literal dictation: requests are text by the standing rule.
     pub literal: bool,
+    /// The piece just before was only the name, in the same breath.
+    pub named_before: bool,
 }
 
 const FINISH: &[&str] = &[
@@ -77,6 +79,11 @@ const FINISH: &[&str] = &[
     "im done",
     "i am done",
     "i m finished",
+    "i am finished",
+    "finished",
+    "done",
+    "that s it",
+    "we re done",
 ];
 
 const CANCEL: &[&str] = &[
@@ -85,17 +92,28 @@ const CANCEL: &[&str] = &[
     "cancel the dictation",
     "cancel writing",
     "discard dictation",
+    // How the recogniser writes "cancel dictation" said quickly.
+    "canceled dictation",
+    "cancelled dictation",
 ];
 
 const STOP: &[&str] = &["stop", "stop stop", "stop now", "cancel"];
 
 const DANGLING: &[&str] = &[
     "and", "so", "then", "the", "a", "an", "to", "into", "with", "from", "my", "of", "on", "or",
-    "him", "her", "them", "you", "me", "us", "that", "for", "said", "says", "say", "told",
-    "asked", "but", "because", "was", "is", "are", "be",
+    "him", "her", "them", "you", "me", "us", "that", "for", "said", "says", "say", "told", "asked",
+    "but", "because", "was", "is", "are", "be",
 ];
 
+/// Words that may follow a control without changing it.
+const AFTER: &[&str] = &["now", "thanks", "thank you", "please", "here", "for now"];
+
 fn table(rest: &str) -> Option<Meaning> {
+    let rest = AFTER
+        .iter()
+        .find_map(|w| rest.strip_suffix(w).map(str::trim_end))
+        .filter(|r| !r.is_empty() && !STOP.contains(r))
+        .unwrap_or(rest);
     if FINISH.contains(&rest) {
         Some(Meaning::Finish)
     } else if CANCEL.contains(&rest) {
@@ -137,7 +155,9 @@ pub(super) struct Facts {
 
 fn quoted(words: &str) -> bool {
     let w = words.trim();
-    w.starts_with(['"', '“', '‘', '\'']) || w.trim_end_matches(['.', '!', '?']).ends_with(['"', '”', '’'])
+    w.starts_with(['"', '“', '‘', '\''])
+        || w.trim_end_matches(['.', '!', '?'])
+            .ends_with(['"', '”', '’'])
 }
 
 /// The name, misheard or not, at the start of the utterance only.
@@ -165,6 +185,17 @@ pub(super) fn facts(said: &Said<'_>) -> Facts {
         control = Some(m);
         extra = true;
     }
+    if control.is_none() && plain.split_whitespace().count() <= 6 {
+        // A short utterance with a whole ending as one of its clauses:
+        // "That's it, I'm done.", "Never mind. Cancel the dictation."
+        control = said
+            .words
+            .split([',', '.', ';', '!', '?', '…', '—'])
+            .map(normal)
+            .filter_map(|c| table(&after_name(&c).unwrap_or(c)))
+            .find(|m| *m != Meaning::Stop);
+        extra = control.is_some();
+    }
     let written = normal(said.written);
     let open = !said.written.trim().is_empty()
         && !said
@@ -183,7 +214,7 @@ pub(super) fn facts(said: &Said<'_>) -> Facts {
         .is_some_and(char::is_lowercase);
     let short = said.pause.is_none_or(|p| p < PAUSE);
     Facts {
-        name_like_first: named.is_some(),
+        name_like_first: named.is_some() || said.named_before,
         quoted: quoted(said.words),
         continues_sentence: dangling || (short && (open || first_lower)),
         ends_mid_sentence: open || dangling,
@@ -208,6 +239,7 @@ pub(super) fn exact(words: &str) -> Option<Meaning> {
         written: "",
         pause: None,
         literal: true,
+        named_before: false,
     });
     f.control
         .filter(|m| !f.extra && (*m != Meaning::Stop || f.name_like_first))
@@ -293,14 +325,14 @@ pub(super) fn state(said: &Said<'_>, f: &Facts) -> Option<Value> {
     }))
 }
 
-const INSTRUCTIONS: &str = "Ghost is writing what the person says into a text box. Every word is spoken to Ghost, and the speech recogniser often mishears it. What does words mean here? The text written so far is not shown: ends_mid_sentence says whether it stops in the middle of a sentence, continues_sentence whether words pick it up. A word that sounds like the name Ghost first (name_like_first) is evidence of a control, but the name is often misheard (Go, Coast, Ghosts) or left out. Content that continues an unfinished sentence, quotes or reports what someone said, or merely mentions stopping is text. A short utterance standing alone after a pause that is a way of ending, discarding or halting the writing, even misheard, is that control.";
+const INSTRUCTIONS: &str = "Ghost is writing what the person says into a text box. Every word is spoken to Ghost, and the speech recogniser often mishears it. What does words mean here? The text written so far is not shown: ends_mid_sentence says whether it stops in the middle of a sentence, continues_sentence whether words pick it up. A word that sounds like the name Ghost first (name_like_first) is evidence of a control, but the name is often misheard (Go, Coast, Ghosts) or left out. A short utterance standing alone after a pause that is a way of ending, discarding or halting the writing, even misheard, is that control. A sentence that says more after the ending words (That's all we know so far), quotes or reports what someone said, picks up an unfinished sentence, or is a short reply like Okay or Thanks is text.";
 
 pub(super) fn criteria(literal: bool) -> Value {
     let mut c = json!({
         "text": "More words to write: content that continues or adds to the text, including quoted or reported speech that mentions stopping or dictating.",
-        "finish": "The person is done writing and keeps the text: stop dictating, done dictating, that's all, I'm done, possibly misheard.",
+        "finish": "The person is done writing and keeps the text: stop dictating, stop writing, done dictating, end dictation, that's all, I'm done, possibly misheard.",
         "cancel": "The person wants the dictation thrown away: cancel dictation, discard it.",
-        "stop": "A bare halt said on its own, such as Stop or Stop now, possibly misheard.",
+        "stop": "A bare halt with nothing about writing, such as Stop or Stop now, possibly misheard.",
     });
     if !literal {
         c["request"] = json!(
@@ -339,7 +371,9 @@ pub(super) async fn ask(jev: &dyn Jev, said: &Said<'_>) -> Option<(Meaning, f64)
     let row = &answer["answers"]["writing"];
     let choice = row["choice"].as_str()?;
     criteria.get(choice)?;
-    let confidence = row["confidence"].as_f64().filter(|c| (0.0..=1.0).contains(c))?;
+    let confidence = row["confidence"]
+        .as_f64()
+        .filter(|c| (0.0..=1.0).contains(c))?;
     let p = row["probabilities"][choice].as_f64().unwrap_or(confidence);
     Some((meaning(choice)?, confidence.min(p)))
 }
@@ -355,8 +389,7 @@ impl Desk {
         desktop: Option<Arc<world::Desktop>>,
         said: &Said<'_>,
     ) -> Decided {
-        let private =
-            said.literal || desktop.is_none_or(|d| d.field.is_none_or(|f| f.protected));
+        let private = said.literal || desktop.is_none_or(|d| d.field.is_none_or(|f| f.protected));
         let engine = match self.jev.as_deref() {
             Some(jev) if !private => ask(jev, said).await,
             _ => None,
@@ -407,10 +440,7 @@ pub(in crate::desktop::coordinator) fn fixture_answer(state: &Value) -> &'static
     }
     // A standalone command in a draft: the rig's own requests.
     let verb = plain.split_whitespace().next().unwrap_or_default();
-    if paused
-        && plain.split_whitespace().count() <= 8
-        && FIXTURE_VERBS.contains(&verb)
-    {
+    if paused && plain.split_whitespace().count() <= 8 && FIXTURE_VERBS.contains(&verb) {
         return "request";
     }
     "text"
@@ -424,7 +454,10 @@ const FIXTURE_VERBS: &[&str] = &[
 
 #[cfg(test)]
 fn near_stop(word: &str) -> bool {
-    word.starts_with("st") && word.len() <= 7 && word.contains(['o', 'a']) && word.ends_with(['p', 'n'])
+    word.starts_with("st")
+        && word.len() <= 7
+        && word.contains(['o', 'a'])
+        && word.ends_with(['p', 'n'])
 }
 
 #[cfg(test)]
