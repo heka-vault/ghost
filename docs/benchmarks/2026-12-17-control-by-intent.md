@@ -19,8 +19,10 @@ natural draft, a request handed to the normal request path
 
 - **Natural draft** (the passage path, words shown live as they are spoken):
   one closed question, `writing`, to the decision engine per utterance after
-  the first. The answer counts at confidence 0.5 or above. Otherwise, after a
-  timeout of 450 ms, or on an error, the local rule decides.
+  the first. The answer counts at confidence 0.5 or above. One exception: an
+  unsure Stop counts when the lone word is also shaped like "stop" and came
+  after a pause, so two weak signals agree. Otherwise, after a timeout of
+  450 ms, or on an error, the local rule decides.
 - **Literal dictation** ("Write this…", the words buffered and inserted once):
   this is an explicit private recording under ADR 0082 as amended on
   17 December, so nothing is sent. The local rule alone decides.
@@ -41,6 +43,7 @@ natural draft, a request handed to the normal request path
 | `continues_sentence` | the written text was left mid-sentence and this picks it up quickly | boolean |
 | `ends_mid_sentence` | the written text ends without a sentence end or on a word like "to" | boolean |
 | `nothing_written` | nothing written yet in this passage | boolean |
+| `sounds_like_stop` | a lone word shaped like "stop" ("Stap", "Stapen", "Stomp") | boolean |
 | `pause_seconds` | silence before it | to 0.1 s, at most 30 |
 
 The written text itself, partial speech, and anything in literal dictation
@@ -112,8 +115,8 @@ text.
 |---|---|---|---|
 | Today's phrase rule | 122 of 220 | 97 | 1 |
 | The new local rule alone | 178 of 220 | 39 | 3 |
-| The engine alone (every item asked as a draft) | 203 of 220 | 14 | 3 |
-| As built: the engine in drafts with the local rule behind it, the local rule in literal dictation | **204 of 220** | **15** | **1** |
+| The engine alone (every item asked as a draft) | 202 of 220 | 13 | 5 |
+| As built: the engine in drafts with the local rule behind it, the local rule in literal dictation | **204 of 220** | **14** | **2** |
 
 Today's rule is the old phrase matcher only. In a draft the old path also
 asked the engine whether an addressed utterance was a request, but the
@@ -143,20 +146,20 @@ offline fixture engines never answered that question.
 
 | wanted \ decided | text | finish | cancel | stop | request |
 |---|---|---|---|---|---|
-| Text | 90 | 0 | 0 | 1 | 2 |
-| Finish | 4 | 59 | 0 | 0 | 0 |
+| Text | 88 | 0 | 0 | 2 | 3 |
+| Finish | 5 | 58 | 0 | 0 | 0 |
 | Cancel | 1 | 0 | 11 | 0 | 0 |
-| Stop | 4 | 0 | 0 | 9 | 0 |
+| Stop | 2 | 0 | 0 | 11 | 0 |
 | Request | 5 | 0 | 0 | 0 | 34 |
 
 ### As built
 
 | wanted \ decided | text | finish | cancel | stop | request |
 |---|---|---|---|---|---|
-| Text | 92 | 0 | 0 | 1 | 0 |
-| Finish | 4 | 59 | 0 | 0 | 0 |
+| Text | 91 | 0 | 0 | 2 | 0 |
+| Finish | 5 | 58 | 0 | 0 | 0 |
 | Cancel | 2 | 0 | 10 | 0 | 0 |
-| Stop | 4 | 0 | 0 | 9 | 0 |
+| Stop | 2 | 0 | 0 | 11 | 0 |
 | Request | 5 | 0 | 0 | 0 | 34 |
 
 The 16 it still gets wrong:
@@ -164,28 +167,32 @@ The 16 it still gets wrong:
 - **Literal dictation, local only (5).** "Ghost and dictation." three times,
   "Danny.", and "Never mind Cancel the dictation." (the recogniser dropped the
   full stop, so the clause rule did not see two clauses).
-- **Misheard Stop (4).** "Stapen." twice (one from the fleet check), "Zdoby.",
-  and "Goes to Stomp.". The engine's top choice for "Stapen" was stop, at
-  0.37 in the first run, under the 0.5 floor.
-- **Requests the engine read as text (5).** "Make the purple elephant dance
-  on the ceiling." four times; it is arguably a sentence. "Save air as
-  hearing." once.
-- **Ghost, throw all of that away (1)**, read as text.
-- **"stop." after "I told him to", 0.3 s later (1)**, read as Stop. In a
-  draft the local Stop goes first anyway.
+- **Misheard endings in a draft (4).** "Dan dictering.", "Zdoby.", "Goes to
+  Stomp." and "Ghosts throw all of that away.". All four were written as text.
+- **Requests read as text (5).** "Make the purple elephant dance on the
+  ceiling." four times; it is arguably a sentence. "Save air as hearing."
+  once.
+- **"stop." after "I told him to", 0.3 s later (2)**, read as Stop. In a
+  draft the local Stop takes a plain "Stop." first anyway.
 
-**Caveat:** the question's wording was revised once after the first live run
-on this same set. The first wording scored 180 alone and 198 as built (8
-ended mid-text: "That's all we know so far.", "Okay.", "Thanks."). The
-revision added that a sentence saying more after the ending words, a short
-reply and a quotation are text, and put "stop writing" under finish. No
-held-out set was kept, so the second score is optimistic.
+**Caveat:** the question was revised twice on this same set, so the final
+score is optimistic; no held-out set was kept.
+
+- The first wording scored 180 alone and 198 as built, with 8 ended
+  mid-text ("That's all we know so far.", "Okay.", "Thanks.").
+- The second added that a sentence saying more after the ending words, a
+  short reply and a quotation are text, and put "stop writing" under
+  finish. It scored 203 and 204.
+- The third added `sounds_like_stop`, and the rule that an unsure Stop
+  counts when that shape and a pause agree. That came after the live rig
+  heard "Stop." as "Stap." and wrote it. It scored 202 and 204, and the three
+  "Stapen" items, one of them the fleet check's, became Stop.
 
 ### The unclear case
 
-In 14 of 220 the engine was unsure (under 0.5). In 7 of 220 it was unsure
-and its top choice was on the other side of text or control from the local
-rule. In most of those the truth was text ("Thanks.", "Okay.", "I'm done
+In the second run the engine was unsure (under 0.5) in 14 of 220. In 7 of
+those its top choice was on the other side of text or control from the local
+rule. In the final run the figures were 8 and 3. In most of those the truth was text ("Thanks.", "Okay.", "I'm done
 with the budget review."). Only one was a missed control ("Stapen"). Asking
 "Stop writing?" there would interrupt correct writing six times for each
 time it helped, so no question was built. Unclear falls back to the local
@@ -195,8 +202,8 @@ draft stay provisional until that decision, so nothing is committed before it.
 ## Timings
 
 - **Spoken to decided:** the engine's round trip for one decision, measured
-  over the 220 live questions, was **89 ms median, 130 ms p90, 212 ms at
-  most**. No question timed out. The local rule takes microseconds. The
+  over the 220 live questions, was **80 ms median, 104 ms p90, 213 ms at
+  most** (the earlier runs: 89 and 92 ms median). No question timed out. The local rule takes microseconds. The
   decision waits for the final words, so spoken to decided is the
   recogniser's final read plus that round trip.
 - **Spoken to shown:** unchanged. Partial words still go straight to the
@@ -253,3 +260,53 @@ was reworded; the three other openings in the live test pass. The opening is
 the same kind of decision but a separate question; it is not fixed here.
 Folding it into the writing question, as a choice made before writing starts,
 is the next step.
+
+## The rig: what reached the document
+
+`tools/desktop-access/e2e/run.sh` with seven new scenarios
+(`tools/desktop-access/day/scenarios/traps/writing-*.toml`). Each uses Kokoro
+speech, Parakeet, the seat worker on SwayFX and the doc editor fixture, with
+accessibility off. Each starts writing with "Replace the notes with Meet Alex
+at noon to review the checklist." and then says the lines below. The rows
+come from the offline run on commit `8373da55` (the fixture engine) and the
+live run on the same commit (TypeSafe direct). Both ran after the pause fix
+and before `sounds_like_stop`.
+
+| scenario | said | heard | decision (offline / live) | the document after |
+|---|---|---|---|---|
+| 02 misheard name | Go stop dictating. | Go stop dictating. | finish / finish at 0.86 | `Meet Alex at noon to review the checklist. The heating engineer comes on Thursday.` |
+| 03 no name | Stop dictating. | Stop dictating. | finish / finish | same, nothing of the control |
+| 05 the name | Ghost, stop dictating. | Ghost stop dictating. | finish / finish | `… I told him to stop dictating terms.` (the text mention kept once) |
+| 05 text mention | I told him to stop dictating terms. | the same | text / text | written once |
+| 06 requests | Save it as heating. | the same | request / request at 0.66 | not written; the request path saved the document |
+| 06 requests | Open Files. | Open files. | a normal request | not written |
+| 04 lone Stop, offline | Stop. | Stop. | the local Stop | `… comes on Thursday.`; "The boiler needs a new valve." afterwards not written |
+| 04 lone Stop, live | Stop. | **Stap.** | text (stop at 0.26, unsure) | **`… Thursday. Stap. The boiler needs a new valve.`** |
+| 07 natural opening, offline | I'm going to write a short note about the heating. / The engineer comes on Thursday. / Okay, that's all. | the same | opening: intro / text / finish | `Draft agenda for Friday standup. The engineer comes on Thursday.` |
+| 07 natural opening, live | the same | the same | the engine abstained on the opening | nothing written (the known gap above) |
+
+The live "Stap." row reproduces the fleet failure. It is why
+`sounds_like_stop` was added. That change is proven on the set and in unit
+tests, but **not yet in the rig**.
+
+writing-01, the first scenario of each run, failed at its first step in all
+three runs. The very first request of a rig session ("Replace the notes
+with …") went to the request path and was refused, with no `focus field`
+step, so no draft began. The same step starts a draft in every later
+scenario. This happens before any writing decision is made; it looks like
+the desktop model not being ready for the first request, and it needs its
+own look.
+
+The scorer's "0 of 7 tasks" for these runs comes from my scenario
+declarations, not from wrong text. For example, "Save it as heating."
+really saved the document, which the scenario did not declare, so the scorer
+counted it as an unrequested change. The table above is read from the
+fixture's own state after each step.
+
+Spoken to shown in the rig: words appear in the field while the sentence
+is still being spoken. The first two words of each sentence were in the
+field 0.77 to 1.25 s before its last syllable ("The heating engineer comes on
+Thursday.": −0.82 s). The decision landed 0.36 to 0.59 s after the last
+syllable: the recogniser's final read, then the engine. A control such as
+"Go stop dictating." showed provisionally (−0.29 s) and was withdrawn
+before it was committed.
