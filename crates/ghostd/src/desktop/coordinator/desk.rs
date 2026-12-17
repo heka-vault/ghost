@@ -1433,6 +1433,10 @@ pub(super) async fn listen(
     let mut switch = tokio::time::interval(Duration::from_secs(2));
     switch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     desk.warm(controls).await;
+    // A trace already on is followed from the first word, not the first tick.
+    if rec.enabled() {
+        follow(desk, controls).await;
+    }
     // The first request needs the desktop model (focus, a text field). In
     // Ghost's session the seat worker starts now, not on that request.
     let _ = controls.ready(READY).await;
