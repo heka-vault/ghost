@@ -56,7 +56,12 @@ class Host:
     busy_if: list[str] = field(default_factory=list)
     timing: bool = False
     render_node: str = "/dev/dri/renderD128"
-    software: bool = False  # no render node: Mesa's llvmpipe in the container
+    # No render node in the container: Mesa's llvmpipe only. SwayFX cannot start
+    # so (it needs a DRM device); the plain Sway build (--base sway) can.
+    software: bool = False
+    # The render node is passed but Mesa renders in software (llvmpipe), as on
+    # a machine whose only DRM device is the kernel's virtual vgem.
+    llvmpipe: bool = False
     extra_docker: list[str] = field(default_factory=list)
 
     @property
@@ -201,6 +206,12 @@ true
     )
     p.busy = busy_reason(host, p.load, kv.get("busy", ""))
     return p
+
+
+def render_mode(host: Host) -> str:
+    if host.software:
+        return "no render node, llvmpipe"
+    return "render node, llvmpipe" if host.llvmpipe else "render node, GPU"
 
 
 def busy_reason(host: Host, load: float, process: str) -> str:
@@ -407,15 +418,20 @@ def build_payload(cfg: Config, rev: str) -> dict:
     return meta
 
 
-def build_prefix(cfg: Config, meta: dict):
+def prefix_name(meta: dict, base: str) -> str:
+    """A prefix folder per compositor tree and base (swayfx, or sway with pixman)."""
+    return meta["fx"] if base == "swayfx" else f"{meta['fx']}-{base}"
+
+
+def build_prefix(cfg: Config, meta: dict, base: str = "swayfx"):
     """The compositor prefix for this compositor tree, built in the build image."""
-    fx = meta["fx"]
+    fx = prefix_name(meta, base)
     local = cfg.scratch / "fx" / fx
     if (local / "bin/sway").exists():
         return
     host = cfg.host(cfg.build_host)
     pay = payload_dir(cfg, meta["commit"])
-    rsync_to(host, pay / "src/compositor", f"fxsrc/{fx}/compositor")
+    rsync_to(host, pay / "src/compositor", f"fxsrc/{meta['fx']}/compositor")
     r = root_of(host)
     image = shlex.quote(cfg.build_image)
     script = f"""
@@ -423,7 +439,8 @@ set -euo pipefail
 rm -rf "{r}/fx/{fx}"
 mkdir -p "{r}/fx/{fx}"
 docker run --rm --user "$(id -u):$(id -g)" -e JOBS="$(nproc)" -e HOME=/tmp \\
-    -v "{r}/fxsrc/{fx}":/rig/src:ro -v "{r}/fx/{fx}":/rig/fx \\
+    -e GHOST_BASE={shlex.quote(base)} \\
+    -v "{r}/fxsrc/{meta["fx"]}":/rig/src:ro -v "{r}/fx/{fx}":/rig/fx \\
     -w /rig/src {image} compositor/build /rig/fx --lab
 cd "{r}/fx/{fx}"
 ln -sfn /usr usr
@@ -478,19 +495,21 @@ def plan_for(src: Path, names: list[str], out: Path) -> list[dict]:
 def cmd_prepare(cfg: Config, args):
     meta = build_payload(cfg, args.rev)
     log(f"payload {meta['commit'][:10]}, compositor tree {meta['fx']}")
-    build_prefix(cfg, meta)
+    for base in args.base:
+        build_prefix(cfg, meta, base)
     plan = plan_for(cfg.scratch / "src", [], cfg.scratch / "plan-all.json")
     render_speech(cfg, meta, plan)
     hosts = [h for h in cfg.hosts if not args.hosts or h.name in args.hosts]
-    ship_payload(cfg, meta, hosts)
+    ship_payload(cfg, meta, hosts, [prefix_name(meta, b) for b in args.base])
 
 
-def ship_payload(cfg: Config, meta: dict, hosts: list[Host]):
+def ship_payload(cfg: Config, meta: dict, hosts: list[Host], prefixes: list[str]):
     pay = payload_dir(cfg, meta["commit"])
     for h in hosts:
         t0 = time.monotonic()
         rsync_to(h, pay, f"payload/{meta['commit']}")
-        rsync_to(h, cfg.scratch / "fx" / meta["fx"], f"fx/{meta['fx']}")
+        for fx in prefixes:
+            rsync_to(h, cfg.scratch / "fx" / fx, f"fx/{fx}")
         rsync_to(h, cfg.scratch / "utterances", "utterances")
         log(f"payload on {h.name} in {time.monotonic() - t0:.0f} s")
 
@@ -545,9 +564,9 @@ def docker_command(
     parts += ["-v", f'"{pay}/src":{src}:ro', "-v", f'"{pay}/bin":/rig/payload/bin:ro']
     parts += ["-v", f'"{r}/utterances":/rig/payload/utterances:ro']
     parts += ["-v", f'"{r}/fx/{meta["fx"]}":/rig/fx:ro', "-v", f'"{r}/{out_rel}":{CONTAINER_OUT}']
-    if host.software:
+    if host.software or host.llvmpipe:
         parts += ["-e", "LIBGL_ALWAYS_SOFTWARE=1", "-e", "GALLIUM_DRIVER=llvmpipe"]
-    else:
+    if not host.software:
         parts += ["--device", host.render_node, "--group-add", gid or "render"]
     if host.cpuset:
         parts += ["--cpuset-cpus", host.cpuset]
@@ -753,6 +772,7 @@ def fetch_key() -> str:
 def cmd_run(cfg: Config, args):
     commit = git("rev-parse", "HEAD", cwd=cfg.scratch / "src")
     meta = json.loads((payload_dir(cfg, commit) / "meta.json").read_text())
+    meta = dict(meta, fx=prefix_name(meta, args.base))
     hosts = [cfg.host(n) for n in args.hosts] if args.hosts else list(cfg.hosts)
     run = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = cfg.scratch / "runs" / run
@@ -789,6 +809,8 @@ def cmd_run(cfg: Config, args):
         run=run,
         commit=commit,
         mode="each" if args.each_host else "split",
+        base=args.base,
+        render={h.name: render_mode(h) for h in hosts},
         live=bool(args.live),
         repeat=args.repeat,
         chunk=args.chunk,
@@ -950,7 +972,10 @@ def score_run(cfg: Config, run_dir: Path) -> str:
         f"# Fleet run {run} ({fleet['mode']}, commit {fleet['commit'][:10]})",
         "",
         f"Wall time {fleet['wall_seconds'] / 60:.1f} min on {hosts}; {jev}; "
-        f"repeat {fleet['repeat']}, {fleet['chunk']} scenarios per session.",
+        f"repeat {fleet['repeat']}, {fleet['chunk']} scenarios per session; compositor "
+        f"{fleet.get('base', 'swayfx')}; "
+        + "; ".join(f"{h}: {m}" for h, m in (fleet.get("render") or {}).items())
+        + ".",
         "",
         "| set | tasks | steps passed | wrong | first feedback ms p50 / p95 | "
         "verified ms p50 / p95 |",
@@ -1062,6 +1087,7 @@ def main(argv=None):
     p.add_argument("hosts", nargs="*")
     p = sub.add_parser("prepare")
     p.add_argument("--rev", default="HEAD")
+    p.add_argument("--base", nargs="+", default=["swayfx"], choices=["swayfx", "sway"])
     p.add_argument("--hosts", nargs="*")
     p = sub.add_parser("run")
     p.add_argument("--hosts", nargs="*")
@@ -1069,6 +1095,7 @@ def main(argv=None):
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--chunk", type=int, default=3, help="scenarios per container session")
     p.add_argument("--each-host", action="store_true", help="every host runs the whole set")
+    p.add_argument("--base", default="swayfx", choices=["swayfx", "sway"])
     p.add_argument("--timeout", type=int, default=3600, help="seconds per shard")
     p.add_argument("--busy-wait", type=int, default=30)
     p.add_argument("scenarios", nargs="*")

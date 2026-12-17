@@ -82,6 +82,12 @@ def cfg():
             ["--device", "--network none"],
         ),
         (
+            dict(ssh="x", llvmpipe=True),
+            False,
+            ["LIBGL_ALWAYS_SOFTWARE=1", "--device /dev/dri/renderD128"],
+            [],
+        ),
+        (
             dict(cpuset="8-11", lock="/tmp/l.lock"),
             False,
             ["flock /tmp/l.lock docker run", "--cpuset-cpus 8-11"],
