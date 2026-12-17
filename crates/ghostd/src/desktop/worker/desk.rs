@@ -1768,12 +1768,38 @@ impl Desk {
         let mut closed_dialog = false;
         let mut proof = None;
         let mut after_ns = pressed;
+        // The model the live thread already pushed (on WORLD_CHANGED): no
+        // compositor round trip per pass, which on a slow machine cost a
+        // reply each time and starved the wait for exports.
+        let modelled = |generation: u64| {
+            let old = model_before.as_ref()?;
+            let now = self.live.current()?;
+            (generation == hovered.generation && now.taken_ns > pressed)
+                .then(|| super::super::evidence::model::pressed(old, &now, expected))
+                .flatten()
+                .map(|found| (found, now.taken_ns))
+        };
         while Instant::now() < end {
             let Some(stamp) = self
                 .export(node, after_ns, Duration::from_millis(80), |s| s.commit != 0)
                 .await
             else {
-                break;
+                // No new frame for a while (a page navigating draws nothing
+                // until the next one loads): the effect may still come, from
+                // the model or a later frame, until the bound. A press that
+                // worked and is reported unverified costs more than one that
+                // did nothing taking the bound to say so.
+                if self.capture.closed() {
+                    break;
+                }
+                let generation = self.capture.stamp(node).map_or(0, |s| s.generation);
+                if let Some((found, taken_ns)) = modelled(generation) {
+                    debug(format_args!("click: the model shows {found:?}"));
+                    times.fresh_ns = taken_ns;
+                    proof = Some(found);
+                    break;
+                }
+                continue;
             };
             after_ns = stamp.sample_ns;
             if !parents.is_empty()
@@ -1787,17 +1813,9 @@ impl Desk {
                 closed_dialog = true;
                 break;
             }
-            // The model the live thread already pushed (on WORLD_CHANGED): no
-            // compositor round trip per pass, which on a slow machine cost a
-            // reply each time and starved the wait for exports.
-            if let Some(old) = &model_before
-                && stamp.generation == hovered.generation
-                && let Some(now) = self.live.current()
-                && now.taken_ns > pressed
-                && let Some(found) = super::super::evidence::model::pressed(old, &now, expected)
-            {
+            if let Some((found, taken_ns)) = modelled(stamp.generation) {
                 debug(format_args!("click: the model shows {found:?}"));
-                times.fresh_ns = now.taken_ns;
+                times.fresh_ns = taken_ns;
                 proof = Some(found);
                 break;
             }

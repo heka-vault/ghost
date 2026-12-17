@@ -1220,7 +1220,101 @@ async fn mail_caret(desk: &mut Desk, dir: &Path) {
     let _ = child.kill().await;
 }
 
+/// Three buttons for the effect wait: one that changes the page, one that
+/// loads another page from a server that answers late (no frame for a
+/// while, then a new title, as a form posting to a slow server), one that
+/// does nothing.
+const TIMING: &str = "<!doctype html><html><head><meta charset='utf-8'><title>Press timing (Fixture)</title></head><body style='font:18px sans-serif;margin:16px'><p id='said'>Nothing yet</p><button type='button' style='padding:8px 16px' onclick=\"document.getElementById('said').textContent='Changed '+Date.now()\">Change it</button> <button type='button' style='padding:8px 16px' onclick=\"location.href='/next'\">Go next</button> <button type='button' style='padding:8px 16px'>Do nothing</button></body></html>";
+const TIMING_NEXT: &str = "<!doctype html><html><head><meta charset='utf-8'><title>Next page (Fixture)</title></head><body style='font:18px sans-serif;margin:16px'><p>Arrived</p><button type='button' style='padding:8px 16px' onclick=\"location.href='/'\">Return</button></body></html>";
+
+/// A loopback server for the timing page: `/next` answers after `late`.
+fn timing_server(late: Duration) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let next = String::from_utf8_lossy(&buf[..n]).starts_with("GET /next");
+                if next {
+                    std::thread::sleep(late);
+                }
+                let body = if next { TIMING_NEXT } else { TIMING };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    port
+}
+
+/// Time from the press to the verdict for presses that work and one that
+/// does nothing, through the worker's own click.
+async fn press_timing(desk: &mut Desk, dir: &Path) {
+    let port = timing_server(Duration::from_millis(600));
+    let mut c = App::new("/usr/bin/google-chrome");
+    c.arg(format!(
+        "--user-data-dir={}",
+        dir.join("timing-p").display()
+    ))
+    .args([
+        "--no-sandbox",
+        "--ozone-platform=wayland",
+        "--disable-sync",
+        "--disable-background-networking",
+    ])
+    .args(SWITCHES)
+    .arg("--new-window")
+    .arg(format!("http://127.0.0.1:{port}/"))
+    .kill_on_drop(true);
+    let mut child = c.spawn().unwrap();
+    let wid = window_titled(desk, "Press timing (Fixture)").await;
+    sleep(Duration::from_millis(500)).await;
+    for round in 0..3 {
+        for name in ["change it", "do nothing", "go next", "return"] {
+            let mut press = None;
+            for _ in 0..8 {
+                let _ = desk.look(LookScope::Window(wid)).await;
+                let tickets = desk.view.take().map(|(_, t)| t).unwrap_or_default();
+                press = tickets
+                    .into_iter()
+                    .find(|(_, _, w)| w.to_lowercase().contains(name));
+                if press.is_some() {
+                    break;
+                }
+                sleep(Duration::from_millis(300)).await;
+            }
+            let Some((_, ticket, words)) = press else {
+                println!("lab timing {round} {name}: not read");
+                continue;
+            };
+            let done = desk.click(ticket, &words).await;
+            let ms = done.times.verified_ns.saturating_sub(done.times.input_ns) / 1_000_000;
+            println!(
+                "lab timing {round} {name}: {:?} {:?} press to verdict {ms} ms",
+                done.outcome, done.proof
+            );
+            sleep(Duration::from_millis(900)).await;
+        }
+    }
+    let _ = child.kill().await;
+}
+
 async fn fields(desk: &mut Desk) {
+    if std::env::var("GHOST_LAB_ONLY").is_ok_and(|v| v == "timing") {
+        let dir = std::env::temp_dir().join(format!("ghost-proof-timing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        press_timing(desk, &dir).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
     if std::env::var("GHOST_LAB_ONLY").is_ok_and(|v| v == "mail") {
         let dir = std::env::temp_dir().join(format!("ghost-proof-mail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
