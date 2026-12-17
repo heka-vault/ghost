@@ -1,0 +1,116 @@
+//! No spoken request ends in silence: the listen loop with a fixture Jev and
+//! seat, from the words heard to what is drawn.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::tests::{Judge, Seat, heard};
+use super::{Desk, Mode, listen};
+use crate::daemon::Daemon;
+use crate::desktop::coordinator::{Controls, Feedback};
+use crate::desktop::world::{self, DrawnKind};
+
+#[derive(Default)]
+struct Voice;
+#[async_trait]
+impl Feedback for Voice {
+    async fn say(&mut self, _: &str, _: &Daemon, _: &CancellationToken) -> bool {
+        true
+    }
+    async fn read(
+        &mut self,
+        _: crate::desktop::reader::Command,
+        _: &mut dyn Controls,
+        _: &Daemon,
+        _: &CancellationToken,
+    ) {
+    }
+}
+
+/// One desk session over `said`, two seconds apart. Returns the seat: what
+/// it drew and pressed.
+async fn session(said: &[&str], desktop: world::Desktop) -> (Seat, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
+    let mut seat = Seat::default();
+    seat.label = "Review".into();
+    seat.desktop = Some(Arc::new(desktop));
+    let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+    desk.warmed = true;
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut mode = Mode::Navigation;
+    let mut voice = Voice;
+    let words: Vec<String> = said.iter().map(|s| (*s).to_owned()).collect();
+    let script = async move {
+        for w in words {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tx.send(heard(&w)).await.unwrap();
+        }
+    };
+    tokio::join!(
+        listen(
+            &d, &mut mode, &mut seat, &mut voice, &mut rx, None, &mut desk
+        ),
+        script
+    );
+    (seat, tmp)
+}
+
+const ELEPHANT: &str = "Ghost, make the purple elephant dance on the ceiling.";
+const NOTE: &str = "Heard: \u{201c}make the purple elephant dance on the ceiling\u{201d}. I don't know how to do that.";
+
+/// The held-out gap: a request no reading of which leads anywhere draws the
+/// words heard and says so, then the next request is taken at once.
+#[tokio::test(start_paused = true)]
+async fn a_request_ghost_did_not_understand_draws_the_words_it_heard() {
+    let (seat, _tmp) = session(
+        &[ELEPHANT, "Click Review.", "Exit desktop mode."],
+        world::Desktop::default(),
+    )
+    .await;
+    let notes: Vec<&str> = seat
+        .drawn
+        .iter()
+        .filter(|(k, _)| *k == DrawnKind::Note)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(notes, [NOTE], "{:?}", seat.drawn);
+    assert_eq!(
+        seat.presses.lock().unwrap().len(),
+        1,
+        "the next request ran: {:?}",
+        seat.drawn
+    );
+}
+
+/// While a protected field has the keyboard the note says Ghost did not
+/// understand, without the words.
+#[tokio::test(start_paused = true)]
+async fn the_heard_words_are_not_drawn_over_a_protected_field() {
+    let desktop = world::Desktop {
+        field: Some(world::FocusedField {
+            surface: 9,
+            window: Some(1),
+            protected: true,
+            nonempty: None,
+        }),
+        ..Default::default()
+    };
+    let (seat, _tmp) = session(&[ELEPHANT, "Exit desktop mode."], desktop).await;
+    let texts: Vec<&str> = seat
+        .drawn
+        .iter()
+        .filter(|(k, _)| *k == DrawnKind::Note)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        ["I didn't understand that. I don't know how to do that."],
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t.contains("elephant")));
+}

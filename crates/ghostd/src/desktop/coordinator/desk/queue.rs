@@ -1118,14 +1118,22 @@ impl Desk {
             )
         };
         let required = dependency::required(&words);
-        let blocked = || {
-            let (mut reply, mut traces) = silent();
+        // No request ends in silence: words Ghost could not act on are drawn
+        // back with what happened (`unheard`).
+        let unheard = |why: unheard::Unheard, desktop: Option<Arc<world::Desktop>>| {
+            let (_, mut traces) = silent();
+            let line = unheard::note(&heard.words, why, desktop);
+            traces[0].said = line.clone();
+            (Reply::classified(line, Kind::Note), traces)
+        };
+        let blocked = |desktop: Option<Arc<world::Desktop>>| {
             if let Some(first) = required.first() {
+                let (_, mut traces) = silent();
                 let line = format!("I couldn't {}. I stopped there.", first.name());
                 traces[0].said = line.clone();
-                reply = Reply::classified(line, Kind::Note);
+                return (Reply::classified(line, Kind::Note), traces);
             }
-            (reply, traces)
+            unheard(unheard::Unheard::Unknown, desktop)
         };
         if intent::addressed(&words)
             && controls
@@ -1144,20 +1152,25 @@ impl Desk {
             reply.kind = Kind::Note;
             return (reply, traces);
         }
-        if d.cut || d.outside {
-            self.trial.why(if d.cut {
-                "the words seemed cut off, so Ghost waited"
-            } else {
-                "the engine judged the request outside what Ghost can do here"
-            });
+        if d.outside {
+            // Not meant for Ghost: other people's words are never drawn.
+            self.trial
+                .why("the engine judged the words meant for someone else");
             return silent();
+        }
+        if d.cut {
+            self.trial
+                .why(&format!("{UNHEARD_WHY}: the words seemed cut off"));
+            return unheard(unheard::Unheard::Unfinished, controls.world());
         }
         let Some(plan) = d.plan.filter(|p| dependency::preserves(&words, p)) else {
             if !required.is_empty() {
                 self.trial
                     .why("a step the request depends on could not be planned");
+            } else {
+                self.trial.why(UNHEARD_WHY);
             }
-            return blocked();
+            return blocked(controls.world());
         };
         if let Some(previous) = &self.pending
             && let Some((first, _)) = plan.steps.first()

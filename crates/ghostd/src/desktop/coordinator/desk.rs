@@ -21,6 +21,9 @@ mod intent;
 mod meeting;
 mod snapshot;
 pub(super) mod trace;
+mod unheard;
+/// How the trial trace's reader tells a drawn "did not understand" apart.
+const UNHEARD_WHY: &str = crate::desktop::trial::show::DID_NOT_UNDERSTAND;
 use crate::desktop::output as answers;
 use crate::desktop::world;
 #[cfg(test)]
@@ -40,6 +43,8 @@ mod recovery_tests;
 mod replay;
 mod resume;
 mod review;
+#[cfg(test)]
+mod silence_tests;
 mod windows;
 mod work;
 use super::understand;
@@ -1734,7 +1739,17 @@ pub(super) async fn listen(
                     if reply.line == super::HELP
                         && !matches!(route(&heard.words, None), Action::Help)
                     {
-                        Reply::classified("", Kind::VisibleSuccess)
+                        // Help would answer a different question: say what
+                        // was heard instead of ending in silence.
+                        rec.why(UNHEARD_WHY);
+                        Reply::classified(
+                            unheard::note(
+                                &heard.words,
+                                unheard::Unheard::Unknown,
+                                controls.world(),
+                            ),
+                            Kind::Note,
+                        )
                     } else {
                         reply
                     }
@@ -2044,6 +2059,8 @@ mod tests {
         hang: bool,
         pub(super) looks: usize,
         pub(super) presses: Arc<Mutex<Vec<(u64, u64)>>>,
+        /// Every answer drawn, as its kind and words.
+        pub(super) drawn: Vec<(world::DrawnKind, String)>,
     }
 
     #[async_trait]
@@ -2115,6 +2132,9 @@ mod tests {
             }
             if matches!(request, Request::Desktop) {
                 return Some(SeatReply::Desktop(None));
+            }
+            if let Request::Answer(answers::Drawing::Show { kind, text, .. }) = &request {
+                self.drawn.push((*kind, text.clone()));
             }
             if matches!(request, Request::Answer(_)) {
                 return Some(SeatReply::Done(Done::refused(Outcome::Verified)));
