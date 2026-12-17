@@ -204,3 +204,52 @@ draft stay provisional until that decision, so nothing is committed before it.
   literal dictation). The decision runs only on the final words, and those
   words were already shown provisionally. In a draft, a word is committed
   only after the decision, so a control is withdrawn before it is committed.
+
+## Tests that changed
+
+`dictation.rs`: `literal_endings_keep_every_word_until_the_final_control`
+pinned word matching. It is replaced by
+`literal_writing_ends_when_the_person_means_it`, where each piece has an
+explicit pause. Before, every piece arrived at the same instant.
+
+- `["Good.", "Stop dictating."]` was "Hello. Good." and `["Go.", "Stop
+  dictating."]` was "Hello. Go.". Now a short word said within 0.2 s of the
+  ending is the misheard name and goes with it ("Hello."). After a 1.5 s
+  pause it is the person's own text ("Hello. Good.", "Hello. Go.").
+- `["Ghost, stop."]` was a cancel ("Dictation cancelled"). It is now the
+  local Stop.
+- New rows: "Go stop dictating." after a pause finishes; "Okay, that's all."
+  finishes; a lone "Stop." after a pause is the local Stop; "Stapen!" stays
+  text in literal dictation (a private recording, so local only), pinned as
+  the local rule's known limit.
+- Every other row keeps its expected result, now with its pause stated.
+
+`passage.rs`: `passage_endpoint` returns `Endpoint::{Consumed, Route, Stop}`
+in place of `true` and `false`; the old tests keep their meaning.
+`fixture_draft_boundaries` (live, ignored) keeps only the question of whether
+a sentence opens a draft; its in-draft rows moved to the labelled set. New:
+`each_utterance_in_a_draft_is_judged_for_what_it_means` and
+`nothing_is_sent_for_a_protected_field`.
+
+Unchanged: every test of privacy, cancellation, delivery and data
+preservation, `a_prepared_reply_requires_the_same_verified_buffer_before_delivery`,
+`losing_the_window_or_one_piece_refuses_the_whole_insert`,
+`provisional_words_are_data_and_only_finish_supplies_a_send_receipt`, the
+correction and focus tests, and the F9 dictation path (`crates/ghostd/src/dictation/`),
+with `dictated_words_reach_only_the_composer` and
+`dictation_never_reaches_the_wake_or_a_kept_take`.
+
+## A natural opening typed nothing (fleet check)
+
+"I'm going to write a short note about the heating." starts a draft only when
+the separate `passage` question answers `intro` at confidence 0.5 or above
+(`passage.rs`, after the gates: addressed, an unprotected focused field, six
+words or more, not a fast command). Offline, neither fixture engine answered
+that question (the in-tree one returned an error and the VM's raised a
+`KeyError`), so no draft ever began. The sentence went to the request path,
+and so did the next one. Both fixture engines now answer it. Live, the
+engine abstains on this sentence (no answer at 0.5) even after its criterion
+was reworded; the three other openings in the live test pass. The opening is
+the same kind of decision but a separate question; it is not fixed here.
+Folding it into the writing question, as a choice made before writing starts,
+is the next step.
