@@ -138,7 +138,10 @@ fn a_protected_field_withholds_words_and_frames_and_passwords_are_redacted() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("trace");
     on(&root);
-    let mut t = Trial::new(root.clone(), session(Utc::now()));
+    let mut t = Trial::new(
+        root.clone(),
+        session(Utc::now() - chrono::Duration::minutes(1)),
+    );
     t.poll();
     ghost_core::redact::also_redact(
         "desktop-trace-test",
@@ -214,7 +217,10 @@ fn the_cap_drops_the_oldest_requests_and_their_frames_first() {
         },
     )
     .unwrap();
-    let mut t = Trial::new(root.clone(), session(Utc::now()));
+    let mut t = Trial::new(
+        root.clone(),
+        session(Utc::now() - chrono::Duration::minutes(1)),
+    );
     t.poll();
     let frames = t.session_dir().join(FRAMES);
     for i in 0..4u64 {
@@ -426,5 +432,21 @@ fn the_trace_is_reached_by_no_tool_route_or_client() {
         ] {
             assert!(!text.contains(word), "{rel} reaches the trace ({word})");
         }
+    }
+}
+
+#[test]
+fn a_name_like_word_is_evidence_with_its_place() {
+    for (words, want) in [
+        ("Ghost, open files.", Some(("Ghost", 1, true))),
+        ("Go stop dictating.", None),
+        ("Gost stop dictating.", Some(("Gost", 1, false))),
+        ("Open the ghost's notes", Some(("ghost's", 3, true))),
+        ("Hey host, save it.", Some(("host", 2, false))),
+        ("Open the calculator.", None),
+        ("Most of it.", None),
+    ] {
+        let got = name_heard(words).map(|n| (n.word, n.position, n.exact));
+        assert_eq!(got, want.map(|(w, p, e)| (w.to_owned(), p, e)), "{words}");
     }
 }

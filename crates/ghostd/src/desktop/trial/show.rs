@@ -234,10 +234,14 @@ pub fn block(dir: &Path, r: &Value) -> String {
             } else {
                 String::new()
             },
-            if h["addressed"].as_bool() == Some(true) {
-                ", addressed to Ghost"
-            } else {
-                ""
+            match (h["addressed"].as_bool() == Some(true), h.get("name")) {
+                (true, _) => ", addressed to Ghost".to_owned(),
+                (false, Some(n)) if n.is_object() => format!(
+                    ", a name-like word \"{}\" at word {}",
+                    s(n, "word"),
+                    n["position"]
+                ),
+                _ => ", no name heard".to_owned(),
             }
         ),
     );

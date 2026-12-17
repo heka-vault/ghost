@@ -153,6 +153,7 @@ impl Recorder {
         };
         draft.heard.words = heard.words.to_string();
         draft.heard.addressed = address.len() != heard.words.len();
+        draft.heard.name = trial::name_heard(&heard.words);
         draft.heard.segments.push(segment(heard));
         if let Some(d) = desktop {
             draft.place = place(d);
@@ -170,6 +171,7 @@ impl Recorder {
     pub(super) fn segment(&self, joined: &Utterance, words: &str) {
         self.note(|d| {
             d.heard.words = words.to_owned();
+            d.heard.name = trial::name_heard(words);
             d.heard.segments.push(segment(joined));
         });
     }
@@ -610,7 +612,19 @@ mod tests {
 
     /// One desk session with the trace on or off. Returns the files under the
     /// temporary home that hold the canary, the log lines, and the trace root.
-    async fn session(on: bool) -> (Vec<PathBuf>, String, PathBuf, tempfile::TempDir) {
+    fn hostile() -> Vec<String> {
+        vec![
+            "Click Review.".to_string(),
+            format!("Make the {CANARY} sparkle."),
+            "Ghost, that was wrong.".to_string(),
+            "Exit desktop mode.".to_string(),
+        ]
+    }
+
+    async fn session(
+        on: bool,
+        said: Vec<String>,
+    ) -> (Vec<PathBuf>, String, PathBuf, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
         let root = tmp.path().join("state").join(trial::DIR);
@@ -643,12 +657,7 @@ mod tests {
         let mut mode = Mode::Navigation;
         let mut voice = Voice;
         let script = async move {
-            for words in [
-                "Click Review.".to_string(),
-                format!("Make the {CANARY} sparkle."),
-                "Ghost, that was wrong.".to_string(),
-                "Exit desktop mode.".to_string(),
-            ] {
+            for words in said {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 tx.send(heard(&words)).await.unwrap();
             }
@@ -675,10 +684,10 @@ mod tests {
     /// folder. The journal, audit, store, reports and log stay as they were.
     #[tokio::test(start_paused = true)]
     async fn spoken_words_reach_only_the_trace_folder() {
-        let (off, off_log, off_root, _keep) = session(false).await;
+        let (off, off_log, off_root, _keep) = session(false, hostile()).await;
         assert!(!off_root.exists(), "off leaves no trace folder");
         assert!(!off_log.contains(CANARY), "{off_log}");
-        let (on, on_log, root, tmp) = session(true).await;
+        let (on, on_log, root, tmp) = session(true, hostile()).await;
         assert!(!on_log.contains(CANARY), "the trace writes no log line");
         let trace = root.strip_prefix(tmp.path()).unwrap();
         let new: Vec<_> = on.iter().filter(|p| !off.contains(p)).collect();
@@ -692,7 +701,7 @@ mod tests {
     /// trace is on; off, the same words are an ordinary request.
     #[tokio::test(start_paused = true)]
     async fn that_was_wrong_flags_the_previous_request_only_while_on() {
-        let (_, _, root, _tmp) = session(true).await;
+        let (_, _, root, _tmp) = session(true, hostile()).await;
         let dir = trial::show::sessions(&root).pop().unwrap();
         let records = trial::show::records(&dir);
         let heard: Vec<&str> = records
@@ -728,5 +737,28 @@ mod tests {
         for words in ["that was wrong", "mark that", "that s wrong"] {
             assert!(is_flag(words), "{words}");
         }
+    }
+
+    /// Hold: while commands are paused nothing heard is kept, the flag
+    /// included, and the record resumes with the next request.
+    #[tokio::test(start_paused = true)]
+    async fn nothing_heard_while_paused_is_kept() {
+        let said = [
+            "Pause commands.".to_string(),
+            format!("Read me the {CANARY} letter."),
+            "Ghost, that was wrong.".to_string(),
+            "Resume commands.".to_string(),
+            "Click Review.".to_string(),
+            "Exit desktop mode.".to_string(),
+        ];
+        let (found, _, root, tmp) = session(true, said.to_vec()).await;
+        assert!(found.is_empty(), "{found:?}");
+        let dir = trial::show::sessions(&root).pop().unwrap();
+        let heard: Vec<String> = trial::show::records(&dir)
+            .iter()
+            .map(|r| r["heard"]["words"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(heard, ["Pause commands.", "Click Review."]);
+        drop(tmp);
     }
 }

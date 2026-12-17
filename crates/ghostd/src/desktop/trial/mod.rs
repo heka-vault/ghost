@@ -267,9 +267,57 @@ pub struct Draft {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Heard {
     pub words: String,
-    /// Ghost's name began the words.
+    /// Ghost's name began the words ("Ghost, ...", "Hey Ghost ...").
     pub addressed: bool,
+    /// A name-like word anywhere in the words: evidence the record keeps,
+    /// never a condition for keeping it (in Ghost Desktop every spoken word
+    /// is for Ghost; the name is evidence, never a gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<NameHeard>,
     pub segments: Vec<Segment>,
+}
+
+/// The first word that is, or is one letter from, "ghost".
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameHeard {
+    pub word: String,
+    /// Its place among the words, from 1.
+    pub position: usize,
+    /// Spelled "ghost" exactly (else one letter added, dropped or changed).
+    pub exact: bool,
+}
+
+/// The name-like word in `words`, if any. Recorded, never decided on.
+pub fn name_heard(words: &str) -> Option<NameHeard> {
+    fn one_edit(a: &str, b: &str) -> bool {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        match long.len() - short.len() {
+            0 => short.iter().zip(&long).filter(|(x, y)| x != y).count() == 1,
+            1 => (0..long.len()).any(|i| {
+                long.iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, c)| c)
+                    .eq(short.iter())
+            }),
+            _ => false,
+        }
+    }
+    words
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .enumerate()
+        .find_map(|(i, w)| {
+            let lower = w.to_lowercase();
+            let core = lower.trim_end_matches("'s").trim_end_matches('s');
+            let exact = core == "ghost";
+            (exact || core.len() >= 4 && one_edit(core, "ghost")).then(|| NameHeard {
+                word: w.to_owned(),
+                position: i + 1,
+                exact,
+            })
+        })
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

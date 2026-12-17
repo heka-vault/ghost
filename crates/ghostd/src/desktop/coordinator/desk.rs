@@ -1515,7 +1515,10 @@ pub(super) async fn listen(
         }
         if rec.enabled() {
             follow(desk, controls).await;
-            rec.begin(&heard, controls.world().as_deref());
+            // Nothing heard while commands are paused is kept: that is hold.
+            if *mode == Mode::Navigation {
+                rec.begin(&heard, controls.world().as_deref());
+            }
         }
         // Intercept even command-shaped sentences before the router,
         // confirmation classifier, clause gatherer or a remote question.
@@ -1587,6 +1590,7 @@ pub(super) async fn listen(
         if control.is_none()
             && literal.is_none()
             && literal_end.is_none()
+            && *mode == Mode::Navigation
             && rec.active()
             && trace::is_flag(&super::normalize(&strip_address(&heard.words)))
         {
