@@ -59,6 +59,9 @@ for proc in Path("/proc").iterdir():
         except OSError:
             continue
         args = [a.decode(errors="replace") for a in args if a]
+        # Chrome rewrites its own command line as one string.
+        if len(args) == 1:
+            args = args[0].split()
         if not any(a.startswith("--type=") for a in args):
             chrome.append(args)
 # Where an editor saves by default: the home folder and its usual folders.

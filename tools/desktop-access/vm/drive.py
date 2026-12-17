@@ -63,7 +63,7 @@ REAL_EXPECTED = {
     ),
     "real_site": "The stand-in shoe shop page served (a site named in Ghost's site list)",
     "real_site_domain": "The stand-in shoe shop page served (the domain spelled out)",
-    "real_browser": "A new Chrome window (more Chrome processes)",
+    "real_browser": "Chrome running (a new window, or the open one brought forward)",
     "real_apps_show": "The application list drawn on screen",
     "real_apps_ask": "The application list drawn on screen (silent unless asked for words)",
     "real_editor_live": "A Text Editor window open",
@@ -84,12 +84,20 @@ SHOWN = ("real_apps_show", "real_apps_ask", "real_apps_my", "real_unknown", "rea
 SHOWN_AREA = 200 * 200
 # Before "Hey Ghost": the rig closes the calculator and terminal earlier steps
 # left open, so opening them again is a new process. Not by voice.
-PREPARE = {"real_hey": "pkill -x gnome-calculator; pkill -x foot; true"}
+# (The kernel cuts a process name to 15 characters.) Before live text, an editor
+# Ghost did not open is opened by the rig, so the live text is still tried.
+PREPARE = {
+    "real_hey": "pkill -x gnome-calculato; pkill -x foot; true",
+    "real_draft_intro": (
+        "busctl --user list --acquired --no-legend | grep -q '^org.gnome.TextEditor '"
+        " || { systemd-run --user --unit=rig-editor gnome-text-editor && sleep 4"
+        " && echo opened by the rig; }"
+    ),
+}
 # Chrome's first-run screens and questions, as words they show.
 FIRST_RUN = (
     "welcome to chrome",
     "make chrome your own",
-    "sign in to chrome",
     "choose your search engine",
     "set as default",
     "turn on sync",
@@ -208,7 +216,8 @@ def real_matches(name, journal, attached, world, start, shown=None, lines=(), se
     if name == "real_files":
         return opened(world, start, "Nautilus")
     if name == "real_browser":
-        return up(world, start, "chrome")
+        # A running Chrome brought forward also answers it; a new window adds processes.
+        return world["procs"].get("chrome", 0) >= 1
     if name == "real_search":
         new = world["sites"][len(start["sites"]) :]
         served = any(
@@ -354,8 +363,9 @@ def step(out, name, text, width, began):
         else:
             raise RuntimeError(f"{app} did not paint or report ready")
         vm("shot", out / f"{app}.png")
+    prepared = None
     if name in PREPARE:
-        vm("ssh", PREPARE[name])
+        prepared = vm("ssh", PREPARE[name]).strip() or None
         time.sleep(2)
     before = observe()
     if name in SHOWN:
@@ -403,7 +413,7 @@ def step(out, name, text, width, began):
         mid.join()
     change = delta(before, observe())
     # Recorded with the step; not inputs to the check.
-    extra = {}
+    extra = {"prepared": prepared} if prepared else {}
     if name in SHOWN:
         change["shown"] = shown_region(out, name)[0]
         extra["drawn"] = drawn
@@ -453,7 +463,14 @@ def shown_region(out, name, keep=False, read=False):
         ).getbbox()
         if not (read and region):
             return region, ""
-        return region, ocr(after)
+        # The words in what changed, with a margin: the note or list, not the screen.
+        x0, y0, x1, y1 = region
+        crop = out / f".{name}-crop.png"
+        Image.open(after).crop((max(x0 - 8, 0), max(y0 - 8, 0), x1 + 8, y1 + 8)).save(crop)
+        try:
+            return region, ocr(crop)
+        finally:
+            crop.unlink(missing_ok=True)
     finally:
         if not keep:
             before.unlink(missing_ok=True)

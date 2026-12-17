@@ -184,6 +184,9 @@ def seen_section(rows, heard):
             + f"; Chrome processes: {world.get('procs', {}).get('chrome', 0)}"
         )
         out.append(f"- Frame after the search (OCR): {flat(search.get('seen'))}")
+    for row in rows:
+        if row.get("prepared"):
+            out.append(f"- Before “{row['text']}” the rig did this, not Ghost: {row['prepared']}")
     live = by.get("real_draft_words", {})
     if live:
         out.append(f"- Frame while the sentence was being said (OCR): {flat(live.get('while'))}")
