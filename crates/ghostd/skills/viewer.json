@@ -4,11 +4,16 @@
     "Watch for questions about the demo"
   ],
   "family": "read",
-  "pattern": "(?:watch|look) for questions about (?:the )?(?<topic>.+?)",
+  "pattern": "(?:watch|look) for questions about (?:the )?(?<topic>[\\w -]+?)(?:[.,; ]+(?:and )?read the next one(?: to me)?)?",
   "slots": [
     "topic"
   ],
   "steps": [
+    {
+      "op": "activate",
+      "target": "Read viewer question",
+      "expect": "changed"
+    },
     {
       "op": "read",
       "target": "viewer",
@@ -17,5 +22,6 @@
   ],
   "forbid": [
     "send"
-  ]
+  ],
+  "compound": true
 }

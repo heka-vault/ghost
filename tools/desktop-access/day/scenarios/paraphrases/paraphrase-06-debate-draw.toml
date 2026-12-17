@@ -1,5 +1,6 @@
 name = "paraphrase-06-debate-draw"
 activity = "paraphrase-variety"
+task_kind = "diagnostic"
 title = "Natural speech paraphrases for circling, pointing an arrow and clearing on-screen drawings"
 source = "docs/research/skydive-for-linux.md#x-and-reddit-leads-indexed-only (Cycle 4 phrasing variety: draw)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_debate_video.py."

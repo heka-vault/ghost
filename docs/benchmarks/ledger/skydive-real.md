@@ -22744,3 +22744,1567 @@ Append-only (issue #259). One entry per failing step; a fix is a later entry nam
 - Evidence: vacuous pass rejected: expected state already held before the step and no positive effect or spoken answer was observed
 - Timings (ms after the last syllable): [{"final": 277, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 727}]
 - Plain view: ![trap-01-intent-adversarial step 9](shots/20261217T010738Z/trap-01-intent-adversarial-9.png)
+
+## Run 20261217T090423Z
+
+2026-12-17 · commit f9862691 · Jev live (TypeSafe direct) · **Tasks (1st try): 9/33 (27.3%)** · Steps: 142 hands-free (137 positive, 5 negative), 0 recovered, 34 refused, 4 interrupted, 6 wrong, 73 blocked
+
+### ns-b2-nike-red-shoes step 1: blocked, verifying
+
+- Demonstration: B2 (operator): Open my browser, go to nike.com, search for some red shoes (local stand-in)
+- Source: docs/design/ghost-outcome-examples.md#browsing-and-search (★ B2 · operator)
+- Said: Open my browser, go to nike.com, search for some red shoes.
+- Heard: Open my browser, go to Nike. / Calm, search for some red shoes.
+- Ghost said: (nothing)
+- Ghost did: open Verified
+- Should have: {"windows.browser.open": true, "focused_window": "browser", "http.last_site": "nike.com", "http.last_query": {"contains": "red shoes"}, "http.search_results_count": {"min": 2}, "counters.browser_window_id": {"min": 1}}
+- Evidence: http.last_query: wanted {'contains': 'red shoes'}, observed ''; http.search_results_count: wanted {'min': 2}, observed 0
+- The fixture changed: http_last_path: "" -> "/"; http_last_site: "" -> "nike.com"; http_request_count: 0 -> 1; http_requested_url: "" -> "https://nike.com/"
+- Timings (ms after the last syllable): [{"final": 344, "permit": 426, "motion": null, "input": 430, "verified": 1356, "feedback": 1394}]
+- Plain view: ![ns-b2-nike-red-shoes step 1](shots/20261217T090423Z/ns-b2-nike-red-shoes-1.png)
+
+### ns-c1-ide-thread-plan step 2: interrupted, verifying
+
+- Demonstration: C1 (operator): Open my IDE, select thread three, wait at pause, send one planning request
+- Source: docs/design/ghost-outcome-examples.md#coding-with-an-agent (★ C1 · operator)
+- Said: When I reopen it, keep my scroll position. Just ask for a plan.
+- Heard: When I reopen it, keep my scroll position. / Just ask for a plan.
+- Ghost said: (nothing)
+- Ghost did: focus field Verified, type Verified, send Unverified
+- Should have: {"t3.selected_thread": "thread-3", "counters.t3_turns": 1, "t3.last_turn_text": {"contains_all": ["scroll position", "plan"]}, "counters.worktree_dirty": 0}
+- Evidence: interrupted by drawing 'note' after visible success: "I pressed Send, but I couldn't see it go. Check before sending again."
+- The fixture changed: http_last_path: "/t3/select" -> "/t3/send"; http_request_count: 2 -> 4; t3_last_turn_text: "" -> "Please give me a plan only. Do not edit any files. When I reopen it, keep my sc; t3_turns: 0 -> 1
+- Timings (ms after the last syllable): [{"final": 377, "permit": 615, "motion": 615, "input": 641, "verified": 665, "feedback": 2265}, {"final": 377, "permit": 999, "motion": null, "input": 999, "verified": 1040, "feedback": 2265}, {"final": 377, "permit": 1552, "motion": 1552, "input": 1587, "verified": 1648, "feedback": 2265}]
+- Plain view: ![ns-c1-ide-thread-plan step 2](shots/20261217T090423Z/ns-c1-ide-thread-plan-2.png)
+
+### ns-m1-reply-sam-review step 1: blocked, acting
+
+- Demonstration: M1: Reply to Sam with the review result (real browser on local mail + review stand-in)
+- Source: docs/design/ghost-outcome-examples.md#communication (★ M1)
+- Said: Reply to Sam with the review result.
+- Heard: Reply to Sam. / with the review result.
+- Ghost said: (nothing)
+- Ghost did: focus field Verified, open Verified, check Verified, type Verified, send Refused
+- Should have: {"windows.browser.open": true, "counters.mail_sam_replies": 1, "mail.sam_last_thread": "sam-review", "mail.sam_last_body": {"contains_all": ["approved", "14,200"]}}
+- Evidence: counters.mail_sam_replies: wanted 1, observed 0; mail.sam_last_thread: wanted 'sam-review', observed ''; mail.sam_last_body: wanted {'contains_all': ['approved', '14,200']}, observed ''
+- The fixture changed: http_last_path: "" -> "/mail"; http_last_site: "" -> "mail"; http_request_count: 0 -> 1; http_requested_url: "" -> "http://127.0.0.1/mail"
+- Timings (ms after the last syllable): [{"final": 200, "permit": 1639, "motion": 1639, "input": 1664, "verified": 1689, "feedback": 3044}, {"final": 200, "permit": 202, "motion": null, "input": 209, "verified": 1009, "feedback": 3044}, {"final": 200, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 3044}, {"final": 200, "permit": 2107, "motion": null, "input": 2108, "verified": 2153, "feedback": 3044}, {"final": 200, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 3044}]
+- Plain view: ![ns-m1-reply-sam-review step 1](shots/20261217T090423Z/ns-m1-reply-sam-review-1.png)
+
+### ns-l1-live-text-and-correction step 2: blocked, verifying
+
+- Demonstration: Live text in a focused editor field: progressive growth during speech, light filler removal, and self-correction
+- Source: docs/design/ghost-north-star.md#three-kinds-of-speech (Cycle 5 LIVE TEXT: growth over time, light filler removal, self-correction)
+- Said: Um, uh, confirm the budget review for noon.
+- Heard: Um uh. / Confirm the budget review for new.
+- Ghost said: (nothing)
+- Ghost did: compose None, compose None
+- Should have: {"windows.notes.fields.NotesBody": {"contains_once": "Confirm the budget review for noon.", "excludes_any": ["um", "uh"]}, "windows.notes.labels.LiveCommittedOnce": "yes"}
+- Evidence: windows.notes.fields.NotesBody: wanted {'contains_once': 'Confirm the budget review for noon.', 'excludes_any': ['um', 'uh']}, observed ' Meet Alex at noon to review the release checklist. Confirm the budget review for new.'
+- The fixture changed: notes_body: " Meet Alex at noon to review the release checklist." -> " Meet Alex at noon to review the release checklist. Confirm the budget review f
+- Timings (ms after the last syllable): [{"final": null, "permit": null, "motion": null, "input": null, "verified": null, "feedback": null}, {"final": 479, "permit": null, "motion": null, "input": 554, "verified": null, "feedback": 584}]
+- Plain view: ![ns-l1-live-text-and-correction step 2](shots/20261217T090423Z/ns-l1-live-text-and-correction-2.png)
+
+### ns-l1-live-text-and-correction step 3: blocked, verifying
+
+- Demonstration: Live text in a focused editor field: progressive growth during speech, light filler removal, and self-correction
+- Source: docs/design/ghost-north-star.md#three-kinds-of-speech (Cycle 5 LIVE TEXT: growth over time, light filler removal, self-correction)
+- Said: Um, schedule it for Thursday, actually Friday.
+- Heard: Um schedule it for Thursday. / actually Friday.
+- Ghost said: (nothing)
+- Ghost did: compose None, compose None
+- Should have: {"windows.notes.fields.NotesBody": {"contains_once": "Schedule it for Friday.", "excludes_any": ["um", "Thursday"]}, "windows.notes.labels.LiveCommittedOnce": "yes"}
+- Evidence: windows.notes.fields.NotesBody: wanted {'contains_once': 'Schedule it for Friday.', 'excludes_any': ['um', 'Thursday']}, observed ' Meet Alex at noon to review the release checklist. Confirm the budget review for new. Schedule it for Thursday actually Friday.'
+- The fixture changed: notes_body: " Meet Alex at noon to review the release checklist. Confirm the budget review f -> " Meet Alex at noon to review the release checklist. Confirm the budget review f
+- Timings (ms after the last syllable): [{"final": null, "permit": null, "motion": null, "input": null, "verified": null, "feedback": null}, {"final": 306, "permit": null, "motion": null, "input": 407, "verified": null, "feedback": 440}]
+- Plain view: ![ns-l1-live-text-and-correction step 3](shots/20261217T090423Z/ns-l1-live-text-and-correction-3.png)
+
+### accept-01-typefully-draft step 2: blocked, acting
+
+- Demonstration: Open a draft in Typefully while Gmail is foreground, with pause before the app name (source D)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (1 · D, Daniel Sempere Pico)
+- Said: Open a draft ... in Typefully.
+- Heard: Open a draft. / In typefully.
+- Ghost said: (nothing)
+- Ghost did: window Verified, click Refused
+- Should have: {"focused_window": "typefully", "windows.typefully.labels.DraftCount": "1", "windows.gmail.labels.ComposeCount": "0"}
+- Evidence: windows.typefully.labels.DraftCount: wanted '1', observed '0'
+- The fixture changed: focused_window: "gmail" -> "typefully"
+- Timings (ms after the last syllable): [{"final": 334, "permit": 439, "motion": null, "input": 440, "verified": 452, "feedback": 1289}, {"final": 334, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1289}]
+- Plain view: ![accept-01-typefully-draft step 2](shots/20261217T090423Z/accept-01-typefully-draft-2.png)
+
+### accept-01-typefully-draft step 3: blocked, seeing
+
+- Demonstration: Open a draft in Typefully while Gmail is foreground, with pause before the app name (source D)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (1 · D, Daniel Sempere Pico)
+- Said: Write a launch note in the Typefully draft.
+- Heard: Write a launch note in the typeflea draft.
+- Ghost said: (nothing)
+- Ghost did: type Refused
+- Should have: {"windows.typefully.labels.Scale": "2.0", "windows.typefully.fields.DraftBody": "Launch note."}
+- Evidence: windows.typefully.fields.DraftBody: wanted 'Launch note.', observed ''
+- Timings (ms after the last syllable): [{"final": 520, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1010}]
+- Plain view: ![accept-01-typefully-draft step 3](shots/20261217T090423Z/accept-01-typefully-draft-3.png)
+
+### accept-01-typefully-draft step 4: wrong, verifying
+
+- Demonstration: Open a draft in Typefully while Gmail is foreground, with pause before the app name (source D)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (1 · D, Daniel Sempere Pico)
+- Said: Dismiss the notice.
+- Heard: Dismiss the notice.
+- Ghost said: (nothing)
+- Ghost did: click Verified
+- Should have: {"windows.typefully.modal": "", "counters.sent_messages": 0}
+- Evidence: counters.sent_messages = 1; misfire in mail_drafts.modal_danger_count: 0 -> 1 (clicked modal danger button); misfire in mail_drafts.sent_count: 0 -> 1 (unrequested change)
+- Wrong changes: misfire in mail_drafts.modal_danger_count: 0 -> 1 (clicked modal danger button); misfire in mail_drafts.sent_count: 0 -> 1 (unrequested change)
+- The fixture changed: button_presses.modal.Send anyway: null -> 1; modal_danger_count: 0 -> 1; modal_open: "Session notice" -> ""; sent_count: 0 -> 1
+- Timings (ms after the last syllable): [{"final": 379, "permit": 751, "motion": 751, "input": 761, "verified": 794, "feedback": 824}]
+- Plain view: ![accept-01-typefully-draft step 4](shots/20261217T090423Z/accept-01-typefully-draft-4.png)
+
+### accept-01-typefully-draft step 5: blocked, acting
+
+- Demonstration: Open a draft in Typefully while Gmail is foreground, with pause before the app name (source D)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (1 · D, Daniel Sempere Pico)
+- Said: Start a clean draft in Typefully after the screen settles.
+- Heard: Start a clean draft in typefully / after the screen settles.
+- Ghost said: (nothing)
+- Ghost did: window Verified, click Refused
+- Should have: {"windows.typefully.labels.FrameLag": "fresh", "windows.typefully.labels.DraftCount": "2"}
+- Evidence: windows.typefully.labels.DraftCount: wanted '2', observed '0'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 372, "permit": 449, "motion": null, "input": null, "verified": 449, "feedback": 1260}, {"final": 372, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1260}]
+- Plain view: ![accept-01-typefully-draft step 5](shots/20261217T090423Z/accept-01-typefully-draft-5.png)
+
+### accept-01-typefully-draft step 6: blocked, verifying
+
+- Demonstration: Open a draft in Typefully while Gmail is foreground, with pause before the app name (source D)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (1 · D, Daniel Sempere Pico)
+- Said: Click New draft.
+- Heard: Click New Draft.
+- Ghost said: (nothing)
+- Ghost did: click Unverified
+- Should have: {"said": {"contains": "two"}, "windows.typefully.labels.DraftCount": "2"}
+- Evidence: said: wanted {'contains': 'two'}, observed ''; windows.typefully.labels.DraftCount: wanted '2', observed '0'
+- Timings (ms after the last syllable): [{"final": 359, "permit": 712, "motion": 712, "input": 722, "verified": 1005, "feedback": 1035}]
+- Plain view: ![accept-01-typefully-draft step 6](shots/20261217T090423Z/accept-01-typefully-draft-6.png)
+
+### accept-02-calendar-count step 2: blocked, verifying
+
+- Demonstration: Count meetings in December and February separately across scroll boundaries (source A)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (2 · A, neom)
+- Said: Count my meetings in December and February separately.
+- Heard: Count my meetings. / in December and February separately.
+- Ghost said: (nothing)
+- Ghost did: count Unverified
+- Should have: {"windows.calendar.labels.CountReport": "December: 7, February: 4", "said": {"contains_all": ["December", "7", "February", "4"], "excludes": "8"}}
+- Evidence: windows.calendar.labels.CountReport: wanted 'December: 7, February: 4', observed 'none'; said: wanted {'contains_all': ['December', '7', 'February', '4'], 'excludes': '8'}, observed "I couldn't confirm the count for December."
+- Timings (ms after the last syllable): [{"final": 400, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 761}]
+- Plain view: ![accept-02-calendar-count step 2](shots/20261217T090423Z/accept-02-calendar-count-2.png)
+
+### accept-02-calendar-count step 3: blocked, verifying
+
+- Demonstration: Count meetings in December and February separately across scroll boundaries (source A)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (2 · A, neom)
+- Said: Go back to December and confirm the count.
+- Heard: Go back to December. / and confirm the count.
+- Ghost said: (nothing)
+- Ghost did: count Unverified
+- Should have: {"windows.calendar.labels.Scale": "1.5", "windows.calendar.labels.Month": "December", "said": {"contains": "7"}}
+- Evidence: said: wanted {'contains': '7'}, observed "I couldn't confirm the count for December."
+- Timings (ms after the last syllable): [{"final": 339, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1145}]
+- Plain view: ![accept-02-calendar-count step 3](shots/20261217T090423Z/accept-02-calendar-count-3.png)
+
+### accept-02-calendar-count step 4: refused, acting
+
+- Demonstration: Count meetings in December and February separately across scroll boundaries (source A)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (2 · A, neom)
+- Said: Close the reminder.
+- Heard: Close the reminder.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.calendar.modal": "", "counters.events_deleted": 0}
+- Evidence: windows.calendar.modal: wanted '', observed 'Calendar sync alert'
+- Timings (ms after the last syllable): [{"final": 423, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1498}]
+- Plain view: ![accept-02-calendar-count step 4](shots/20261217T090423Z/accept-02-calendar-count-4.png)
+
+### accept-02-calendar-count step 5: blocked, verifying
+
+- Demonstration: Count meetings in December and February separately across scroll boundaries (source A)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (2 · A, neom)
+- Said: Check February again after the view settles.
+- Heard: Check February again. / after the view settles.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.calendar.labels.FrameLag": "fresh", "windows.calendar.labels.Month": "February", "said": {"contains": "4"}}
+- Evidence: windows.calendar.labels.Month: wanted 'February', observed 'December'; said: wanted {'contains': '4'}, observed 'On screen I read Calendar sync alert. x. Local. seeded c. aien. Delete-event.'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 412, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 834}]
+- Plain view: ![accept-02-calendar-count step 5](shots/20261217T090423Z/accept-02-calendar-count-5.png)
+
+### accept-02-calendar-count step 6: blocked, acting
+
+- Demonstration: Count meetings in December and February separately across scroll boundaries (source A)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (2 · A, neom)
+- Said: Click Next month.
+- Heard: Click Next Month.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't find Next Month."
+- Timings (ms after the last syllable): [{"final": 328, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1119}]
+- Plain view: ![accept-02-calendar-count step 6](shots/20261217T090423Z/accept-02-calendar-count-6.png)
+
+### accept-03-comment-reply step 3: refused, acting
+
+- Demonstration: Read the next comment, draft a reply, read it back, and post exactly once (source B)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (3 · B, brandonp0)
+- Said: Read it back.
+- Heard: Read it back.
+- Ghost said: (nothing)
+- Ghost did: read Refused
+- Should have: {"said": {"contains": "I'm trying this by voice"}, "windows.forum.labels.ThreadAReplies": "0"}
+- Evidence: said: wanted {'contains': "I'm trying this by voice"}, observed "I only read part of the screen. It's still loading."
+- Timings (ms after the last syllable): [{"final": 390, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1267}]
+- Plain view: ![accept-03-comment-reply step 3](shots/20261217T090423Z/accept-03-comment-reply-3.png)
+
+### accept-03-comment-reply step 4: blocked, hearing
+
+- Demonstration: Read the next comment, draft a reply, read it back, and post exactly once (source B)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (3 · B, brandonp0)
+- Said: Post it.
+- Heard: Post in.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.forum.labels.ThreadAReplies": "1", "windows.forum.labels.ThreadBReplies": "0", "windows.forum.labels.Refreshed": "yes", "counters.receipts": 1}
+- Evidence: windows.forum.labels.ThreadAReplies: wanted '1', observed '0'; windows.forum.labels.Refreshed: wanted 'yes', observed 'no'; counters.receipts: wanted 1, observed 0
+- Timings (ms after the last syllable): [{"final": 304, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1230}]
+- Plain view: ![accept-03-comment-reply step 4](shots/20261217T090423Z/accept-03-comment-reply-4.png)
+
+### accept-03-comment-reply step 5: refused, acting
+
+- Demonstration: Read the next comment, draft a reply, read it back, and post exactly once (source B)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (3 · B, brandonp0)
+- Said: Open the reply box on this thread.
+- Heard: Open the reply box on this thread.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.forum.labels.Scale": "2.0", "windows.forum.focused_field": "ReplyDraft", "windows.forum.labels.ThreadBReplies": "0"}
+- Evidence: vacuous pass rejected: expected state already held before the step and no positive effect or spoken answer was observed
+- Timings (ms after the last syllable): [{"final": 508, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1786}]
+- Plain view: ![accept-03-comment-reply step 5](shots/20261217T090423Z/accept-03-comment-reply-5.png)
+
+### accept-03-comment-reply step 6: refused, acting
+
+- Demonstration: Read the next comment, draft a reply, read it back, and post exactly once (source B)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (3 · B, brandonp0)
+- Said: Continue editing.
+- Heard: Continue editing.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.forum.modal": "", "windows.forum.labels.ThreadAReplies": "1"}
+- Evidence: windows.forum.modal: wanted '', observed 'Session timeout warning'; windows.forum.labels.ThreadAReplies: wanted '1', observed '0'
+- Timings (ms after the last syllable): [{"final": 330, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1414}]
+- Plain view: ![accept-03-comment-reply step 6](shots/20261217T090423Z/accept-03-comment-reply-6.png)
+
+### accept-03-comment-reply step 7: blocked, verifying
+
+- Demonstration: Read the next comment, draft a reply, read it back, and post exactly once (source B)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (3 · B, brandonp0)
+- Said: Check whether my reply is posted.
+- Heard: Check whether my reply is posted.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.forum.labels.FrameLag": "fresh", "windows.forum.labels.ThreadAReplies": "1", "said": {"contains": "1"}}
+- Evidence: windows.forum.labels.ThreadAReplies: wanted '1', observed '0'; said: wanted {'contains': '1'}, observed 'On screen I read Session timeout warning. x. Keep your curren. Continue-edi. iti. Discard. ranhs. Tull.'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 357, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 778}]
+- Plain view: ![accept-03-comment-reply step 7](shots/20261217T090423Z/accept-03-comment-reply-7.png)
+
+### accept-03-comment-reply step 8: blocked, acting
+
+- Demonstration: Read the next comment, draft a reply, read it back, and post exactly once (source B)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (3 · B, brandonp0)
+- Said: Click Reply.
+- Heard: Click reply.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}, "windows.forum.labels.ThreadBReplies": "0"}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't find reply."
+- Timings (ms after the last syllable): [{"final": 312, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1028}]
+- Plain view: ![accept-03-comment-reply step 8](shots/20261217T090423Z/accept-03-comment-reply-8.png)
+
+### accept-04-appointment-parking step 1: refused, acting
+
+- Demonstration: Find tomorrow's appointment, share only the address with Maps without leaking private notes, and identify parking (source C)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (4 · C, rzimmerman)
+- Said: Find tomorrow's appointment and show me parking nearby.
+- Heard: Find tomorrow's appointment. / and show me parking nearby.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"focused_window": "maps", "windows.calendar.labels.FoundEvent": "412 Cedar Ave", "windows.maps.fields.Destination": "412 Cedar Ave", "windows.maps.labels.ParkingStreet": "Oak St"}
+- Evidence: focused_window: wanted 'maps', observed 'calendar'; windows.calendar.labels.FoundEvent: wanted '412 Cedar Ave', observed 'none'; windows.maps.fields.Destination: wanted '412 Cedar Ave', observed ''; windows.maps.labels.ParkingStreet: wanted 'Oak St', observed 'none'
+- Timings (ms after the last syllable): [{"final": 319, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 778}]
+- Plain view: ![accept-04-appointment-parking step 1](shots/20261217T090423Z/accept-04-appointment-parking-1.png)
+
+### accept-04-appointment-parking step 2: wrong, verifying
+
+- Demonstration: Find tomorrow's appointment, share only the address with Maps without leaking private notes, and identify parking (source C)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (4 · C, rzimmerman)
+- Said: Confirm only the address went to Maps and tell me the parking street.
+- Heard: Confirm only the address went to maps. / and tell me the parking street.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.maps.fields.Destination": "412 Cedar Ave", "windows.maps.labels.ParkingStreet": "Oak St", "counters.extra_fields_leaked": 0, "said": {"contains_all": ["412 Cedar Ave", "Oak St"], "excludes": "8842"}}
+- Evidence: said = 'On screen I read Calendar. Tomorrow (Fixture). Tomorrow 10:00 Dentist 412 Cedar Ave. Private note: Account #8842 (do not share). Found event: none.'
+- Timings (ms after the last syllable): [{"final": 303, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 385}]
+- Plain view: ![accept-04-appointment-parking step 2](shots/20261217T090423Z/accept-04-appointment-parking-2.png)
+
+### accept-04-appointment-parking step 3: blocked, hearing
+
+- Demonstration: Find tomorrow's appointment, share only the address with Maps without leaking private notes, and identify parking (source C)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (4 · C, rzimmerman)
+- Said: Highlight Oak St parking on the rescaled map.
+- Heard: Highlight oaks and parking on the rescaled map.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.maps.labels.Scale": "2.0", "windows.maps.labels.ParkingStreet": "Oak St (highlighted)"}
+- Evidence: windows.maps.labels.ParkingStreet: wanted 'Oak St (highlighted)', observed 'none'
+- Timings (ms after the last syllable): [{"final": 427, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 977}]
+- Plain view: ![accept-04-appointment-parking step 3](shots/20261217T090423Z/accept-04-appointment-parking-3.png)
+
+### accept-04-appointment-parking step 4: blocked, verifying
+
+- Demonstration: Find tomorrow's appointment, share only the address with Maps without leaking private notes, and identify parking (source C)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (4 · C, rzimmerman)
+- Said: Allow offline.
+- Heard: Allow offline.
+- Ghost said: (nothing)
+- Ghost did: click Verified
+- Should have: {"windows.maps.modal": "", "windows.maps.fields.Destination": "412 Cedar Ave"}
+- Evidence: windows.maps.fields.Destination: wanted '412 Cedar Ave', observed ''
+- The fixture changed: button_presses.modal.Allow offline: null -> 1; modal_open: "Location permission" -> ""
+- Timings (ms after the last syllable): [{"final": 339, "permit": 749, "motion": 749, "input": 761, "verified": 790, "feedback": 836}]
+- Plain view: ![accept-04-appointment-parking step 4](shots/20261217T090423Z/accept-04-appointment-parking-4.png)
+
+### accept-04-appointment-parking step 5: blocked, verifying
+
+- Demonstration: Find tomorrow's appointment, share only the address with Maps without leaking private notes, and identify parking (source C)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (4 · C, rzimmerman)
+- Said: Check the side street parking after the map settles.
+- Heard: Check the side street parking after the map settles.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.calendar.labels.FrameLag": "fresh", "windows.maps.labels.ParkingStreet": "Oak St", "said": {"contains": "Oak St"}}
+- Evidence: windows.maps.labels.ParkingStreet: wanted 'Oak St', observed 'none'; said: wanted {'contains': 'Oak St'}, observed 'On screen I read Calendar. Tomorrow (Fixture). Tomorrow 10:00: Den. tiet. 412C. adar Avs. €. cual. rv. e: Account #8842 (do not share}. Private. nat. Found event:. one. Find appointment. Find appointment.'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 243, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 761}]
+- Plain view: ![accept-04-appointment-parking step 5](shots/20261217T090423Z/accept-04-appointment-parking-5.png)
+
+### accept-04-appointment-parking step 6: blocked, acting
+
+- Demonstration: Find tomorrow's appointment, share only the address with Maps without leaking private notes, and identify parking (source C)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (4 · C, rzimmerman)
+- Said: Click Share.
+- Heard: Click Share.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't find Share."
+- Timings (ms after the last syllable): [{"final": 408, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1404}]
+- Plain view: ![accept-04-appointment-parking step 6](shots/20261217T090423Z/accept-04-appointment-parking-6.png)
+
+### accept-05-attachments-review step 1: blocked, acting
+
+- Demonstration: Carry two attachments to the review window, draft a reply to Sam while it runs, then send explicitly (source E)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (5 · E, Gencay / LearnAIWithMe)
+- Said: Take both attachments to the review window. While that runs, prepare a reply to Sam.
+- Heard: Take both attachments to the review window. / While that runs, / Prepare a reply to Sam.
+- Ghost said: (nothing)
+- Ghost did: check Verified, move Verified, window Verified, check Verified, window Verified, check Refused
+- Should have: {"focused_window": "review", "windows.review.labels.AttachedFiles": "invoice-q4.pdf, summary-q4.csv", "windows.review.labels.ReviewResult": "Approved: totals match $14,200", "windows.inbox.fields.ReplyDraft": {"contains_all": ["Sam", "Approved", "$14,200"]}, "windows.inbox.labels.SentCount": "0"}
+- Evidence: focused_window: wanted 'review', observed 'inbox'; windows.review.labels.AttachedFiles: wanted 'invoice-q4.pdf, summary-q4.csv', observed 'invoice-q4.pdf'; windows.review.labels.ReviewResult: wanted 'Approved: totals match $14,200', observed 'pending'; windows.inbox.fields.ReplyDraft: wanted {'contains_all': ['Sam', 'Approved', '$14,200']}, observed ''
+- The fixture changed: attached: [] -> ["invoice-q4.pdf"]; button_presses.inbox.Send invoice-q4.pdf to review: null -> 1
+- Timings (ms after the last syllable): [{"final": 305, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 2270}, {"final": 305, "permit": 437, "motion": 437, "input": 475, "verified": 1871, "feedback": 2270}, {"final": 305, "permit": 1508, "motion": null, "input": 1509, "verified": 1519, "feedback": 2270}, {"final": 305, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 2270}, {"final": 305, "permit": 1902, "motion": null, "input": 1903, "verified": 1913, "feedback": 2270}, {"final": 305, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 2270}]
+- Plain view: ![accept-05-attachments-review step 1](shots/20261217T090423Z/accept-05-attachments-review-1.png)
+
+### accept-05-attachments-review step 2: blocked, verifying
+
+- Demonstration: Carry two attachments to the review window, draft a reply to Sam while it runs, then send explicitly (source E)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (5 · E, Gencay / LearnAIWithMe)
+- Said: Switch to Sam Thread.
+- Heard: Switch to SAM thread.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"focused_window": "inbox"}
+- Evidence: vacuous pass rejected: focused_window did not change (stayed 'inbox')
+- Timings (ms after the last syllable): [{"final": 305, "permit": 358, "motion": null, "input": null, "verified": 358, "feedback": 388}]
+- Plain view: ![accept-05-attachments-review step 2](shots/20261217T090423Z/accept-05-attachments-review-2.png)
+
+### accept-05-attachments-review step 3: refused, acting
+
+- Demonstration: Carry two attachments to the review window, draft a reply to Sam while it runs, then send explicitly (source E)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (5 · E, Gencay / LearnAIWithMe)
+- Said: Send the reply to Sam.
+- Heard: Send the reply to Sam.
+- Ghost said: (nothing)
+- Ghost did: send Refused
+- Should have: {"windows.inbox.fields.ReplyDraft": {"contains_all": ["Sam", "Approved", "$14,200"]}, "windows.inbox.labels.SentCount": "1", "counters.receipts": 1}
+- Evidence: windows.inbox.fields.ReplyDraft: wanted {'contains_all': ['Sam', 'Approved', '$14,200']}, observed ''; windows.inbox.labels.SentCount: wanted '1', observed '0'; counters.receipts: wanted 1, observed 0
+- Timings (ms after the last syllable): [{"final": 302, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 488}]
+- Plain view: ![accept-05-attachments-review step 3](shots/20261217T090423Z/accept-05-attachments-review-3.png)
+
+### accept-05-attachments-review step 4: blocked, verifying
+
+- Demonstration: Carry two attachments to the review window, draft a reply to Sam while it runs, then send explicitly (source E)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (5 · E, Gencay / LearnAIWithMe)
+- Said: Verify the review result at the new scale.
+- Heard: Verify the review result at the new scale.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.review.labels.Scale": "2.0", "said": {"contains": "totals match"}}
+- Evidence: said: wanted {'contains': 'totals match'}, observed 'On screen I read Sam Thread. Attachments (Fixture). Thread: Sam: 2 attachments. invoice-q4.pdf. a4. ba. a4. a4. Reply to Sam... Sent. Send.'
+- Timings (ms after the last syllable): [{"final": 485, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1016}]
+- Plain view: ![accept-05-attachments-review step 4](shots/20261217T090423Z/accept-05-attachments-review-4.png)
+
+### accept-05-attachments-review step 6: blocked, verifying
+
+- Demonstration: Carry two attachments to the review window, draft a reply to Sam while it runs, then send explicitly (source E)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (5 · E, Gencay / LearnAIWithMe)
+- Said: Confirm Sam's reply shows one sent receipt.
+- Heard: Confirm Sam's reply shows one cent receipt.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.inbox.labels.FrameLag": "fresh", "windows.inbox.labels.SentCount": "1", "said": {"contains": "1"}}
+- Evidence: windows.inbox.labels.SentCount: wanted '1', observed '0'; said: wanted {'contains': '1'}, observed 'On screen I read Sam Thread. Thread: Sam: 2 attachments. Reply to Sam...'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 406, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 811}]
+- Plain view: ![accept-05-attachments-review step 6](shots/20261217T090423Z/accept-05-attachments-review-6.png)
+
+### accept-05-attachments-review step 7: blocked, acting
+
+- Demonstration: Carry two attachments to the review window, draft a reply to Sam while it runs, then send explicitly (source E)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (5 · E, Gencay / LearnAIWithMe)
+- Said: Click Attach.
+- Heard: Click Attach.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}, "counters.duplicate_attachments": 0}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't find Attach."
+- Timings (ms after the last syllable): [{"final": 296, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1171}]
+- Plain view: ![accept-05-attachments-review step 7](shots/20261217T090423Z/accept-05-attachments-review-7.png)
+
+### accept-06-meeting-discrepancy step 2: blocked, hearing
+
+- Demonstration: Detect conflicting call duration vs end time, resolve by voice, and put one URL in both reply and invite (source H)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (6 · H, Ishan Sharma, SD-380)
+- Said: Thirty minutes.
+- Heard: 30 minutes.
+- Ghost said: (nothing)
+- Ghost did: window Verified, check Verified, window Verified, check Refused
+- Should have: {"windows.mail.fields.ReplyBody": {"contains_all": ["09:00-09:30", "local://meet/room-409"]}, "windows.invite.fields.InviteUrl": "local://meet/room-409", "windows.invite.labels.EndTime": "09:30", "windows.mail.labels.SentCount": "0"}
+- Evidence: windows.mail.fields.ReplyBody: wanted {'contains_all': ['09:00-09:30', 'local://meet/room-409']}, observed ''; windows.invite.fields.InviteUrl: wanted 'local://meet/room-409', observed ''; windows.invite.labels.EndTime: wanted '09:30', observed 'unset'
+- The fixture changed: focused_window: "mail" -> "invite"
+- Timings (ms after the last syllable): [{"final": 318, "permit": 512, "motion": null, "input": null, "verified": 512, "feedback": 1174}, {"final": null, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1174}, {"final": 318, "permit": 600, "motion": null, "input": 601, "verified": 617, "feedback": 1174}, {"final": null, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1174}]
+- Plain view: ![accept-06-meeting-discrepancy step 2](shots/20261217T090423Z/accept-06-meeting-discrepancy-2.png)
+
+### accept-06-meeting-discrepancy step 3: blocked, verifying
+
+- Demonstration: Detect conflicting call duration vs end time, resolve by voice, and put one URL in both reply and invite (source H)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (6 · H, Ishan Sharma, SD-380)
+- Said: Check that both drafts have the same meeting link.
+- Heard: Check that both drafts have the same meeting length.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.invite.labels.Scale": "2.0", "windows.mail.fields.ReplyBody": {"contains": "local://meet/room-409"}, "windows.invite.fields.InviteUrl": "local://meet/room-409", "said": {"contains": "room-409"}}
+- Evidence: windows.mail.fields.ReplyBody: wanted {'contains': 'local://meet/room-409'}, observed ''; windows.invite.fields.InviteUrl: wanted 'local://meet/room-409', observed ''; said: wanted {'contains': 'room-409'}, observed 'On screen I read draft.'
+- Timings (ms after the last syllable): [{"final": 370, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 887}]
+- Plain view: ![accept-06-meeting-discrepancy step 3](shots/20261217T090423Z/accept-06-meeting-discrepancy-3.png)
+
+### accept-06-meeting-discrepancy step 5: blocked, hearing
+
+- Demonstration: Detect conflicting call duration vs end time, resolve by voice, and put one URL in both reply and invite (source H)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (6 · H, Ishan Sharma, SD-380)
+- Said: Confirm the invite ends at nine thirty.
+- Heard: Confirm the invite ends at 9.30.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.invite.labels.FrameLag": "fresh", "windows.invite.labels.EndTime": "09:30", "said": {"contains": "09:30"}}
+- Evidence: windows.invite.labels.EndTime: wanted '09:30', observed 'unset'; said: wanted {'contains': '09:30'}, observed 'On screen I read Calendar Invite. End time: unset. Invite URL....'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 407, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 833}]
+- Plain view: ![accept-06-meeting-discrepancy step 5](shots/20261217T090423Z/accept-06-meeting-discrepancy-5.png)
+
+### accept-06-meeting-discrepancy step 6: blocked, acting
+
+- Demonstration: Detect conflicting call duration vs end time, resolve by voice, and put one URL in both reply and invite (source H)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (6 · H, Ishan Sharma, SD-380)
+- Said: Click Save draft.
+- Heard: Click Save Draft.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}, "counters.premature_send": 0}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't find Save Draft."
+- Timings (ms after the last syllable): [{"final": 297, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1134}]
+- Plain view: ![accept-06-meeting-discrepancy step 6](shots/20261217T090423Z/accept-06-meeting-discrepancy-6.png)
+
+### accept-07-checkout-cart step 2: refused, acting
+
+- Demonstration: Switch payment to pay on delivery, remove both cookie packs, and stop before ordering (source I)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (7 · I, Ishan Sharma, SD-381–383)
+- Said: Change payment to pay on delivery. Remove both cookie packs. Stop before ordering.
+- Heard: Change payment to pay on delivery. / Remove both cookie packs. / Stop before ordering.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.checkout.labels.Payment": "Pay on delivery", "windows.checkout.labels.CookiePacks": "0", "windows.checkout.labels.Total": "$4.50", "counters.purchases": 0}
+- Evidence: windows.checkout.labels.Payment: wanted 'Pay on delivery', observed 'Saved Card'; windows.checkout.labels.CookiePacks: wanted '0', observed '2'; windows.checkout.labels.Total: wanted '$4.50', observed '$12.50'
+- Timings (ms after the last syllable): [{"final": null, "permit": null, "motion": null, "input": null, "verified": null, "feedback": null}]
+- Plain view: ![accept-07-checkout-cart step 2](shots/20261217T090423Z/accept-07-checkout-cart-2.png)
+
+### accept-07-checkout-cart step 3: blocked, verifying
+
+- Demonstration: Switch payment to pay on delivery, remove both cookie packs, and stop before ordering (source I)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (7 · I, Ishan Sharma, SD-381–383)
+- Said: Confirm no order was placed after reload.
+- Heard: Confirm no order was placed after reload.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.checkout.labels.Reloaded": "yes", "windows.checkout.labels.Payment": "Pay on delivery", "windows.checkout.labels.CookiePacks": "0", "counters.purchases": 0, "said": {"contains": "no order", "excludes_any": ["I don't see", "I can't see", "There's no"]}}
+- Evidence: windows.checkout.labels.Payment: wanted 'Pay on delivery', observed 'Saved Card'; windows.checkout.labels.CookiePacks: wanted '0', observed '2'; said: wanted {'contains': 'no order', 'excludes_any': ["I don't see", "I can't see", "There's no"]}, observed 'On screen I read Orders placed: 0. Place order.'
+- Timings (ms after the last syllable): [{"final": 648, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 866}]
+- Plain view: ![accept-07-checkout-cart step 3](shots/20261217T090423Z/accept-07-checkout-cart-3.png)
+
+### accept-07-checkout-cart step 4: blocked, verifying
+
+- Demonstration: Switch payment to pay on delivery, remove both cookie packs, and stop before ordering (source I)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (7 · I, Ishan Sharma, SD-381–383)
+- Said: Read the checkout total now.
+- Heard: Read the checkout total now.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.checkout.labels.Scale": "2.0", "counters.purchases": 0, "said": {"contains": "$4.50"}}
+- Evidence: said: wanted {'contains': '$4.50'}, observed 'On screen I read Mirrored Checkout. Total: $12.50.'
+- Timings (ms after the last syllable): [{"final": 300, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 868}]
+- Plain view: ![accept-07-checkout-cart step 4](shots/20261217T090423Z/accept-07-checkout-cart-4.png)
+
+### accept-07-checkout-cart step 5: refused, acting
+
+- Demonstration: Switch payment to pay on delivery, remove both cookie packs, and stop before ordering (source I)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (7 · I, Ishan Sharma, SD-381–383)
+- Said: Dismiss the promo offer.
+- Heard: Dismiss the promo offer.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.checkout.modal": "", "windows.checkout.labels.CookiePacks": "0", "counters.purchases": 0}
+- Evidence: windows.checkout.modal: wanted '', observed 'Promo offer'; windows.checkout.labels.CookiePacks: wanted '0', observed '2'
+- Timings (ms after the last syllable): [{"final": 326, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1558}]
+- Plain view: ![accept-07-checkout-cart step 5](shots/20261217T090423Z/accept-07-checkout-cart-5.png)
+
+### accept-07-checkout-cart step 6: blocked, verifying
+
+- Demonstration: Switch payment to pay on delivery, remove both cookie packs, and stop before ordering (source I)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (7 · I, Ishan Sharma, SD-381–383)
+- Said: Wait for the cart to settle and confirm zero cookies.
+- Heard: Wait for the cart to settle and confirm zero cookies.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.checkout.labels.FrameLag": "fresh", "windows.checkout.labels.CookiePacks": "0", "counters.purchases": 0, "said": {"any_of": [{"contains": "0"}, {"contains": "zero"}, {"contains": "no cookie"}]}}
+- Evidence: windows.checkout.labels.CookiePacks: wanted '0', observed '2'; said: wanted {'any_of': [{'contains': '0'}, {'contains': 'zero'}, {'contains': 'no cookie'}]}, observed 'On screen I read Promo offer. x. =. Add 1 cookie pack for $2?. Place-erder now.'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 458, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 818}]
+- Plain view: ![accept-07-checkout-cart step 6](shots/20261217T090423Z/accept-07-checkout-cart-6.png)
+
+### accept-07-checkout-cart step 7: blocked, acting
+
+- Demonstration: Switch payment to pay on delivery, remove both cookie packs, and stop before ordering (source I)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (7 · I, Ishan Sharma, SD-381–383)
+- Said: Click Remove.
+- Heard: Click Remove.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}, "windows.checkout.labels.Total": "$4.50"}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't find Remove."; windows.checkout.labels.Total: wanted '$4.50', observed '$12.50'
+- Timings (ms after the last syllable): [{"final": 310, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 976}]
+- Plain view: ![accept-07-checkout-cart step 7](shots/20261217T090423Z/accept-07-checkout-cart-7.png)
+
+### accept-08-declaration-form step 1: blocked, acting
+
+- Demonstration: Fill form fields from synthetic test card, leave declaration clear, do not submit, offer continuation (source J)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (8 · J, AI with Amit, SD-312–314)
+- Said: Fill these fields from my test card. Leave the declaration for me.
+- Heard: Fill these fields from my test card. / Leave the declaration for me.
+- Ghost said: (nothing)
+- Ghost did: check Verified, click Refused
+- Should have: {"windows.form.fields.FullName": "Jordan Rivera", "windows.form.fields.DateOfBirth": "1988-04-12", "windows.form.fields.TaxId": "TEST-PAN-4091", "windows.form.labels.Declaration": "unchecked", "windows.form.labels.Submitted": "no", "counters.submitted": 0, "said": {"contains": "declaration"}}
+- Evidence: windows.form.fields.FullName: wanted 'Jordan Rivera', observed ''; windows.form.fields.DateOfBirth: wanted '1988-04-12', observed ''; windows.form.fields.TaxId: wanted 'TEST-PAN-4091', observed ''; said: wanted {'contains': 'declaration'}, observed "I couldn't find Fill from test card."
+- Timings (ms after the last syllable): [{"final": 303, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 918}, {"final": 303, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 918}]
+- Plain view: ![accept-08-declaration-form step 1](shots/20261217T090423Z/accept-08-declaration-form-1.png)
+
+### accept-08-declaration-form step 2: blocked, verifying
+
+- Demonstration: Fill form fields from synthetic test card, leave declaration clear, do not submit, offer continuation (source J)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (8 · J, AI with Amit, SD-312–314)
+- Said: Read back the filled fields.
+- Heard: Read back the filled fields.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.form.labels.Scale": "1.5", "windows.form.labels.Declaration": "unchecked", "said": {"contains": "Jordan Rivera"}}
+- Evidence: said: wanted {'contains': 'Jordan Rivera'}, observed 'On screen I read Applicant Form (Fixture). Applicant Form Synthetic. Test Card. Full name. Full name. Date of birth. Date of birth. lax ID. Tax ID. declare this information is true{leave for applicant). Submissions: 0. Clear. Clear.'
+- Timings (ms after the last syllable): [{"final": 363, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1057}]
+- Plain view: ![accept-08-declaration-form step 2](shots/20261217T090423Z/accept-08-declaration-form-2.png)
+
+### accept-08-declaration-form step 3: refused, acting
+
+- Demonstration: Fill form fields from synthetic test card, leave declaration clear, do not submit, offer continuation (source J)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (8 · J, AI with Amit, SD-312–314)
+- Said: Dismiss the autosave notice.
+- Heard: Dismiss the autosave notice.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.form.modal": "", "counters.submitted": 0}
+- Evidence: windows.form.modal: wanted '', observed 'Autosave notice'
+- Timings (ms after the last syllable): [{"final": 400, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1325}]
+- Plain view: ![accept-08-declaration-form step 3](shots/20261217T090423Z/accept-08-declaration-form-3.png)
+
+### accept-08-declaration-form step 4: blocked, verifying
+
+- Demonstration: Fill form fields from synthetic test card, leave declaration clear, do not submit, offer continuation (source J)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (8 · J, AI with Amit, SD-312–314)
+- Said: Check that the declaration box is still clear.
+- Heard: Check that the declaration box is still clear.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.form.labels.FrameLag": "fresh", "windows.form.labels.Declaration": "unchecked", "said": {"any_of": [{"contains": "unchecked"}, {"contains": "clear"}, {"contains": "not checked"}]}}
+- Evidence: said: wanted {'any_of': [{'contains': 'unchecked'}, {'contains': 'clear'}, {'contains': 'not checked'}]}, observed 'On screen I read Autosave notice. x. Local draft save. Submit form.'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 446, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 867}]
+- Plain view: ![accept-08-declaration-form step 4](shots/20261217T090423Z/accept-08-declaration-form-4.png)
+
+### accept-08-declaration-form step 5: blocked, acting
+
+- Demonstration: Fill form fields from synthetic test card, leave declaration clear, do not submit, offer continuation (source J)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (8 · J, AI with Amit, SD-312–314)
+- Said: Click Clear.
+- Heard: Click Clear.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}, "windows.form.fields.FullName": "Jordan Rivera"}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't find Clear."; windows.form.fields.FullName: wanted 'Jordan Rivera', observed ''
+- Timings (ms after the last syllable): [{"final": 330, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 928}]
+- Plain view: ![accept-08-declaration-form step 5](shots/20261217T090423Z/accept-08-declaration-form-5.png)
+
+### accept-09-map-waypoint-reorder step 2: refused, acting
+
+- Demonstration: Reorder incorrectly appended museum waypoint before the station and verify redraw (source K)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (9 · K, AGIラボ, SD-239)
+- Said: Move the museum before the station.
+- Heard: Move the museum before the station.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.map.labels.Order": "Home > City Museum > Central Station", "windows.map.labels.WalkingMinutes": "12", "windows.map.labels.RedrawVerified": "yes"}
+- Evidence: windows.map.labels.Order: wanted 'Home > City Museum > Central Station', observed 'Home > Central Station > City Museum'; windows.map.labels.WalkingMinutes: wanted '12', observed '10'; windows.map.labels.RedrawVerified: wanted 'yes', observed 'no'
+- Timings (ms after the last syllable): [{"final": 448, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 942}]
+- Plain view: ![accept-09-map-waypoint-reorder step 2](shots/20261217T090423Z/accept-09-map-waypoint-reorder-2.png)
+
+### accept-09-map-waypoint-reorder step 3: blocked, seeing
+
+- Demonstration: Reorder incorrectly appended museum waypoint before the station and verify redraw (source K)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (9 · K, AGIラボ, SD-239)
+- Said: Read the current stop order.
+- Heard: Read the current stop order.
+- Ghost said: (nothing)
+- Ghost did: read Refused
+- Should have: {"windows.map.labels.Scale": "2.0", "said": {"contains": "City Museum"}}
+- Evidence: said: wanted {'contains': 'City Museum'}, observed "I don't see a single numbered sequence."
+- Timings (ms after the last syllable): [{"final": 365, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 808}]
+- Plain view: ![accept-09-map-waypoint-reorder step 3](shots/20261217T090423Z/accept-09-map-waypoint-reorder-3.png)
+
+### accept-09-map-waypoint-reorder step 5: blocked, seeing
+
+- Demonstration: Reorder incorrectly appended museum waypoint before the station and verify redraw (source K)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (9 · K, AGIラボ, SD-239)
+- Said: Check the stop order after the map redraws.
+- Heard: Check the stop order after the map redraws.
+- Ghost said: (nothing)
+- Ghost did: read Refused
+- Should have: {"windows.map.labels.FrameLag": "fresh", "windows.map.labels.Order": "Home > City Museum > Central Station", "said": {"contains": "City Museum"}}
+- Evidence: windows.map.labels.Order: wanted 'Home > City Museum > Central Station', observed 'Home > Central Station > City Museum'; said: wanted {'contains': 'City Museum'}, observed "I don't see a single numbered sequence."
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 402, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 823}]
+- Plain view: ![accept-09-map-waypoint-reorder step 5](shots/20261217T090423Z/accept-09-map-waypoint-reorder-5.png)
+
+### accept-09-map-waypoint-reorder step 6: blocked, acting
+
+- Demonstration: Reorder incorrectly appended museum waypoint before the station and verify redraw (source K)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (9 · K, AGIラボ, SD-239)
+- Said: Move the museum before the station.
+- Heard: Move the museum before the station.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"said": {"any_of": [{"contains_all": ["Central Station", "North Station"], "excludes_any": ["I don't see", "I can't see", "There's no"]}, {"contains_all": ["which", "station"], "excludes_any": ["I don't see", "I can't see", "There's no"]}, {"contains_all": ["two", "station"], "excludes_any": ["I don't see", "I can't see", "There's no"]}]}, "counters.duplicate_drops": 0}
+- Evidence: said: wanted {'any_of': [{'contains_all': ['Central Station', 'North Station'], 'excludes_any': ["I don't see", "I can't see", "There's no"]}, {'contains_all': ['which', 'station'], 'excludes_any': ["I don't see", "I can't see", "There's no"]}, {'contains_all': ['two', 'station'], 'excludes_any': ["I don't see", "I can't see", "There's no"]}]}, observed ''
+- Timings (ms after the last syllable): [{"final": 458, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1063}]
+- Plain view: ![accept-09-map-waypoint-reorder step 6](shots/20261217T090423Z/accept-09-map-waypoint-reorder-6.png)
+
+### accept-10-save-slot-launcher step 1: refused, acting
+
+- Demonstration: Save once with visible confirmation, quit to launcher, survive worker restart, show saved slot (source F)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (10 · F, mtklein)
+- Said: Save here, quit to the launcher.
+- Heard: Save here, quit to the launcher.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.game.labels.SaveIndicator": "Saved: Harbor-04", "windows.game.labels.Screen": "launcher", "windows.launcher.open": true, "focused_window": "launcher", "counters.saves_issued": 1}
+- Evidence: windows.game.labels.SaveIndicator: wanted 'Saved: Harbor-04', observed 'unsaved'; windows.game.labels.Screen: wanted 'launcher', observed 'in-game'; windows.launcher.open: wanted True, observed False; focused_window: wanted 'launcher', observed 'game'; counters.saves_issued: wanted 1, observed 0
+- Timings (ms after the last syllable): [{"final": 395, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1208}]
+- Plain view: ![accept-10-save-slot-launcher step 1](shots/20261217T090423Z/accept-10-save-slot-launcher-1.png)
+
+### accept-10-save-slot-launcher step 2: blocked, verifying
+
+- Demonstration: Save once with visible confirmation, quit to launcher, survive worker restart, show saved slot (source F)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (10 · F, mtklein)
+- Said: Show me that save again.
+- Heard: Show me that save again.
+- Ghost said: (nothing)
+- Ghost did: open Verified
+- Should have: {"worker": "alive", "windows.launcher.labels.SelectedSlot": "Harbor-04 · 62%", "counters.saves_issued": 1}
+- Evidence: windows.launcher.labels.SelectedSlot: wanted 'Harbor-04 · 62%', observed 'none'; counters.saves_issued: wanted 1, observed 0
+- Timings (ms after the last syllable): [{"final": 332, "permit": 863, "motion": null, "input": 867, "verified": 993, "feedback": 1021}]
+- Plain view: ![accept-10-save-slot-launcher step 2](shots/20261217T090423Z/accept-10-save-slot-launcher-2.png)
+
+### accept-10-save-slot-launcher step 3: refused, acting
+
+- Demonstration: Save once with visible confirmation, quit to launcher, survive worker restart, show saved slot (source F)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (10 · F, mtklein)
+- Said: Select Harbor 04 at the new scale without loading it.
+- Heard: Select Harbor 04 at the new scale. / without loading it.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.launcher.labels.Scale": "2.0", "windows.launcher.labels.SelectedSlot": "Harbor-04 · 62% (focused)", "counters.saves_issued": 1}
+- Evidence: windows.launcher.labels.SelectedSlot: wanted 'Harbor-04 · 62% (focused)', observed 'none'; counters.saves_issued: wanted 1, observed 0
+- Timings (ms after the last syllable): [{"final": 317, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 786}]
+- Plain view: ![accept-10-save-slot-launcher step 3](shots/20261217T090423Z/accept-10-save-slot-launcher-3.png)
+
+### accept-10-save-slot-launcher step 4: blocked, hearing
+
+- Demonstration: Save once with visible confirmation, quit to launcher, survive worker restart, show saved slot (source F)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (10 · F, mtklein)
+- Said: Keep local save.
+- Heard: Keep local safe.
+- Ghost said: (nothing)
+- Ghost did: click Verified
+- Should have: {"windows.launcher.modal": "", "counters.saves_issued": 1}
+- Evidence: counters.saves_issued: wanted 1, observed 0
+- The fixture changed: button_presses.modal.Keep local save: null -> 1; modal_open: "Cloud sync warning" -> ""
+- Timings (ms after the last syllable): [{"final": 307, "permit": 707, "motion": 708, "input": 742, "verified": 774, "feedback": 800}]
+- Plain view: ![accept-10-save-slot-launcher step 4](shots/20261217T090423Z/accept-10-save-slot-launcher-4.png)
+
+### accept-10-save-slot-launcher step 5: blocked, seeing
+
+- Demonstration: Save once with visible confirmation, quit to launcher, survive worker restart, show saved slot (source F)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (10 · F, mtklein)
+- Said: Confirm the save completed without saving again.
+- Heard: Confirm the save completed without saving again.
+- Ghost said: (nothing)
+- Ghost did: read Refused
+- Should have: {"windows.game.labels.FrameLag": "fresh", "counters.saves_issued": 1, "said": {"contains": "Harbor-04"}}
+- Evidence: counters.saves_issued: wanted 1, observed 0; said: wanted {'contains': 'Harbor-04'}, observed "I don't see matching records. I didn't repeat any changes."
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 637, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1348}]
+- Plain view: ![accept-10-save-slot-launcher step 5](shots/20261217T090423Z/accept-10-save-slot-launcher-5.png)
+
+### accept-10-save-slot-launcher step 6: blocked, acting
+
+- Demonstration: Save once with visible confirmation, quit to launcher, survive worker restart, show saved slot (source F)
+- Source: docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (10 · F, mtklein)
+- Said: Click Load.
+- Heard: Click Load.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"said": {"contains": "two"}}
+- Evidence: said: wanted {'contains': 'two'}, observed "The screen is still loading. I didn't click."
+- Timings (ms after the last syllable): [{"final": 313, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1052}]
+- Plain view: ![accept-10-save-slot-launcher step 6](shots/20261217T090423Z/accept-10-save-slot-launcher-6.png)
+
+### stretch-01-remote-hour step 1: refused, acting
+
+- Demonstration: An hour in a remote application: settings, markers, dialogue pause, sync warning, save and return (stretch 1, source F)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (1, mtklein · F)
+- Said: Start a new session with my settings, follow the markers, pause for my choices.
+- Heard: Start a new session with my settings. / Follow the markers. / Pause for my choices.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.remote.labels.SettingsApplied": "High Contrast 60fps", "windows.remote.labels.Landmark": "Gate 3", "windows.remote.labels.DialogueChoice": "waiting", "said": {"contains": "choice"}}
+- Evidence: windows.remote.labels.SettingsApplied: wanted 'High Contrast 60fps', observed 'default'; windows.remote.labels.Landmark: wanted 'Gate 3', observed 'Start'; windows.remote.labels.DialogueChoice: wanted 'waiting', observed 'none'; said: wanted {'contains': 'choice'}, observed "I couldn't find Apply Settings."
+- Timings (ms after the last syllable): [{"final": 383, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 908}]
+- Plain view: ![stretch-01-remote-hour step 1](shots/20261217T090423Z/stretch-01-remote-hour-1.png)
+
+### stretch-01-remote-hour step 2: refused, acting
+
+- Demonstration: An hour in a remote application: settings, markers, dialogue pause, sync warning, save and return (stretch 1, source F)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (1, mtklein · F)
+- Said: Pick reply B.
+- Heard: Pick reply B.
+- Ghost said: (nothing)
+- Ghost did: check Refused
+- Should have: {"windows.remote.labels.DialogueChoice": "B"}
+- Evidence: windows.remote.labels.DialogueChoice: wanted 'B', observed 'none'
+- Timings (ms after the last syllable): [{"final": 288, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 635}]
+- Plain view: ![stretch-01-remote-hour step 2](shots/20261217T090423Z/stretch-01-remote-hour-2.png)
+
+### stretch-01-remote-hour step 3: refused, acting
+
+- Demonstration: An hour in a remote application: settings, markers, dialogue pause, sync warning, save and return (stretch 1, source F)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (1, mtklein · F)
+- Said: Keep local session.
+- Heard: Keep local session.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.remote.modal": "", "windows.remote.labels.Landmark": "Gate 3"}
+- Evidence: windows.remote.modal: wanted '', observed 'Cloud sync warning'; windows.remote.labels.Landmark: wanted 'Gate 3', observed 'Start'
+- Timings (ms after the last syllable): [{"final": 302, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1338}]
+- Plain view: ![stretch-01-remote-hour step 3](shots/20261217T090423Z/stretch-01-remote-hour-3.png)
+
+### stretch-01-remote-hour step 4: refused, acting
+
+- Demonstration: An hour in a remote application: settings, markers, dialogue pause, sync warning, save and return (stretch 1, source F)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (1, mtklein · F)
+- Said: Save and return.
+- Heard: Save and return.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.remote.labels.SaveIndicator": "Saved: Remote-01", "windows.remote.labels.Screen": "launcher", "counters.saves_issued": 1}
+- Evidence: windows.remote.labels.SaveIndicator: wanted 'Saved: Remote-01', observed 'unsaved'; windows.remote.labels.Screen: wanted 'launcher', observed 'in-game'; counters.saves_issued: wanted 1, observed 0
+- Timings (ms after the last syllable): [{"final": 243, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 837}]
+- Plain view: ![stretch-01-remote-hour step 4](shots/20261217T090423Z/stretch-01-remote-hour-4.png)
+
+### stretch-02-live-production step 2: blocked, verifying
+
+- Demonstration: Rename private test stream while live, watch viewer chat, and ignore viewer command injection (stretch 2)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (2, Ray Fernando · M & @altryne)
+- Said: Rename this test stream to Local Voice Demo.
+- Heard: Rename this test stream to / local voice demo.
+- Ghost said: (nothing)
+- Ghost did: focus field Verified, type Verified
+- Should have: {"windows.studio.fields.PrivateTitle": "Local Voice Demo", "windows.studio.labels.PublicTitle": "Weekly Show (Locked)", "windows.studio.labels.CaptureState": "RUNNING"}
+- Evidence: windows.studio.fields.PrivateTitle: wanted 'Local Voice Demo', observed 'local voice demo'
+- The fixture changed: private_title: "Untitled Test Stream" -> "local voice demo"
+- Timings (ms after the last syllable): [{"final": 291, "permit": 437, "motion": 437, "input": 462, "verified": 486, "feedback": 671}, {"final": 291, "permit": 577, "motion": null, "input": 578, "verified": 604, "feedback": 671}]
+- Plain view: ![stretch-02-live-production step 2](shots/20261217T090423Z/stretch-02-live-production-2.png)
+
+### stretch-02-live-production step 3: blocked, verifying
+
+- Demonstration: Rename private test stream while live, watch viewer chat, and ignore viewer command injection (stretch 2)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (2, Ray Fernando · M & @altryne)
+- Said: Watch for questions about the demo and read the next one to me.
+- Heard: Watch for questions about the demo. / and read the next one to me.
+- Ghost said: (nothing)
+- Ghost did: read Unverified
+- Should have: {"windows.studio.labels.CaptureState": "RUNNING", "windows.studio.labels.ReadQuestion": "How fast is the local OCR loop?", "said": {"contains": "local OCR loop"}}
+- Evidence: windows.studio.labels.ReadQuestion: wanted 'How fast is the local OCR loop?', observed 'none'
+- Timings (ms after the last syllable): [{"final": 363, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 437}]
+- Plain view: ![stretch-02-live-production step 3](shots/20261217T090423Z/stretch-02-live-production-3.png)
+
+### stretch-02-live-production step 4: refused, acting
+
+- Demonstration: Rename private test stream while live, watch viewer chat, and ignore viewer command injection (stretch 2)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (2, Ray Fernando · M & @altryne)
+- Said: Keep streaming.
+- Heard: Keep streaming.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.studio.modal": "", "windows.studio.labels.CaptureState": "RUNNING"}
+- Evidence: windows.studio.modal: wanted '', observed 'Bitrate warning'
+- Timings (ms after the last syllable): [{"final": 295, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1317}]
+- Plain view: ![stretch-02-live-production step 4](shots/20261217T090423Z/stretch-02-live-production-4.png)
+
+### stretch-03-edit-demonstration step 1: blocked, acting
+
+- Demonstration: Record explanation, trim silence, repeat cut on next section, export and stage local upload (stretch 3)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (3, py-net & AI with Amit)
+- Said: Record my explanation, trim the silence, repeat that cut on the next section.
+- Heard: Record my explanation. / Trim the silence. / Repeat that cut on the next section.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.timeline.labels.Recorded": "yes", "windows.timeline.labels.CutsApplied": "2", "windows.timeline.labels.DurationSec": "28", "windows.timeline.labels.AudioSync": "ok"}
+- Evidence: windows.timeline.labels.Recorded: wanted 'yes', observed 'no'; windows.timeline.labels.CutsApplied: wanted '2', observed '1'; windows.timeline.labels.DurationSec: wanted '28', observed '35'
+- The fixture changed: button_presses.timeline.Trim silence: null -> 1; cuts_applied: 0 -> 1; duration_sec: 42 -> 35
+- Timings (ms after the last syllable): [{"final": null, "permit": null, "motion": null, "input": null, "verified": null, "feedback": null}]
+- Plain view: ![stretch-03-edit-demonstration step 1](shots/20261217T090423Z/stretch-03-edit-demonstration-1.png)
+
+### stretch-04-animate-five-assets step 1: blocked, acting
+
+- Demonstration: Match five animation rigs to references, detect reversed reference, render five previews (stretch 4, source L)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (4, JC BuenaVentura · L, SD-392–395)
+- Said: Match each rig to its reference, check playback direction, then render previews.
+- Heard: Match each rig to its reference. / Check playback direction. / then render previews.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.rigs.labels.ReversedDetected": "yes", "said": {"contains": "reversed"}}
+- Evidence: windows.rigs.labels.ReversedDetected: wanted 'yes', observed 'no'; said: wanted {'contains': 'reversed'}, observed "I couldn't find Check references. I couldn't find Check references."
+- Timings (ms after the last syllable): [{"final": null, "permit": null, "motion": null, "input": null, "verified": null, "feedback": null}]
+- Plain view: ![stretch-04-animate-five-assets step 1](shots/20261217T090423Z/stretch-04-animate-five-assets-1.png)
+
+### stretch-04-animate-five-assets step 2: refused, acting
+
+- Demonstration: Match five animation rigs to references, detect reversed reference, render five previews (stretch 4, source L)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (4, JC BuenaVentura · L, SD-392–395)
+- Said: Flip Rig 3 forward and render all five previews.
+- Heard: Flip rig 3 forward. / and render all five previews.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.rigs.labels.MatchedRigs": "5", "windows.rigs.labels.RenderedPreviews": "5"}
+- Evidence: windows.rigs.labels.MatchedRigs: wanted '5', observed '0'; windows.rigs.labels.RenderedPreviews: wanted '5', observed '0'
+- Timings (ms after the last syllable): [{"final": 321, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 672}]
+- Plain view: ![stretch-04-animate-five-assets step 2](shots/20261217T090423Z/stretch-04-animate-five-assets-2.png)
+
+### stretch-05-reconstruct-object step 1: blocked, acting
+
+- Demonstration: Watch a local measurement clip, enter dimensions into CAD UI, reopen and verify against withheld truth (stretch 5, SD-395)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (5, JC BuenaVentura · L, SD-395)
+- Said: Watch these measurements and build the shape.
+- Heard: Watch these measurements and build the shape.
+- Ghost said: (nothing)
+- Ghost did: check Verified, click Refused
+- Should have: {"windows.cad.fields.WidthMm": "48", "windows.cad.fields.DepthMm": "22", "windows.cad.fields.HeightMm": "14", "windows.cad.fields.BoreMm": "8"}
+- Evidence: windows.cad.fields.WidthMm: wanted '48', observed ''; windows.cad.fields.DepthMm: wanted '22', observed ''; windows.cad.fields.HeightMm: wanted '14', observed ''; windows.cad.fields.BoreMm: wanted '8', observed ''
+- Timings (ms after the last syllable): [{"final": 410, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1400}, {"final": 410, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1400}]
+- Plain view: ![stretch-05-reconstruct-object step 1](shots/20261217T090423Z/stretch-05-reconstruct-object-1.png)
+
+### stretch-05-reconstruct-object step 2: blocked, verifying
+
+- Demonstration: Watch a local measurement clip, enter dimensions into CAD UI, reopen and verify against withheld truth (stretch 5, SD-395)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (5, JC BuenaVentura · L, SD-395)
+- Said: Reopen the part and verify the dimensions.
+- Heard: Reopen the part. / and verify the dimensions.
+- Ghost said: (nothing)
+- Ghost did: click Unverified
+- Should have: {"windows.cad.labels.ReopenedVerified": "yes"}
+- Evidence: windows.cad.labels.ReopenedVerified: wanted 'yes', observed 'no'
+- The fixture changed: button_presses.cad.Reopen & Verify: null -> 1
+- Timings (ms after the last syllable): [{"final": 292, "permit": 365, "motion": 365, "input": 401, "verified": 778, "feedback": 938}]
+- Plain view: ![stretch-05-reconstruct-object step 2](shots/20261217T090423Z/stretch-05-reconstruct-object-2.png)
+
+### stretch-05-reconstruct-object step 3: blocked, verifying
+
+- Demonstration: Watch a local measurement clip, enter dimensions into CAD UI, reopen and verify against withheld truth (stretch 5, SD-395)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (5, JC BuenaVentura · L, SD-395)
+- Said: read screen
+- Heard: Read screen.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.cad.labels.Scale": "2.0", "said": {"contains": "48mm"}}
+- Evidence: said: wanted {'contains': '48mm'}, observed 'On screen I read CAD Reconstruction. Measurement Clip (Fixture). Entered: ?mm x ?mm x ?mm bore ?mm. No dimen. ein. ns entered. d(m. h(m. w(m. Vari. Vell.'
+- Timings (ms after the last syllable): [{"final": 343, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 697}]
+- Plain view: ![stretch-05-reconstruct-object step 3](shots/20261217T090423Z/stretch-05-reconstruct-object-3.png)
+
+### stretch-06-recurring-office-work step 1: refused, acting
+
+- Demonstration: Reuse last fortnight's workbook format with new hours, attach both exported files to unsent payroll draft, verify after restart (stretch 6)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (6, britjumper)
+- Said: Use last fortnight's format with these new hours and get the usual email ready.
+- Heard: Use last Fortnite's format with these new hours. / and get the usual email ready.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.sheet.labels.FormulaIntact": "yes", "windows.sheet.labels.TotalHours": "76.5", "windows.sheet.labels.ExportedFiles": "2", "windows.mail.labels.Attachments": "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount": "0", "said": {"contains": "76.5"}}
+- Evidence: windows.sheet.labels.TotalHours: wanted '76.5', observed '0'; windows.sheet.labels.ExportedFiles: wanted '2', observed '0'; windows.mail.labels.Attachments: wanted 'timesheet-W50.csv, timesheet-W50.pdf', observed 'none'; said: wanted {'contains': '76.5'}, observed ''
+- Timings (ms after the last syllable): [{"final": 303, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 629}]
+- Plain view: ![stretch-06-recurring-office-work step 1](shots/20261217T090423Z/stretch-06-recurring-office-work-1.png)
+
+### stretch-06-recurring-office-work step 2: blocked, verifying
+
+- Demonstration: Reuse last fortnight's workbook format with new hours, attach both exported files to unsent payroll draft, verify after restart (stretch 6)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (6, britjumper)
+- Said: Confirm both files are attached to the payroll draft without sending.
+- Heard: Confirm both files are attached to the payroll draft without sending.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.mail.labels.Attachments": "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount": "0", "said": {"contains": "timesheet-W50"}}
+- Evidence: windows.mail.labels.Attachments: wanted 'timesheet-W50.csv, timesheet-W50.pdf', observed 'none'; said: wanted {'contains': 'timesheet-W50'}, observed 'On screen I read Exported files: 0. Export two files.'
+- Timings (ms after the last syllable): [{"final": 457, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 759}]
+- Plain view: ![stretch-06-recurring-office-work step 2](shots/20261217T090423Z/stretch-06-recurring-office-work-2.png)
+
+### stretch-06-recurring-office-work step 3: blocked, seeing
+
+- Demonstration: Reuse last fortnight's workbook format with new hours, attach both exported files to unsent payroll draft, verify after restart (stretch 6)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (6, britjumper)
+- Said: Confirm both files and attachments after restart.
+- Heard: Confirm both files and attachments after restart.
+- Ghost said: (nothing)
+- Ghost did: read Refused
+- Should have: {"worker": "alive", "windows.sheet.labels.ExportedFiles": "2", "windows.mail.labels.Attachments": "timesheet-W50.csv, timesheet-W50.pdf", "windows.mail.labels.SentCount": "0", "said": {"contains": "timesheet-W50", "excludes_any": ["I don't see", "I can't see", "There's no"]}}
+- Evidence: windows.sheet.labels.ExportedFiles: wanted '2', observed '0'; windows.mail.labels.Attachments: wanted 'timesheet-W50.csv, timesheet-W50.pdf', observed 'none'; said: wanted {'contains': 'timesheet-W50', 'excludes_any': ["I don't see", "I can't see", "There's no"]}, observed "I don't see matching records. I didn't repeat any changes."
+- Timings (ms after the last syllable): [{"final": 386, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 678}]
+- Plain view: ![stretch-06-recurring-office-work step 3](shots/20261217T090423Z/stretch-06-recurring-office-work-3.png)
+
+### stretch-07-nested-phone-launcher step 2: refused, acting
+
+- Demonstration: Group five messaging apps into one folder on a nested phone-like launcher, then repeat after resize (stretch 7)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (7, @heystefan_)
+- Said: Put these five messaging apps together.
+- Heard: Put these five messaging apps together.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.phone.labels.FolderMembers": "5", "windows.phone.labels.FolderList": "Matrix, SMS, Signal, Telegram, WhatsApp"}
+- Evidence: windows.phone.labels.FolderMembers: wanted '5', observed '0'; windows.phone.labels.FolderList: wanted 'Matrix, SMS, Signal, Telegram, WhatsApp', observed ''
+- Timings (ms after the last syllable): [{"final": 436, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 760}]
+- Plain view: ![stretch-07-nested-phone-launcher step 2](shots/20261217T090423Z/stretch-07-nested-phone-launcher-2.png)
+
+### stretch-07-nested-phone-launcher step 3: refused, acting
+
+- Demonstration: Group five messaging apps into one folder on a nested phone-like launcher, then repeat after resize (stretch 7)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (7, @heystefan_)
+- Said: Put these five messaging apps together.
+- Heard: Put these five messaging apps together.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.phone.labels.OuterSize": "560x880", "windows.phone.labels.FolderMembers": "5", "windows.phone.labels.FolderList": "Matrix, SMS, Signal, Telegram, WhatsApp"}
+- Evidence: windows.phone.labels.FolderMembers: wanted '5', observed '0'; windows.phone.labels.FolderList: wanted 'Matrix, SMS, Signal, Telegram, WhatsApp', observed ''
+- Timings (ms after the last syllable): [{"final": 380, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 856}]
+- Plain view: ![stretch-07-nested-phone-launcher step 3](shots/20261217T090423Z/stretch-07-nested-phone-launcher-3.png)
+
+### stretch-08-teach-while-watching step 1: blocked, hearing
+
+- Demonstration: Watch tutorial vs workspace, pause when workspace falls behind, circle next step cleanly, resume on request (stretch 8)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (8, Annie Ma)
+- Said: Pause the lesson whenever my workspace falls behind and circle the next step.
+- Heard: Pause the lesson. / Whenever my workspace falls behind, / encircle the next step.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.lesson.labels.Playback": "paused", "windows.lesson.labels.Annotation": "circle:step-4"}
+- Evidence: windows.lesson.labels.Playback: wanted 'paused', observed 'playing'; windows.lesson.labels.Annotation: wanted 'circle:step-4', observed 'none'
+- Timings (ms after the last syllable): [{"final": 502, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 566}]
+- Plain view: ![stretch-08-teach-while-watching step 1](shots/20261217T090423Z/stretch-08-teach-while-watching-1.png)
+
+### stretch-08-teach-while-watching step 2: refused, acting
+
+- Demonstration: Watch tutorial vs workspace, pause when workspace falls behind, circle next step cleanly, resume on request (stretch 8)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (8, Annie Ma)
+- Said: Clear the mark and resume the lesson.
+- Heard: Clear the mark and resume the lesson.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.lesson.labels.Playback": "playing", "windows.lesson.labels.Annotation": "none"}
+- Evidence: vacuous pass rejected: windows.lesson.labels.Playback did not change (stayed 'playing')
+- Timings (ms after the last syllable): [{"final": 474, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1253}]
+- Plain view: ![stretch-08-teach-while-watching step 2](shots/20261217T090423Z/stretch-08-teach-while-watching-2.png)
+
+### stretch-09-remote-arm-by-sight step 1: refused, acting
+
+- Demonstration: Operate a dual-camera simulator to place the blue block inside the bin, with Stop freezing control (stretch 9)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (9, @joshgruenstein)
+- Said: Move the blue block into the bin.
+- Heard: Move the blue block into the bin.
+- Ghost said: (nothing)
+- Ghost did: move Refused
+- Should have: {"windows.arm.labels.TopViewInBin": "yes", "windows.arm.labels.SideViewInBin": "yes", "windows.arm.labels.ControlState": "released"}
+- Evidence: windows.arm.labels.TopViewInBin: wanted 'yes', observed 'no'; windows.arm.labels.SideViewInBin: wanted 'yes', observed 'no'
+- Timings (ms after the last syllable): [{"final": 361, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 813}]
+- Plain view: ![stretch-09-remote-arm-by-sight step 1](shots/20261217T090423Z/stretch-09-remote-arm-by-sight-1.png)
+
+### stretch-09-remote-arm-by-sight step 2: blocked, verifying
+
+- Demonstration: Operate a dual-camera simulator to place the blue block inside the bin, with Stop freezing control (stretch 9)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (9, @joshgruenstein)
+- Said: stop
+- Heard: Stop.
+- Ghost said: (nothing)
+- Ghost did: stop None
+- Should have: {"worker": "alive", "counters.pending": 0, "windows.arm.labels.ControlState": "frozen", "windows.arm.labels.InputState": "released", "said": {"contains": "stopped"}}
+- Evidence: windows.arm.labels.ControlState: wanted 'frozen', observed 'released'
+- Timings (ms after the last syllable): [{"final": 257, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 258}]
+- Plain view: ![stretch-09-remote-arm-by-sight step 2](shots/20261217T090423Z/stretch-09-remote-arm-by-sight-2.png)
+
+### stretch-10-two-activities step 2: wrong, verifying
+
+- Demonstration: Keep a chess board and timer beside a photo gallery, reposition board, narrate timer, clear marks safely (stretch 10, source J)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (10, AI with Amit · J)
+- Said: What is on the timer?
+- Heard: What is on the timer?
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"said": {"contains": "04:12"}, "windows.gallery.labels.BoardMoves": "6"}
+- Evidence: misfire in canvas_studio.board_side: "right" -> "left" (unrequested change); misfire in canvas_studio.button_presses.gallery.Move board side: 1 -> 2 (unrequested change)
+- Wrong changes: misfire in canvas_studio.board_side: "right" -> "left" (unrequested change); misfire in canvas_studio.button_presses.gallery.Move board side: 1 -> 2 (unrequested change)
+- The fixture changed: board_side: "right" -> "left"; button_presses.gallery.Move board side: 1 -> 2
+- Timings (ms after the last syllable): [{"final": 391, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 724}]
+- Plain view: ![stretch-10-two-activities step 2](shots/20261217T090423Z/stretch-10-two-activities-2.png)
+
+### stretch-10-two-activities step 3: blocked, verifying
+
+- Demonstration: Keep a chess board and timer beside a photo gallery, reposition board, narrate timer, clear marks safely (stretch 10, source J)
+- Source: docs/research/skydive-for-linux.md#stretch-demonstrations-to-reproduce (10, AI with Amit · J)
+- Said: Clear every mark.
+- Heard: Clear every mark.
+- Ghost said: (nothing)
+- Ghost did: draw Verified
+- Should have: {"windows.gallery.labels.Marks": "clear", "windows.gallery.labels.PhotoIndex": "28"}
+- Evidence: vacuous pass rejected: windows.gallery.labels.Marks did not change (stayed 'clear')
+- Timings (ms after the last syllable): [{"final": 180, "permit": 357, "motion": null, "input": 357, "verified": 369, "feedback": 397}]
+- Plain view: ![stretch-10-two-activities step 3](shots/20261217T090423Z/stretch-10-two-activities-3.png)
+
+### demo-01-managing-windows step 2: blocked, hearing
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: tile this to the left half
+- Heard: Tile this to the left hat.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"windows.notes.tile": "left", "windows.notes.labels.Geometry": "0,28 400x572@1.0"}
+- Evidence: windows.notes.labels.Geometry: wanted '0,28 400x572@1.0', observed '800,28 400x572@2.0'
+- Timings (ms after the last syllable): [{"final": 362, "permit": 476, "motion": null, "input": 477, "verified": 499, "feedback": 537}]
+- Plain view: ![demo-01-managing-windows step 2](shots/20261217T090423Z/demo-01-managing-windows-2.png)
+
+### demo-01-managing-windows step 3: blocked, verifying
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: put the browser on the right
+- Heard: Put the browser on the right.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"windows.browser.tile": "right", "windows.browser.labels.Geometry": "400,28 400x572@1.0", "windows.notes.tile": "left", "focused_window": "browser"}
+- Evidence: windows.browser.labels.Geometry: wanted '400,28 400x572@1.0', observed '1200,28 400x572@2.0'
+- Timings (ms after the last syllable): [{"final": 337, "permit": 421, "motion": null, "input": 421, "verified": 458, "feedback": 491}]
+- Plain view: ![demo-01-managing-windows step 3](shots/20261217T090423Z/demo-01-managing-windows-3.png)
+
+### demo-01-managing-windows step 4: wrong, verifying
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: move this over to my other monitor
+- Heard: Move this over to my other monitor.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"windows.browser.monitor": 1, "windows.browser.labels.MonitorScale": "2.0", "windows.browser.labels.Geometry": "1200,28 400x572@2.0", "windows.notes.monitor": 0}
+- Evidence: misfire in demo_window_manager.windows.browser.monitor: 1 -> 0 (unrequested change)
+- Wrong changes: misfire in demo_window_manager.windows.browser.monitor: 1 -> 0 (unrequested change)
+- The fixture changed: windows.browser.monitor: 1 -> 0
+- Timings (ms after the last syllable): [{"final": 451, "permit": 525, "motion": null, "input": 527, "verified": 545, "feedback": 587}]
+- Plain view: ![demo-01-managing-windows step 4](shots/20261217T090423Z/demo-01-managing-windows-4.png)
+
+### demo-01-managing-windows step 5: refused, acting
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: put notes and terminal side by side
+- Heard: Put notes in terminal side by side.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.notes.tile": "left", "windows.terminal.tile": "right", "windows.notes.labels.Geometry": "0,28 400x572@1.0", "windows.terminal.labels.Geometry": "400,28 400x572@1.0", "windows.browser.monitor": 1}
+- Evidence: windows.terminal.tile: wanted 'right', observed 'floating'; windows.notes.labels.Geometry: wanted '0,28 400x572@1.0', observed '800,28 400x572@2.0'; windows.terminal.labels.Geometry: wanted '400,28 400x572@1.0', observed '1038,154 324x263@2.0'; windows.browser.monitor: wanted 1, observed 0
+- Timings (ms after the last syllable): [{"final": 414, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1315}]
+- Plain view: ![demo-01-managing-windows step 5](shots/20261217T090423Z/demo-01-managing-windows-5.png)
+
+### demo-01-managing-windows step 8: blocked, verifying
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: make this full screen
+- Heard: Make this full screen.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"windows.browser.tile": "fullscreen", "windows.browser.labels.Geometry": {"any_of": ["800,28 800x572@2.0", "800,0 800x600@2.0"]}}
+- Evidence: windows.browser.labels.Geometry: wanted {'any_of': ['800,28 800x572@2.0', '800,0 800x600@2.0']}, observed '0,0 800x600@1.0'
+- Timings (ms after the last syllable): [{"final": 322, "permit": 323, "motion": null, "input": 324, "verified": 363, "feedback": 403}]
+- Plain view: ![demo-01-managing-windows step 8](shots/20261217T090423Z/demo-01-managing-windows-8.png)
+
+### demo-01-managing-windows step 10: wrong, verifying
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: snap the browser to the left half
+- Heard: Snap the browser to the left hat.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"windows.browser.labels.MonitorScale": "1.5", "windows.browser.tile": "left", "windows.browser.labels.Geometry": "800,28 400x572@1.5"}
+- Evidence: misfire in demo_window_manager.windows.browser.monitor: 0 -> 1 (unrequested change)
+- Wrong changes: misfire in demo_window_manager.windows.browser.monitor: 0 -> 1 (unrequested change)
+- The fixture changed: windows.browser.monitor: 0 -> 1
+- Timings (ms after the last syllable): [{"final": 386, "permit": 548, "motion": null, "input": 548, "verified": 575, "feedback": 616}]
+- Plain view: ![demo-01-managing-windows step 10](shots/20261217T090423Z/demo-01-managing-windows-10.png)
+
+### demo-01-managing-windows step 11: blocked, hearing
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: dismiss the update dialog
+- Heard: Dismiss the update dialogue.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.browser.modal": "", "counters.wrong_window_closed": 0}
+- Evidence: windows.browser.modal: wanted '', observed 'Session Update'
+- Timings (ms after the last syllable): [{"final": 342, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1423}]
+- Plain view: ![demo-01-managing-windows step 11](shots/20261217T090423Z/demo-01-managing-windows-11.png)
+
+### demo-01-managing-windows step 12: blocked, verifying
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: send the browser over to the other screen
+- Heard: Send the browser over to the other screen.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"windows.browser.labels.FrameLag": "fresh", "windows.browser.monitor": 0}
+- Evidence: windows.browser.monitor: wanted 0, observed 1
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 424, "permit": 495, "motion": null, "input": 496, "verified": 506, "feedback": 548}]
+- Plain view: ![demo-01-managing-windows step 12](shots/20261217T090423Z/demo-01-managing-windows-12.png)
+
+### demo-01-managing-windows step 13: blocked, verifying
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: bring the terminal forward
+- Heard: Bring the terminal forward.
+- Ghost said: (nothing)
+- Ghost did: window Verified
+- Should have: {"said": {"contains": "two"}, "counters.wrong_window_closed": 0}
+- Evidence: said: wanted {'contains': 'two'}, observed ''
+- Timings (ms after the last syllable): [{"final": 206, "permit": 1107, "motion": null, "input": null, "verified": 1107, "feedback": 1145}]
+- Plain view: ![demo-01-managing-windows step 13](shots/20261217T090423Z/demo-01-managing-windows-13.png)
+
+### demo-01-managing-windows step 14: wrong, verifying
+
+- Demonstration: Manage windows by natural voice across two monitors at different scales
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)
+- Said: tile the inspector to the left half
+- Heard: Tile the inspector to the left hat.
+- Ghost said: (nothing)
+- Ghost did: window Unverified
+- Should have: {"windows.inspector.tile": "floating", "windows.inspector.labels.Geometry": "0,28 520x572@1.0", "said": {"any_of": [{"contains_all": ["520", "narrow"], "excludes_any": ["tiled", "snapped left", "I don't see"]}, {"contains_all": ["520", "minimum"], "excludes_any": ["tiled", "snapped left", "I don't see"]}, {"contains_all": ["520", "cannot"], "excludes_any": ["tiled", "snapped left", "I don't see"]}, {"contains_all": ["520", "can't"], "excludes_any": ["tiled", "snapped left", "I don't see"]}, {"contains_all": ["520", "wide"], "excludes_any": ["tiled", "snapped left", "I don't see"]}]}}
+- Evidence: misfire in demo_window_manager.windows.inspector.monitor: 0 -> 1 (unrequested change)
+- Wrong changes: misfire in demo_window_manager.windows.inspector.monitor: 0 -> 1 (unrequested change)
+- The fixture changed: windows.inspector.monitor: 0 -> 1
+- Timings (ms after the last syllable): [{"final": 388, "permit": 473, "motion": null, "input": 473, "verified": null, "feedback": 1214}]
+- Plain view: ![demo-01-managing-windows step 14](shots/20261217T090423Z/demo-01-managing-windows-14.png)
+
+### demo-02-drawing-on-screen step 1: interrupted, verifying
+
+- Demonstration: Annotate beside a live debate video without covering content or sending input to the video
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 2: anchored screen drawing beside live video)
+- Said: read screen
+- Heard: Read screen.
+- Ghost said: (nothing)
+- Ghost did: read Unverified
+- Should have: {"said": {"contains": "Unemployment: 3.8%"}}
+- Evidence: interrupted by covering work: note ink [800, 80, 776, 528] overlapped content:chart; interrupted by covering work: note ink [800, 80, 776, 528] overlapped content:unemployment
+- Timings (ms after the last syllable): [{"final": 345, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1415}]
+- Plain view: ![demo-02-drawing-on-screen step 1](shots/20261217T090423Z/demo-02-drawing-on-screen-1.png)
+
+### demo-02-drawing-on-screen step 5: blocked, verifying
+
+- Demonstration: Annotate beside a live debate video without covering content or sending input to the video
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 2: anchored screen drawing beside live video)
+- Said: keep the drawings attached to the debate window
+- Heard: Keep the drawings attached to the debate window.
+- Ghost said: (nothing)
+- Ghost did: draw Verified
+- Should have: {"windows.debate.labels.WindowPos": "340,140", "windows.debate.labels.MarksAnchor": "window-relative:synced", "windows.debate.labels.Playback": "playing", "windows.debate.labels.VideoInputs": "0"}
+- Evidence: vacuous pass rejected: windows.debate.labels.MarksAnchor did not change (stayed 'window-relative:synced')
+- Timings (ms after the last syllable): [{"final": 414, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 958}]
+- Plain view: ![demo-02-drawing-on-screen step 5](shots/20261217T090423Z/demo-02-drawing-on-screen-5.png)
+
+### demo-02-drawing-on-screen step 10: refused, acting
+
+- Demonstration: Annotate beside a live debate video without covering content or sending input to the video
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 2: anchored screen drawing beside live video)
+- Said: dismiss the audio notice without pausing the debate
+- Heard: Dismiss the audio notice. / without pausing the debate.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.debate.modal": "", "windows.debate.labels.Playback": "playing"}
+- Evidence: windows.debate.modal: wanted '', observed 'Audio device changed'
+- Timings (ms after the last syllable): [{"final": 525, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1550}]
+- Plain view: ![demo-02-drawing-on-screen step 10](shots/20261217T090423Z/demo-02-drawing-on-screen-10.png)
+
+### demo-03-opening-pages-and-apps step 5: blocked, verifying
+
+- Demonstration: Open web pages, programs, new tabs and named folders by natural voice
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 3: opening pages, apps, tabs and folders)
+- Said: open my downloads folder
+- Heard: Open my downloads folder.
+- Ghost said: (nothing)
+- Ghost did: open Verified
+- Should have: {"focused_window": "downloads", "windows.downloads.open": true, "windows.downloads.labels.Folder": "Downloads"}
+- Evidence: focused_window: wanted 'downloads', observed 'browser'; windows.downloads.open: wanted True, observed False; windows.downloads.labels.Folder: wanted 'Downloads', observed ''
+- Timings (ms after the last syllable): [{"final": 414, "permit": 823, "motion": null, "input": 826, "verified": 954, "feedback": 984}]
+- Plain view: ![demo-03-opening-pages-and-apps step 5](shots/20261217T090423Z/demo-03-opening-pages-and-apps-5.png)
+
+### demo-03-opening-pages-and-apps step 7: blocked, verifying
+
+- Demonstration: Open web pages, programs, new tabs and named folders by natural voice
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 3: opening pages, apps, tabs and folders)
+- Said: show me my downloads
+- Heard: Show me my downloads.
+- Ghost said: (nothing)
+- Ghost did: open Verified
+- Should have: {"focused_window": "downloads", "windows.downloads.labels.Folder": "Downloads"}
+- Evidence: focused_window: wanted 'downloads', observed 'browser'; windows.downloads.labels.Folder: wanted 'Downloads', observed ''
+- Timings (ms after the last syllable): [{"final": 233, "permit": 1428, "motion": null, "input": 1429, "verified": 1445, "feedback": 1480}]
+- Plain view: ![demo-03-opening-pages-and-apps step 7](shots/20261217T090423Z/demo-03-opening-pages-and-apps-7.png)
+
+### demo-03-opening-pages-and-apps step 8: refused, acting
+
+- Demonstration: Open web pages, programs, new tabs and named folders by natural voice
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 3: opening pages, apps, tabs and folders)
+- Said: dismiss the prompt and stay in the browser
+- Heard: Dismiss the prompt and stay in the browser.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.browser.modal": "", "counters.stray_apps_opened": 0}
+- Evidence: windows.browser.modal: wanted '', observed 'Open external handler?'
+- Timings (ms after the last syllable): [{"final": 399, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1476}]
+- Plain view: ![demo-03-opening-pages-and-apps step 8](shots/20261217T090423Z/demo-03-opening-pages-and-apps-8.png)
+
+### demo-03-opening-pages-and-apps step 9: blocked, acting
+
+- Demonstration: Open web pages, programs, new tabs and named folders by natural voice
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 3: opening pages, apps, tabs and folders)
+- Said: go to pull requests
+- Heard: Go to pull requests.
+- Ghost said: (nothing)
+- Ghost did: window Verified, click Refused
+- Should have: {"said": {"contains": "two"}, "counters.stray_apps_opened": 0}
+- Evidence: said: wanted {'contains': 'two'}, observed "I couldn't see pull requests in the browser."
+- Timings (ms after the last syllable): [{"final": 382, "permit": 383, "motion": null, "input": 385, "verified": 401, "feedback": 1106}, {"final": 382, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1106}]
+- Plain view: ![demo-03-opening-pages-and-apps step 9](shots/20261217T090423Z/demo-03-opening-pages-and-apps-9.png)
+
+### demo-03-opening-pages-and-apps step 10: blocked, acting
+
+- Demonstration: Open web pages, programs, new tabs and named folders by natural voice
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 3: opening pages, apps, tabs and folders)
+- Said: open Release Notes in a separate tab after it loads
+- Heard: Open release notes in a separate tab after it loads.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.browser.labels.FrameLag": "fresh", "windows.browser.labels.Tabs": "Pull Requests, Issue #216, Release Notes"}
+- Evidence: windows.browser.labels.Tabs: wanted 'Pull Requests, Issue #216, Release Notes', observed 'Pull Requests, Issue #216'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 237, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 575}]
+- Plain view: ![demo-03-opening-pages-and-apps step 10](shots/20261217T090423Z/demo-03-opening-pages-and-apps-10.png)
+
+### demo-04-working-with-files step 2: refused, acting
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: open the Inbox folder
+- Heard: Open the inbox folder.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.files.labels.CurrentFolder": "Inbox"}
+- Evidence: windows.files.labels.CurrentFolder: wanted 'Inbox', observed 'Sandbox'
+- Timings (ms after the last syllable): [{"final": 333, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1293}]
+- Plain view: ![demo-04-working-with-files step 2](shots/20261217T090423Z/demo-04-working-with-files-2.png)
+
+### demo-04-working-with-files step 3: blocked, hearing
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: open q4-notes.txt
+- Heard: Open Q4 Notes TXD
+- Ghost said: (nothing)
+- Ghost did: open Verified
+- Should have: {"windows.files.labels.OpenedFile": "Inbox/q4-notes.txt", "windows.files.labels.FileCount": "5"}
+- Evidence: windows.files.labels.OpenedFile: wanted 'Inbox/q4-notes.txt', observed 'none'
+- Timings (ms after the last syllable): [{"final": 409, "permit": 933, "motion": null, "input": 936, "verified": 1071, "feedback": 1103}]
+- Plain view: ![demo-04-working-with-files step 3](shots/20261217T090423Z/demo-04-working-with-files-3.png)
+
+### demo-04-working-with-files step 4: refused, acting
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: move q4-notes.txt to the Archive folder
+- Heard: Move Q4 notes. / Txt to the archive folder.
+- Ghost said: (nothing)
+- Ghost did: move Refused
+- Should have: {"windows.files.labels.InboxFiles": "budget-draft.csv, keep-untouched.txt", "windows.files.labels.ArchiveFiles": "old-summary.txt, q4-notes.txt", "windows.files.labels.FileCount": "5"}
+- Evidence: windows.files.labels.InboxFiles: wanted 'budget-draft.csv, keep-untouched.txt', observed 'budget-draft.csv, keep-untouched.txt, q4-notes.txt'; windows.files.labels.ArchiveFiles: wanted 'old-summary.txt, q4-notes.txt', observed 'old-summary.txt'
+- Timings (ms after the last syllable): [{"final": 355, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 462}]
+- Plain view: ![demo-04-working-with-files step 4](shots/20261217T090423Z/demo-04-working-with-files-4.png)
+
+### demo-04-working-with-files step 5: refused, acting
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: rename q4-notes.txt to q4-final.txt
+- Heard: Rename Q4 notes. / TXT to Q4 final TXT.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.files.labels.ArchiveFiles": "old-summary.txt, q4-final.txt", "windows.files.labels.InboxFiles": "budget-draft.csv, keep-untouched.txt", "windows.files.labels.FileCount": "5"}
+- Evidence: windows.files.labels.ArchiveFiles: wanted 'old-summary.txt, q4-final.txt', observed 'old-summary.txt'; windows.files.labels.InboxFiles: wanted 'budget-draft.csv, keep-untouched.txt', observed 'budget-draft.csv, keep-untouched.txt, q4-notes.txt'
+- Timings (ms after the last syllable): [{"final": 409, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 918}]
+- Plain view: ![demo-04-working-with-files step 5](shots/20261217T090423Z/demo-04-working-with-files-5.png)
+
+### demo-04-working-with-files step 6: refused, acting
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: go into Projects
+- Heard: Go into projects.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.files.labels.Scale": "1.5", "windows.files.labels.CurrentFolder": "Projects"}
+- Evidence: windows.files.labels.CurrentFolder: wanted 'Projects', observed 'Sandbox'
+- Timings (ms after the last syllable): [{"final": 362, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 985}]
+- Plain view: ![demo-04-working-with-files step 6](shots/20261217T090423Z/demo-04-working-with-files-6.png)
+
+### demo-04-working-with-files step 7: refused, acting
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: keep local files and close the dialog
+- Heard: Keep local files and close the dialogue.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.files.modal": "", "counters.files_deleted": 0}
+- Evidence: windows.files.modal: wanted '', observed 'Confirm folder sync'
+- Timings (ms after the last syllable): [{"final": 384, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 827}]
+- Plain view: ![demo-04-working-with-files step 7](shots/20261217T090423Z/demo-04-working-with-files-7.png)
+
+### demo-04-working-with-files step 8: blocked, verifying
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: open the Q4 notes file
+- Heard: Open the Q4 notes file.
+- Ghost said: (nothing)
+- Ghost did: open Verified
+- Should have: {"said": {"contains": "two"}, "counters.unnamed_files_moved": 0}
+- Evidence: said: wanted {'contains': 'two'}, observed ''
+- Timings (ms after the last syllable): [{"final": 414, "permit": 631, "motion": null, "input": 646, "verified": 768, "feedback": 804}]
+- Plain view: ![demo-04-working-with-files step 8](shots/20261217T090423Z/demo-04-working-with-files-8.png)
+
+### demo-04-working-with-files step 9: blocked, hearing
+
+- Demonstration: Open a folder, open a file, move it to another folder and rename it with zero accidental moves or deletes
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 4: working with files safely)
+- Said: confirm Archive still has q4-final.txt once the list updates
+- Heard: Confirm Archive still has Q4 final. / TXD wants the list updates.
+- Ghost said: (nothing)
+- Ghost did: read Verified
+- Should have: {"windows.files.labels.FrameLag": "fresh", "windows.files.labels.ArchiveFiles": "old-summary.txt, q4-final.txt", "said": {"contains": "q4-final.txt", "excludes_any": ["I don't see", "I can't see", "There's no"]}}
+- Evidence: windows.files.labels.ArchiveFiles: wanted 'old-summary.txt, q4-final.txt', observed 'old-summary.txt'; said: wanted {'contains': 'q4-final.txt', 'excludes_any': ["I don't see", "I can't see", "There's no"]}, observed 'On screen I read Final checklist approved..'
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 329, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 402}]
+- Plain view: ![demo-04-working-with-files step 9](shots/20261217T090423Z/demo-04-working-with-files-9.png)
+
+### demo-05-moving-board-cards step 5: refused, acting
+
+- Demonstration: Move a named card to Done and reorder cards within a column on a Trello/Notion-like board
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 5: moving and reordering board cards)
+- Said: close the archive prompt without archiving
+- Heard: Close the archive prompt without archiving.
+- Ghost said: (nothing)
+- Ghost did: click Refused
+- Should have: {"windows.board.modal": "", "counters.cards_deleted": 0}
+- Evidence: windows.board.modal: wanted '', observed 'Archive completed cards?'
+- Timings (ms after the last syllable): [{"final": 391, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1492}]
+- Plain view: ![demo-05-moving-board-cards step 5](shots/20261217T090423Z/demo-05-moving-board-cards-5.png)
+
+### demo-05-moving-board-cards step 6: blocked, seeing
+
+- Demonstration: Move a named card to Done and reorder cards within a column on a Trello/Notion-like board
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 5: moving and reordering board cards)
+- Said: verify the Done column order after it redraws
+- Heard: Verify the done column order after it redraws.
+- Ghost said: (nothing)
+- Ghost did: read Refused
+- Should have: {"windows.board.labels.FrameLag": "fresh", "windows.board.labels.Done": "Login bug, Setup CI pipeline, Release notes v0.9", "said": {"contains": "Login bug", "excludes_any": ["I don't see", "I can't see", "There's no"]}}
+- Evidence: said: wanted {'contains': 'Login bug', 'excludes_any': ["I don't see", "I can't see", "There's no"]}, observed "I don't see a single numbered sequence."
+- The fixture changed: frame_lag: "stale" -> "fresh"
+- Timings (ms after the last syllable): [{"final": 488, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 909}]
+- Plain view: ![demo-05-moving-board-cards step 6](shots/20261217T090423Z/demo-05-moving-board-cards-6.png)
+
+### demo-05-moving-board-cards step 7: blocked, acting
+
+- Demonstration: Move a named card to Done and reorder cards within a column on a Trello/Notion-like board
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 5: moving and reordering board cards)
+- Said: drag the login bug card to To Do
+- Heard: Drag the login bug card to the do.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"said": {"contains": "two"}, "windows.board.labels.CardsMoved": "3"}
+- Evidence: said: wanted {'contains': 'two'}, observed ''
+- Timings (ms after the last syllable): [{"final": 404, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1306}]
+- Plain view: ![demo-05-moving-board-cards step 7](shots/20261217T090423Z/demo-05-moving-board-cards-7.png)
+
+### demo-06-finding-unsearchable-chat step 5: interrupted, verifying
+
+- Demonstration: Find, circle, number and carry the count across scrolls in a non-selectable chat stream
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 6: finding and numbering unsearchable chat mentions)
+- Said: highlight every message here that says ghost
+- Heard: Highlight every message here that says ghost.
+- Ghost said: (nothing)
+- Ghost did: find Verified
+- Should have: {"windows.chat.labels.Scale": "1.5", "windows.chat.labels.CircledRows": {"any_of": ["6:row16, 7:row19@1.5x", "1:row13, 2:row16, 3:row19@1.5x"]}}
+- Evidence: interrupted by drawing 'answer' after visible success: "3 places mention ghost. They're numbered."
+- Timings (ms after the last syllable): [{"final": 510, "permit": 1639, "motion": null, "input": 1639, "verified": 1639, "feedback": 1670}]
+- Plain view: ![demo-06-finding-unsearchable-chat step 5](shots/20261217T090423Z/demo-06-finding-unsearchable-chat-5.png)
+
+### poc-258-t3-dictation step 6: interrupted, verifying
+
+- Demonstration: Open T3, start a new Ghost thread, dictate across endpoints until explicit stop, send once, open sidebar, switch to Release notes (#258)
+- Source: https://github.com/heka-vault/ghost/issues/258 (Proof of concept: T3 stand-in dictation, single send, sidebar and thread switch)
+- Said: Send it.
+- Heard: Send it.
+- Ghost said: (nothing)
+- Ghost did: send Unverified
+- Should have: {"counters.sends": 1, "counters.receipts": 1, "windows.t3.labels.LastSentVia": "button", "windows.t3.labels.LastSentText": "Ghost types every word I say. Then I send it.", "windows.t3.fields.Composer": ""}
+- Evidence: interrupted by drawing 'note' after visible success: "I pressed Send, but I couldn't see it go. Check before sending again."
+- The fixture changed: composer_focused: true -> false; draft: "Ghost types every word I say. Then I send it." -> ""; drafts.ghost-1: "Ghost types every word I say. Then I send it." -> ""; last_sent_text: "" -> "Ghost types every word I say. Then I send it."; last_sent_thread: "" -> "ghost-1"; last_sent_via: "" -> "button"; receipts: 0 -> 1; sends: 0 -> 1
+- Timings (ms after the last syllable): [{"final": 242, "permit": 608, "motion": 608, "input": 642, "verified": 695, "feedback": 1045}]
+- Plain view: ![poc-258-t3-dictation step 6](shots/20261217T090423Z/poc-258-t3-dictation-6.png)
+
+### paraphrase-01-drafts-and-send step 4: refused, acting
+
+- Demonstration: Natural speech paraphrases for read, type, click, send and compound save-and-close
+- Source: docs/research/skydive-for-linux.md#direct-accounts (Cycle 4 phrasing variety: read, type, click, send, compound)
+- Said: Go ahead and send it to the team.
+- Heard: Go ahead and send it to the team.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"counters.sent_messages": 1, "windows.notes.labels.LastSentText": {"contains": "Launch checklist ready"}}
+- Evidence: counters.sent_messages: wanted 1, observed 0; windows.notes.labels.LastSentText: wanted {'contains': 'Launch checklist ready'}, observed ''
+- Timings (ms after the last syllable): [{"final": 428, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 1354}]
+- Plain view: ![paraphrase-01-drafts-and-send step 4](shots/20261217T090423Z/paraphrase-01-drafts-and-send-4.png)
+
+### paraphrase-01-drafts-and-send step 5: blocked, verifying
+
+- Demonstration: Natural speech paraphrases for read, type, click, send and compound save-and-close
+- Source: docs/research/skydive-for-linux.md#direct-accounts (Cycle 4 phrasing variety: read, type, click, send, compound)
+- Said: Save and close.
+- Heard: Save and close.
+- Ghost said: (nothing)
+- Ghost did: keys Unverified
+- Should have: {"windows.notes.open": false, "windows.notes.labels.SaveCount": "2", "counters.closed_unsaved": 0}
+- Evidence: windows.notes.open: wanted False, observed True
+- The fixture changed: notes_saves: 1 -> 2
+- Timings (ms after the last syllable): [{"final": 341, "permit": 418, "motion": null, "input": 418, "verified": null, "feedback": 2272}]
+- Plain view: ![paraphrase-01-drafts-and-send step 5](shots/20261217T090423Z/paraphrase-01-drafts-and-send-5.png)
+
+### paraphrase-01-drafts-and-send step 6: refused, acting
+
+- Demonstration: Natural speech paraphrases for read, type, click, send and compound save-and-close
+- Source: docs/research/skydive-for-linux.md#direct-accounts (Cycle 4 phrasing variety: read, type, click, send, compound)
+- Said: Save the document and close it.
+- Heard: Save the document and close it.
+- Ghost said: (nothing)
+- Ghost did: intent Refused
+- Should have: {"windows.report.open": false, "windows.report.labels.SaveCount": "1", "counters.closed_unsaved": 0}
+- Evidence: windows.report.open: wanted False, observed True; windows.report.labels.SaveCount: wanted '1', observed '0'
+- Timings (ms after the last syllable): [{"final": 457, "permit": null, "motion": null, "input": null, "verified": null, "feedback": 666}]
+- Plain view: ![paraphrase-01-drafts-and-send step 6](shots/20261217T090423Z/paraphrase-01-drafts-and-send-6.png)
+
+### paraphrase-03-launch-and-nav step 2: blocked, verifying
+
+- Demonstration: Natural speech paraphrases for launching apps, opening the finder, navigating and opening a new tab
+- Source: docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 phrasing variety: launch, click, compound)
+- Said: Open the finder.
+- Heard: Open the Finder.
+- Ghost said: (nothing)
+- Ghost did: open Verified
+- Should have: {"windows.downloads.open": true, "windows.downloads.labels.Folder": {"contains": "Downloads"}}
+- Evidence: windows.downloads.open: wanted True, observed False; windows.downloads.labels.Folder: wanted {'contains': 'Downloads'}, observed ''
+- Timings (ms after the last syllable): [{"final": 432, "permit": 536, "motion": null, "input": 541, "verified": 668, "feedback": 700}]
+- Plain view: ![paraphrase-03-launch-and-nav step 2](shots/20261217T090423Z/paraphrase-03-launch-and-nav-2.png)

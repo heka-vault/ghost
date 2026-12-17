@@ -78,12 +78,12 @@ what = "Scroll multi-month or paginated views via EIS and count or read rows wit
 [capability.scoped-verbal-consent]
 issue = 0
 exists = false
-what = "Pause before a cross-app transfer or external action and continue only on a scoped spoken authorization"
+what = "Honor explicit operator pause points (such as dialogue choices or stopping before checkout) and keep private details out of other apps without extra consent prompts for requested transfers"
 
 [capability.cross-app-transfer]
 issue = 0
 exists = false
-what = "Carry text, URLs, addresses, files or results across visible windows using visual anchors with no app API"
+what = "Carry text, URLs, addresses, files or results across visible windows (by direct route or pixels) without leaking private notes"
 
 [capability.discrepancy-check]
 issue = 0

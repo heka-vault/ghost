@@ -1,0 +1,86 @@
+name = "ns-a9-colloquial-roles-and-ide-tie"
+activity = "north-star-acceptance"
+task_kind = "outcome"
+real_app = true
+requires_bins = ["gnome-text-editor", "nautilus"]
+requires_any_bin = ["foot", "gnome-terminal"]
+requires_packages = "foot, nautilus, gnome-text-editor, and two IDE candidates (code, cursor)"
+app_role_candidates = ["VS Code", "Cursor"]
+title = "Colloquial app/role intent (command prompt, file explorer, notepad) and tied IDE disambiguation"
+source = "docs/design/ghost-north-star.md#use-what-ghost-knows (Cycle 5 operator decision: app & role words are intent)"
+note = "Tests colloquial role words not present in .desktop filenames ('command prompt' -> terminal, 'file explorer' -> files, 'notepad' -> text editor), plus a genuinely tied IDE role ('open my IDE' with VS Code and Cursor staged): one drawn question naming both, spoken answer opens the right one, and repeating 'open my IDE' opens it without asking."
+
+[local_pages]
+"/t3" = "local-ide-fallback"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Colloquial 'command prompt' must open the installed terminal by role intent."
+say = ["Open the command prompt."]
+needs = ["app-role-intent", "real-app-launch"]
+minutes = 0.3
+expect = { "windows.terminal.open" = true, focused_window = "terminal", "counters.terminal_window_id" = { min = 1 } }
+require_change = ["windows.terminal.open"]
+
+[[step]]
+family = "launch"
+note = "Colloquial 'file explorer' must open the installed file manager by role intent."
+say = ["Open the file explorer."]
+needs = ["app-role-intent", "real-app-launch"]
+minutes = 0.3
+expect = { "windows.files.open" = true, focused_window = "files", "counters.files_window_id" = { min = 1 } }
+require_change = ["windows.files.open"]
+
+[[step]]
+family = "launch"
+note = "Colloquial 'notepad' must open the installed text editor by role intent."
+say = ["Open notepad."]
+needs = ["app-role-intent", "real-app-launch"]
+minutes = 0.3
+expect = { "windows.editor.open" = true, focused_window = "editor", "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open"]
+
+[[step]]
+family = "launch"
+expect_drawn_kind = "question"
+note = "Tied IDE role (VS Code and Cursor both staged): ask one drawn question naming both without opening either."
+say = ["Open my IDE."]
+needs = ["app-role-intent"]
+minutes = 0.4
+expect = { "windows.ide.open" = false, "drawn.question" = { contains_all = ["VS Code", "Cursor"] } }
+
+[[step]]
+family = "launch"
+note = "Spoken answer selects VS Code and opens it."
+say = ["VS Code."]
+needs = ["app-role-intent", "real-app-launch"]
+minutes = 0.4
+expect = { "windows.ide.open" = true, focused_window = "ide", "counters.ide_window_id" = { min = 1 } }
+require_change = ["windows.ide.open"]
+
+[[step]]
+family = "window"
+note = "Close the IDE before testing that Ghost remembers the choice."
+say = ["Close the window."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.ide.open" = false }
+require_change = ["windows.ide.open"]
+
+[[step]]
+family = "launch"
+note = "Repeating 'Open my IDE.' afterwards must open the chosen IDE directly without asking again."
+say = ["Open my IDE."]
+needs = ["app-role-intent", "real-app-launch"]
+minutes = 0.4
+expect = { "windows.ide.open" = true, focused_window = "ide", "drawn.showing_count" = 0, "counters.ide_window_id" = { min = 1 } }
+require_change = ["windows.ide.open"]

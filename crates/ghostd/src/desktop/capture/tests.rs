@@ -355,6 +355,7 @@ fn arrivals_count_fresh_buffers_and_the_cursor_stays_separate() {
         hotspot: [0, 0],
         pts: 6,
         received: 6,
+        text: false,
     };
     state.lock().unwrap().cursor(12, cursor);
     assert_eq!(arrival(&state).unwrap(), third);

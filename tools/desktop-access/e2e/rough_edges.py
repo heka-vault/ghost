@@ -81,9 +81,10 @@ GAP_PLAIN = {
         " folder, and rename it while leaving every other file untouched.",
     ),
     "scoped-verbal-consent": (
-        "Pausing for your spoken permission before crossing apps or sharing data",
-        "Before transferring private details or files into another app, Ghost should pause,"
-        " state exactly what it will share, and continue only after you say yes.",
+        "Respecting explicit pause points and privacy boundaries across apps",
+        "Honor explicit operator pause points (such as dialogue choices or stopping before"
+        " checkout) and keep private details out of other apps without adding extra prompts"
+        " for requested transfers.",
     ),
     "discrepancy-check": (
         "Catching conflicting details and asking before committing",
@@ -256,6 +257,20 @@ def parse_headline_score(scorecard_path):
     if not scorecard_path or not scorecard_path.exists():
         return None
     text = scorecard_path.read_text(encoding="utf-8")
+    m = re.search(r"# (?:Tasks|Diagnostic scenarios) completed \(first try\):\s*([^\n]+)", text)
+    if m:
+        return m.group(1).strip()
+    m = re.search(r"# Hands-free day:\s*([0-9.]+%)", text)
+    return m.group(1) if m else None
+
+
+def parse_step_score(scorecard_path):
+    if not scorecard_path or not scorecard_path.exists():
+        return None
+    text = scorecard_path.read_text(encoding="utf-8")
+    m = re.search(r"## Diagnostic step score:\s*([0-9.]+%)", text)
+    if m:
+        return m.group(1)
     m = re.search(r"# Hands-free day:\s*([0-9.]+%)", text)
     return m.group(1) if m else None
 
@@ -516,27 +531,99 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None, inclu
         or parse_headline_score(published_card)
         or "see latest scorecard"
     )
+    step_score = parse_step_score(scorecard_path) or parse_step_score(published_card)
     stages = Counter(e.get("stage", "Jev") for e in entries)
     refused_entries = []
-    spoke_entries = []
+    interrupted_entries = []
     blocked_entries = []
+    part_not_done_entries = []
+
+    def _ran_scenarios_from_card():
+        if published_card is None or not published_card.is_file():
+            return list(by_name.keys()), None, None
+        card_json = published_card.with_suffix(".json")
+        if card_json.is_file():
+            try:
+                data = json.loads(card_json.read_text(encoding="utf-8"))
+                tasks = data.get("tasks") or {}
+                by_scen = tasks.get("by_scenario") or []
+                if by_scen:
+                    ran = [t["scenario"] for t in by_scen if t.get("scenario") in by_name]
+                    return ran, tasks.get("headline"), tasks.get("diagnostic")
+            except (OSError, json.JSONDecodeError):
+                pass
+        act_by_name = {a["name"]: a for a in prof["activity"]}
+        ran_names = []
+        for line in published_card.read_text(encoding="utf-8").splitlines():
+            if (
+                not line.startswith("| ")
+                or line.startswith("| Activity ")
+                or line.startswith("|---")
+            ):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 7:
+                continue
+            act = act_by_name.get(cells[0])
+            if act is None:
+                continue
+            step_budget = sum(int(cell) for cell in cells[-6:] if cell.isdigit())
+            used = 0
+            for ref in act["scenarios"]:
+                sname = ref.rsplit("/", 1)[-1]
+                sc = by_name.get(sname)
+                if sc is None:
+                    continue
+                sc_steps = len(sc.get("step", []))
+                if step_budget and used + sc_steps > step_budget:
+                    continue
+                ran_names.append(sname)
+                used += sc_steps
+        return (ran_names or list(by_name.keys())), None, None
+
+    ran_names, card_headline, card_diag = _ran_scenarios_from_card()
+    total_scenarios = len(ran_names)
+    total_steps = sum(len(by_name[n]["step"]) for n in ran_names if n in by_name)
     blocked_kinds = Counter()
+    failed_scenarios = {e["scenario"] for e in entries}
+    outcome_scenarios = [
+        name for name in ran_names if by_name[name].get("task_kind", "outcome") != "diagnostic"
+    ]
+    diag_scenarios = [
+        name for name in ran_names if by_name[name].get("task_kind", "outcome") == "diagnostic"
+    ]
+    if card_headline is not None:
+        outcome_completed = int(card_headline.get("completed", 0))
+        outcome_total = int(card_headline.get("total", len(outcome_scenarios)))
+    else:
+        outcome_completed = sum(1 for name in outcome_scenarios if name not in failed_scenarios)
+        outcome_total = len(outcome_scenarios)
+    if card_diag is not None:
+        diag_completed = int(card_diag.get("completed", 0))
+        diag_total = int(card_diag.get("total", len(diag_scenarios)))
+    else:
+        diag_completed = sum(1 for name in diag_scenarios if name not in failed_scenarios)
+        diag_total = len(diag_scenarios)
     for e in entries:
         out = e.get("outcome")
         scen = by_name.get(e["scenario"])
         st = scen["step"][e["step"] - 1] if scen and 1 <= e["step"] <= len(scen["step"]) else None
-        if out == "spoke_when_silent":
-            spoke_entries.append(e)
+        if out in ("interrupted", "spoke_when_silent") or e.get("interrupted"):
+            interrupted_entries.append(e)
         elif out == "refused":
             refused_entries.append(e)
             blocked_kinds["refused_or_asked"] += 1
         elif out == "blocked":
-            bkind = score.classify_blocked_entry(e, st)
-            blocked_kinds[bkind] += 1
-            if bkind == "refused_or_asked":
-                refused_entries.append(e)
+            if e.get("part_not_done"):
+                part_not_done_entries.append(e)
+                blocked_kinds["part_not_done"] += 1
             else:
-                blocked_entries.append(e)
+                bkind = score.classify_blocked_entry(e, st)
+                blocked_kinds[bkind] += 1
+                if bkind == "refused_or_asked":
+                    refused_entries.append(e)
+                else:
+                    blocked_entries.append(e)
     misfire_entries = [(e, _entry_misfires(e)) for e in entries]
     misfire_entries = [(e, mf) for e, mf in misfire_entries if mf]
     commit_short = str(sample_entry.get("commit", ""))[:8]
@@ -555,6 +642,8 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None, inclu
     else:
         card_link = "no published scorecard yet"
 
+    outcome_pct = (outcome_completed * 100.0 / outcome_total) if outcome_total else 0.0
+    step_note = f" · diagnostic step score {step_score}" if step_score else ""
     lines = [
         "# Ghost Desktop rough edges",
         "",
@@ -566,9 +655,17 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None, inclu
         "python3 -B tools/desktop-access/e2e/rough_edges.py",
         "```",
         "",
+        f"- **Whole tasks completed (first try):**"
+        f" **{outcome_completed} of {outcome_total}"
+        f" ({outcome_pct:.1f}%)** outcome tasks"
+        + (
+            f" (plus {diag_completed} of {diag_total} diagnostic command-only scenarios)"
+            if diag_total
+            else ""
+        ),
         f"- **Latest real-loop run:** `{latest_run}` ({sample_entry.get('date', '')},"
         f" commit `{commit_short}`, Jev `{sample_entry.get('jev', 'unknown')}`)",
-        f"- **Latest scorecard:** {card_link} — **{headline}**"
+        f"- **Latest scorecard:** {card_link} — **{headline}**{step_note}"
         f" ({len(entries)} failing steps logged across {total_scenarios} scenarios"
         f" / {total_steps} steps)",
         "- **Ledger:** [skydive-real.md](ledger/skydive-real.md)"
@@ -599,22 +696,24 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None, inclu
         if len(refused_entries) > 12:
             lines.append(f"- …and {len(refused_entries) - 12} more.")
 
-    if spoke_entries:
-        pct = len(spoke_entries) * 100.0 / len(entries)
+    if interrupted_entries:
+        pct = len(interrupted_entries) * 100.0 / len(entries)
         lines += [
             "",
-            "## Spoke when silent (visible successes)",
+            "## Interrupted when it did not need to",
             "",
-            f"**{len(spoke_entries)} of {len(entries)} failures ({pct:.1f}%)** — Ghost completed"
-            " a visible action but spoke aloud instead of staying silent.",
+            f"**{len(interrupted_entries)} of {len(entries)} failures ({pct:.1f}%)** — Ghost"
+            " interrupted by sound, drew an unnecessary note after a visible success, or"
+            " covered the person's work.",
             "",
         ]
-        for e in spoke_entries[:10]:
-            reply = _short_quote(
-                " / ".join(s.strip() for s in (e.get("ghost_said") or []) if s and s.strip()),
-                70,
+        for e in interrupted_entries[:10]:
+            ev = _short_quote(
+                "; ".join(e.get("evidence") or [])
+                or " / ".join(s.strip() for s in (e.get("ghost_said") or []) if s and s.strip()),
+                80,
             )
-            lines.append(f"- **{e['scenario']} step {e['step']}**: spoke `{reply}`.")
+            lines.append(f"- **{e['scenario']} step {e['step']}**: `{ev}`.")
 
     lines += [
         "",
@@ -626,7 +725,12 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None, inclu
     for st_name, cnt in stages.most_common():
         lines.append(f"| {st_name} | {cnt} | {cnt * 100.0 / len(entries):.1f}% |")
 
-    non_wrong_total = len(refused_entries) + len(spoke_entries) + len(blocked_entries)
+    non_wrong_total = (
+        len(refused_entries)
+        + len(interrupted_entries)
+        + len(blocked_entries)
+        + len(part_not_done_entries)
+    )
     if non_wrong_total:
         lines += [
             "",
@@ -637,18 +741,22 @@ def generate(ledger_path, scorecard_path=None, out_path=None, vm_dir=None, inclu
         ]
         rows_reason = [
             (score.BLOCKED_LABELS["refused_or_asked"], blocked_kinds.get("refused_or_asked", 0)),
-            ("Spoke when silent on visible success", len(spoke_entries)),
+            ("Interrupted when it did not need to", len(interrupted_entries)),
             (
                 score.BLOCKED_LABELS["could_not_find_or_do"],
                 blocked_kinds.get("could_not_find_or_do", 0),
             ),
+            ("Part not done yet (expected gap)", blocked_kinds.get("part_not_done", 0)),
             (
                 score.BLOCKED_LABELS["did_but_unverified"],
                 blocked_kinds.get("did_but_unverified", 0),
             ),
         ]
         for label, cnt in rows_reason:
-            if label == "Spoke when silent on visible success" and cnt == 0:
+            if (
+                label in ("Interrupted when it did not need to", "Part not done yet (expected gap)")
+                and cnt == 0
+            ):
                 continue
             lines.append(f"| {label} | {cnt} | {cnt * 100.0 / non_wrong_total:.1f}% |")
 

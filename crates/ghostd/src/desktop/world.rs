@@ -148,9 +148,63 @@ pub struct Desktop {
     /// moves a window, or the content under one changes.
     #[serde(default)]
     pub marks: u32,
+    /// Answer feedback reported by the compositor. Ink is in output buffer pixels.
+    #[serde(default)]
+    pub drawn_answers: Vec<DrawnAnswer>,
     /// Installed applications, refreshed when their entries change.
     #[serde(with = "shared")]
     pub apps: Arc<Apps>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum DrawnKind {
+    Note = 1,
+    Question,
+    Answer,
+    Receipt,
+    Point,
+    Items,
+    Applications,
+}
+
+impl DrawnKind {
+    pub(super) fn from_wire(word: u64) -> Option<Self> {
+        Some(match word {
+            1 => Self::Note,
+            2 => Self::Question,
+            3 => Self::Answer,
+            4 => Self::Receipt,
+            5 => Self::Point,
+            6 => Self::Items,
+            7 => Self::Applications,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawnAnswer {
+    pub kind: DrawnKind,
+    pub text: String,
+    /// Surface identity, or zero for an answer attached to an output.
+    pub anchor: u64,
+    pub output: u64,
+    pub ink: [u32; 4],
+    pub showing: bool,
+}
+
+impl std::fmt::Debug for DrawnAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DrawnAnswer")
+            .field("kind", &self.kind)
+            .field("anchor", &self.anchor)
+            .field("output", &self.output)
+            .field("ink", &self.ink)
+            .field("showing", &self.showing)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The visible application list: numbers 1… map to `shown` in order.

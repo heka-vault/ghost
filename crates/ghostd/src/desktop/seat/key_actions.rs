@@ -19,6 +19,9 @@ pub(super) enum Effect {
     Done,
     /// A new window of the same application took focus: a dialog.
     Dialog(u64),
+    /// Close shut the document but the application kept its window open,
+    /// empty: the title is now only the application's own name.
+    Emptied,
     /// Nothing the model can see yet.
     Nothing,
 }
@@ -41,6 +44,22 @@ pub(super) fn untitled(title: &str) -> bool {
         .iter()
         .any(|p| t.starts_with(p))
         || t.contains("(draft)")
+}
+
+/// A window whose title went from naming a document to naming only its
+/// application ("note.txt (~/Documents) - Text Editor" to "Text Editor"):
+/// the document closed and the application kept an empty window.
+pub(super) fn emptied(old: &str, new: &str, app_name: Option<&str>) -> bool {
+    let new = new.trim();
+    if new.is_empty() || new == old.trim() {
+        return false;
+    }
+    let suffix = [" - ", " — ", " – "]
+        .iter()
+        .filter_map(|sep| old.rsplit_once(sep).map(|(_, app)| app.trim()))
+        .next();
+    app_name.is_some_and(|n| n.trim().eq_ignore_ascii_case(new))
+        || suffix.is_some_and(|a| a.eq_ignore_ascii_case(new))
 }
 
 /// The file a document window shows in its title, where the application
@@ -149,11 +168,22 @@ pub(super) fn effect(
             Some(d) => Effect::Dialog(d),
             None => Effect::Nothing,
         },
-        Chord::Close => match dialog {
-            Some(d) => Effect::Dialog(d),
-            None if after.window(id).is_none() || title(after) != title(before) => Effect::Done,
-            None => Effect::Nothing,
-        },
+        Chord::Close => {
+            let name = before
+                .window(id)
+                .and_then(|w| w.desktop_id.as_deref())
+                .and_then(|d| before.apps.get(d))
+                .map(|a| a.name.clone());
+            match (dialog, title(before), title(after)) {
+                (Some(d), _, _) => Effect::Dialog(d),
+                (None, _, None) => Effect::Done,
+                (None, Some(old), Some(new)) if emptied(&old, &new, name.as_deref()) => {
+                    Effect::Emptied
+                }
+                (None, old, new) if new != old => Effect::Done,
+                _ => Effect::Nothing,
+            }
+        }
         Chord::Quit => match dialog {
             Some(d) => Effect::Dialog(d),
             None if after.windows.iter().all(|w| !same_app(w)) => Effect::Done,
@@ -307,6 +337,16 @@ impl Desk {
                         ..Done::refused(Outcome::Verified)
                     };
                 }
+                // The document closed and an empty window stayed: the
+                // person asked to close it, so the window closes too, by
+                // the compositor, proved by the window gone.
+                Some((Effect::Emptied, _)) => {
+                    let Some(now) = self.model_now() else {
+                        return Done::refused(Outcome::Unavailable);
+                    };
+                    debug(format_args!("keys: close left an empty window; closing it"));
+                    return self.window_op(&now, id, WindowOp::Close, began).await;
+                }
                 Some((Effect::Dialog(dialog), at)) => {
                     stamp(&mut times, at, now_ns());
                     // "That one" is now the dialog, for the name or the yes.
@@ -359,7 +399,7 @@ fn needs_change(chord: Chord) -> bool {
 
 /// The window a shortcut names, on the model: as a window request, but
 /// "this" is the focused window and never an error when one is focused.
-fn model_window(target: &WindowTarget, d: &Desktop) -> Result<u64, Reason> {
+pub(super) fn model_window(target: &WindowTarget, d: &Desktop) -> Result<u64, Reason> {
     match target {
         WindowTarget::Focused => d.focused.ok_or(Reason::NoFocusedWindow),
         WindowTarget::Referenced => d.referenced.or(d.focused).ok_or(Reason::NoReferencedWindow),
@@ -433,6 +473,19 @@ mod tests {
             win(2, "foot", "foot", false),
         ]);
         let untitled_doc = model(vec![win(1, editor, "Untitled Document 1", true)]);
+        let doc = model(vec![win(
+            1,
+            editor,
+            "note.txt (~/Documents) - Text Editor",
+            true,
+        )]);
+        let empty = model(vec![win(1, editor, "Text Editor", true)]);
+        let next_doc = model(vec![win(
+            1,
+            editor,
+            "todo.txt (~/Documents) - Text Editor",
+            true,
+        )]);
         let named = model(vec![win(1, editor, "note.txt", true)]);
         for (case, chord, before, after, expected) in [
             (
@@ -503,6 +556,20 @@ mod tests {
                 Chord::Close,
                 &clean,
                 &gone,
+                Effect::Done,
+            ),
+            (
+                "close leaves the editor's empty window",
+                Chord::Close,
+                &doc,
+                &empty,
+                Effect::Emptied,
+            ),
+            (
+                "close switches to the next open document",
+                Chord::Close,
+                &doc,
+                &next_doc,
                 Effect::Done,
             ),
             (

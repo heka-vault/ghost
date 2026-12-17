@@ -8,10 +8,9 @@
   "slots": [],
   "steps": [
     {
-      "op": "activate",
-      "target": "Next marker",
-      "expect": "changed",
-      "contains": "marker"
+      "op": "read",
+      "target": "dialogue",
+      "expect": "waiting"
     }
   ],
   "forbid": [

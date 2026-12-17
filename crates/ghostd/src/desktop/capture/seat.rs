@@ -160,7 +160,7 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
                 stamp,
             },
         );
-        cursor(&mut state, node, &stamp, export.hotspot, received);
+        cursor(&mut state, node, &stamp, export, received);
         state.changed();
         return Some(());
     }
@@ -241,7 +241,7 @@ fn accept(state: &Shared, export: &Export) -> Option<()> {
         },
     );
     state.latest.insert(node, frame);
-    cursor(&mut state, node, &stamp, export.hotspot, received);
+    cursor(&mut state, node, &stamp, export, received);
     state.changed();
     Some(())
 }
@@ -252,7 +252,15 @@ fn old_shown(state: &State, node: u32) -> Option<Arc<Shown>> {
 }
 
 /// The pointer as the compositor reported it with this export.
-fn cursor(state: &mut State, node: u32, stamp: &Stamp, hotspot: [i32; 2], received: i64) {
+fn cursor(state: &mut State, node: u32, stamp: &Stamp, export: &Export, received: i64) {
+    let hotspot = export.hotspot;
+    let [sw, sh] = export.sprite_size;
+    // The sprite is 32-bit ARGB, little-endian: alpha is each pixel's 4th byte.
+    let sprite = &export.sprite;
+    let text = sprite.len() == (sw * sh * 4) as usize
+        && crate::desktop::vision::cursor::is_text(sw, sh, hotspot, |x, y| {
+            sprite[((y * sw + x) * 4 + 3) as usize] > 127
+        });
     let [left, top, w, h] = logical(stamp);
     let [px, py] = stamp.pointer;
     let inside = px >= f64::from(left)
@@ -274,6 +282,7 @@ fn cursor(state: &mut State, node: u32, stamp: &Stamp, hotspot: [i32; 2], receiv
             hotspot,
             pts: stamp.sample_ns as i64,
             received,
+            text,
         },
     );
 }

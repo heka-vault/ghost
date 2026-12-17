@@ -1,11 +1,11 @@
 {
   "name": "scroll down",
   "examples": [
-    "Scroll down for more mentions",
+    "Scroll down the chat",
     "Page down"
   ],
   "family": "scroll",
-  "pattern": "(?:scroll(?: down)?|page down|show me the next ones|keep going down)(?: for more mentions| the chat)?(?: after it settles)?",
+  "pattern": "(?:scroll(?: down)?|page down|keep going down)(?: the chat)?(?: after it settles)?",
   "slots": [],
   "steps": [
     {

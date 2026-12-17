@@ -6,16 +6,19 @@ use std::time::Duration;
 
 use super::operations::Window;
 use super::{Client, Failure};
+use crate::desktop::world::{DrawnAnswer, DrawnKind};
 
 const HEAD: usize = 64;
 const OUTPUT: usize = 128;
 const WINDOW: usize = 320;
 const OUTPUTS: usize = 4;
 const WINDOWS: usize = 64;
+const ANSWER: usize = 3064;
+const ANSWERS: usize = 2;
 
 /// A reply tail of this many bytes can be a WORLD answer.
 pub(super) fn fits(len: usize) -> bool {
-    (HEAD..=HEAD + OUTPUTS * OUTPUT + WINDOWS * (WINDOW + 8)).contains(&len)
+    (HEAD..=HEAD + OUTPUTS * OUTPUT + WINDOWS * (WINDOW + 8) + ANSWERS * ANSWER).contains(&len)
 }
 
 /// The compositor's world serial as the frame line last announced it.
@@ -90,6 +93,8 @@ pub struct World {
     /// The application list as drawn: rows, page, pages (rows zero when
     /// hidden).
     pub list: [u32; 3],
+    pub drawn_answers: Vec<DrawnAnswer>,
+    pub(crate) answer_tokens: Vec<u64>,
     pub outputs: Vec<WorldOutput>,
     /// WINDOWS' records: per output an output record (id zero) and its
     /// windows bottom to top, then minimized windows with output zero.
@@ -115,11 +120,45 @@ pub(super) fn decode(generation: u64, epoch: u64, bytes: &[u8]) -> Result<World,
     let windows = listed.min(WINDOWS);
     // The windows' process ids follow the records (an older compositor
     // sends none).
-    let base = HEAD + outputs * OUTPUT + windows * WINDOW;
-    let with_pids = bytes.len() == base + windows * 8;
-    if outputs > OUTPUTS || (bytes.len() != base && !with_pids) {
+    if outputs > OUTPUTS {
         return Err(Failure::Unavailable);
     }
+    let base = HEAD + outputs * OUTPUT + windows * WINDOW;
+    let extended = base + windows * 8;
+    let mut drawn_answers = Vec::new();
+    let mut answer_tokens = Vec::new();
+    let with_pids = if bytes.len() == base {
+        false
+    } else if let Some(tail) = bytes.get(extended..) {
+        let (answers, rest) = tail.as_chunks::<ANSWER>();
+        if !rest.is_empty() || answers.len() > ANSWERS {
+            return Err(Failure::Unavailable);
+        }
+        for r in answers {
+            let text = &r[48..ANSWER - 8];
+            answer_tokens.push(word(r, ANSWER / 8 - 1));
+            let end = text
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or(Failure::Unavailable)?;
+            drawn_answers.push(DrawnAnswer {
+                kind: DrawnKind::from_wire(word(r, 0)).ok_or(Failure::Unavailable)?,
+                anchor: word(r, 1),
+                output: word(r, 2),
+                showing: word(r, 3) == 1,
+                ink: std::array::from_fn(|i| {
+                    let at = 32 + i * 4;
+                    u32::from_le_bytes(r[at..at + 4].try_into().unwrap())
+                }),
+                text: std::str::from_utf8(&text[..end])
+                    .map_err(|_| Failure::Unavailable)?
+                    .to_owned(),
+            });
+        }
+        true
+    } else {
+        return Err(Failure::Unavailable);
+    };
     let mut at = HEAD;
     let mut out = Vec::with_capacity(outputs);
     for _ in 0..outputs {
@@ -142,7 +181,7 @@ pub(super) fn decode(generation: u64, epoch: u64, bytes: &[u8]) -> Result<World,
     }
     let records = &bytes[at..at + windows * WINDOW];
     let pids: Vec<u32> = if with_pids {
-        bytes[base..]
+        bytes[base..extended]
             .as_chunks::<8>()
             .0
             .iter()
@@ -167,6 +206,8 @@ pub(super) fn decode(generation: u64, epoch: u64, bytes: &[u8]) -> Result<World,
         focused_output: word(head, 6),
         marks: (word(head, 7) & 0xffff) as u32,
         list: [16, 32, 48].map(|shift| ((word(head, 7) >> shift) & 0xffff) as u32),
+        drawn_answers,
+        answer_tokens,
         outputs: out,
         windows,
         pids,
@@ -307,6 +348,35 @@ mod tests {
     }
 
     #[test]
+    fn answers_follow_pids_and_attest_to_painted_ink() {
+        let mut b = answer(1, 2, 2);
+        put(&mut b, &[0, 4242]);
+        let mut fact = Vec::new();
+        put(&mut fact, &[DrawnKind::Question as u64, 21, 5, 1]);
+        for n in [12_u32, 30, 200, 50] {
+            fact.extend(n.to_le_bytes());
+        }
+        fact.extend(b"Which draft?");
+        fact.resize(ANSWER - 8, 0);
+        put(&mut fact, &[42]);
+        b.extend(fact);
+        let w = decode(1, 1, &b).unwrap();
+        assert_eq!(w.pids, [0, 4242]);
+        assert_eq!(w.answer_tokens, [42]);
+        let [answer] = &w.drawn_answers[..] else {
+            panic!("one answer expected")
+        };
+        assert_eq!(answer.kind, DrawnKind::Question);
+        assert_eq!(answer.text, "Which draft?");
+        assert_eq!(
+            (answer.anchor, answer.output, answer.showing),
+            (21, 5, true)
+        );
+        assert_eq!(answer.ink, [12, 30, 200, 50]);
+        assert!(decode(1, 1, &b[..b.len() - 1]).is_err());
+    }
+
+    #[test]
     fn a_malformed_world_answer_is_refused() {
         for (case, bytes) in [
             ("short", vec![0u8; 63]),
@@ -346,5 +416,64 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         signal.notice(4);
         assert_eq!(t.join().unwrap(), 4);
+    }
+}
+
+/// FIELD_MATCHES' answer: whether the keyboard field holds exactly a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FieldMatch {
+    /// Not the keyboard destination, protected, or the client reports no
+    /// surrounding text: no proof either way.
+    Unknown,
+    Equal,
+    Different,
+}
+
+impl FieldMatch {
+    fn from_word(word: u64) -> Self {
+        match word {
+            1 => Self::Equal,
+            2 => Self::Different,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl Client {
+    /// FIELD_MATCHES (34): whether `surface`, the keyboard field, holds
+    /// exactly `text`. Only its SHA-256 is sent; the field's text never
+    /// leaves the compositor. Bounded by text-input-v3's 4000 bytes of
+    /// surrounding text: a longer document is never Equal.
+    pub fn field_matches(&mut self, surface: u64, text: &str) -> Result<FieldMatch, Failure> {
+        use sha2::Digest;
+        if surface == 0 {
+            return Ok(FieldMatch::Unknown);
+        }
+        let digest = sha2::Sha256::digest(text.as_bytes());
+        let receipt = self.bound(
+            34,
+            None,
+            [0, 0],
+            super::Bind::surface(surface),
+            digest.as_slice(),
+        )?;
+        Ok(FieldMatch::from_word(receipt.hit))
+    }
+}
+
+#[cfg(test)]
+mod field_match_tests {
+    use super::FieldMatch;
+
+    #[test]
+    fn only_the_compositors_equal_is_proof() {
+        for (word, want) in [
+            (0, FieldMatch::Unknown),
+            (1, FieldMatch::Equal),
+            (2, FieldMatch::Different),
+            (7, FieldMatch::Unknown),
+        ] {
+            assert_eq!(FieldMatch::from_word(word), want, "{word}");
+        }
     }
 }

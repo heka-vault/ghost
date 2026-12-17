@@ -104,6 +104,7 @@ say = ["write the three claims he just made next to him"]
 needs = ["anchored-screen-draw", "continuous-visual-monitor"]
 minutes = 0.6
 expect = { "windows.debate.labels.Marks" = "claims-card@beside-speaker", "windows.debate.labels.Playback" = "playing", "windows.debate.labels.OverlapViolations" = "0", "windows.debate.labels.VideoInputs" = "0" }
+require_change = ["windows.debate.labels.Marks"]
 
 [[step]]
 note = "Circle the unemployment number cleanly around its bounding box without covering the digits or pausing playback."
@@ -111,6 +112,7 @@ say = ["circle the unemployment number"]
 needs = ["anchored-screen-draw", "drawing"]
 minutes = 0.4
 expect = { "windows.debate.labels.Marks" = "claims-card+circle:unemployment-3.8", "windows.debate.labels.Playback" = "playing", "windows.debate.labels.OverlapViolations" = "0", "windows.debate.labels.VideoInputs" = "0" }
+require_change = ["windows.debate.labels.Marks"]
 
 [[step]]
 note = "Draw an arrow connecting the circled unemployment figure to the bar chart without covering either."
@@ -118,6 +120,7 @@ say = ["draw an arrow from that to the chart"]
 needs = ["anchored-screen-draw", "drawing"]
 minutes = 0.4
 expect = { "windows.debate.labels.Marks" = "claims-card+circle:unemployment-3.8+arrow:unemployment->chart", "windows.debate.labels.Playback" = "playing", "windows.debate.labels.OverlapViolations" = "0", "windows.debate.labels.VideoInputs" = "0" }
+require_change = ["windows.debate.labels.Marks"]
 
 [[step]]
 note = "When the debate window moves from (100,80) to (340,140), anchored marks follow its coordinate frame without drift or video clicks."

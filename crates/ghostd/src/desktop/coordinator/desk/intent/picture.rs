@@ -129,6 +129,12 @@ impl<'a> Picture<'a> {
     /// visible destinations. A unique whole word outranks a prefix.
     pub(super) fn endpoint(&self, phrase: &str, chosen: Option<&str>) -> Option<String> {
         let word = normal(phrase);
+        // A column name can also occur in a separate action such as
+        // “Archive all Done”. Only the full heading is an exact match.
+        let mut exact = self.controls.iter().filter(|l| normal(&l.words) == word);
+        if let Some(first) = exact.next() {
+            return exact.next().is_none().then(|| first.words.clone());
+        }
         let mut named = self
             .controls
             .iter()

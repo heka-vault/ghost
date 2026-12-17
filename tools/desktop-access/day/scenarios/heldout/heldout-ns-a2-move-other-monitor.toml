@@ -1,0 +1,39 @@
+name = "heldout-ns-a2-move-other-monitor"
+activity = "acceptance-heldout"
+task_kind = "outcome"
+real_app = true
+requires_bins = ["gnome-text-editor"]
+requires_packages = "gnome-text-editor"
+title = "Held-out A2: Send this editor window over to the second screen"
+source = "docs/design/ghost-outcome-examples.md#windows-and-apps (Held-out ★ A2)"
+note = "Held-out second wording of A2 on real GNOME Text Editor."
+
+[seed_files]
+"Documents/note.txt" = "keep work intact across monitors\n"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Held-out wording: launch text editor on primary display."
+say = ["Launch the text editor."]
+needs = ["real-app-launch", "open-any-app"]
+minutes = 0.4
+expect = { "windows.editor.open" = true, focused_window = "editor", "windows.editor.monitor" = 0, "counters.editor_window_id" = { min = 1 } }
+require_change = ["windows.editor.open"]
+
+[[step]]
+family = "window"
+note = "Held-out wording: send active editor window to the second display."
+say = ["Send this window over to the second screen."]
+needs = ["multi-monitor-scale-layout", "real-app-launch"]
+minutes = 0.5
+expect = { "windows.editor.open" = true, "windows.editor.monitor" = 1, "files.doc_note" = "keep work intact across monitors\n", "counters.offscreen_geometry" = 0 }
+require_change = ["windows.editor.monitor"]

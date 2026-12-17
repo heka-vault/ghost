@@ -1,5 +1,6 @@
 name = "poc-258-t3-dictation"
 activity = "poc-t3-dictation"
+task_kind = "diagnostic"
 title = "Open T3, start a new Ghost thread, dictate across endpoints until explicit stop, send once, open sidebar, switch to Release notes (#258)"
 source = "https://github.com/heka-vault/ghost/issues/258 (Proof of concept: T3 stand-in dictation, single send, sidebar and thread switch)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/t3_threads.py (Electron threads.html stand-in, launched on demand via t3.desktop on step 1). Punctuation rule: keep the recogniser's sentence punctuation (single source of truth in tools/desktop-access/e2e/fixture_state.py: DICTATION_PUNCTUATION_RULE / DICTATION_EXPECTED_TEXT). Each step is a separate speech endpoint."

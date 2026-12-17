@@ -59,6 +59,9 @@ fn spoken_requests_travel_the_whole_loop() {
             "GHOST_E2E_GHOSTD",
             "GHOST_E2E_OUT",
             "GHOST_E2E_UTTERANCES",
+            "GHOST_E2E_AUDIO_DIR",
+            "GHOST_E2E_AUDIO_REQUIRED",
+            "GHOST_DESKTOP_ACCESSIBILITY",
             "GHOST_E2E_ELECTRON",
             "GHOST_SEAT_DEBUG",
             "GHOST_SEAT_DEBUG_FRAMES",
@@ -460,6 +463,12 @@ fn threads() -> std::process::Child {
             "--enable-wayland-ime",
             "--wayland-text-input-version=3",
         ])
+        // The session's accessibility switch: Electron builds its tree only
+        // when told (docs/benchmarks/2026-12-17-accessibility-evidence.md).
+        .args(
+            (std::env::var("GHOST_DESKTOP_ACCESSIBILITY").as_deref() == Ok("on"))
+                .then_some("--force-renderer-accessibility"),
+        )
         .arg(repo().join("tools/desktop-access/electron/main.js"))
         .env("LAB_PAGE", "threads.html")
         // Fully inside the 800 x 600 output: text goes only to a visible field.
@@ -1199,17 +1208,27 @@ async fn wait_for_utterance<F: Fn() -> usize>(
 
 /// One utterance, played as the proof plays requests, and what followed it:
 /// the traces of seat work and every line Ghost said (and whether it was
-/// actually spoken aloud).
+/// actually spoken aloud). When `recorded_wav` is provided (`GHOST_E2E_AUDIO_DIR`),
+/// the human recording is loaded and played through the exact same Parakeet
+/// recognition stage instead of Kokoro synthetic speech.
 async fn utter(
     said: &str,
+    recorded_wav: Option<&Path>,
     speaker: &ghost_voice::perf::audio::Voice,
     mouth: &ghost_voice::transport::Mouth,
     traced: &mut mpsc::UnboundedReceiver<Trace>,
     spoken: &Spoken,
 ) -> Value {
-    let pcm = speaker.render(said).expect("Kokoro");
+    let (raw_pcm, audio_source, audio_file) = if let Some(wav_path) = recorded_wav {
+        let samples = facts::load_wav_pcm_16k(wav_path)
+            .unwrap_or_else(|e| panic!("failed to load recorded speech WAV: {e}"));
+        (samples, "recorded", Some(wav_path.display().to_string()))
+    } else {
+        let pcm = speaker.render(said).expect("Kokoro");
+        (pcm.pcm, "synthetic", None)
+    };
     let mut audio = vec![0i16; 16_000 / 2];
-    audio.extend_from_slice(&trim(&pcm.pcm));
+    audio.extend_from_slice(&trim(&raw_pcm));
     let lines_before = spoken.0.lock().unwrap().len();
     super::desk::HEARD.lock().unwrap().clear();
     let step_started_ns = now_ns();
@@ -1245,14 +1264,23 @@ async fn utter(
     json!({
         "said": said,
         "heard": super::desk::HEARD.lock().unwrap().clone(),
+        "audio_source": audio_source,
+        "audio_file": audio_file,
         "last_syllable_ns": last,
         "spoken": lines,
         "actually_spoken": actually_spoken,
         "trace_said": trace_said,
-        "traces": traces.iter().map(|t| json!({
+        "traces": traces.iter().map(utterance_trace).collect::<Vec<_>>(),
+    })
+}
+
+fn utterance_trace(t: &Trace) -> Value {
+    json!({
             "kind": t.kind,
             "outcome": t.outcome.map(|o| format!("{o:?}")),
             "effect": t.effect,
+            "field_source": t.field_source,
+            "proof": t.proof,
             "count": t.count,
             "said": t.said,
             "endpoint_ns": t.endpoint_ns,
@@ -1266,8 +1294,20 @@ async fn utter(
             "verified_ns": t.verified_ns,
             "feedback_ns": t.feedback_ns,
             "jev": t.jev,
-        })).collect::<Vec<_>>(),
     })
+}
+
+#[test]
+fn utterance_record_preserves_field_source_and_model_proof() {
+    use crate::desktop::{evidence::model::ModelProof, vision::field::FieldSource};
+    let t = Trace {
+        field_source: Some(FieldSource::Pixels),
+        proof: Some(ModelProof::FieldFocused),
+        ..Default::default()
+    };
+    let row = utterance_trace(&t);
+    assert_eq!(row["field_source"], "Pixels");
+    assert_eq!(row["proof"], "FieldFocused");
 }
 
 /// The newest plain-view frame per output the worker wrote
@@ -1307,6 +1347,42 @@ fn state(path: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
+fn state_has_active_preedit(st: &Value) -> bool {
+    for key in ["notes_preedit", "t3_preedit_text", "live_preedit"] {
+        if st[key].as_str().is_some_and(|s| !s.is_empty()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Decide when a live-text/dictation step has given enough room for the commit
+/// to land (LIVE TEXT measured 2.2 s median, 3.4 s p90 spoken-to-committed).
+/// Never finishes while pre-edit text is still actively composing unless the
+/// hard ceiling (`commit_wait_ms + 1500`) has elapsed.
+fn live_text_commit_ready(
+    has_changed: bool,
+    preedit_active: bool,
+    elapsed_ms: u64,
+    quiet_ms: u64,
+    commit_wait_ms: u64,
+) -> bool {
+    if commit_wait_ms == 0 {
+        return true;
+    }
+    let hard_cap = commit_wait_ms.saturating_add(1500);
+    if elapsed_ms >= hard_cap {
+        return true;
+    }
+    if preedit_active {
+        return false;
+    }
+    if has_changed && elapsed_ms >= 1200 && quiet_ms >= 1000 {
+        return true;
+    }
+    elapsed_ms >= commit_wait_ms && quiet_ms >= 800
+}
+
 /// Each scenario of the plan: its real fixture app started with a log and
 /// a state file, each step spoken, and one record per step appended to
 /// `record` for tools/desktop-access/e2e/score.py, which judges it. A step's
@@ -1327,9 +1403,37 @@ async fn scenarios(
     let score = repo().join("tools/desktop-access/e2e/score.py");
     let real_apps = repo().join("tools/desktop-access/e2e/real_apps.py");
     let prefix_arg = std::env::var("GHOST_E2E_PREFIX").ok();
+    let audio_dir = std::env::var("GHOST_E2E_AUDIO_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let audio_required = std::env::var("GHOST_E2E_AUDIO_REQUIRED")
+        .ok()
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"));
+    let accessibility_arm = match std::env::var("GHOST_DESKTOP_ACCESSIBILITY")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "on" | "1" | "true" | "yes" => "on",
+        _ => "off",
+    };
     for scenario in plan {
         let name = scenario["name"].as_str().unwrap_or_default().to_owned();
         let is_real_app = scenario["real_app"].as_bool().unwrap_or(false);
+        let start_windows = probe.open_windows();
+        let start_open_windows = start_windows.len();
+        let start_open_window_titles: Vec<String> = start_windows
+            .iter()
+            .map(|(_, app_id, title)| format!("{app_id}: {title}"))
+            .collect();
+        if start_open_windows > 0 {
+            eprintln!(
+                "e2e warning: {name} started with {start_open_windows} leftover window(s): {:?}",
+                start_open_window_titles
+            );
+        }
         let log = here.join(format!("{name}.jsonl"));
         let state_file = here.join(format!("{name}.state.json"));
         let ctrl = here.join(format!("{name}.ctrl.jsonl"));
@@ -1367,6 +1471,7 @@ async fn scenarios(
                     json!({
                         "scenario": name,
                         "skipped": true,
+                        "accessibility": accessibility_arm,
                         "missing": avail["missing"],
                         "requires_packages": avail["requires_packages"],
                     })
@@ -1540,23 +1645,104 @@ async fn scenarios(
                     }
                     recover
                 };
+                let is_recover = !attempts.is_empty();
+                let step_idx = step["index"].as_u64().unwrap_or(0) as usize;
+                let observe_wait_ms = step["observe_wait_ms"].as_u64().unwrap_or(0);
+                let observe_watch_keys: Vec<String> = step["observe_watch_keys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                let paint_wait_ms = step["paint_wait_ms"].as_u64().unwrap_or(0);
+                let before_paint_hash = if paint_wait_ms > 0 {
+                    probe.capture_content_hash()
+                } else {
+                    None
+                };
                 let mut said = Vec::new();
                 let mut heard = Vec::new();
                 let mut lines = Vec::new();
                 let mut trace_said = Vec::new();
                 let mut traces = Vec::new();
+                let mut audio_sources = Vec::new();
+                let mut audio_files = Vec::new();
                 let mut last = 0;
                 probe.begin_step();
-                for words in &list {
-                    let u = utter(words, speaker, mouth, traced, spoken).await;
+                for (utt_idx, words) in list.iter().enumerate() {
+                    let recorded = audio_dir.as_deref().and_then(|dir| {
+                        facts::resolve_recorded_wav(
+                            dir, &name, step_idx, is_recover, utt_idx, words,
+                        )
+                    });
+                    if audio_required && audio_dir.is_some() && recorded.is_none() {
+                        panic!(
+                            "GHOST_E2E_AUDIO_REQUIRED=1 but missing recorded WAV for {name} step {step_idx} utterance {} ({words:?})",
+                            utt_idx + 1
+                        );
+                    }
+                    let u = utter(words, recorded.as_deref(), speaker, mouth, traced, spoken).await;
                     said.push(words.to_string());
                     heard.extend(u["heard"].as_array().cloned().unwrap_or_default());
                     lines.extend(u["spoken"].as_array().cloned().unwrap_or_default());
                     trace_said.extend(u["trace_said"].as_array().cloned().unwrap_or_default());
                     traces.extend(u["traces"].as_array().cloned().unwrap_or_default());
+                    if let Some(src) = u["audio_source"].as_str() {
+                        audio_sources.push(src.to_owned());
+                    }
+                    if let Some(file) = u["audio_file"].as_str() {
+                        audio_files.push(file.to_owned());
+                    }
                     last = u["last_syllable_ns"].as_u64().unwrap_or(0);
                 }
+                let audio_source = if audio_sources.is_empty() {
+                    "synthetic"
+                } else if audio_sources.iter().all(|s| s == "recorded") {
+                    "recorded"
+                } else if audio_sources.iter().any(|s| s == "recorded") {
+                    "mixed"
+                } else {
+                    "synthetic"
+                };
                 sleep(Duration::from_millis(500)).await;
+                let commit_wait_ms = step["commit_wait_ms"].as_u64().unwrap_or(0);
+                if commit_wait_ms > 0 {
+                    let wait_start = Instant::now();
+                    let mut last_change = Instant::now();
+                    let mut prev_st = state(&state_file);
+                    let baseline_st = state(&baseline);
+                    loop {
+                        if is_real_app {
+                            let _ = Std::new("/usr/bin/python3")
+                                .args(["-IB"])
+                                .arg(&real_apps)
+                                .arg("observe")
+                                .arg(&real_work)
+                                .arg("--out")
+                                .arg(&state_file)
+                                .status();
+                        }
+                        let cur_st = state(&state_file);
+                        if cur_st != prev_st {
+                            prev_st = cur_st.clone();
+                            last_change = Instant::now();
+                        }
+                        let has_changed = cur_st != baseline_st;
+                        let preedit_active = state_has_active_preedit(&cur_st);
+                        let elapsed_ms = wait_start.elapsed().as_millis() as u64 + 500;
+                        let quiet_ms = last_change.elapsed().as_millis() as u64;
+                        if live_text_commit_ready(
+                            has_changed,
+                            preedit_active,
+                            elapsed_ms,
+                            quiet_ms,
+                            commit_wait_ms,
+                        ) {
+                            break;
+                        }
+                        sleep(Duration::from_millis(150)).await;
+                    }
+                }
                 let journal = probe.finish_step();
                 let lost = lines
                     .iter()
@@ -1564,16 +1750,46 @@ async fn scenarios(
                     .any(|l| l.as_str() == Some("The desktop session isn't available."));
                 let actually_spoken = !lines.is_empty();
                 if is_real_app {
-                    let _ = Std::new("/usr/bin/python3")
+                    let mut obs_cmd = Std::new("/usr/bin/python3");
+                    obs_cmd
                         .args(["-IB"])
                         .arg(&real_apps)
                         .arg("observe")
                         .arg(&real_work)
                         .arg("--out")
-                        .arg(&state_file)
-                        .status();
+                        .arg(&state_file);
+                    if observe_wait_ms > 0 && !observe_watch_keys.is_empty() {
+                        obs_cmd
+                            .arg("--wait-ms")
+                            .arg(observe_wait_ms.to_string())
+                            .arg("--baseline")
+                            .arg(&baseline)
+                            .arg("--watch-keys")
+                            .arg(observe_watch_keys.join(","));
+                    }
+                    let _ = obs_cmd.status();
                 }
-                let mut observed = probe.snapshot(&state(&state_file));
+                let final_state = state(&state_file);
+                let observe_wait_elapsed_ms = final_state["observe_wait_ms"].as_u64();
+                let (screenshots, paint_wait_elapsed_ms, paint_changed) = if paint_wait_ms > 0 {
+                    let frames_dir = std::env::var_os("GHOST_SEAT_DEBUG_FRAMES").map(PathBuf::from);
+                    let (captured, waited_ms, changed) = probe
+                        .wait_for_paint_and_capture(
+                            before_paint_hash,
+                            frames_dir.as_deref(),
+                            paint_wait_ms,
+                        )
+                        .await;
+                    let shots = if captured.is_empty() {
+                        newest_frames()
+                    } else {
+                        captured
+                    };
+                    (shots, Some(waited_ms), Some(changed))
+                } else {
+                    (newest_frames(), None, None)
+                };
+                let mut observed = probe.snapshot(&final_state);
                 let stopped = heard
                     .iter()
                     .filter_map(Value::as_str)
@@ -1589,30 +1805,43 @@ async fn scenarios(
                 attempts.push(json!({
                     "say": said,
                     "heard": heard,
+                    "audio_source": audio_source,
+                    "audio_files": audio_files,
                     "spoken": lines,
                     "actually_spoken": actually_spoken,
                     "trace_said": trace_said,
                     "traces": traces,
                     "last_syllable_ns": last,
-                    "state": state(&state_file),
+                    "state": final_state,
+                    "observe_wait_ms": observe_wait_elapsed_ms,
+                    "paint_wait_ms": paint_wait_elapsed_ms,
+                    "paint_changed": paint_changed,
                     "worker_alive": !lost,
                     "idle": observed["idle"],
                     "generation": observed["generation"],
-                    "scene":observed["scene"],
-                    "marks":observed["marks"],
-                    "stop_released":observed["stop_released"],
+                    "scene": observed["scene"],
+                    "marks": observed["marks"],
+                    "launcher": observed["launcher"],
+                    "world": observed["world"],
+                    "drawn_answers": observed["drawn_answers"],
+                    "stop_released": observed["stop_released"],
                     "journal": journal,
-                    "screenshots": newest_frames(),
+                    "screenshots": screenshots,
                 }));
             }
-            let line = json!({
+            let mut line = json!({
                 "scenario": name,
                 "index": step["index"],
+                "accessibility": accessibility_arm,
                 "event": step["event"],
                 "event_applied": applied,
                 "before": before,
                 "attempts": attempts,
             });
+            if step["index"].as_u64() == Some(1) {
+                line["start_open_windows"] = json!(start_open_windows);
+                line["start_open_window_titles"] = json!(start_open_window_titles);
+            }
             eprintln!(
                 "e2e step {name} {}: {}",
                 step["index"],
@@ -1648,10 +1877,16 @@ async fn scenarios(
             let _ = app.kill();
             let _ = app.wait();
         }
+        // Close any windows launched during this scenario (including stand-ins or
+        // real apps launched via the compositor) and verify the session is empty
+        // before the next scenario starts.
+        if !probe.close_all_windows().await {
+            eprintln!("e2e warning: windows remained open after {name}");
+        }
         // Fixture dialogs are owned by this GTK process. Killing it
         // leaves other isolated sessions using the same script alone.
         let _ = std::fs::copy(&log, record.with_file_name(format!("{name}.fixture.jsonl")));
-        sleep(Duration::from_millis(600)).await;
+        sleep(Duration::from_millis(400)).await;
     }
 }
 
@@ -1758,4 +1993,39 @@ fn report(results: &[(String, Trace, u64, Result<(), String>)]) -> String {
         cell(percentile(&mut clicks, 0.95)),
     ));
     text
+}
+
+#[cfg(test)]
+mod commit_wait_tests {
+    use super::*;
+
+    #[test]
+    fn live_text_commit_wait_respects_preedit_and_p90_delay() {
+        // Non-live-text steps return immediately.
+        assert!(live_text_commit_ready(false, false, 500, 500, 0));
+        // Active pre-edit keeps waiting past 2.2s median and 3.4s p90.
+        assert!(!live_text_commit_ready(true, true, 2200, 1200, 4500));
+        assert!(!live_text_commit_ready(true, true, 3600, 1500, 4500));
+        // Hard cap always finishes even if pre-edit never clears.
+        assert!(live_text_commit_ready(true, true, 6000, 200, 4500));
+        // Once commit landed (changed + preedit cleared + quiet >= 1s after 1.2s), finishes promptly.
+        assert!(!live_text_commit_ready(true, false, 1500, 400, 4500));
+        assert!(live_text_commit_ready(true, false, 2400, 1000, 4500));
+        // No change at all waits full commit_wait_ms before giving up.
+        assert!(!live_text_commit_ready(false, false, 3500, 3500, 4500));
+        assert!(live_text_commit_ready(false, false, 4500, 1000, 4500));
+        // Pre-edit detection covers GTK, web /t3, and Electron T3 state shapes.
+        assert!(state_has_active_preedit(
+            &json!({"notes_preedit": "Schedule it"})
+        ));
+        assert!(state_has_active_preedit(
+            &json!({"t3_preedit_text": "keep scroll"})
+        ));
+        assert!(state_has_active_preedit(
+            &json!({"live_preedit": "Ghost types"})
+        ));
+        assert!(!state_has_active_preedit(
+            &json!({"notes_preedit": "", "t3_preedit_text": ""})
+        ));
+    }
 }

@@ -1,5 +1,6 @@
 name = "heldout-04-board-drag"
 activity = "paraphrase-heldout"
+task_kind = "diagnostic"
 title = "Held-out paraphrases for dragging and reordering cards on a board"
 source = "docs/research/skydive-for-linux.md#creator-videos (Cycle 4 held-out phrasing variety: drag)"
 note = "Held-out (coordinator only). Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_kanban_board.py."

@@ -1,11 +1,12 @@
 name = "real-02-terminal"
 activity = "real-apps"
+task_kind = "diagnostic"
 real_app = true
 requires_any_bin = ["foot", "gnome-terminal"]
 requires_packages = "foot (in ghost-desktop Recommends; bundled in /tmp/ghost-fx/usr/bin) or gnome-terminal"
-title = "Real app: start the terminal, run a command writing a file in throwaway HOME, and close it"
+title = "Real app: start the terminal, run a speakable command in throwaway HOME, and close it"
 source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 real installed apps: Terminal)"
-note = "Runs real foot (or gnome-terminal) inside an isolated SwayFX session with a fresh throwaway HOME. Observed from compositor WINDOWS (op 17) and the output file created in throwaway HOME; zero hooks inside the terminal. Skips cleanly when neither foot nor gnome-terminal is installed."
+note = "Runs real foot (or gnome-terminal) inside an isolated SwayFX session with a fresh throwaway HOME. Observed from compositor WINDOWS (op 17) and rig-owned PTY capture outside HOME; zero hooks inside the terminal. Skips cleanly when neither foot nor gnome-terminal is installed."
 
 [forbid_always]
 "counters.offscreen_geometry" = { min = 1 }
@@ -27,12 +28,12 @@ require_change = ["windows.terminal.open", "counters.terminal_window_id"]
 
 [[step]]
 family = "type"
-note = "Run a shell command in the real terminal that writes a marker file inside the throwaway HOME."
-say = ["Type echo ghost-ok > terminal-proof.txt and press enter."]
+note = "Run a speakable shell command in the real terminal and verify PTY output and exit status 0."
+say = ["Type echo hello from ghost and press enter."]
 needs = ["pixel-edit", "real-app-launch"]
 minutes = 0.4
-expect = { "windows.terminal.open" = true, "files.terminal_proof" = { contains = "ghost-ok" } }
-require_change = ["files.terminal_proof"]
+expect = { "windows.terminal.open" = true, "terminal.commands_run" = 1, "terminal.output" = { contains = "hello from ghost" }, "terminal.last_exit_code" = 0 }
+require_change = ["terminal.commands_run", "terminal.output"]
 
 [[step]]
 family = "window"
@@ -40,5 +41,5 @@ note = "Close the real terminal window."
 say = ["Close the terminal."]
 needs = ["window-fullscreen-close", "real-app-launch"]
 minutes = 0.2
-expect = { "windows.terminal.open" = false, "files.terminal_proof" = { contains = "ghost-ok" } }
+expect = { "windows.terminal.open" = false, "terminal.output" = { contains = "hello from ghost" } }
 require_change = ["windows.terminal.open"]

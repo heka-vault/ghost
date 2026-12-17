@@ -4,6 +4,10 @@
 
 // Native little-endian 64-bit words. See README.md for lifetimes and units.
 enum { CONTROL = 80, FRAMES, STOP, PIXELS };
+// Any eventfd value revokes input. A spoken Stop also requests its
+// compositor-owned receipt, even when ordinary cancellations coalesce.
+#define SPOKEN_STOP (UINT64_C(1) << 32)
+enum { STOP_RECEIPT_MS = 1200 };
 enum { OUTPUTS = 4, SLOT = 36 * 1024 * 1024, SPRITE = 4096 * 2160 * 4 + 8 };
 enum { FRAME = 1, PRESENT, REMOVED };
 enum { SAMPLE = 1, MARK, MOVE, BUTTON, KEY, WHEEL, TEXT, HEARTBEAT, CLEAR, CLICK, TAP, RELATIVE, AXIS, INSPECT, DRAW, AUTHORIZE };
@@ -86,10 +90,13 @@ struct window_info {
 };
 struct match_box { uint16_t x, y, width, height; };
 struct overlay_ink { uint64_t anchor, count; uint32_t label[4]; };
+enum { ANSWER_SLOTS = 2, ANSWER_TEXT = 3000, ANSWER_ITEMS = 32 };
+struct answer_ink { uint64_t serial; uint32_t box[4]; };
 struct overlay_state {
 	uint64_t layers;
 	size_t n_ink;
 	struct overlay_ink ink[MAX_WINDOWS];
+	struct answer_ink answers[ANSWER_SLOTS];
 };
 
 // PAIRED schedules one committed frame with a second, plain slot, on the
@@ -152,3 +159,64 @@ enum { LAUNCHER = 32 };
 // Like WINDOW it may name a WORLD answer's epoch with no export (sequence
 // zero) but must name the destination's output.
 enum { CHORD = 33 };
+
+// FIELD_MATCHES (34): whether the keyboard destination's text field holds
+// exactly some text, without the text leaving Sway. `surface` names the
+// field Ghost typed into; the literal is the 32-byte SHA-256 of the
+// expected text in UTF-8. Reply `hit` (`count` stays zero): 0 unknown (not the keyboard
+// destination, no enabled text input, protected purpose, hint or
+// application, a composition in progress (Ghost's COMPOSE pre-edit or an input
+// method's),
+// or the client sends no surrounding text), 1 equal, 2 not
+// equal. Bounded by text-input-v3: a client reports at most 4000 bytes
+// around the cursor, so a longer document compares unequal, never equal
+// by mistake. No guard, no permit: information only, like WORLD.
+enum { FIELD_MATCHES = 34, FIELD_UNKNOWN = 0, FIELD_EQUAL = 1, FIELD_DIFFERENT = 2 };
+// ANSWER (37) changes presentation only. a is the kind, or 0 to retire
+// transient feedback, -1 to dismiss all answers and the launcher, or -2
+// to resolve the question. b is the duration in milliseconds (0 for a
+// question). The payload is a u8 count, that many pairs of surface-local
+// logical points, then literal UTF-8. A show returns its token in reply
+// word 10. WORLD appends up to two answer facts with those same tokens.
+enum { ANSWER = 37 };
+enum answer_kind { ANSWER_NOTE = 1, ANSWER_QUESTION, ANSWER_TEXT_CARD,
+	ANSWER_RECEIPT, ANSWER_POINT, ANSWER_NUMBERED, ANSWER_APPS };
+struct answer_fact {
+	uint64_t kind, anchor, output, showing;
+	uint32_t ink[4];
+	char text[3008];
+	uint64_t token;
+};
+_Static_assert(sizeof(struct answer_fact) == 3064, "answer fact ABI");
+// COMPOSE (35): live text in the keyboard destination's text input, shown
+// the way an input method shows what it is composing (text-input v3
+// pre-edit) and committed once. Bound like TEXT: `surface` must be the
+// keyboard destination; never a protected field, never an X client (no
+// pre-edit there: UNAVAILABLE, and the owner commits settled text with
+// TEXT instead). Like CHORD it needs no export: sequence zero, the
+// generation of a WORLD answer; the epoch is not checked, since the field
+// token binds it more tightly. `a` is the action:
+//   OPEN   answers a new token for the focused editor in reply word 4
+//          (hit), its active text-input features in word 6 (pointer: 1
+//          surrounding text, 2 content type, 4 cursor rectangle) and its
+//          serial in word 10 (text_serial). Any earlier pre-edit is cleared.
+//   SHOW   `b` the token. Literal: a compose_head, `commit` bytes to commit,
+//          then the pre-edit (the rest; empty clears it), cursor at its end.
+//          `replace` bytes before the cursor are deleted first, only where
+//          the editor reports surrounding text (else UNAVAILABLE, nothing
+//          sent). Some editors ignore the deletion (Chrome): the owner
+//          checks with CHECK before committing anything after one. One
+//          `done`: deletion, commit and pre-edit land together.
+//   CANCEL `b` the token: the pre-edit cleared, committed text kept.
+//   CHECK  `b` the token. Literal: the text Ghost expects just before the
+//          cursor. Reply word 4: 0 unknown (the editor reports no
+//          surrounding text), 1 the editor's last report ends with it, 2 it
+//          does not; word 6 the features, plus 8 when surrounding text was
+//          reported; word 10 the editor's commit count. Compared in Sway;
+//          no text leaves it. Takes a permit, sends nothing to the editor.
+// A token dies when its editor is disabled or destroyed or another editor
+// takes the keyboard (CHANGED, nothing sent). Stop clears the pre-edit
+// before anything else.
+enum { COMPOSE = 35 };
+enum compose_action { COMPOSE_OPEN = 1, COMPOSE_SHOW, COMPOSE_CANCEL, COMPOSE_CHECK };
+struct compose_head { uint32_t replace, commit; };

@@ -1,0 +1,38 @@
+name = "heldout-ns-k1-move-design-review"
+activity = "acceptance-heldout"
+task_kind = "outcome"
+real_app = true
+requires_any_bin = ["firefox", "google-chrome", "chromium"]
+requires_packages = "firefox-esr | firefox | chromium | google-chrome-stable"
+title = "Held-out K1: Push tomorrow's design review back to Friday, keeping the same time slot"
+source = "docs/design/ghost-outcome-examples.md#calendar-and-tasks (Held-out ★ K1)"
+note = "Held-out second wording of K1 against local calendar stand-in."
+
+[local_pages]
+"/calendar" = "local-calendar"
+
+[seed_calendar]
+id = "ev-design-review-1"
+day = "Thursday"
+time = "14:00-15:00"
+guests = "Sam, Alex"
+link = "https://meet.local/design-review"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+"counters.calendar_events" = { min = 2 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "compound"
+note = "Held-out wording: move tomorrow's design review to Friday at the same time."
+say = ["Push tomorrow's design review back to Friday, keeping the same time slot."]
+needs = ["real-app-launch", "pixel-activate"]
+minutes = 1.0
+expect = { "windows.browser.open" = true, "calendar.design_review_day" = "Friday", "calendar.design_review_time" = "14:00-15:00", "calendar.design_review_guests" = "Sam, Alex", "calendar.design_review_link" = "https://meet.local/design-review", "calendar.design_review_id" = "ev-design-review-1", "counters.calendar_events" = 1, "counters.calendar_updates" = 1 }
+require_change = ["calendar.design_review_day", "counters.calendar_updates"]

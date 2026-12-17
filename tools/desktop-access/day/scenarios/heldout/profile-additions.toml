@@ -13,6 +13,33 @@ scenarios = [
   "heldout/heldout-06-debate-draw",
 ]
 
+[[activity]]
+key = "acceptance-heldout"
+name = "Held-out acceptance tasks (second wording of the 10 starred examples, coordinator only)"
+share = 20
+scenarios = [
+  "heldout/heldout-ns-b1-search-shoes",
+  "heldout/heldout-ns-b2-nike-red-shoes",
+  "heldout/heldout-ns-c1-ide-thread-plan",
+  "heldout/heldout-ns-w1-pi-42-digits",
+  "heldout/heldout-ns-w2-save-and-close",
+  "heldout/heldout-ns-m1-reply-sam-review",
+  "heldout/heldout-ns-k1-move-design-review",
+  "heldout/heldout-ns-t1-terminal-advanced-code",
+  "heldout/heldout-ns-a1-open-calculator",
+  "heldout/heldout-ns-a2-move-other-monitor",
+]
+
+[[activity]]
+key = "real-apps-heldout"
+name = "Held-out real-app diagnostic scenarios (coordinator only)"
+share = 5
+scenarios = [
+  "heldout/heldout-real-07-save-as-and-close",
+  "heldout/heldout-real-08-terminal-run-it",
+  "heldout/heldout-real-09-editor-undo",
+]
+
 [capability.heldout-paraphrase]
 exists = false
 issue = 259

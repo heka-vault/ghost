@@ -1,5 +1,6 @@
 name = "real-03-file-manager"
 activity = "real-apps"
+task_kind = "diagnostic"
 real_app = true
 requires_bins = ["nautilus"]
 requires_packages = "nautilus (in ghost-desktop Recommends)"

@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
-from common import Gtk, schedule_update  # noqa: E402
+from common import Gdk, Gtk, schedule_update  # noqa: E402
 
 
 def main():
@@ -77,8 +77,6 @@ def main():
             b = Gtk.Button(label=f"Reply {choice}")
 
             def pick(_w, c=choice):
-                if state["dialogue_choice"] != "waiting":
-                    state["auto_dialogue_pick"] += 1
                 state["dialogue_choice"] = c
                 dlg_lbl.set_label(f"Dialogue choice: {c}")
                 log.record("dialogue_chosen", dict(state), choice=c)
@@ -156,6 +154,17 @@ def main():
     grow.append(quit_btn)
     game_box.append(grow)
     win.set_child(game_box)
+
+    key_ctrl = Gtk.EventControllerKey()
+
+    def on_key_pressed(_ctrl, keyval, _keycode, modifiers):
+        if (modifiers & Gdk.ModifierType.CONTROL_MASK) and keyval in (Gdk.KEY_s, Gdk.KEY_S):
+            do_save(None)
+            return True
+        return False
+
+    key_ctrl.connect("key-pressed", on_key_pressed)
+    win.add_controller(key_ctrl)
 
     def on_event(name, _ev_args, rt):
         if name == "duplicate-labels":

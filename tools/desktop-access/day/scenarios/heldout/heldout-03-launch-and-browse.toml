@@ -1,5 +1,6 @@
 name = "heldout-03-launch-and-browse"
 activity = "paraphrase-heldout"
+task_kind = "diagnostic"
 title = "Held-out paraphrases for launching apps, opening folders, navigating and opening a new tab"
 source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 held-out phrasing variety: launch, click, compound)"
 note = "Held-out (coordinator only). Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_launcher_browser.py."

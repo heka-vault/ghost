@@ -1,5 +1,6 @@
 name = "demo-01-managing-windows"
 activity = "demo-windows"
+task_kind = "diagnostic"
 title = "Manage windows by natural voice across two monitors at different scales"
 source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 1: window layout across monitors & scales)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_window_manager.py (--scale 1.0 --secondary-scale 2.0). Compositor geometry rule (compositor/session + compositor/windows.inc): Monitor 0 (HEADLESS-1) is 0,0 800x600 @ 1.0x; Monitor 1 (HEADLESS-2) is 800,0 800x600 @ 2.0x (1600x1200 physical at 2x); synthetic lab top panel reserves 28 logical px (usable area 0,28 800x572 on Monitor 0 and 800,28 800x572 on Monitor 1); 0 px gaps, 0 px borders (default_floating_border none). Half-tile splits usable width evenly (400x572); full screen (FILL) fills the usable area (800x572); SEND_TO preserves window size clamped to destination usable area and translates origin relative to the monitor clamped inside usable area. Proof checked externally from compositor WINDOWS (op 17) scene geometry, z-order and open state."

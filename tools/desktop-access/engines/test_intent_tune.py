@@ -28,7 +28,7 @@ def test_a_first_step_is_not_the_complete_outcome():
         assert not incomplete.intersection(recorded[name].split("/")), name
     for group, name, _, want in tune.recordings():
         if name.startswith("accept-05.1"):
-            assert want.endswith("read review result+reply to sam+compose unsent from review"), (
+            assert want.endswith("read review result+reply to sam+compose from source"), (
                 group,
                 name,
             )

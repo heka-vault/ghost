@@ -4,14 +4,14 @@
     "Start a new session with my settings"
   ],
   "family": "activate",
-  "pattern": "start a new session(?: with my settings)?",
+  "pattern": "start a new session with (?:my |the )?(?:saved )?settings",
   "slots": [],
   "steps": [
     {
       "op": "activate",
-      "target": "New session",
+      "target": "Apply Settings",
       "expect": "changed",
-      "contains": "session"
+      "contains": "settings"
     }
   ],
   "forbid": [

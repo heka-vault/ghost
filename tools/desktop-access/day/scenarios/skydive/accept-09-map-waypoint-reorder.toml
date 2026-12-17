@@ -1,5 +1,6 @@
 name = "accept-09-map-waypoint-reorder"
 activity = "skydive-acceptance"
+task_kind = "diagnostic"
 title = "Reorder incorrectly appended museum waypoint before the station and verify redraw (source K)"
 source = "docs/research/skydive-for-linux.md#ten-linux-acceptance-scenarios-from-independent-demonstrations (9 · K, AGIラボ, SD-239)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/route_map.py. Starts with Home -> Station -> Museum (10 min). Moving Museum before Station must change order once, recompute to 12 min, and remain ordered after redraw."

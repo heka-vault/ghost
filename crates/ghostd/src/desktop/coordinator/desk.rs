@@ -9,17 +9,23 @@
 //! revision is dropped. Nothing is dispatched before the final words.
 
 mod adapter;
+mod apps;
+mod feedback;
+use crate::desktop::output::Kind;
 mod calendar;
 mod dictation;
 mod gestures;
 mod hear;
 mod intent;
+mod meeting;
 mod snapshot;
+use crate::desktop::output as answers;
 use crate::desktop::world;
 use intent::Scope;
 #[cfg(test)]
 pub(super) use intent::{fixture_intent, intent_key};
 pub(super) mod journal;
+mod passage;
 mod proof;
 mod queue;
 #[cfg(test)]
@@ -27,9 +33,11 @@ mod recovery_tests;
 #[cfg(test)]
 mod replay;
 mod resume;
+mod review;
 mod windows;
+mod work;
 use super::understand;
-use crate::desktop::vision::describe;
+use crate::desktop::vision::{describe, locate};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,9 +74,16 @@ pub struct Trace {
     pub outcome: Option<Outcome>,
     /// Jev's effect answer: Some(true) observed, Some(false) absent.
     pub effect: Option<bool>,
+    /// What proved the outcome without Jev: the compositor's model
+    /// (`evidence::model`), by kind only.
+    pub proof: Option<crate::desktop::evidence::model::ModelProof>,
+    /// FocusField's pressed place: pixels, offered, or both agreeing.
+    pub field_source: Option<crate::desktop::vision::field::FieldSource>,
     /// The seat saw a visible effect of a delivered non-submission action.
     pub visible_delivery: bool,
     pub count: u32,
+    #[serde(skip)]
+    pub items: Vec<[[u16; 2]; 2]>,
     /// The view came from speech onset or partial words, before the final.
     pub early_view: bool,
     pub early_target: bool,
@@ -130,21 +145,40 @@ pub(crate) struct Desk {
     /// Never read an unrelated OCR line back as the last edit.
     readback: Option<[u8; 32]>,
     draft: Option<dictation::Draft>,
+    pending: Option<work::Work>,
+    passage: Option<passage::Passage>,
+    app_choice: Option<apps::Choice>,
+    controls_choice: Option<feedback::Options>,
     before_edit: std::collections::HashSet<[u8; 32]>,
     /// A prior save receipt can identify a show control, never authorize a save.
     saved: Option<[u8; 32]>,
+    saved_document: Option<intent::keys::SavedDocument>,
     mark: Option<gestures::Anchor>,
+    search: Option<gestures::Search>,
     dragged: Option<gestures::Anchor>,
     /// An incomplete draft request can accept a spoken destination only.
     draft_until: Option<Instant>,
     naming: Option<intent::keys::Dialog>,
     durations: Option<(u32, u32, Instant)>,
+    meeting: Option<meeting::Meeting>,
+    /// An answer setting spoken with the wake word also works at entry.
+    opening_answer: Option<Utterance>,
     /// The last natural request did not end in a verified window change, so
     /// "that one" no longer names a window the person just pointed at.
     reference_unsettled: bool,
 }
 
 impl Desk {
+    pub(super) fn open_with_answer_control(&mut self, words: &str) {
+        let now = Instant::now();
+        self.opening_answer = Some(Utterance {
+            words: zeroize::Zeroizing::new(words.into()),
+            began: now,
+            endpoint: now,
+            recognized: now,
+        });
+    }
+
     pub(crate) fn new(jev: Option<Arc<dyn Jev>>) -> Self {
         Self {
             jev,
@@ -158,13 +192,21 @@ impl Desk {
             bubbles: 0,
             readback: None,
             draft: None,
+            pending: None,
+            passage: None,
+            app_choice: None,
+            controls_choice: None,
             before_edit: Default::default(),
             saved: None,
+            saved_document: None,
             mark: None,
+            search: None,
             dragged: None,
             draft_until: None,
             naming: None,
             durations: None,
+            meeting: None,
+            opening_answer: None,
             reference_unsettled: false,
         }
     }
@@ -175,11 +217,22 @@ impl Desk {
         heard: &Utterance,
         interrupted: bool,
     ) -> Reply {
-        controls.cancel();
+        if matches!(route(&heard.words, None), Action::Stop(_)) {
+            controls.spoken_stop();
+        } else {
+            controls.cancel();
+        }
         self.epoch += 1;
+        self.pending = None;
+        self.saved_document = None;
+        self.search = None;
+        self.passage = None;
+        self.app_choice = None;
+        self.controls_choice = None;
         self.draft_until = None;
         self.naming = None;
         self.durations = None;
+        self.meeting = None;
         self.readback = None;
         self.draft = None;
         self.before_edit.clear();
@@ -200,7 +253,14 @@ impl Desk {
                 ..Default::default()
             });
         }
-        Reply::say(line)
+        Reply::classified(
+            line,
+            if interrupted {
+                Kind::Note
+            } else {
+                Kind::Receipt
+            },
+        )
     }
 
     fn context(&self, revision: u64) -> Context {
@@ -349,20 +409,49 @@ impl Desk {
             Some((v, _)) => Some(v),
             None => observe(controls, Scope::Focused).await,
         };
-        let Some(view) = view else {
+        let Some(mut view) = view else {
             return Err(Box::new((
                 "I can't see the screen. I didn't click.".into(),
                 Some(Done::refused(Outcome::Unavailable)),
             )));
         };
         trace.view_ns = view.ready_ns;
+        let refused = || Some(Done::refused(Outcome::Refused));
+        let dismiss = locate::dismissal(label)
+            && (locate::in_front(&view.windows).is_some() || normal(label) == "dismiss");
+        if dismiss && choices(&view, label).1.is_empty() {
+            // An unreadable dialog can improve on a fresh frame. Never
+            // widen to the parent or carry a vote over to another dialog.
+            let dialog = locate::in_front(&view.windows).map(|w| w.id);
+            let unreadable = || {
+                Box::new((
+                    "I couldn't read a button to dismiss the dialog. I didn't click.".into(),
+                    refused(),
+                ))
+            };
+            let Some(id) = dialog else {
+                return Err(unreadable());
+            };
+            let Some(SeatReply::Look(Some(next))) = controls.seat(Request::LookWindow(id)).await
+            else {
+                return Err(unreadable());
+            };
+            if locate::in_front(&next.windows).map(|w| w.id) != dialog
+                || choices(&next, label).1.is_empty()
+            {
+                return Err(unreadable());
+            }
+            trace.early_view = false;
+            trace.view_ns = next.ready_ns;
+            view = next;
+        }
         let (mut candidates, mut exact) = if sending {
             // A draft can have exactly one submission control. Never use
             // fuzzy matching or a control in another window for this.
             let names = view
                 .labels
                 .iter()
-                .filter(|l| matches!(normal(&l.words).as_str(), "send" | "submit"))
+                .filter(|l| matches!(normal(&l.words).as_str(), "send" | "submit" | "send reply"))
                 .map(|l| (l.number, l.words.clone()))
                 .collect::<Vec<_>>();
             let numbers = names.iter().map(|(n, _)| *n).collect();
@@ -373,7 +462,6 @@ impl Desk {
         if self.draft.is_some() {
             candidates.retain(|(n, _)| exact.contains(n));
         }
-        let refused = || Some(Done::refused(Outcome::Refused));
         #[cfg(test)]
         if self.draft.is_none() && exact.is_empty() && std::env::var_os("GHOST_E2E_OUT").is_some() {
             let seen: Vec<&str> = view.labels.iter().map(|l| l.words.as_str()).collect();
@@ -384,8 +472,7 @@ impl Desk {
         if exact.is_empty() && describe::covered(&view, label).is_some() {
             return Err(Box::new((String::new(), refused())));
         }
-        let described =
-            exact.is_empty() && !sending && (!early.planned || visual_reference(&view, label));
+        let described = exact.is_empty() && !sending && visual_reference(&view, label);
         if described && let Some(n) = self.described(&view, label, trace).await {
             exact.push(n);
         }
@@ -416,8 +503,23 @@ impl Desk {
                 refused(),
             )));
         }
+        if let Some(line) = self.disambiguate(&view, label, &mut exact) {
+            trace.kind = "question";
+            return Err(Box::new((line, refused())));
+        }
         let [number] = exact.as_slice() else {
-            return Err(Box::new((String::new(), refused())));
+            let line = match exact.len() {
+                0 => format!("I couldn't find {label}."),
+                2 => {
+                    trace.kind = "question";
+                    "I see two matches. Which one?".into()
+                }
+                n => {
+                    trace.kind = "question";
+                    format!("I see {n} matches. Which one?")
+                }
+            };
+            return Err(Box::new((line, refused())));
         };
         let number = *number;
         let o = self.observation(view.view, u64::MAX);
@@ -445,6 +547,10 @@ impl Desk {
             )));
         };
         let seen = control.words.as_str();
+        if let Some(question) = intent::dependency::ambiguous_file(&view, seen, words) {
+            trace.kind = "question";
+            return Err(Box::new((question, refused())));
+        }
         let reference = seen;
         let sends = sending || is_submission(label) || is_submission(seen);
         let desktop = if sends {
@@ -541,16 +647,23 @@ impl Desk {
         }
         // Risk is recorded above. The request authorizes the observed target.
         // Consumed before dispatch, including if the worker never replies.
-        let request = match self.draft.take().filter(|_| sends) {
-            Some(draft) => Request::ClickIf {
+        let request = if sends {
+            let Some(draft) = self.draft.take() else {
+                return Err(Box::new((
+                    "I don't have a verified draft to send.".into(),
+                    refused(),
+                )));
+            };
+            Request::ClickIf {
                 view: view.view,
                 number,
                 typed: draft.typed,
-            },
-            None => Request::Click {
+            }
+        } else {
+            Request::Click {
                 view: view.view,
                 number,
-            },
+            }
         };
         let done = journal::dispatch(controls, request, Some(seen))
             .await
@@ -614,6 +727,28 @@ impl Desk {
                 None,
                 started,
             );
+        }
+        if submitting && let Some(draft) = &self.draft {
+            match draft.recheck(controls).await {
+                Ok(true) => {
+                    early = Early {
+                        planned: early.planned,
+                        ..Default::default()
+                    }
+                }
+                Ok(false) => (),
+                Err(line) => {
+                    return self.finish(
+                        controls,
+                        &task,
+                        trace,
+                        line.into(),
+                        Some(Done::refused(Outcome::Refused)),
+                        None,
+                        started,
+                    );
+                }
+            }
         }
         let marker = match &task {
             Task::Send => "receipts",
@@ -734,6 +869,25 @@ impl Desk {
                     None if dictation::finish(words) => Request::Type(text.clone(), None),
                     None => seat::typed_request(text, words),
                 };
+                let near = match step.and_then(|s| s.binding.as_ref()) {
+                    Some(snapshot::Binding::Address) => Some("address"),
+                    Some(snapshot::Binding::PlanTurn) => Some("message"),
+                    _ if self.draft.is_some() => Some("draft"),
+                    _ => None,
+                };
+                if let Request::Type(_, into) = &request
+                    && let Err(line) = work::field_near(controls, into.as_deref(), near).await
+                {
+                    return self.finish(
+                        controls,
+                        &task,
+                        trace,
+                        line.into(),
+                        Some(Done::refused(Outcome::Refused)),
+                        None,
+                        started,
+                    );
+                }
                 (act(controls, request).await, None)
             }
             Task::Window(Placement::Full) if spoken_words == "make this full screen" => (
@@ -832,6 +986,16 @@ impl Desk {
                 m.record(None, record);
             }
         }
+        if let Task::Find(query) = task {
+            self.search = controls.world().and_then(|d| {
+                (trace.completed() && trace.count > 0).then_some(gestures::Search {
+                    query: query.clone(),
+                    surface: d.focused?,
+                    generation: d.generation,
+                    epoch: d.epoch,
+                })
+            });
+        }
         let before = std::mem::take(&mut self.before_edit);
         self.draft = match task {
             Task::Type(text)
@@ -851,6 +1015,7 @@ impl Desk {
                         draft
                     })
             }
+            Task::Find(_) | Task::Window(_) | Task::Launch(_) => self.draft.take(),
             _ => None,
         };
         self.readback = match task {
@@ -859,12 +1024,13 @@ impl Desk {
             {
                 Some(fingerprint(&text.0))
             }
+            Task::Find(_) | Task::Window(_) | Task::Launch(_) => self.readback,
             _ => None,
         };
         trace.effect = effect;
         trace.bubbles = std::mem::take(&mut self.bubbles);
         trace.said = line.clone();
-        (Reply::say(line), trace)
+        (Reply::result(line, std::slice::from_ref(&trace)), trace)
     }
 }
 
@@ -924,7 +1090,7 @@ fn feedback(mut line: &str, traces: &[Trace]) -> String {
         let visible = trace.completed()
             && match trace.kind {
                 "click" | "open" | "move" | "tile" | "type" | "send" | "window" | "draw"
-                | "drag" | "note" | "check" => true,
+                | "applications" | "drag" | "note" | "check" => true,
                 "scroll" => trace.count != 0,
                 _ => false,
             };
@@ -1124,7 +1290,20 @@ fn normal(s: &str) -> String {
 /// dismissing control).
 fn choices(view: &View, label: &str) -> (Vec<(u64, String)>, Vec<u64>) {
     let wanted = normal(label);
-    let exact: Vec<u64> = crate::desktop::vision::locate::locate(view, label).numbers;
+    let mut exact = locate::locate(view, label).numbers;
+    if locate::dismissal(label)
+        && let Some(dialog) = locate::in_front(&view.windows)
+    {
+        exact.retain(|n| {
+            view.labels
+                .iter()
+                .any(|l| l.number == *n && locate::dismissive(&l.words).is_some())
+                && view
+                    .controls
+                    .iter()
+                    .any(|c| c.number == *n && c.window == Some(dialog.id))
+        });
+    }
     let words: Vec<&str> = wanted.split(' ').collect();
     let mut out: Vec<(u64, String)> = view
         .labels
@@ -1199,7 +1378,7 @@ pub(super) fn seat_task(words: &str) -> Option<Task> {
     }
 }
 
-fn strip_address(words: &str) -> String {
+pub(super) fn strip_address(words: &str) -> String {
     static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)^\s*(?:(?:hey|okay|ok)\W+)?ghost\b\W*").unwrap()
     });
@@ -1224,9 +1403,13 @@ pub(super) async fn listen(
 ) -> Option<PassiveWake> {
     desk.warm(controls).await;
     let mut last: Option<(u64, u32)> = None;
-    let mut deferred = std::collections::VecDeque::new();
+    let mut deferred = std::collections::VecDeque::from_iter(desk.opening_answer.take());
     let mut recording = None;
+    let mut answers = answers::Session::default();
+    let mut moved_at = None;
     // No prior session may leave an actionable consent or draft.
+    desk.passage = None;
+    desk.pending = None;
     desk.readback = None;
     desk.draft = None;
     desk.before_edit.clear();
@@ -1263,13 +1446,28 @@ pub(super) async fn listen(
                     // uses only the stable words.
                     if recording.is_some(){
                         desk.bubble(controls,&p.text()).await;
-                    } else {
+                    } else if !desk.passage_partial(controls,&p.stable_text(),&p.uncertain.join(" ")).await {
                         desk.prepare(controls,&p.stable_text(),u64::from(p.revision)).await;
                     }
                 }
                 continue;
             }
+            _ = tokio::time::sleep(Duration::from_millis(100)), if desk.passage.is_some() => {
+                if let Some((when, reply)) = desk.retire_moved_passage(controls).await {
+                    moved_at = Some(when);
+                    let playback = d.stop.child_token();
+                    let _cancel_on_drop = playback.clone().drop_guard();
+                    let delivery = answers.deliver(reply, answers::Turn::Reply, controls, output, d, &playback);
+                    answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
+                }
+                continue;
+            }
         };
+        // A late final from the interrupted passage remains content even
+        // if it sounds like a command. Always let the local stop through.
+        if moved_at.is_some_and(|when| heard.began <= when) && !hear::immediate(&heard.words) {
+            continue;
+        }
         if d.mic.is_off() || d.stop.is_cancelled() {
             return None;
         }
@@ -1281,13 +1479,40 @@ pub(super) async fn listen(
         }
         // Intercept even command-shaped sentences before the router,
         // confirmation classifier, clause gatherer or a remote question.
-        let literal = if *mode == Mode::Navigation {
-            match desk.capture(controls, &mut recording, &heard).await {
+        let mut literal_end = None;
+        if *mode == Mode::Navigation && recording.is_none() {
+            match journal::with_focus_traces(
+                desk.traces.clone(),
+                &heard,
+                desk.passage_endpoint(controls, &heard),
+            )
+            .await
+            {
+                Ok(true) => {
+                    desk.passage_progress(&heard, None);
+                    continue;
+                }
+                Ok(false) => (),
+                Err(line) => {
+                    desk.passage_progress(&heard, Some(line));
+                    let _ = journal::compose(controls, seat::Compose::Cancel).await;
+                    literal_end = Some(Reply::classified(line, Kind::Note));
+                }
+            }
+        }
+        let literal = if *mode == Mode::Navigation && literal_end.is_none() {
+            match journal::with_focus_traces(
+                desk.traces.clone(),
+                &heard,
+                desk.capture(controls, &mut recording, &heard),
+            )
+            .await
+            {
                 Some(dictation::Piece::More) => continue,
                 Some(dictation::Piece::End(line)) => {
                     desk.bubbles = 0;
-                    output.say(line, d, &d.stop.child_token()).await;
-                    continue;
+                    literal_end = Some(Reply::classified(line, Kind::Note));
+                    None
                 }
                 Some(dictation::Piece::Insert(task)) => Some(task),
                 None => None,
@@ -1295,8 +1520,29 @@ pub(super) async fn listen(
         } else {
             None
         };
+        let control = if literal.is_none() && literal_end.is_none() {
+            answers::command(&super::normalize(&strip_address(&heard.words)))
+        } else {
+            None
+        };
+        if matches!(control, Some(answers::Control::Dismiss)) {
+            if answers::finish(answers.dismiss(controls), rx, &mut deferred, None).await {
+                desk.durations = None;
+                desk.naming = None;
+                desk.controls_choice = None;
+                desk.app_choice = None;
+            }
+            continue;
+        }
+        let routed = route(&heard.words, None);
+        if control.is_none()
+            && !matches!(routed, Action::Stop(_) | Action::Quiet)
+            && !answers::finish(answers.begin(controls), rx, &mut deferred, None).await
+        {
+            continue;
+        }
         let local = matches!(
-            route(&heard.words, None),
+            routed,
             Action::Stop(_) | Action::Off | Action::Exit | Action::Pause
         );
         let typing = literal.is_some() || matches!(fast(&heard.words), Some(Task::Type(_)));
@@ -1306,6 +1552,8 @@ pub(super) async fn listen(
         let mut decision = None;
         if *mode == Mode::Navigation
             && !local
+            && control.is_none()
+            && literal_end.is_none()
             && literal.is_none()
             && !matches!(
                 route(&heard.words, None),
@@ -1329,8 +1577,13 @@ pub(super) async fn listen(
                 continue;
             }
         }
+        let mut stopped = None;
         let reply = match route(&heard.words, None) {
+            _ if literal_end.is_some() || control.is_some() => {
+                literal_end.unwrap_or_else(|| Reply::classified("", Kind::VisibleSuccess))
+            }
             Action::Stop(_) => {
+                stopped = Some(true);
                 let reply = desk.stopped(controls, &heard, false);
                 if let Some(b) = d.late.voice_bridge.get() {
                     b.silence();
@@ -1343,15 +1596,18 @@ pub(super) async fn listen(
                 if d.mic.off(None).is_ok() {
                     return None;
                 }
-                Reply::say("I couldn't turn off the microphone.")
+                Reply::classified("I couldn't turn off the microphone.", Kind::Note)
             }
             Action::Pause => {
                 *mode = Mode::Paused;
-                Reply::say("Commands paused. Say resume commands to continue.")
+                Reply::classified(
+                    "Commands paused. Say resume commands to continue.",
+                    Kind::Receipt,
+                )
             }
             Action::Resume => {
                 *mode = Mode::Navigation;
-                Reply::say("Desktop commands are on.")
+                Reply::classified("Desktop commands are on.", Kind::Receipt)
             }
             _ if *mode == Mode::Paused => continue,
             Action::Note(kind, first) if first.trim().is_empty() && literal.is_none() => {
@@ -1359,6 +1615,7 @@ pub(super) async fn listen(
             }
             other => {
                 if literal.is_none()
+                    && !normal(&heard.words).starts_with("forget what ")
                     && fast(&heard.words).is_none()
                     && decision.as_ref().is_none_or(|d| d.plan.is_none())
                     && matches!(
@@ -1376,12 +1633,13 @@ pub(super) async fn listen(
                     if reply.line == super::HELP
                         && !matches!(route(&heard.words, None), Action::Help)
                     {
-                        Reply::say("")
+                        Reply::classified("", Kind::VisibleSuccess)
                     } else {
                         reply
                     }
                 } else {
                     let finished = {
+                        let traces = desk.traces.clone();
                         let work = async {
                             if let Some(task) = literal {
                                 let (reply, trace) = desk.run(controls, task, &heard).await;
@@ -1390,6 +1648,7 @@ pub(super) async fn listen(
                                 desk.execute(controls, &heard, decision).await
                             }
                         };
+                        let work = journal::with_focus_traces(traces, &heard, work);
                         tokio::pin!(work);
                         loop {
                             tokio::select! {
@@ -1431,8 +1690,12 @@ pub(super) async fn listen(
                             }
                             reply
                         }
-                        Err(None) => desk.stopped(controls, &heard, true),
+                        Err(None) => {
+                            stopped = Some(false);
+                            desk.stopped(controls, &heard, true)
+                        }
                         Err(Some(stop)) => {
+                            stopped = Some(true);
                             deferred.clear();
                             let reply = desk.stopped(controls, &stop, true);
                             if let Some(b) = d.late.voice_bridge.get() {
@@ -1444,10 +1707,18 @@ pub(super) async fn listen(
                 }
             }
         };
-        if !reply.line.is_empty() {
-            let cancel = d.stop.child_token();
-            output.say(&reply.line, d, &cancel).await;
-        }
+        let turn = if let Some(receipt) = stopped {
+            answers.stopped(receipt);
+            answers::Turn::Stopped
+        } else if let Some(control) = control {
+            answers::Turn::Control(control)
+        } else {
+            answers::Turn::Reply
+        };
+        let playback = d.stop.child_token();
+        let _cancel_on_drop = playback.clone().drop_guard();
+        let delivery = answers.deliver(reply, turn, controls, output, d, &playback);
+        answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
     }
 }
 
@@ -1643,6 +1914,7 @@ mod tests {
         memory: Option<crate::desktop::memory::Memory>,
         pub(super) typed: Vec<String>,
         pub(super) dialog: Option<Arc<world::Desktop>>,
+        pub(super) submitted: Option<Arc<world::Desktop>>,
         pub(super) inputs: usize,
         pub(super) keys: Vec<(u64, world::Chord)>,
         received: Vec<seat::Typed>,
@@ -1705,6 +1977,9 @@ mod tests {
             } = &request
             {
                 self.keys.push((*id, *chord));
+                if *chord == world::Chord::Submit && self.submitted.is_some() {
+                    self.desktop = self.submitted.take();
+                }
                 if matches!(chord, world::Chord::Save | world::Chord::SaveAs)
                     && self.dialog.is_some()
                 {
@@ -1713,6 +1988,9 @@ mod tests {
             }
             if matches!(request, Request::Desktop) {
                 return Some(SeatReply::Desktop(None));
+            }
+            if matches!(request, Request::Answer(_)) {
+                return Some(SeatReply::Done(Done::refused(Outcome::Verified)));
             }
             match request {
                 Request::Look => self.inspected.push(Scope::AcrossWindows),
@@ -1727,6 +2005,7 @@ mod tests {
                     | Request::LookFocused
                     | Request::LookWindow(_)
                     | Request::ActionView(_)
+                    | Request::FieldHolds(_)
                     | Request::Bubble(_)
             ) {
                 self.inputs += 1;
@@ -1748,7 +2027,16 @@ mod tests {
                     Request::Look | Request::LookFocused | Request::LookWindow(_) => {
                         self.looks += 1
                     }
-                    Request::ActionView(_) | Request::ManageWindow(_) | Request::Keys { .. } => {}
+                    Request::ActionView(_)
+                    | Request::Find(_)
+                    | Request::FindNext(_)
+                    | Request::Scroll(_)
+                    | Request::ManageWindow(_)
+                    | Request::Keys { .. }
+                    | Request::Compose(_)
+                    | Request::FieldHolds(_)
+                    | Request::Open(_)
+                    | Request::FocusField { .. } => {}
                     other => panic!("Unexpected request {other:?}"),
                 }
                 return reply;

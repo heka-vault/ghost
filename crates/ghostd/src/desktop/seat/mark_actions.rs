@@ -2,10 +2,89 @@ use super::pointer_actions::CachedActionView;
 use super::window_actions::{resolve_window, window};
 use super::*;
 use crate::desktop::vision::annotation::{self as placement, Placement};
+use crate::desktop::{output, world::DrawnKind};
 use compositor::{Drawing, Mark};
 use seat::{Annotation, MarkAction};
 
 impl Desk {
+    pub(super) async fn draw_answer(&mut self, mut command: output::Drawing) -> Done {
+        let desktop = self.live.current();
+        let focused_output = desktop
+            .as_ref()
+            .and_then(|d| d.outputs.iter().find(|o| o.focused).map(|o| o.id as u32));
+        let stamp = focused_output
+            .or_else(|| self.capture.nodes().first().copied())
+            .and_then(|node| self.capture.stamp(node));
+        let Some(stamp) = stamp else {
+            return Done::refused(Outcome::Unavailable);
+        };
+        let mut anchor = 0;
+        if let output::Drawing::Show {
+            kind,
+            text,
+            geometry,
+            ..
+        } = &mut command
+        {
+            match kind {
+                DrawnKind::Applications => {
+                    let total = self.live.apps().entries.len();
+                    *text = format!(
+                        "{total} installed {}",
+                        if total == 1 {
+                            "application"
+                        } else {
+                            "applications"
+                        }
+                    );
+                }
+                DrawnKind::Items => {
+                    let total = geometry.len();
+                    *text = format!("{total} {}", if total == 1 { "item" } else { "items" });
+                    geometry.truncate(output::MAX_ITEMS);
+                }
+                DrawnKind::Point => text.clear(),
+                _ => {}
+            }
+            if matches!(kind, DrawnKind::Point | DrawnKind::Items) {
+                anchor = desktop.as_ref().and_then(|d| d.focused).unwrap_or(0);
+            }
+        }
+        let began = now_ns();
+        let result = lock(&self.client).answer(stamp, anchor, &command);
+        let token = match result {
+            Ok(token) => token,
+            Err(Failure::Changed) => return Done::refused(Outcome::Changed),
+            Err(_) => return Done::refused(Outcome::Unavailable),
+        };
+        if token == 0 {
+            if matches!(command, output::Drawing::Dismiss) {
+                self.live.show_launcher(None);
+            }
+            return Done::refused(Outcome::Verified);
+        }
+        let accepted = now_ns();
+        let until = Instant::now() + self.patient(EFFECT);
+        while Instant::now() < until {
+            match self.live.painted_answer(stamp.generation, token) {
+                Some(true) => {
+                    return Done {
+                        times: Times {
+                            permit_ns: began,
+                            input_ns: accepted,
+                            verified_ns: now_ns(),
+                            ..Times::default()
+                        },
+                        ..Done::refused(Outcome::Verified)
+                    };
+                }
+                Some(false) => sleep(Duration::from_millis(8)).await,
+                None => return Done::refused(Outcome::Changed),
+            }
+        }
+        Done::refused(Outcome::Unverified)
+    }
+
     pub(super) async fn mark_action(&mut self, action: MarkAction) -> Done {
         match action {
             MarkAction::Add(target, new) => self.add_marks(&target, &new, None).await,

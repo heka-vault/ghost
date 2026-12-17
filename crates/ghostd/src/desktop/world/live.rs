@@ -89,6 +89,18 @@ impl Live {
         guard(&self.state).desktop.clone()
     }
 
+    pub(crate) fn painted_answer(&self, generation: u64, token: u64) -> Option<bool> {
+        let state = guard(&self.state);
+        let world = state.world.as_ref()?;
+        (world.generation == generation).then(|| {
+            world
+                .answer_tokens
+                .iter()
+                .zip(&world.drawn_answers)
+                .any(|(id, answer)| *id == token && answer.showing)
+        })
+    }
+
     pub fn apps(&self) -> Arc<Apps> {
         guard(&self.state).apps.clone()
     }
@@ -162,6 +174,13 @@ impl Live {
         let mut s = guard(&self.state);
         if let Some(apps) = apps {
             s.apps = apps;
+        }
+        if world.list[0] == 0
+            && s.world
+                .as_ref()
+                .is_some_and(|p| p.list[0] != 0 || p.generation != world.generation)
+        {
+            s.launcher = None;
         }
         let desktop = Arc::new(build(
             &world,
@@ -362,6 +381,7 @@ pub fn build(
         keyboard: (world.keyboard != 0).then_some(world.keyboard),
         launcher,
         list_drawn: (world.list[0] != 0).then_some(world.list),
+        drawn_answers: world.drawn_answers.clone(),
         marks: world.marks,
         apps,
     }

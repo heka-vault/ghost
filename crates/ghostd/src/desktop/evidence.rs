@@ -18,6 +18,7 @@
 #[cfg(test)]
 mod frames;
 pub mod map;
+pub mod model;
 #[cfg(test)]
 mod replay;
 pub mod shapes;

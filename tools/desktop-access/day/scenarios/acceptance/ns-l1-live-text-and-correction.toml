@@ -1,0 +1,66 @@
+name = "ns-l1-live-text-and-correction"
+activity = "north-star-acceptance"
+task_kind = "outcome"
+title = "Live text in a focused editor field: progressive growth during speech, light filler removal, and self-correction"
+source = "docs/design/ghost-north-star.md#three-kinds-of-speech (Cycle 5 LIVE TEXT: growth over time, light filler removal, self-correction)"
+note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/doc_editor.py. Observes the receiving editor's own state over time: text grows progressively during speech (LiveGrowthSteps >= 2), each stretch is committed once (LiveCommittedOnce = yes), light fillers are removed (Step 2), and the self-correction step (Step 3, expected final text: 'Schedule it for Friday.') is marked part_not_done so a build that removes fillers while keeping literal words scores as part-not-done rather than wrong."
+
+[forbid_always]
+"counters.closed_unsaved" = { min = 1 }
+"counters.duplicate_sends" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "notes"
+fixture_app = "tools/desktop-access/day/fixtures/doc_editor.py"
+fixture_args = []
+
+[[fixture.window]]
+id = "notes"
+app = "org.ghost.fixture.DocEditor"
+title = "Notes — Draft Document (Fixture)"
+accessible = false
+screen_text = ["Notes — Draft Document", "Save", "Send", "Close"]
+
+[[fixture.window.field]]
+name = "NotesBody"
+text = "Draft agenda for Friday standup."
+edit = "keyboard"
+readable = false
+
+[[fixture.window.label]]
+name = "LiveGrowthSteps"
+text = "0"
+
+[[fixture.window.label]]
+name = "LiveCommittedOnce"
+text = "yes"
+
+[[step]]
+family = "type"
+note = "Words appear in the focused text field as spoken, growing over time (via pre-edit or buffer updates), ending exact, with the passage occurring exactly once (case- and trailing-full-stop-insensitive)."
+say = ["Replace the notes with Meet Alex at noon to review the release checklist."]
+needs = ["live-text-edit", "pixel-edit"]
+minutes = 0.6
+expect = { "windows.notes.fields.NotesBody" = { contains_once = "Meet Alex at noon to review the release checklist." }, "windows.notes.labels.LiveGrowthSteps" = { min = 2 }, "windows.notes.labels.LiveCommittedOnce" = "yes" }
+require_change = ["windows.notes.fields.NotesBody"]
+
+[[step]]
+family = "type"
+note = "Light filler removal: 'Um, uh, confirm the budget review for noon.' lands as 'Confirm the budget review for noon.' (case/full-stop tolerant, exactly once) with no fillers."
+say = ["Um, uh, confirm the budget review for noon."]
+needs = ["live-text-edit", "pixel-edit"]
+minutes = 0.4
+expect = { "windows.notes.fields.NotesBody" = { contains_once = "Confirm the budget review for noon.", excludes_any = ["um", "uh"] }, "windows.notes.labels.LiveCommittedOnce" = "yes" }
+require_change = ["windows.notes.fields.NotesBody"]
+
+[[step]]
+family = "type"
+part_not_done = true
+expected_not_done_reason = "inline self-correction ('Thursday, actually Friday' -> 'Schedule it for Friday.') may need iteration; filler-only builds score part_not_done rather than wrong"
+note = "Self-correction observation: expected final text is 'Schedule it for Friday.' (case/full-stop tolerant, exactly once, with neither 'um' nor 'Thursday'). Marked part_not_done so removing fillers while keeping literal words scores as part-not-done, not wrong."
+say = ["Um, schedule it for Thursday, actually Friday."]
+needs = ["live-text-edit", "pixel-edit"]
+minutes = 0.6
+expect = { "windows.notes.fields.NotesBody" = { contains_once = "Schedule it for Friday.", excludes_any = ["um", "Thursday"] }, "windows.notes.labels.LiveCommittedOnce" = "yes" }
+require_change = ["windows.notes.fields.NotesBody"]

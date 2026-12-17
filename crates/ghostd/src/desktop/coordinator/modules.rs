@@ -77,48 +77,49 @@ impl T3 {
 
     pub(super) async fn run(&mut self, command: Draft) -> Reply {
         let Ok(link) = self.transport.current_link() else {
-            return Reply::say("I couldn't read which T3 thread is linked. Your draft is kept.");
+            return Reply::note("I couldn't read which T3 thread is linked. Your draft is kept.");
         };
         let Some(link) = link else {
             if command == Draft::Leave {
                 self.addressed = false;
-                return Reply::say("Back to the desktop.");
+                return Reply::receipt("Back to the desktop.");
             }
-            return Reply::say(electron::Held::NoLink.sentence());
+            return Reply::note(electron::Held::NoLink.sentence());
         };
         let mut held = self.held.lock().await;
         let (drafts, ledger) = &mut *held;
         match command {
             Draft::Address => {
                 self.addressed = true;
-                Reply::say(
+                Reply::receipt(
                     "Editing the T3 draft. Say write this and your words, read the draft, send, or leave the draft.",
                 )
             }
             Draft::Leave => {
                 self.addressed = false;
-                Reply::say("Back to the desktop. The T3 draft is kept.")
+                Reply::receipt("Back to the desktop. The T3 draft is kept.")
             }
-            Draft::Edit(command) => Reply::say(match drafts.edit(Some(&link), command).await {
-                electron::DraftOutcome::Edited(outcome) => outcome.spoken().to_string(),
-                electron::DraftOutcome::ThreadChanged => {
-                    "The linked thread changed, so that edit can't be undone or read back here. Both drafts are kept.".into()
-                }
-                electron::DraftOutcome::Held(why) => why.sentence().into(),
-            }),
+            Draft::Edit(command) => match drafts.edit(Some(&link), command).await {
+                electron::DraftOutcome::Edited(outcome) => Reply::edited(&outcome),
+                electron::DraftOutcome::ThreadChanged => Reply::note(
+                    "The linked thread changed, so that edit can't be undone or read back here. Both drafts are kept.",
+                ),
+                electron::DraftOutcome::Held(why) => Reply::note(why.sentence()),
+            },
             Draft::Read => match drafts.read(&link) {
-                Some((text, _)) if text.trim().is_empty() => Reply::say("The draft is empty."),
+                Some((text, _)) if text.trim().is_empty() => Reply::answer("The draft is empty."),
                 Some((text, revision)) => Reply {
+                    kind: super::Kind::Answer,
                     line: format!("The draft says: {}. Say send to send it.", text.as_str()),
                     menu: Some(Menu::Draft(revision)),
                 },
-                None => Reply::say(electron::Delivery::Empty.sentence()),
+                None => Reply::note(electron::Delivery::Empty.sentence()),
             },
-            Draft::Send(None) => Reply::say("Say read the draft first, then send."),
+            Draft::Send(None) => Reply::note("Say read the draft first, then send."),
             Draft::Send(Some(revision)) => {
                 let ticket = match drafts.begin_send(ledger, Some(&link), revision) {
                     Ok(ticket) => ticket,
-                    Err(delivery) => return Reply::say(delivery.sentence()),
+                    Err(delivery) => return Reply::note(delivery.sentence()),
                 };
                 drop(held);
                 let transport = self.transport.clone();
@@ -127,22 +128,30 @@ impl T3 {
                     let attempt = electron::deliver(&transport, ticket).await;
                     let mut held = state.lock().await;
                     let (drafts, ledger) = &mut *held;
-                    drafts.finish(ledger, attempt).sentence()
+                    drafts.finish(ledger, attempt)
                 });
-                Reply::say(task.await.unwrap_or(electron::Delivery::Uncertain.sentence()))
+                let result = task.await.unwrap_or(electron::Delivery::Uncertain);
+                if matches!(
+                    result,
+                    electron::Delivery::Sent(_) | electron::Delivery::AlreadySent(_)
+                ) {
+                    Reply::receipt(result.sentence())
+                } else {
+                    Reply::note(result.sentence())
+                }
             }
-            Draft::Check => Reply::say(
+            Draft::Check => Reply::answer(
                 drafts
                     .check(ledger, &self.transport, Some(&link))
                     .await
                     .sentence(),
             ),
-            Draft::Keep => Reply::say(if drafts.release(ledger, &link) {
+            Draft::Keep => Reply::receipt(if drafts.release(ledger, &link) {
                 "The draft is yours to edit again. Nothing was sent."
             } else {
                 "There's no unsettled send for this draft."
             }),
-            Draft::Discard => Reply::say(if drafts.discard(&link) {
+            Draft::Discard => Reply::receipt(if drafts.discard(&link) {
                 "Discarded the draft."
             } else {
                 "There's no draft to discard."
@@ -289,5 +298,13 @@ impl Modules {
 }
 
 pub(super) fn browser_reply(outcome: &browser::Outcome) -> Reply {
-    Reply::say(outcome.spoken())
+    use browser::Outcome::*;
+    let kind = match outcome {
+        Spoken(_) => super::Kind::Answer,
+        Ambiguous { .. } => super::Kind::Question,
+        Edited(edit) => return Reply::edited(edit),
+        Focused { .. } | Activated(_) | Submitted(_) => super::Kind::VisibleSuccess,
+        _ => super::Kind::Note,
+    };
+    Reply::classified(outcome.spoken(), kind)
 }

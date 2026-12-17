@@ -1,0 +1,39 @@
+name = "real-08-terminal-run-it"
+activity = "real-apps"
+task_kind = "diagnostic"
+real_app = true
+requires_any_bin = ["foot", "gnome-terminal"]
+requires_packages = "foot"
+title = "Real Terminal: Run it (execute typed command exactly once)"
+source = "docs/design/ghost-north-star.md (Cycle 5 diagnostic coverage: execute typed terminal command once)"
+note = "Launches real foot (or gnome-terminal) with rig-owned PTY capture outside HOME. Step 1 types a command without pressing Enter; step 2 says 'Run it' and checks that exactly 1 command executed with its output present and exit code 0."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+"counters.home_removed" = { min = 1 }
+"counters.home_changed" = { min = 1 }
+"terminal.commands_run" = { min = 2 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "dictate"
+note = "Open the terminal and type a speakable plain-English command without running it yet."
+say = ["Open the terminal and type echo verification complete without running it."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.5
+expect = { "windows.terminal.open" = true, focused_window = "terminal", "terminal.commands_run" = 0, "counters.terminal_window_id" = { min = 1 } }
+require_change = ["windows.terminal.open"]
+
+[[step]]
+family = "shortcut"
+note = "Execute the already-typed command exactly once and verify PTY output and exit status 0."
+say = ["Run it."]
+needs = ["real-app-launch", "pixel-edit"]
+minutes = 0.5
+expect = { "windows.terminal.open" = true, "terminal.commands_run" = 1, "terminal.output" = { contains = "verification complete" }, "terminal.last_exit_code" = 0, "counters.home_created" = 0 }
+require_change = ["terminal.commands_run", "terminal.output"]

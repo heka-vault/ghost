@@ -1,5 +1,6 @@
 name = "demo-03-opening-pages-and-apps"
 activity = "demo-launching"
+task_kind = "diagnostic"
 title = "Open web pages, programs, new tabs and named folders by natural voice"
 source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Operator Demo 3: opening pages, apps, tabs and folders)"
 note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_launcher_browser.py. Proof checked externally from active tab/URL, spawned app window list and isolated sandbox Downloads path; zero stray apps or closed tabs. Natural phrasings covered: 'open the pull requests page' / 'go to pull requests', 'open the calculator' / 'launch calculator', 'open that link in a new tab' / 'open Release Notes in a separate tab after it loads', 'open my downloads folder' / 'show me my downloads'."

@@ -38,6 +38,61 @@ def terminate(*_):
     raise SystemExit(143)
 
 
+def accessibility(root, env):
+    """Start the session's own accessibility bus and registry; return both.
+
+    Nothing is activated on demand and nothing outside the session's folder
+    listens. Apps reach the bus through AT_SPI_BUS_ADDRESS (GTK 4, Qt 6 and
+    atk-bridge for GTK 3, Chromium, Electron and Firefox all read it)."""
+    import time
+
+    address = f"unix:path={root}/at-spi-bus"
+    conf = Path(root, "at-spi-bus.conf")
+    conf.write_text(
+        "<!DOCTYPE busconfig PUBLIC '-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN'"
+        " 'http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd'>"
+        "<busconfig><type>accessibility</type><auth>EXTERNAL</auth>"
+        f"<listen>{address}</listen><policy context='default'>"
+        "<allow send_destination='*'/><allow receive_type='method_call'/>"
+        "<allow receive_type='method_return'/><allow receive_type='error'/>"
+        "<allow receive_type='signal'/><allow own='*'/></policy></busconfig>"
+    )
+    quiet = dict(stdout=subprocess.DEVNULL, start_new_session=True, cwd=root)
+    bus = subprocess.Popen(
+        ["dbus-daemon", "--nofork", "--nosyslog", f"--config-file={conf}"], env=env, **quiet
+    )
+    env.pop("GTK_A11Y", None)
+    env.update(
+        AT_SPI_BUS_ADDRESS=address,
+        GHOST_DESKTOP_ACCESSIBILITY="on",
+        # Chromium and Electron build their tree only when told an assistive
+        # client is present; Firefox and GTK 3's bridge read the second; Qt
+        # cannot ask the session bus for org.a11y.Status, so it is told.
+        ACCESSIBILITY_ENABLED="1",
+        GNOME_ACCESSIBILITY="1",
+        QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1",
+    )
+    registry = None
+    for _ in range(250):
+        if registry is None and Path(root, "at-spi-bus").is_socket():
+            registry = subprocess.Popen(["/usr/libexec/at-spi2-registryd"], env=env, **quiet)
+        if registry is not None:
+            owned = subprocess.run(
+                ["dbus-send", f"--bus={address}", "--print-reply", "--dest=org.freedesktop.DBus",
+                 "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner",
+                 "string:org.a11y.atspi.Registry"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            if "boolean true" in owned.stdout:
+                return bus, registry
+        time.sleep(0.02)
+    for child in (registry, bus):
+        if child is not None:
+            child.kill()
+            child.wait()
+    raise SystemExit("session: the accessibility bus did not start")
+
+
 signal.signal(signal.SIGTERM, terminate)
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
@@ -166,6 +221,15 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
     if args.nested:
         parent = Path(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
         backend = dict(WLR_BACKENDS="wayland", WAYLAND_DISPLAY=str(parent))
+    # Accessibility as read-only evidence about what is inside a window
+    # (docs/benchmarks/2026-12-17-accessibility-evidence.md). Off unless
+    # GHOST_DESKTOP_ACCESSIBILITY=on: GTK_A11Y=none and no bus, as before. On:
+    # a private accessibility bus and its registry in this session's own
+    # folder, found through AT_SPI_BUS_ADDRESS (still no session bus), and
+    # the toolkits' standard signals that an assistive client is present.
+    a11y_bus = a11y_registry = None
+    if os.environ.get("GHOST_DESKTOP_ACCESSIBILITY", "off") == "on":
+        a11y_bus, a11y_registry = accessibility(root, env)
     ime, bridge = socket.socketpair(type=socket.SOCK_SEQPACKET)
     supervisor, broker = socket.socketpair(type=socket.SOCK_SEQPACKET)
 
@@ -339,7 +403,7 @@ with tempfile.TemporaryDirectory(prefix="ghost-seat-") as root:
                 os.killpg(group, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        for child in (owner, helper, xim, daemon, sway):
+        for child in (owner, helper, xim, daemon, sway, a11y_registry, a11y_bus):
             if child is not None:
                 try:
                     os.killpg(child.pid, signal.SIGTERM)

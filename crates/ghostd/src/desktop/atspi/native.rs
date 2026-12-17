@@ -13,7 +13,7 @@ const ACTION: &str = "org.a11y.atspi.Action";
 const LABEL_FOR: u32 = 1;
 type Relations = Vec<(u32, Vec<(String, OwnedObjectPath)>)>;
 
-pub(super) async fn request<R: serde::de::DeserializeOwned + Type>(
+pub(in crate::desktop) async fn request<R: serde::de::DeserializeOwned + Type>(
     bus: &Bus,
     node: &Node,
     interface: &str,
@@ -41,7 +41,7 @@ pub(super) async fn request<R: serde::de::DeserializeOwned + Type>(
 
 /// Window-relative logical pixels. Screen coordinates can be (0, 0) for
 /// every control on Wayland. An unsupported Component has no visual anchor.
-pub(super) async fn bounds(bus: &Bus, node: &Node) -> Option<[i32; 4]> {
+pub(in crate::desktop) async fn bounds(bus: &Bus, node: &Node) -> Option<[i32; 4]> {
     let (x, y, width, height): (i32, i32, i32, i32) = request(
         bus,
         node,
@@ -54,7 +54,7 @@ pub(super) async fn bounds(bus: &Bus, node: &Node) -> Option<[i32; 4]> {
     Some([x, y, width, height])
 }
 
-pub(super) async fn property(
+pub(in crate::desktop) async fn property(
     bus: &Bus,
     node: &Node,
     interface: &str,

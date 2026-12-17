@@ -26,6 +26,7 @@ fn real_apps_open_arrange_and_list() {
 }
 
 const LIST: &str = "desktop::worker::desk::world_lab::the_application_list_on_a_fixture_catalog";
+const ANSWERS: &str = "desktop::worker::desk::world_lab::drawn_answers_in_the_compositor";
 const KEYS: &str = "desktop::worker::desk::world_lab::real_editor_and_terminal_shortcuts";
 
 /// Type, save (naming the file), edit, save, close in the real text
@@ -43,6 +44,12 @@ fn real_editor_and_terminal_shortcuts() {
 #[ignore = "native: set GHOST_ACTIONS_PREFIX to a lab build and use --ignored"]
 fn the_application_list_on_a_fixture_catalog() {
     run(LIST);
+}
+
+#[test]
+#[ignore = "native: set GHOST_ACTIONS_PREFIX to a lab build and use --ignored"]
+fn drawn_answers_in_the_compositor() {
+    run(ANSWERS);
 }
 
 const FIXTURE_APPS: &[(&str, &str, &str)] = &[
@@ -176,6 +183,333 @@ async fn list(desk: &mut Desk) {
     shot("application-list-after-open.png");
 }
 
+async fn answer(
+    desk: &mut Desk,
+    kind: world::DrawnKind,
+    text: &str,
+    geometry: Vec<[[u16; 2]; 2]>,
+    lifetime_ms: u32,
+) {
+    let result = desk
+        .dispatch(Request::Answer(crate::desktop::output::Drawing::Show {
+            kind,
+            text: text.into(),
+            geometry,
+            lifetime_ms,
+        }))
+        .await;
+    let seat::Reply::Done(done) = result else {
+        panic!("{kind:?} returned {result:?}")
+    };
+    assert_eq!(done.outcome, Outcome::Verified, "{kind:?}");
+    println!(
+        "draw {kind:?} submission to painted WORLD in {:.1} ms",
+        ms(done.times.verified_ns.saturating_sub(done.times.permit_ns))
+    );
+}
+
+async fn answers(desk: &mut Desk, repo: &Path) {
+    use crate::desktop::output::Drawing;
+    use seat::{Placement, TypedText, WindowAction, WindowTarget};
+    use world::DrawnKind::*;
+
+    let _drafts = App::new("/usr/bin/python3")
+        .arg(repo.join("tools/desktop-access/day/fixtures/desktop.py"))
+        .arg("drafts")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let (desktop, _) = until(
+        desk,
+        "fixture editor focused",
+        Duration::from_secs(7),
+        |d| {
+            d.focused_window()
+                .is_some_and(|w| w.app_id == "org.ghost.drafts")
+                && d.field.is_some()
+        },
+    )
+    .await;
+    let id = desktop.focused.unwrap();
+    let first = desktop.window(id).unwrap().output.unwrap();
+    let second = desktop.outputs.iter().find(|o| o.id != first).unwrap().id;
+
+    // The question has no expiry, and the window focus and its field stay live.
+    answer(desk, Question, "Which draft should I open?", vec![], 0).await;
+    let question = seen_answer(desk, Question, first).await;
+    assert_eq!(question.anchor, id);
+    let output = desktop.outputs.iter().find(|o| o.id == first).unwrap();
+    shot_answer(output, "question");
+    let typed = desk
+        .dispatch(Request::Type(
+            TypedText("Fixture keyboard input".into()),
+            None,
+        ))
+        .await;
+    assert!(
+        matches!(typed, seat::Reply::Done(done) if done.typed.is_some()),
+        "typed through the question"
+    );
+    assert!(
+        std::fs::read_to_string("drafts.jsonl")
+            .unwrap()
+            .contains("Fixture keyboard input")
+    );
+    let moved = desk
+        .dispatch(Request::ManageWindow(WindowAction::Place(
+            WindowTarget::Id(id),
+            Placement::OtherMonitor,
+        )))
+        .await;
+    assert!(
+        matches!(moved, seat::Reply::Done(done) if done.outcome == Outcome::Verified),
+        "move the question's window"
+    );
+    let question = seen_answer(desk, Question, second).await;
+    assert_eq!(question.anchor, id);
+    shot_answer(
+        desktop.outputs.iter().find(|o| o.id == second).unwrap(),
+        "question",
+    );
+    let _ = desk.dispatch(Request::Answer(Drawing::Resolve)).await;
+
+    for output in [second, first] {
+        let screen = desktop.outputs.iter().find(|o| o.id == output).unwrap();
+        for (kind, text, geometry, screenshot) in [
+            (
+                Note,
+                "The draft is still open. The save did not complete.",
+                vec![],
+                "note",
+            ),
+            (
+                Answer,
+                "The next review is Friday at 10:30.",
+                vec![],
+                "answer",
+            ),
+            (Receipt, "Design review moved to Friday.", vec![], "receipt"),
+            (Point, "", vec![[[124, 170], [90, 116]]], "point"),
+            (
+                Items,
+                "",
+                vec![[[40, 102], [160, 137]], [[185, 102], [275, 137]]],
+                "items",
+            ),
+        ] {
+            answer(desk, kind, text, geometry, 3600).await;
+            let fact = seen_answer(desk, kind, output).await;
+            if !matches!(kind, Receipt) {
+                assert_eq!(fact.anchor, id, "{kind:?}");
+            }
+            shot_answer(screen, screenshot);
+            if matches!(kind, Items) {
+                click_marked_button(desk, screen, id).await;
+            }
+            let _ = desk.dispatch(Request::Answer(Drawing::Begin)).await;
+            until(
+                desk,
+                "new request retired feedback",
+                Duration::from_secs(2),
+                |d| d.drawn_answers.iter().any(|a| a.kind == kind && !a.showing),
+            )
+            .await;
+        }
+        let _ = desk
+            .dispatch(Request::Apps(world::AppsAction::Show(0)))
+            .await;
+        answer(
+            desk,
+            Applications,
+            "The applications are in the drawer.",
+            vec![],
+            3900,
+        )
+        .await;
+        let fact = seen_answer(desk, Applications, output).await;
+        assert_eq!(fact.text, "16 installed applications");
+        shot_answer(screen, "applications");
+        let _ = desk.dispatch(Request::Answer(Drawing::Dismiss)).await;
+        until(
+            desk,
+            "dismiss retired drawer and answer",
+            Duration::from_secs(2),
+            |d| d.list_drawn.is_none() && d.drawn_answers.iter().all(|a| !a.showing),
+        )
+        .await;
+        if output == second {
+            let moved = desk
+                .dispatch(Request::ManageWindow(WindowAction::Place(
+                    WindowTarget::Id(id),
+                    Placement::OtherMonitor,
+                )))
+                .await;
+            assert!(
+                matches!(moved, seat::Reply::Done(done) if done.outcome == Outcome::Verified),
+                "move back to 1×"
+            );
+        }
+    }
+
+    answer(desk, Question, "Which draft should I open?", vec![], 0).await;
+    let card = seen_answer(desk, Question, first).await;
+    // Put the existing speech bubble exactly where the card was. The
+    // compositor should move the question away from the bubble's ink.
+    let [x, y, _, _] = card.ink;
+    let stamp = desk.capture.stamp(first as u32).unwrap();
+    lock(&desk.client)
+        .draw_at(
+            stamp,
+            &[compositor::Drawing::Label(
+                [x as u16 + 8, y as u16 + 6],
+                "These are the words Ghost heard",
+            )],
+        )
+        .unwrap();
+    until(
+        desk,
+        "speech bubble and card do not collide",
+        Duration::from_secs(2),
+        |d| {
+            d.drawn_answers
+                .iter()
+                .any(|a| a.kind == Question && a.showing && a.ink != card.ink)
+        },
+    )
+    .await;
+    shot_answer(
+        desktop.outputs.iter().find(|o| o.id == first).unwrap(),
+        "question-and-bubble",
+    );
+    let _ = desk.dispatch(Request::Bubble(None)).await;
+
+    answer(desk, Note, "This note fades.", vec![], 900).await;
+    seen_answer(desk, Note, first).await;
+    let (after, took) = until(desk, "note timed out", Duration::from_secs(3), |d| {
+        d.drawn_answers.iter().any(|a| a.kind == Note && !a.showing)
+    })
+    .await;
+    assert!(
+        after
+            .drawn_answers
+            .iter()
+            .any(|a| a.kind == Question && a.showing)
+    );
+    println!(
+        "drawn note expired after {} ms from its first observed frame",
+        took.as_millis()
+    );
+    desk.stop.signal_spoken().unwrap();
+    let stopped = seen_answer(desk, Receipt, first).await;
+    assert_eq!(stopped.text, "Stopped");
+    assert!(
+        desk.live
+            .current()
+            .unwrap()
+            .drawn_answers
+            .iter()
+            .all(|a| !a.showing || a.text == "Stopped"),
+        "Stop cleared the earlier drawings before its receipt"
+    );
+    shot_answer(
+        desktop.outputs.iter().find(|o| o.id == first).unwrap(),
+        "stopped",
+    );
+    until(
+        desk,
+        "the Stop receipt faded",
+        Duration::from_secs(2),
+        |d| d.drawn_answers.iter().all(|a| !a.showing),
+    )
+    .await;
+}
+
+async fn click_marked_button(desk: &Desk, screen: &world::Output, surface: u64) {
+    let node = screen.id as u32;
+    let stamp = desk
+        .export(node, 0, HOVER, |s| s.commit != 0)
+        .await
+        .unwrap();
+    let scene = lock(&desk.client).inspect_stamp(stamp).unwrap();
+    let target = scene.stack.iter().find(|s| s.id == surface).unwrap();
+    let scale = screen.scale_milli / 1000;
+    let pixel = [
+        (target.bounds[0] - screen.bounds[0] + 92) as u32 * scale,
+        (target.bounds[1] - screen.bounds[1] + 116) as u32 * scale,
+    ];
+    let start = now_ns();
+    let (_, hovered) = desk
+        .submit(
+            node,
+            start,
+            |s| s.generation == stamp.generation,
+            |c| c.move_to(pixel, surface),
+        )
+        .await
+        .expect("the marked button can receive pointer hover");
+    let bind = Bind::at(surface, [pixel[0] - 8, pixel[1] - 8, 16, 16]);
+    let saves = || {
+        std::fs::read_to_string("drafts.jsonl")
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("[\"save\","))
+            .count()
+    };
+    let before = saves();
+    let (receipt, _) = desk
+        .submit(
+            node,
+            hovered.sample_ns,
+            |s| s.generation == stamp.generation,
+            |c| c.click(bind),
+        )
+        .await
+        .expect("the marked button can receive a real click");
+    assert_eq!(
+        receipt.hit, surface,
+        "the drawing cannot be a pointer target"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while saves() == before && Instant::now() < deadline {
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(saves(), before + 1, "one save reached the application");
+}
+
+async fn seen_answer(desk: &Desk, kind: world::DrawnKind, output: u64) -> world::DrawnAnswer {
+    let (d, took) = until(desk, "answer painted", Duration::from_secs(2), |d| {
+        d.drawn_answers
+            .iter()
+            .any(|a| a.kind == kind && a.showing && a.output == output)
+    })
+    .await;
+    let fact = d
+        .drawn_answers
+        .iter()
+        .find(|a| a.kind == kind && a.showing)
+        .unwrap();
+    assert!(fact.ink[2] > 0 && fact.ink[3] > 0, "{fact:?}");
+    println!(
+        "drawn {kind:?} on output {output} in {} ms at {:?}",
+        took.as_millis(),
+        fact.ink
+    );
+    fact.clone()
+}
+
+fn shot_answer(output: &world::Output, name: &str) {
+    let Some(out) = std::env::var_os("GHOST_WORLD_LAB_OUT") else {
+        return;
+    };
+    let file = Path::new(&out).join(format!("{name}-{}x.png", output.scale_milli / 1000));
+    let status = Command::new("grim")
+        .args(["-o", &output.name])
+        .arg(file)
+        .status()
+        .unwrap();
+    assert!(status.success(), "grim {name}");
+}
+
 const MARKS: &str = "desktop::worker::desk::world_lab::find_marks_retire_when_their_content_moves";
 
 /// Find marks never point at what they did not match: a scroll and a
@@ -269,7 +603,11 @@ pub(super) fn run(test: &str) {
     if std::env::var_os(compositor::ENV).is_none() {
         let prefix = std::env::var_os("GHOST_ACTIONS_PREFIX").expect("lab compositor prefix");
         let status = Command::new(repo.join("compositor/session"))
-            .args(if test == LIST { &["--demo"][..] } else { &[] })
+            .args(if matches!(test, LIST | ANSWERS) {
+                &["--demo"][..]
+            } else {
+                &[]
+            })
             .args(["--keep-env", "GHOST_SEAT_DEBUG"])
             .args(["--keep-env", "GHOST_WORLD_LAB_OUT"])
             .arg(prefix)
@@ -294,7 +632,7 @@ pub(super) fn run(test: &str) {
              inode/directory=org.gnome.Nautilus.desktop\n",
         );
     }
-    if test == LIST {
+    if matches!(test, LIST | ANSWERS) {
         fixture_catalog();
     }
     let fds = compositor::inherited().expect("private seat");
@@ -308,6 +646,7 @@ pub(super) fn run(test: &str) {
                 MODEL => model(&mut desk).await,
                 APPS => apps(&mut desk).await,
                 LIST => list(&mut desk).await,
+                ANSWERS => answers(&mut desk, &repo).await,
                 KEYS => shortcuts(&mut desk).await,
                 MARKS => marks(&mut desk).await,
                 other => panic!("unknown world lab {other}"),

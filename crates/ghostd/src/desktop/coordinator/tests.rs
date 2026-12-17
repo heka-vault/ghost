@@ -18,6 +18,7 @@ struct Fake {
     stall_dispatch: bool,
     attempted: usize,
     cancelled: Vec<Instant>,
+    answers: Vec<super::super::output::Drawing>,
 }
 
 fn id() -> ObservationId {
@@ -137,6 +138,16 @@ impl Controls for Fake {
     fn cancel(&mut self) {
         self.cancelled.push(Instant::now());
     }
+
+    async fn seat(
+        &mut self,
+        request: super::super::seat::Request,
+    ) -> Option<super::super::seat::Reply> {
+        if let super::super::seat::Request::Answer(answer) = request {
+            self.answers.push(answer);
+        }
+        None
+    }
 }
 
 #[derive(Default)]
@@ -181,6 +192,120 @@ fn utterance(words: &str) -> Utterance {
 async fn say(tx: &mpsc::Sender<Utterance>, words: &str) {
     sleep(Duration::from_secs(2)).await;
     tx.send(utterance(words)).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn desktop_voice_is_opt_in_and_readback_is_always_available() {
+    use super::super::{
+        output::{Drawing, READ_ANSWERS_ALOUD},
+        world::DrawnKind,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let d = crate::daemon::tests::daemon(tmp.path());
+    let mut controls = Fake::default();
+    let mut speaker = Speaker::default();
+    let mut mode = Mode::Navigation;
+    let mut desk = desk::Desk::new(None);
+    let (tx, mut rx) = mpsc::channel(1);
+    let script = async {
+        for words in [
+            "help",
+            "read it aloud",
+            "read answers aloud",
+            "help",
+            "stop reading answers aloud",
+            "help",
+            "got it",
+            "stop",
+            "exit desktop mode",
+        ] {
+            say(&tx, words).await;
+        }
+    };
+    let (wake, ()) = tokio::join!(
+        desk::listen(
+            &d,
+            &mut mode,
+            &mut controls,
+            &mut speaker,
+            &mut rx,
+            None,
+            &mut desk
+        ),
+        script
+    );
+    assert!(wake.is_none());
+    assert_eq!(
+        *lock(&speaker.lines),
+        [HELP, "Reading desktop answers aloud.", HELP],
+        "default, explicit readback, on, and off"
+    );
+    assert_eq!(
+        controls
+            .answers
+            .iter()
+            .filter(|a| matches!(
+                a, Drawing::Show { kind: DrawnKind::Answer, text, .. } if text == HELP
+            ))
+            .count(),
+        3,
+        "all three requests still draw"
+    );
+    assert!(matches!(controls.answers.last(), Some(Drawing::Dismiss)));
+    assert_eq!(controls.cancelled.len(), 1, "Stop reached the seat");
+    let saved = ghost_core::envfile::read_env(&d.cfg().settings_path).unwrap();
+    assert_eq!(saved.get(READ_ANSWERS_ALOUD).map(String::as_str), Some("0"));
+}
+
+#[tokio::test]
+async fn only_the_answer_to_a_question_retires_its_card() {
+    use super::super::{
+        output::{Drawing, Kind, Session, Turn},
+        world::DrawnKind,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let d = crate::daemon::tests::daemon(tmp.path());
+    let mut controls = Fake::default();
+    let mut speaker = Speaker::default();
+    let mut session = Session::default();
+    for (line, kind) in [
+        ("VS Code or Cursor?", Kind::Question),
+        ("Opened Calculator.", Kind::VisibleSuccess),
+        ("Opened VS Code.", Kind::VisibleSuccess.resolved()),
+    ] {
+        session
+            .deliver(
+                Reply {
+                    line: line.into(),
+                    kind,
+                    menu: None,
+                },
+                Turn::Reply,
+                &mut controls,
+                &mut speaker,
+                &d,
+                &d.stop,
+            )
+            .await;
+        assert!(lock(&speaker.lines).is_empty(), "{line}");
+        assert_eq!(
+            controls.answers.len(),
+            if line == "Opened VS Code." { 2 } else { 1 },
+            "{line}"
+        );
+    }
+    assert!(matches!(
+        &controls.answers[..],
+        [
+            Drawing::Show {
+                kind: DrawnKind::Question,
+                ..
+            },
+            Drawing::Resolve
+        ]
+    ));
 }
 
 #[tokio::test(start_paused = true)]

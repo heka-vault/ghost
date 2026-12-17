@@ -25,6 +25,7 @@ prefix=$(realpath "${1:?compositor build prefix}")
 shift
 live=0
 slow=${GHOST_E2E_SLOW:-0}
+accessibility=${GHOST_DESKTOP_ACCESSIBILITY:-off}
 profile=()
 clicks=20
 scenarios=()
@@ -35,6 +36,8 @@ while (($#)); do
     case $1 in
     --live) live=1 ;;
     --slow) slow=1 ;;
+    --accessibility) accessibility=$2; shift ;;
+    --accessibility=*) accessibility=${1#*=} ;;
     --release) profile=(--release) ;;
     --clicks) clicks=$2; shift ;;
     --render) mode=render; render=$(realpath "$2"); shift ;;
@@ -48,6 +51,12 @@ while (($#)); do
     esac
     shift
 done
+case ${accessibility,,} in
+    on|1|true|yes) accessibility=on ;;
+    off|0|false|no|"") accessibility=off ;;
+    *) echo "invalid --accessibility value '$accessibility' (expected on or off)" >&2; exit 2 ;;
+esac
+export GHOST_DESKTOP_ACCESSIBILITY=$accessibility
 [[ -x $prefix/bin/sway ]] || { echo "no compositor build at $prefix" >&2; exit 2; }
 cache=${GHOST_CACHE_DIR:-$HOME/.cache/ghost}
 export GHOST_CACHE_DIR=$cache
@@ -100,10 +109,12 @@ else
     ledger=${GHOST_E2E_LEDGER:-}
 fi
 if ((print_config)); then
-    printf 'mode=%s\nout=%s\nledger=%s\nslow=%s\nreply_delay_ms=%s\nframe_delay_ms=%s\ndelay_source=%s\nlibgl_software=%s\ngallium_driver=%s\n' \
+    printf 'mode=%s\nout=%s\nledger=%s\nslow=%s\nreply_delay_ms=%s\nframe_delay_ms=%s\ndelay_source=%s\nlibgl_software=%s\ngallium_driver=%s\naudio_dir=%s\naudio_required=%s\naccessibility=%s\naccessibility_env=%s\n' \
         "$mode" "$scenario_out" "$ledger" "$slow" \
         "${GHOST_LAB_REPLY_DELAY_MS:-0}" "${GHOST_E2E_FRAME_DELAY_MS:-${GHOST_LAB_FRAME_DELAY_MS:-0}}" \
-        "$delay_source" "${LIBGL_ALWAYS_SOFTWARE:-0}" "${GALLIUM_DRIVER:-}"
+        "$delay_source" "${LIBGL_ALWAYS_SOFTWARE:-0}" "${GALLIUM_DRIVER:-}" \
+        "${GHOST_E2E_AUDIO_DIR:-}" "${GHOST_E2E_AUDIO_REQUIRED:-0}" \
+        "$accessibility" "GHOST_DESKTOP_ACCESSIBILITY"
     exit 0
 fi
 # On SwayFX the demo session wears Dracula; its GTK theme comes from this
@@ -159,8 +170,9 @@ python3 -B tools/desktop-access/e2e/score.py plan "$GHOST_E2E_OUT/plan.json" "${
 export GHOST_E2E_PLAN=$GHOST_E2E_OUT/plan.json
 commit=$(git rev-parse HEAD)
 python3 -c 'import json,sys; json.dump(dict(date=sys.argv[1], commit=sys.argv[2], jev=sys.argv[3],
-    driver="real loop: Kokoro speech, Parakeet, the coordinator seat loop, the seat worker on SwayFX"), open(sys.argv[4], "w"))' \
-    "$(date -u +%F)" "$commit" "$([[ $live == 1 ]] && echo "live (TypeSafe direct)" || echo fixture)" "$GHOST_E2E_OUT/run.json"
+    accessibility=sys.argv[4], accessibility_env="GHOST_DESKTOP_ACCESSIBILITY",
+    driver="real loop: Kokoro speech, Parakeet, the coordinator seat loop, the seat worker on SwayFX"), open(sys.argv[5], "w"))' \
+    "$(date -u +%F)" "$commit" "$([[ $live == 1 ]] && echo "live (TypeSafe direct)" || echo fixture)" "$accessibility" "$GHOST_E2E_OUT/run.json"
 "$test" "$name" --exact --ignored --nocapture --test-threads=1 || echo "the run ended with status $?" >&2
 python3 -B tools/desktop-access/e2e/score.py build "$GHOST_E2E_OUT" --commit "$commit" \
     "${include_heldout[@]}" --ledger "$ledger" --card "$GHOST_E2E_OUT/scorecard.md"

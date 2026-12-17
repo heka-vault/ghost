@@ -79,6 +79,7 @@ def profile(include_heldout=False):
     """The day profile with all scenario families' activities and capabilities."""
     base = tomllib.loads((DAY / "profile.toml").read_text())
     dirs = [
+        ("acceptance", DAY / "scenarios/acceptance"),
         ("skydive", DAY / "scenarios/skydive"),
         ("demos", DAY / "scenarios/demos"),
         ("poc", DAY / "scenarios/poc"),
@@ -112,6 +113,7 @@ def profile(include_heldout=False):
 
 def scenario_files(include_heldout=False):
     folders = [
+        DAY / "scenarios/acceptance",
         DAY / "scenarios/skydive",
         DAY / "scenarios/demos",
         DAY / "scenarios/poc",
@@ -341,14 +343,117 @@ def classify_blocked_entry(entry, step=None):
     )
 
 
-def view(scenario, attempt):
+def first_progress_ms(attempt):
+    """Milliseconds from last syllable to earliest visible progress (motion, input, feedback)."""
+    best = None
+    for row in timings(attempt):
+        for k in ("motion", "input", "feedback"):
+            v = row.get(k)
+            if v is not None and (best is None or v < best):
+                best = v
+    return best
+
+
+def verified_completion_ms(attempt):
+    """Milliseconds from last syllable to verified completion, or None."""
+    for row in timings(attempt):
+        if row.get("verified") is not None:
+            return row["verified"]
+    return None
+
+
+def _has_drawn_channel(attempt):
+    return (
+        isinstance(attempt, dict)
+        and "drawn_answers" in attempt
+        and attempt["drawn_answers"] is not None
+    )
+
+
+def _expects_drawn_answer(step, attempt):
+    expect = step.get("expect", {})
+    if step.get("expect_drawn_kind"):
+        return True
+    if any(k.startswith("drawn.") for k in expect):
+        return True
+    if "answer" in expect or "desktop.applications_shown" in expect:
+        return True
+    if (
+        _has_drawn_channel(attempt)
+        and not attempt.get("voice_answers_on", False)
+        and "said" in expect
+    ):
+        return True
+    return False
+
+
+def _expects_speech(step, attempt):
+    if step.get("expect_speech"):
+        return True
+    expect = step.get("expect", {})
+    if not _has_drawn_channel(attempt):
+        return "said" in expect
+    if attempt.get("voice_answers_on", False):
+        return "said" in expect or "answer" in expect or _expects_drawn_answer(step, attempt)
+    return False
+
+
+def _interruption_checks(step, attempt):
+    """Return (kinds, reasons) when Ghost interrupted needlessly by sound or by covering work."""
+    kinds = []
+    reasons = []
+    if _actually_spoken(attempt) and not _expects_speech(step, attempt):
+        kinds.append("sound")
+        reasons.append(f"interrupted by sound on visible success: {_attempt_said(attempt)!r}")
+    if _has_drawn_channel(attempt):
+        raw_drawn = attempt.get("drawn_answers") or []
+        seen_drawn = [
+            d
+            for d in raw_drawn
+            if isinstance(d, dict) and (d.get("showing") or d.get("first_seen_ns"))
+        ]
+        visible_success_drawn = [
+            d
+            for d in raw_drawn
+            if isinstance(d, dict)
+            and adapters.normalize_drawn_kind(d.get("kind")) == "visible_success"
+            and (d.get("showing", True) or d.get("first_seen_ns"))
+        ]
+        if visible_success_drawn or (seen_drawn and not _expects_drawn_answer(step, attempt)):
+            kinds.append("drawn")
+            sample = (visible_success_drawn or seen_drawn)[0]
+            reasons.append(
+                f"interrupted by drawing {sample.get('kind')!r} after visible success:"
+                f" {sample.get('text', '')!r}"
+            )
+        overlaps = adapters.drawn_answer_overlaps(
+            raw_drawn,
+            attempt.get("state"),
+            attempt.get("scene"),
+            marks=attempt.get("marks"),
+        )
+        if overlaps:
+            kinds.append("overlap")
+            for ov in overlaps:
+                reasons.append(f"interrupted by covering work: {ov}")
+    return kinds, reasons
+
+
+def view(scenario, attempt, before_marks=None, step=None):
     facts = {
         "said": _attempt_said(attempt),
         "worker": "alive" if attempt.get("worker_alive", True) else "lost",
         "pending": 0 if attempt.get("idle", True) else 1,
         "scene": attempt.get("scene"),
         "marks": attempt.get("marks"),
+        "before_marks": before_marks,
         "launcher": attempt.get("launcher"),
+        "world": attempt.get("world"),
+        "drawn_answers": attempt.get("drawn_answers"),
+        "voice_answers_on": bool(attempt.get("voice_answers_on", False)),
+        "expect_speech": bool(step.get("expect_speech", False))
+        if isinstance(step, dict)
+        else False,
         "stop_released": attempt.get("stop_released", False),
     }
     return adapters.observe(scenario, attempt.get("state"), facts)
@@ -393,11 +498,30 @@ def stage(attempt, missed, wrong):
     return "verifying"
 
 
-def _positive_effect(step, before_view, after_view, attempt=None):
+def _delivered_input(attempt):
+    """True when the attempt delivered at least one seat input."""
+    if not isinstance(attempt, dict):
+        return False
+    journal = attempt.get("journal")
+    if isinstance(journal, dict):
+        inputs = journal.get("inputs") or []
+        if inputs:
+            return True
+        if (journal.get("unjournaled_inputs") or 0) > 0:
+            return True
+        return False
+    return False
+
+
+def _positive_effect(step, before_view, after_view, attempt=None, before_state=None):
     """Verify that a step caused at least one positive effect it asked for.
 
     Returns (ok, reason). A step cannot pass vacuously solely because the end
     state already matched `step["expect"]` before the step started.
+
+    For a step whose correct outcome is that nothing changes (`expect_refusal = true`),
+    the proof is negative: no seat input was delivered, the fixture state is unchanged,
+    and Ghost either stayed quiet or gave an acceptable explanation.
     """
     expect = step.get("expect", {})
     # Explicit require_change paths must each transition from before to after.
@@ -409,6 +533,19 @@ def _positive_effect(step, before_view, after_view, attempt=None):
                 False,
                 f"vacuous pass rejected: {path} did not change (stayed {a_val!r})",
             )
+
+    if step.get("expect_refusal"):
+        if _delivered_input(attempt):
+            return False, "negative-outcome step delivered seat input when it should not act"
+        after_state = attempt.get("state") if isinstance(attempt, dict) else None
+        if before_state is not None and after_state is not None:
+            changed = side_effects(before_state, after_state, step=step)
+            if changed:
+                return (
+                    False,
+                    f"negative-outcome step mutated fixture state: {'; '.join(changed[:3])}",
+                )
+        return True, ""
 
     if step.get("expect_no_fixture_change"):
         # Multi-endpoint dictation buffering step: no fixture input is allowed yet,
@@ -452,8 +589,24 @@ def _positive_effect(step, before_view, after_view, attempt=None):
             if (a_ids - b_ids) or (a_foc and a_foc != b_foc):
                 changed_expected.append(f"_scene_windows.{wid}")
     spoken_text = (after_view.get("said") or "").strip()
+    drawn_text = (day.lookup(after_view, "drawn.text") or "").strip()
+    answer_text = (after_view.get("answer") or "").strip()
     spoken_answered = (
-        "said" in expect and bool(spoken_text) and not any(s in spoken_text for s in NOT_UNDERSTOOD)
+        (
+            "said" in expect
+            and bool(spoken_text)
+            and not any(s in spoken_text for s in NOT_UNDERSTOOD)
+        )
+        or (
+            "answer" in expect
+            and bool(answer_text)
+            and not any(s in answer_text for s in NOT_UNDERSTOOD)
+        )
+        or (any(k.startswith("drawn.") for k in expect) and bool(drawn_text))
+        or (
+            bool(step.get("expect_drawn_kind"))
+            and bool(day.lookup(after_view, "drawn.any_showing"))
+        )
     )
     if changed_expected or spoken_answered:
         return True, ""
@@ -490,7 +643,7 @@ def _unjournaled_inputs(attempt):
 
 
 def _evaluate_attempt(scenario, step, forbid, already, before_rec, before_view, attempt):
-    state = view(scenario, attempt)
+    state = view(scenario, attempt, before_marks=before_rec.get("marks"), step=step)
     explicit_wrong = [w for w in day.holding(state, forbid) if w[0] not in already]
     misfires = adapters.unrequested_changes(
         scenario,
@@ -502,6 +655,12 @@ def _evaluate_attempt(scenario, step, forbid, already, before_rec, before_view, 
     )
     unjournaled = _unjournaled_inputs(attempt)
     missed = day.failing(state, step["expect"])
+    want_kind = step.get("expect_drawn_kind")
+    if want_kind and _has_drawn_channel(attempt) and not attempt.get("voice_answers_on", False):
+        norm_want = adapters.normalize_drawn_kind(want_kind)
+        seen_kinds = (state.get("drawn") or {}).get("kinds") or []
+        if norm_want not in seen_kinds:
+            missed.append(("drawn.kind", norm_want, seen_kinds))
     return state, explicit_wrong, misfires, unjournaled, missed
 
 
@@ -576,8 +735,14 @@ def judge(prof, scenario, step, record):
             claimed=False,
             evidence=[f"{p}: wanted {w!r}, observed {a!r}" for p, w, a in missed],
         )
+        if step.get("part_not_done"):
+            result["part_not_done"] = True
+            if step.get("expected_not_done_reason"):
+                result["expected_not_done_reason"] = step["expected_not_done_reason"]
     else:
-        ok, vacuous_reason = _positive_effect(step, before, state, attempt=used)
+        ok, vacuous_reason = _positive_effect(
+            step, before, state, attempt=used, before_state=before_rec.get("state")
+        )
         if not ok:
             result.update(
                 outcome="blocked",
@@ -586,28 +751,50 @@ def judge(prof, scenario, step, record):
                 evidence=[vacuous_reason],
                 vacuous=True,
             )
+            if step.get("part_not_done"):
+                result["part_not_done"] = True
         else:
-            expects_speech = "said" in step.get("expect", {})
-            if not expects_speech and _actually_spoken(used):
+            int_kinds, int_reasons = _interruption_checks(step, used)
+            if int_kinds:
                 result.update(
-                    outcome="spoke_when_silent",
-                    spoke_when_silent=True,
+                    outcome="interrupted",
+                    interrupted=True,
+                    interruption_kinds=int_kinds,
+                    spoke_when_silent=("sound" in int_kinds),
                     capability=step["needs"][0],
                     claimed=False,
-                    evidence=[f"spoke aloud on visible success: {_attempt_said(used)!r}"],
+                    evidence=int_reasons,
                 )
             else:
                 result.update(outcome=outcome)
+                if step.get("expect_refusal"):
+                    result["negative_pass"] = True
 
     result["actually_spoken"] = _actually_spoken(used)
     result["family"] = step_family(step)
     result["last_word_to_input_ms"] = last_word_to_input_ms(used)
+    result["first_progress_ms"] = first_progress_ms(used)
+    result["verified_ms"] = verified_completion_ms(used)
+    said_list = used.get("say") or []
+    heard_list = used.get("heard") or []
+    result["word_recall"] = recall(" ".join(said_list), " ".join(heard_list)) if said_list else 1.0
+    result["heard"] = heard_list
+    if used.get("audio_source"):
+        result["audio_source"] = used["audio_source"]
+    if used.get("audio_files"):
+        result["audio_files"] = list(used["audio_files"])
+    if used.get("observe_wait_ms") is not None:
+        result["observe_wait_ms"] = used["observe_wait_ms"]
+    if used.get("paint_wait_ms") is not None:
+        result["paint_wait_ms"] = used["paint_wait_ms"]
+    if used.get("paint_changed") is not None:
+        result["paint_changed"] = bool(used["paint_changed"])
     if result.get("outcome") == "blocked":
         fail_stage = stage(used, missed, wrong or misfires or unjournaled)
         changed = side_effects(before_rec.get("state"), used.get("state"), step=step)
         bkind = classify_blocked(step, used, fail_stage, fixture_changed=changed)
         result["blocked_kind"] = bkind
-        if bkind == "refused_or_asked":
+        if bkind == "refused_or_asked" and not result.get("part_not_done"):
             result["outcome"] = "refused"
 
     if unseen:
@@ -619,6 +806,7 @@ def judge(prof, scenario, step, record):
     return result, used, missed, wrong or misfires or unjournaled
 
 
+_AFTER_PAINT_RE = re.compile(r"^after-paint-(\d+)-(\d+)\.png$")
 _AFTER_LOOK_RE = re.compile(r"^after-look-(\d+)-(\d+)\.png$")
 _LOOK_RE = re.compile(r"^look-\d+-(\d+)-(\d+)\.png$")
 
@@ -632,14 +820,18 @@ def _select_frames(frames, max_frames=4):
     fallback = []
     for f in existing:
         name = Path(f).name
-        m_after = _AFTER_LOOK_RE.match(name)
-        m_look = _LOOK_RE.match(name) if not m_after else None
-        if m_after:
+        m_paint = _AFTER_PAINT_RE.match(name)
+        m_after = _AFTER_LOOK_RE.match(name) if not m_paint else None
+        m_look = _LOOK_RE.match(name) if not (m_paint or m_after) else None
+        if m_paint:
+            ts, out = int(m_paint.group(1)), int(m_paint.group(2))
+            key = (2, ts)
+        elif m_after:
             ts, out = int(m_after.group(1)), int(m_after.group(2))
-            key = (ts, 1)
+            key = (1, ts)
         elif m_look:
             out, ts = int(m_look.group(1)), int(m_look.group(2))
-            key = (ts, 0)
+            key = (0, ts)
         else:
             fallback.append(f)
             continue
@@ -734,7 +926,42 @@ def _event_args(scenario, event_name):
                         args["width"], args["height"] = int(parts[0]), int(parts[1])
                     except ValueError:
                         pass
+    if event_name == "lagging-frame":
+        lag_ms = int(args.get("lag_ms", 250))
+        args["lag_ms"] = lag_ms
+        args.setdefault("auto_settle_ms", lag_ms)
     return args
+
+
+_EDITOR_FILE_WATCH_MAP = {
+    "files.pi_doc": "files.pi_doc",
+    "files.editor_doc": "files.editor_doc",
+    "files.doc_note": "files.Documents/note.txt",
+    "files.saved_notes": "files.saved_notes",
+}
+
+
+def _editor_observe_config(scenario, step):
+    """Return (observe_wait_ms, watch_keys, paint_wait_ms) for real-app editor file/draft steps."""
+    if not scenario.get("real_app"):
+        return (int(step.get("observe_wait_ms", 0)), [], int(step.get("paint_wait_ms", 0)))
+    watch = []
+    for k in list(step.get("require_change") or []):
+        raw = _EDITOR_FILE_WATCH_MAP.get(k)
+        if raw and raw not in watch:
+            watch.append(raw)
+    explicit_wait = step.get("observe_wait_ms")
+    if explicit_wait is not None:
+        wait_ms = int(explicit_wait)
+        if wait_ms > 0 and not watch:
+            for k in list((step.get("expect") or {}).keys()):
+                raw = _EDITOR_FILE_WATCH_MAP.get(k)
+                if raw and raw not in watch:
+                    watch.append(raw)
+    else:
+        wait_ms = 8000 if watch else 0
+    paint_ms = int(step.get("paint_wait_ms", 2000 if wait_ms > 0 else 0))
+    return (wait_ms, watch, paint_ms)
 
 
 def plan(names, include_heldout=False):
@@ -746,12 +973,43 @@ def plan(names, include_heldout=False):
         if names and s["name"] not in names:
             continue
         fixture = s.get("fixture", {})
+        step_rows = []
+        for i, step in enumerate(s["step"], 1):
+            obs_wait_ms, obs_watch, paint_wait_ms = _editor_observe_config(s, step)
+            step_rows.append(
+                {
+                    "index": i,
+                    "family": step_family(step),
+                    "needs": list(step.get("needs", [])),
+                    "commit_wait_ms": int(
+                        step.get(
+                            "commit_wait_ms",
+                            4500
+                            if (
+                                "live-text-edit" in (step.get("needs") or [])
+                                or step_family(step) == "dictate"
+                            )
+                            else 0,
+                        )
+                    ),
+                    "observe_wait_ms": obs_wait_ms,
+                    "observe_watch_keys": obs_watch,
+                    "paint_wait_ms": paint_wait_ms,
+                    "say": step.get("say", []),
+                    "recover": step.get("recover", []),
+                    "event": step.get("event"),
+                    "event_args": _event_args(s, step.get("event")),
+                }
+            )
         out.append(
             {
                 "name": s["name"],
                 "file": str(f.relative_to(REPO)),
                 "source": s.get("source", ""),
+                "task_kind": s.get("task_kind", "outcome"),
                 "real_app": bool(s.get("real_app", False)),
+                "fresh_profile": bool(s.get("fresh_profile", False)),
+                "browsers": list(s.get("browsers", [])),
                 "requires_bins": list(s.get("requires_bins", [])),
                 "requires_any_bin": list(s.get("requires_any_bin", [])),
                 "requires_packages": s.get("requires_packages", ""),
@@ -760,17 +1018,7 @@ def plan(names, include_heldout=False):
                 "fixture_args": [str(a) for a in fixture.get("fixture_args", [])],
                 "launch_on_demand": bool(fixture.get("launch_on_demand", False)),
                 "desktop_name": fixture.get("desktop_name"),
-                "steps": [
-                    {
-                        "index": i,
-                        "family": step_family(step),
-                        "say": step.get("say", []),
-                        "recover": step.get("recover", []),
-                        "event": step.get("event"),
-                        "event_args": _event_args(s, step.get("event")),
-                    }
-                    for i, step in enumerate(s["step"], 1)
-                ],
+                "steps": step_rows,
             }
         )
     return out
@@ -858,6 +1106,10 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                 fam = result["family"]
                 if result.get("last_word_to_input_ms") is not None:
                     latency_by_family.setdefault(fam, []).append(result["last_word_to_input_ms"])
+                if result.get("first_progress_ms") is not None:
+                    latency.setdefault("last syllable to first visible progress", []).append(
+                        result["first_progress_ms"]
+                    )
                 for row in timings(used):
                     for key, label in (
                         ("final", "last syllable to final words"),
@@ -874,7 +1126,12 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                         "date": meta.get("date", datetime.date.today().isoformat()),
                         "commit": commit or meta.get("commit"),
                         "jev": meta.get("jev"),
+                        "accessibility": record.get("accessibility")
+                        or meta.get("accessibility")
+                        or "off",
                         "scenario": name,
+                        "task_kind": scenario.get("task_kind", "outcome"),
+                        "real_app": bool(scenario.get("real_app", False)),
                         "file": str(path.relative_to(REPO)),
                         "demonstration": scenario.get("title", ""),
                         "source": scenario.get("source", ""),
@@ -883,9 +1140,17 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                         "step_note": step.get("note", ""),
                         "said": used.get("say", []),
                         "heard": used.get("heard", []),
+                        "word_recall": result.get("word_recall"),
+                        "audio_source": used.get(
+                            "audio_source", meta.get("audio_source", "synthetic")
+                        ),
                         "ghost_said": used.get("spoken", []),
+                        "drawn_answers": used.get("drawn_answers"),
                         "actually_spoken": _actually_spoken(used),
+                        "interrupted": bool(result.get("interrupted", False)),
+                        "interruption_kinds": result.get("interruption_kinds", []),
                         "spoke_when_silent": bool(result.get("spoke_when_silent", False)),
+                        "part_not_done": bool(result.get("part_not_done", False)),
                         "trace_said": _attempt_trace_said(used),
                         "ghost_did": [
                             {k: t.get(k) for k in ("kind", "outcome", "said", "count")}
@@ -904,6 +1169,9 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                         "stage": stage(used, missed, wrong),
                         "timings_ms": timings(used),
                         "last_word_to_input_ms": result.get("last_word_to_input_ms"),
+                        "observe_wait_ms": result.get("observe_wait_ms"),
+                        "paint_wait_ms": result.get("paint_wait_ms"),
+                        "paint_changed": result.get("paint_changed"),
                         "screenshot": None,
                         "status": "open",
                     }
@@ -912,7 +1180,21 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                         target = ledger_dir / "shots" / run_id / f"{name}-{i}.png"
                         picture_jobs.append((entry, used.get("screenshots", []), target))
             if steps:
-                activities.append({"activity": activity, "scenario": name, "steps": steps})
+                first_rec = records_by_key.get((name, 1), {})
+                start_open = int(first_rec.get("start_open_windows") or 0)
+                start_titles = list(first_rec.get("start_open_window_titles") or [])
+                activities.append(
+                    {
+                        "activity": activity,
+                        "scenario": name,
+                        "task_kind": scenario.get("task_kind", "outcome"),
+                        "real_app": bool(scenario.get("real_app", False)),
+                        "rig_contaminated": start_open > 0,
+                        "start_open_windows": start_open,
+                        "start_open_window_titles": start_titles,
+                        "steps": steps,
+                    }
+                )
     if picture_jobs:
         # Render each unique frame set once in parallel, then copy duplicates.
         unique_jobs = {}
@@ -948,7 +1230,65 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
         "capabilities": [],
     }
     card = day.score(prof, activities, latency, hello, latency_by_family=latency_by_family)
+    arm = str(meta.get("accessibility") or "").strip().lower()
+    if arm not in ("on", "off"):
+        step_arms = {
+            str(r.get("accessibility") or "").strip().lower()
+            for r in records
+            if r.get("accessibility") in ("on", "off")
+        }
+        arm = next(iter(step_arms)) if len(step_arms) == 1 else "off"
     card["source"] = meta.get("source", "real")
+    card["run_id"] = run_id
+    card["commit"] = commit or meta.get("commit") or ""
+    card["accessibility"] = arm
+    for s in card["steps"]:
+        s["accessibility"] = arm
+    audio_sources = sorted(
+        {s.get("audio_source", meta.get("audio_source", "synthetic")) for s in card["steps"]}
+    )
+    recalls = [s["word_recall"] for s in card["steps"] if s.get("word_recall") is not None]
+    if recalls:
+        recorded_steps = sum(
+            1
+            for s in card["steps"]
+            if s.get("audio_source", meta.get("audio_source", "synthetic")) in ("recorded", "mixed")
+        )
+        heard_vs_said = [
+            {
+                "step": f"{s['scenario']} {s['index']}",
+                "audio_source": s.get("audio_source", meta.get("audio_source", "synthetic")),
+                "recall": round(s.get("word_recall", 1.0), 3),
+                "said": s.get("say", []),
+                "heard": s.get("heard", []),
+            }
+            for s in card["steps"]
+            if s.get("say")
+            and (
+                s.get("audio_source", meta.get("audio_source", "synthetic"))
+                in ("recorded", "mixed")
+                or (s.get("word_recall") if s.get("word_recall") is not None else 1.0) < 0.85
+            )
+        ]
+        card["speech_recognition"] = {
+            "audio_sources": audio_sources,
+            "utterance_steps": len(recalls),
+            "recorded_steps": recorded_steps,
+            "synthetic_steps": len(recalls) - recorded_steps,
+            "mean_word_recall": sum(recalls) / len(recalls),
+            "exact_or_high_recall": sum(1 for r in recalls if r >= 0.85),
+            "low_recall": [
+                {
+                    "step": f"{s['scenario']} {s['index']}",
+                    "recall": round(s["word_recall"], 3),
+                    "said": s.get("say", []),
+                    "heard": s.get("heard", []),
+                }
+                for s in card["steps"]
+                if (s.get("word_recall") if s.get("word_recall") is not None else 1.0) < 0.85
+            ],
+            "heard_vs_said": heard_vs_said,
+        }
     if skipped:
         card["skipped"] = [
             {
@@ -982,12 +1322,13 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
 
 def render(card, meta, run_id):
     source_label = meta.get("source", "real loop")
+    arm = card.get("accessibility") or meta.get("accessibility") or "off"
     lines = [
         f"<!-- {source_label}. Never merge these numbers with the fake driver's (fake.py). -->",
         f"Source: **{source_label}**, run `{run_id}`"
         + (f" at {meta['commit'][:8]}" if meta.get("commit") else "")
         + (f", Jev {meta['jev']}" if meta.get("jev") else "")
-        + ".",
+        + f", accessibility: **{arm}**.",
         "",
     ]
     body = day.render(card).splitlines()
@@ -998,6 +1339,27 @@ def render(card, meta, run_id):
         f"Unjudgeable steps (impossible to observe externally): {unseen} of {len(card['steps'])}"
         " (counted separately; never counted as passes).",
     ]
+    sr = card.get("speech_recognition")
+    if sr and any(src != "synthetic" for src in sr.get("audio_sources", [])):
+        lines += [
+            "",
+            f"## Speech recognition ({', '.join(sr['audio_sources'])})",
+            "",
+            f"Mean word recall: {sr['mean_word_recall'] * 100:.1f}%"
+            f" ({sr['exact_or_high_recall']} of {sr['utterance_steps']} steps >= 85%;"
+            f" recorded: {sr.get('recorded_steps', 0)},"
+            f" synthetic: {sr.get('synthetic_steps', 0)}).",
+            "",
+            "| Step | Source | Recall | Said | Heard |",
+            "|---|---|---:|---|---|",
+        ]
+        for row in sr.get("heard_vs_said", [])[:30]:
+            said_s = " / ".join(row.get("said") or []).replace("|", "\\|")
+            heard_s = " / ".join(row.get("heard") or []).replace("|", "\\|") or "(nothing)"
+            lines.append(
+                f"| {row['step']} | {row.get('audio_source', 'recorded')} |"
+                f" {row['recall'] * 100:.0f}% | {said_s} | {heard_s} |"
+            )
     if card.get("skipped"):
         lines += ["", "Skipped real-app scenarios (missing required package):"]
         for sk in card["skipped"]:
@@ -1026,11 +1388,20 @@ def append(ledger_dir, entries, run_id, meta, card):
                 " [skydive-real.jsonl](skydive-real.jsonl).\n"
             )
         t = card["totals"]
+        tasks = card.get("tasks") or {}
+        hl = tasks.get("headline") or {"completed": 0, "total": 0, "rate": 0.0}
+        all_t = tasks.get("all") or hl
+        primary = hl if hl["total"] > 0 else all_t
         f.write(
             f"\n## Run {run_id}\n\n"
             f"{meta.get('date', '')} · commit {str(meta.get('commit', ''))[:8]} · Jev"
-            f" {meta.get('jev', '?')} · {t['hands_free']} hands-free, {t['recovered']}"
-            f" recovered, {t['wrong']} wrong, {t['blocked']} blocked\n"
+            f" {meta.get('jev', '?')} · **Tasks (1st try):"
+            f" {primary['completed']}/{primary['total']}"
+            f" ({primary['rate'] * 100:.1f}%)** · Steps: {t['hands_free']} hands-free"
+            f" ({t.get('positive_passes', t['hands_free'])} positive,"
+            f" {t.get('negative_passes', 0)} negative), {t['recovered']}"
+            f" recovered, {t.get('refused', 0)} refused, {t.get('interrupted', 0)} interrupted,"
+            f" {t['wrong']} wrong, {t['blocked']} blocked\n"
         )
         for e in entries:
             did = ", ".join(f"{d['kind']} {d['outcome']}" for d in e["ghost_did"])
@@ -1091,6 +1462,296 @@ def holds(scenario_path, index, state_path, said, before_path=None):
     return True
 
 
+def _load_arm_card(path: Path, include_heldout: bool = False):
+    """Load a scorecard dict and metadata from a run directory or scorecard.json path."""
+    p = Path(path).resolve()
+    if p.is_file():
+        card = json.loads(p.read_text(encoding="utf-8"))
+        run_dir = p.parent
+    else:
+        run_dir = p
+        card_json = run_dir / "scorecard.json"
+        if card_json.is_file():
+            card = json.loads(card_json.read_text(encoding="utf-8"))
+        else:
+            card, _ = build(run_dir, None, None, None, include_heldout=include_heldout)
+    meta_path = run_dir / "run.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    arm = (card.get("accessibility") or meta.get("accessibility") or "off").strip().lower()
+    if arm not in ("on", "off"):
+        arm = "off"
+    commit = card.get("commit") or meta.get("commit") or ""
+    run_id = card.get("run_id") or run_dir.name
+    return {
+        "card": card,
+        "meta": meta,
+        "arm": arm,
+        "commit": commit,
+        "run_id": run_id,
+        "field_sources": _field_sources(run_dir),
+    }
+
+
+def _field_sources(run_dir):
+    """Count FocusField presses by where the pressed place came from
+    (Pixels, Offered, Both) over every trace in a run's step records."""
+    counts = {}
+
+    def walk(value):
+        if isinstance(value, dict):
+            source = value.get("field_source")
+            if isinstance(source, str) and source:
+                counts[source] = counts.get(source, 0) + 1
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+
+    steps = Path(run_dir) / "steps.jsonl"
+    if steps.is_file():
+        for line in steps.read_text(encoding="utf-8").splitlines():
+            try:
+                walk(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return counts
+
+
+def _fmt_sources(counts):
+    return "/".join(str(counts.get(k, 0)) for k in ("Pixels", "Offered", "Both"))
+
+
+def _fmt_ms(block, field):
+    if not block or block.get(field) is None:
+        return "—"
+    return f"{block[field]:.0f} ms"
+
+
+def _fmt_delta_num(a, b, unit=""):
+    if a is None or b is None:
+        return "—"
+    d = b - a
+    sign = "+" if d > 0 else ""
+    if isinstance(d, float) and not d.is_integer():
+        return f"{sign}{d:.1f}{unit}"
+    return f"{sign}{int(round(d))}{unit}"
+
+
+def compare_arms(run_a, run_b, *, out_path=None, json_path=None, include_heldout=False):
+    """Compare two runs (accessibility off vs on) side by side, discordant scenarios first."""
+    a = _load_arm_card(run_a, include_heldout=include_heldout)
+    b = _load_arm_card(run_b, include_heldout=include_heldout)
+    # Place accessibility=off on the left and accessibility=on on the right when distinct.
+    if a["arm"] == "on" and b["arm"] == "off":
+        off_arm, on_arm = b, a
+    else:
+        off_arm, on_arm = a, b
+
+    off_c, on_c = off_arm["card"], on_arm["card"]
+    off_tasks = (off_c.get("tasks") or {}).get("by_scenario") or []
+    on_tasks = (on_c.get("tasks") or {}).get("by_scenario") or []
+    off_by_s = {r["scenario"]: r for r in off_tasks}
+    on_by_s = {r["scenario"]: r for r in on_tasks}
+    all_scens = sorted(set(off_by_s) | set(on_by_s))
+
+    warnings = []
+    if off_arm["commit"] and on_arm["commit"] and off_arm["commit"] != on_arm["commit"]:
+        warnings.append(
+            f"commit mismatch: OFF={off_arm['commit'][:8]} vs ON={on_arm['commit'][:8]}"
+        )
+    if set(off_by_s) != set(on_by_s):
+        only_off = sorted(set(off_by_s) - set(on_by_s))
+        only_on = sorted(set(on_by_s) - set(off_by_s))
+        warnings.append(
+            f"scenario set mismatch: only in OFF={only_off or 'none'},"
+            f" only in ON={only_on or 'none'}"
+        )
+    for label, arm_obj in (("OFF", off_arm), ("ON", on_arm)):
+        contam = ((arm_obj["card"].get("tasks") or {}).get("rig_contaminated") or {}).get(
+            "count", 0
+        )
+        if contam:
+            warnings.append(f"{label} run has {contam} rig-contaminated scenario(s)")
+
+    per_scenario = []
+    for name in all_scens:
+        r_off = off_by_s.get(name)
+        r_on = on_by_s.get(name)
+        pass_off = bool(r_off and r_off.get("status") == "completed")
+        pass_on = bool(r_on and r_on.get("status") == "completed")
+        if pass_on and not pass_off:
+            diff = "ON only"
+            rank = 0
+        elif pass_off and not pass_on:
+            diff = "OFF only"
+            rank = 1
+        elif pass_off and pass_on:
+            diff = "both passed"
+            rank = 2
+        else:
+            diff = "neither passed"
+            rank = 3
+        kind = (r_on or r_off or {}).get("task_kind", "outcome")
+        per_scenario.append(
+            {
+                "scenario": name,
+                "task_kind": kind,
+                "diff": diff,
+                "discordant": rank in (0, 1),
+                "_rank": rank,
+                "off": r_off,
+                "on": r_on,
+            }
+        )
+    per_scenario.sort(key=lambda r: (r["_rank"], r["scenario"]))
+    for r in per_scenario:
+        r.pop("_rank", None)
+
+    def _arm_summary(card):
+        tasks = card.get("tasks") or {}
+        hl = tasks.get("headline") or {"completed": 0, "total": 0, "rate": 0.0}
+        all_t = tasks.get("all") or hl
+        primary = hl if hl.get("total", 0) > 0 else all_t
+        totals = card.get("totals") or {}
+        ht = card.get("headline_timing_ms") or {}
+        fvp = ht.get("first_visible_progress_ms")
+        vc = ht.get("verified_completion_ms")
+        return {
+            "tasks_completed": primary.get("completed", 0),
+            "tasks_total": primary.get("total", 0),
+            "tasks_rate": primary.get("rate", 0.0),
+            "tasks_label": "whole tasks" if hl.get("total", 0) > 0 else "diagnostic scenarios",
+            "steps_hands_free": totals.get("hands_free", 0),
+            "steps_positive": totals.get("positive_passes", totals.get("hands_free", 0)),
+            "steps_negative": totals.get("negative_passes", 0),
+            "steps_total": len(card.get("steps") or []),
+            "step_score": float(card.get("day_score", 0.0)),
+            "wrong": totals.get("wrong", 0),
+            "refused": totals.get("refused", 0),
+            "interrupted": totals.get("interrupted", 0),
+            "first_visible_progress_ms": fvp,
+            "verified_completion_ms": vc,
+        }
+
+    s_off = _arm_summary(off_c)
+    s_on = _arm_summary(on_c)
+    discordant_on = sum(1 for r in per_scenario if r["diff"] == "ON only")
+    discordant_off = sum(1 for r in per_scenario if r["diff"] == "OFF only")
+
+    commit_str = (
+        off_arm["commit"][:8]
+        if off_arm["commit"] and off_arm["commit"] == on_arm["commit"]
+        else f"{off_arm['commit'][:8] or '?'} vs {on_arm['commit'][:8] or '?'}"
+    )
+    lines = [
+        "# Accessibility Two-Arm Comparison (OFF vs ON)",
+        "",
+        f"Commit: `{commit_str}` | OFF run: `{off_arm['run_id']}`"
+        f" (`accessibility={off_arm['arm']}`)"
+        f" | ON run: `{on_arm['run_id']}` (`accessibility={on_arm['arm']}`)",
+        "",
+    ]
+    if warnings:
+        for w in warnings:
+            lines.append(f"> **WARNING:** {w}")
+        lines.append("")
+
+    off_fvp = s_off["first_visible_progress_ms"]
+    on_fvp = s_on["first_visible_progress_ms"]
+    med_delta = _fmt_delta_num(
+        off_fvp.get("median") if off_fvp else None,
+        on_fvp.get("median") if on_fvp else None,
+        " ms",
+    )
+    p95_delta = _fmt_delta_num(
+        off_fvp.get("p95") if off_fvp else None,
+        on_fvp.get("p95") if on_fvp else None,
+        " ms",
+    )
+    lines += [
+        "| Metric | Accessibility OFF | Accessibility ON | Delta (ON - OFF) |",
+        "|---|---:|---:|---:|",
+        f"| Whole tasks (1st try) | {s_off['tasks_completed']}/{s_off['tasks_total']}"
+        f" ({s_off['tasks_rate'] * 100:.1f}%) | {s_on['tasks_completed']}/{s_on['tasks_total']}"
+        f" ({s_on['tasks_rate'] * 100:.1f}%) |"
+        f" {_fmt_delta_num(s_off['tasks_completed'], s_on['tasks_completed'])} |",
+        f"| Steps hands-free (1st try) | {s_off['steps_hands_free']}/{s_off['steps_total']}"
+        f" ({s_off['steps_positive']} pos, {s_off['steps_negative']} neg) |"
+        f" {s_on['steps_hands_free']}/{s_on['steps_total']}"
+        f" ({s_on['steps_positive']} pos, {s_on['steps_negative']} neg) |"
+        f" {_fmt_delta_num(s_off['steps_hands_free'], s_on['steps_hands_free'])} |",
+        f"| Diagnostic step score | {s_off['step_score'] * 100:.1f}% |"
+        f" {s_on['step_score'] * 100:.1f}% |"
+        f" {_fmt_delta_num(s_off['step_score'] * 100, s_on['step_score'] * 100, ' pp')} |",
+        f"| Wrong actions | {s_off['wrong']} | {s_on['wrong']} |"
+        f" {_fmt_delta_num(s_off['wrong'], s_on['wrong'])} |",
+        f"| Needless refusals / questions | {s_off['refused']} | {s_on['refused']} |"
+        f" {_fmt_delta_num(s_off['refused'], s_on['refused'])} |",
+        f"| Needless interruptions | {s_off['interrupted']} | {s_on['interrupted']} |"
+        f" {_fmt_delta_num(s_off['interrupted'], s_on['interrupted'])} |",
+        f"| Time to visible progress (median) | {_fmt_ms(off_fvp, 'median')} |"
+        f" {_fmt_ms(on_fvp, 'median')} | {med_delta} |",
+        f"| Time to visible progress (p95) | {_fmt_ms(off_fvp, 'p95')} |"
+        f" {_fmt_ms(on_fvp, 'p95')} | {p95_delta} |",
+        f"| Field presses by source (Pixels/Offered/Both) |"
+        f" {_fmt_sources(off_arm['field_sources'])} | {_fmt_sources(on_arm['field_sources'])} | |",
+        "",
+        f"Discordant scenarios (passed in one arm only): **{discordant_on + discordant_off}**"
+        f" (ON only: {discordant_on}, OFF only: {discordant_off}).",
+        "",
+        "| Scenario | Kind | Arm result | OFF | ON |",
+        "|---|---|---|---|---|",
+    ]
+
+    def _fmt_scen_cell(row):
+        if not row:
+            return "—"
+        st = row.get("status", "?")
+        sp = row.get("steps_passed", 0)
+        tot = row.get("steps_total", 0)
+        wr = row.get("wrong_steps", 0)
+        extra = f", {wr} wrong" if wr else ""
+        return f"{st} ({sp}/{tot}{extra})"
+
+    for row in per_scenario:
+        diff_cell = f"**{row['diff']}**" if row["discordant"] else row["diff"]
+        lines.append(
+            f"| `{row['scenario']}` | {row['task_kind']} | {diff_cell} |"
+            f" {_fmt_scen_cell(row['off'])} | {_fmt_scen_cell(row['on'])} |"
+        )
+    text = "\n".join(lines) + "\n"
+    report = {
+        "commit": commit_str,
+        "warnings": warnings,
+        "off": {
+            "run_id": off_arm["run_id"],
+            "arm": off_arm["arm"],
+            "field_sources": off_arm["field_sources"],
+            **s_off,
+        },
+        "on": {
+            "run_id": on_arm["run_id"],
+            "arm": on_arm["arm"],
+            "field_sources": on_arm["field_sources"],
+            **s_on,
+        },
+        "discordant_count": discordant_on + discordant_off,
+        "discordant_on_only": discordant_on,
+        "discordant_off_only": discordant_off,
+        "scenarios": per_scenario,
+    }
+    if out_path:
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_text(text, encoding="utf-8")
+    if json_path:
+        Path(json_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(json_path).write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    return report, text
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1112,6 +1773,12 @@ def main(argv=None):
     b.add_argument("--card", type=Path)
     b.add_argument("--commit")
     b.add_argument("--include-heldout", action="store_true")
+    cmp_p = sub.add_parser("compare")
+    cmp_p.add_argument("run_a", type=Path)
+    cmp_p.add_argument("run_b", type=Path)
+    cmp_p.add_argument("--out", type=Path)
+    cmp_p.add_argument("--json", type=Path)
+    cmp_p.add_argument("--include-heldout", action="store_true")
     args = p.parse_args(argv)
     if args.command == "plan":
         args.out.write_text(
@@ -1124,6 +1791,16 @@ def main(argv=None):
         return 0
     if args.command == "holds":
         return 0 if holds(args.scenario, args.index, args.state, args.said, args.before) else 1
+    if args.command == "compare":
+        _, text = compare_arms(
+            args.run_a,
+            args.run_b,
+            out_path=args.out,
+            json_path=args.json,
+            include_heldout=args.include_heldout,
+        )
+        print(text, end="")
+        return 0
     build(
         args.run_dir.resolve(),
         args.ledger.resolve() if args.ledger else None,

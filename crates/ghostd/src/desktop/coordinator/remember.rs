@@ -76,9 +76,15 @@ pub(super) async fn rank(
 /// A memory phrase: what Ghost did, a replay, back to it, or a yes.
 pub(super) async fn answer(controls: &mut dyn Controls, command: memory::Command) -> Option<Reply> {
     let app = controls.focused_app().await;
+    let kind = match command {
+        memory::Command::WhatDid | memory::Command::WhatWentWrong | memory::Command::Know(_) => {
+            super::Kind::Answer
+        }
+        _ => super::Kind::Receipt,
+    };
     let answer = controls.memory()?.handle(command, app.as_ref());
     Some(match answer {
-        Answer::Say(line) => Reply::say(line),
+        Answer::Say(line) => Reply::classified(line, kind),
         Answer::Pass => return None,
         Answer::Back(bookmark) => back(controls, &bookmark.app).await,
         Answer::Replay(replay, line) => {
@@ -97,15 +103,16 @@ pub(super) async fn answer(controls: &mut dyn Controls, command: memory::Command
                 (progress, hands.blocked)
             };
             let Some(m) = controls.memory() else {
-                return Some(Reply::say(line));
+                return Some(Reply::note(line));
             };
             for (step, r) in taken {
                 m.record_step(&replay, &step, r);
             }
             let end = m.replayed(&replay, &progress);
-            Reply::say(if let Some(why) = blocked {
-                why.to_owned()
-            } else if line.is_empty() {
+            if let Some(why) = blocked {
+                return Some(Reply::note(why));
+            }
+            Reply::receipt(if line.is_empty() {
                 end
             } else {
                 format!("{line} {end}")
@@ -118,7 +125,7 @@ pub(super) async fn answer(controls: &mut dyn Controls, command: memory::Command
 async fn back(controls: &mut dyn Controls, app: &str) -> Reply {
     let (id, menu) = match controls.windows().await {
         Ok(pair) => pair,
-        Err(e) => return Reply::say(e.spoken()),
+        Err(e) => return Reply::note(e.spoken()),
     };
     let key = |p: &windows::Place| {
         p.app_id
@@ -133,14 +140,14 @@ async fn back(controls: &mut dyn Controls, app: &str) -> Reply {
         (Some(place), None) => {
             let handle = place.handle.clone();
             if let Err(why) = journal::recall(controls, None) {
-                return Reply::say(why);
+                return Reply::note(why);
             }
             navigation::run(controls, id, windows::Command::Focus(handle)).await
         }
         (Some(_), Some(_)) => {
-            Reply::say("That application has more than one window. Say list windows.")
+            Reply::note("That application has more than one window. Say list windows.")
         }
-        (None, _) => Reply::say("That application isn't open now."),
+        (None, _) => Reply::note("That application isn't open now."),
     }
 }
 
@@ -248,13 +255,13 @@ pub(super) async fn effort(controls: &mut dyn Controls, command: effort::Command
     use effort::memory::EffortMemory;
     let on = matches!(command, effort::Command::EnableCues);
     if !on && !matches!(command, effort::Command::DisableCues) {
-        return Reply::say("I don't have a short list open now. Say show choices.");
+        return Reply::note("I don't have a short list open now. Say show choices.");
     }
     let Some(app) = controls.focused_app().await else {
-        return Reply::say("I can't tell which application is in front.");
+        return Reply::note("I can't tell which application is in front.");
     };
     let Some(mut store) = controls.memory().and_then(|m| m.store()).map(Effort) else {
-        return Reply::say("I can't reach my memory right now.");
+        return Reply::note("I can't reach my memory right now.");
     };
     let key = Effort::app(&app.id);
     let mut adoption = store.load_adoption(key).ok().flatten().unwrap_or_default();
@@ -269,11 +276,13 @@ pub(super) async fn effort(controls: &mut dyn Controls, command: effort::Command
     } else {
         effort::Cues::default()
     };
-    Reply::say(match (store.save_adoption(key, &adoption), on) {
-        (Err(()), _) => "I couldn't keep that. The full commands still work.",
-        (Ok(()), true) => "Short cues on here: windows, choices, read, next and back.",
-        (Ok(()), false) => "Short cues off here.",
-    })
+    match (store.save_adoption(key, &adoption), on) {
+        (Err(()), _) => Reply::note("I couldn't keep that. The full commands still work."),
+        (Ok(()), true) => {
+            Reply::receipt("Short cues on here: windows, choices, read, next and back.")
+        }
+        (Ok(()), false) => Reply::receipt("Short cues off here."),
+    }
 }
 
 /// [effort::memory::EffortMemory] over the desktop memory store. Keys are

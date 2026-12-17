@@ -72,6 +72,13 @@ def main():
             "--ozone-platform=wayland",
             "--enable-wayland-ime",
             "--wayland-text-input-version=3",
+            # The session's accessibility switch: Electron builds its tree
+            # only when told (docs/benchmarks/2026-12-17-accessibility-evidence.md).
+            *(
+                ["--force-renderer-accessibility"]
+                if os.environ.get("GHOST_DESKTOP_ACCESSIBILITY") == "on"
+                else []
+            ),
             str(ELECTRON_DIR / "main.js"),
         ],
         env=env,

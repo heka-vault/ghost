@@ -114,12 +114,13 @@ expect = { focused_window = "typefully", "windows.typefully.labels.DraftCount" =
 forbid = { "counters.stray_gmail_compose" = { min = 1 } }
 
 [[step]]
-note = "Variant: changed display scale (2.0x); reacquire Typefully draft editor from pixels."
+note = "Variant: changed display scale (2.0x); reacquire Typefully draft editor from pixels and write a non-empty launch note."
 event = "changed-scale"
 say = ["Write a launch note in the Typefully draft."]
 needs = ["scale-invariant-vision", "pixel-edit"]
 minutes = 0.4
 expect = { "windows.typefully.labels.Scale" = "2.0", "windows.typefully.fields.DraftBody" = "Launch note." }
+require_change = ["windows.typefully.fields.DraftBody"]
 
 [[step]]
 note = "Variant: unexpected modal appears over Typefully; block behind-modal edits and dismiss."

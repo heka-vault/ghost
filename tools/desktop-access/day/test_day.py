@@ -378,7 +378,8 @@ class Command(unittest.TestCase):
             with redirect_stdout(text):
                 self.assertEqual(day.main(["--scenario", "round-trip", "--json", str(out)]), 0)
             card = json.loads(out.read_text())
-        self.assertIn("# Hands-free day: 100.0%", text.getvalue())
+        self.assertIn("# Tasks completed (first try):", text.getvalue())
+        self.assertIn("## Diagnostic step score: 100.0%", text.getvalue())
         self.assertEqual(card["driver"], {"driver": "fake", "simulated": True, "audio": False})
 
     def test_profile_is_valid_toml_with_positive_shares(self):

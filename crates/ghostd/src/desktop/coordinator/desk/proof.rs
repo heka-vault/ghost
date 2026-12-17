@@ -13,6 +13,8 @@ pub(super) fn ordered(t: &Times) -> bool {
 impl Trace {
     pub(super) fn record(&mut self, done: &Done) {
         self.outcome = Some(done.outcome);
+        self.proof = done.proof;
+        self.field_source = done.field_source;
         self.count = done.count;
         let t = done.times;
         self.evidence_ns = t.evidence_ns;
@@ -80,22 +82,44 @@ fn incremented(old: &View, new: &View, marker: &str) -> bool {
     increments == 1
 }
 
+pub(super) fn sent_count(view: &View) -> Option<u32> {
+    const NAMES: [&str; 4] = ["receipts", "sent", "delivered", "receipt"];
+    let mut counts = rows(view).filter_map(|row| {
+        let line = normal(row);
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["no", rest @ ..] if rest.iter().any(|w| NAMES.contains(w)) && rest.len() <= 2 => {
+                Some(0)
+            }
+            [label @ .., n] if !label.is_empty() && label.len() <= 3 => {
+                let n = n.parse::<u32>().ok()?;
+                label.iter().any(|w| NAMES.contains(w)).then_some(n)
+            }
+            _ => None,
+        }
+    });
+    let first = counts.next()?;
+    counts.next().is_none().then_some(first)
+}
+
 fn sent(old: &View, new: &View) -> bool {
     // Both values must be read, even zero. A redacted composer elsewhere
     // on the page need not invalidate a separately observed receipt.
-    fn count(view: &View) -> Option<u32> {
-        let mut counts = rows(view).filter_map(|row| {
-            let line = normal(row);
-            if line == "no receipts" {
-                Some(0)
-            } else {
-                line.strip_prefix("receipts ")?.parse::<u32>().ok()
-            }
-        });
-        let first = counts.next()?;
-        counts.next().is_none().then_some(first)
-    }
-    matches!((count(old),count(new)),(Some(a),Some(b)) if a.checked_add(1)==Some(b))
+    // Any one count whose label names a sent or delivered count:
+    // "Receipts: 1", "Sent receipts: 1", "Sent: 2", "Delivered 3",
+    // "Messages sent: 1", or "No receipts" for zero.
+    matches!((sent_count(old),sent_count(new)),(Some(a),Some(b)) if a.checked_add(1)==Some(b))
+}
+
+/// The draft field that took the text is empty after the send: the same
+/// surface, read by the compositor after the input, reporting no text.
+/// A field that lost focus or a client that does not say proves nothing.
+fn emptied(typed: seat::Typed, input_ns: u64, now: &world::Desktop) -> bool {
+    typed.nonempty
+        && now.taken_ns > input_ns
+        && now
+            .field
+            .is_some_and(|f| f.surface == typed.field.surface && f.nonempty == Some(false))
 }
 
 impl Desk {
@@ -187,6 +211,14 @@ impl Desk {
             done.outcome = Outcome::Verified;
             return None;
         }
+        // The compositor's own model saw the press take effect (a window
+        // opened or closed, a title changed, a field took the keyboard):
+        // a fact, never overruled by a reading of pixels. A submission or
+        // a typed draft still needs its own receipt.
+        if done.proof.is_some() && !private && marker.is_empty() {
+            done.outcome = Outcome::Verified;
+            return None;
+        }
         let effect = if private || !marker.is_empty() {
             None
         } else {
@@ -207,7 +239,18 @@ impl Desk {
                 },
                 None => self.inspect(controls).await,
             };
+            // A send is also proved by the draft field itself: it held
+            // the text and is empty now (the compositor's own report).
+            // The receipt comes back with the worker's own reply to the
+            // send (`Done::typed`); the coordinator's draft is not read.
+            let cleared = marker == "receipts"
+                && done.outcome == Outcome::Verified
+                && done
+                    .typed
+                    .zip(controls.world())
+                    .is_some_and(|(typed, now)| emptied(typed, done.times.input_ns, &now));
             match (prior, fresh) {
+                _ if cleared => true,
                 (Some(old), Some(new))
                     if new.frame_ns >= done.times.fresh_ns && new.frame_ns > old.frame_ns =>
                 {
@@ -262,8 +305,54 @@ mod tests {
             (vec!["Receipts 2"], false),
             (vec!["Send"], false),
             (vec!["Receipts 1", "Receipts 1"], false),
+            (vec!["Sent receipts: 1"], true),
+            (vec!["Messages sent: 1"], true),
+            (vec!["Delivered 1"], true),
+            (vec!["Drafts: 1"], false),
+            (vec!["Sent receipts: 1", "Delivered 1"], false),
         ] {
             assert_eq!(sent(&old, &view(&lines)), ok, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn an_emptied_draft_field_proves_a_send() {
+        use crate::desktop::world::{Desktop, FocusedField};
+        let typed = seat::Typed {
+            field: seat::FieldRef {
+                surface: 9,
+                protected: false,
+            },
+            serial: 3,
+            nonempty: true,
+            generation: 1,
+        };
+        let at = |surface, nonempty, taken_ns| Desktop {
+            taken_ns,
+            field: Some(FocusedField {
+                surface,
+                window: Some(surface),
+                protected: false,
+                nonempty,
+            }),
+            ..Desktop::default()
+        };
+        for (name, now, want) in [
+            ("empty after the input", at(9, Some(false), 20), true),
+            ("still holds text", at(9, Some(true), 20), false),
+            ("client does not say", at(9, None, 20), false),
+            ("another field", at(8, Some(false), 20), false),
+            ("read before the input", at(9, Some(false), 5), false),
+            (
+                "no field focused",
+                Desktop {
+                    taken_ns: 20,
+                    ..Desktop::default()
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(emptied(typed, 10, &now), want, "{name}");
         }
     }
 

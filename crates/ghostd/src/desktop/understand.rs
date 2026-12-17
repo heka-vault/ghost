@@ -49,7 +49,7 @@ impl<'a> Proposal<'a> {
 // a command boundary. All unmatched text stays with its original clause.
 static BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)(?:[.?!;]+\s+|,\s*|\s+and\s+|\s+then\s+)(?:and\s+)?(?:then\s+)?(read|show|click|press|choose|type|write|reply|respond|post|publish|send|find|open|launch|start|while that runs|prepare|draft|change|remove|delete|overwrite|copy|export|submit|pay|move|put|drag|draw|circle|stop|leave|quit|save|check|confirm|verify|count|make|trim|repeat|render|pause|clear|scroll|take|record|go|keep|select|highlight|dismiss|close|follow|focus|tile|snap|bring|pull up|without|do not|don't)\b|\s+(without|do not|don't)\b"
+    r"(?i)(?:[.?!;]+\s+(?:now\s+)?|,\s*|\s+and\s+|\s+then\s+)(?:and\s+)?(?:then\s+)?(read|show|click|press|choose|type|write|reply|respond|post|publish|send|find|open|launch|start|while that runs|prepare|draft|change|remove|delete|overwrite|copy|export|submit|pay|move|put|drag|draw|circle|stop|leave|quit|save|check|confirm|verify|count|make|trim|repeat|render|pause|clear|scroll|take|record|go|keep|select|highlight|dismiss|close|follow|focus|tile|snap|bring|pull up|without|do not|don't)\b|\s+(without|do not|don't)\b"
 ).unwrap()
 });
 
@@ -361,6 +361,15 @@ mod tests {
             assert_eq!(p.choices[0].1[0].skill.steps.len(), 2, "{words:?}");
         }
     }
+    #[test]
+    fn now_can_start_the_next_request_at_a_sentence_boundary() {
+        assert_eq!(
+            split("Next photo. Now move the board to the other side."),
+            ["Next photo", "move the board to the other side."]
+        );
+        assert_eq!(split("Click pay now."), ["Click pay now."]);
+    }
+
     #[test]
     fn only_bound_readings_are_offered() {
         for (words, partitions, skills) in [

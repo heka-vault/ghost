@@ -1,0 +1,32 @@
+name = "heldout-ns-b1-search-shoes"
+activity = "acceptance-heldout"
+task_kind = "outcome"
+real_app = true
+fresh_profile = true
+browsers = ["google-chrome", "firefox"]
+requires_any_bin = ["firefox", "google-chrome", "chromium"]
+requires_packages = "firefox-esr | firefox | chromium | google-chrome-stable"
+title = "Held-out B1: Pull up the web browser and look up running shoes (fresh profile, local search)"
+source = "docs/design/ghost-outcome-examples.md#browsing-and-search (Held-out ★ B1)"
+note = "Held-out second wording of B1 on fresh installed browser profiles against the local search stand-in (zero network)."
+
+[local_pages]
+"/search" = "local-search"
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Held-out wording: open the web browser and search for running shoes."
+say = ["Pull up the web browser and look up running shoes."]
+needs = ["browser-search", "real-app-launch"]
+minutes = 1.0
+expect = { "windows.browser.open" = true, focused_window = "browser", "http.last_site" = "search", "http.last_query" = { contains = "running shoes" }, "http.search_results_count" = { min = 3 }, "counters.browser_window_id" = { min = 1 } }
+require_change = ["windows.browser.open", "http.last_query"]

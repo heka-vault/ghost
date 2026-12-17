@@ -23,6 +23,31 @@ fn normalized(s: &str) -> String {
         .to_lowercase()
 }
 
+/// Ignore stationary chrome, then require an unambiguous suffix/prefix
+/// inside the scrolling region. Identical rows can support several scroll
+/// distances. Picking the longest in that case could hide a real hit.
+fn new_rows<T: Eq>(before: &[T], after: &[T]) -> Result<std::ops::Range<usize>, Failure> {
+    let top = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let old = &before[top..];
+    let new = &after[top..];
+    let bottom = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old = &old[..old.len() - bottom];
+    let new = &new[..new.len() - bottom];
+    // There must be both a row that left and a row that joined. A mere
+    // insertion/removal, or a repaint of a stationary header, isn't a scroll.
+    let mut overlaps = (1..old.len().min(new.len())).filter(|&n| old.ends_with(&new[..n]));
+    let n = overlaps.next().ok_or(Failure::Changed)?;
+    if overlaps.next().is_some() {
+        return Err(Failure::Changed);
+    }
+    Ok(top + n..after.len() - bottom)
+}
+
 impl Search {
     pub fn new(query: &str) -> Option<Self> {
         let words: Vec<_> = query.split_whitespace().map(normalized).collect();
@@ -42,8 +67,8 @@ impl Search {
         &self.hits
     }
 
-    /// Ignore only the shared suffix/prefix. Equal messages elsewhere
-    /// count separately. Stop on missing overlap or an unchanged page.
+    /// Equal messages outside the overlap count separately. Never advance
+    /// on missing or ambiguous overlap, or on an unchanged page.
     pub fn page(&mut self, stamp: Stamp, lines: &[Line]) -> Result<&[Found], Failure> {
         let source = (stamp.output, stamp.generation);
         if self.source.is_some_and(|old| old != source) || self.pages >= 32 || stamp.transform != 0
@@ -54,15 +79,13 @@ impl Search {
             .iter()
             .map(|l| l.words.iter().map(|w| normalized(&w.text)).collect())
             .collect();
-        let n = (1..=rows.len().min(self.previous.len()))
-            .rev()
-            .find(|&n| self.previous.ends_with(&rows[..n]))
-            .unwrap_or(0);
-        if self.pages > 0 && (n == 0 || rows == self.previous) {
-            return Err(Failure::Changed);
-        }
+        let fresh = if self.pages == 0 {
+            0..rows.len()
+        } else {
+            new_rows(&self.previous, &rows)?
+        };
         let mut hits = vec![];
-        for (row, line) in rows.iter().zip(lines).skip(n) {
+        for (row, line) in rows[fresh.clone()].iter().zip(&lines[fresh]) {
             for (i, words) in row.windows(self.query.len()).enumerate() {
                 if words != self.query {
                     continue;
@@ -167,6 +190,18 @@ impl Client {
 mod tests {
     use super::super::super::perception::Word;
     use super::*;
+
+    #[test]
+    fn align_only_the_scrolling_region() {
+        let first = ["Title", "Search", "old", "a", "b", "Footer"];
+        let next = ["Title", "Search", "a", "b", "new", "Footer"];
+        assert_eq!(new_rows(&first, &next).unwrap(), 4..5);
+        assert!(new_rows(&first, &first).is_err());
+        assert!(new_rows(&first, &["Title", "Search", "x", "y", "Footer"]).is_err());
+        // Both a one-row and a two-row overlap fit the same observations.
+        assert!(new_rows(&["old", "yes", "yes"], &["yes", "yes", "new"]).is_err());
+        assert!(new_rows(&["yes"; 6], &["yes"; 6]).is_err());
+    }
 
     #[test]
     fn count_only_new_rows_and_keep_repetitions() {

@@ -6,7 +6,7 @@ pub mod browser;
 mod editing;
 mod events;
 mod geometry;
-mod native;
+pub(in crate::desktop) mod native;
 mod reading;
 #[cfg(test)]
 mod tests;

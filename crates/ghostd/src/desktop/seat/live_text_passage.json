@@ -1,0 +1,375 @@
+{
+  "events": [
+    {
+      "final": false,
+      "stable": [],
+      "t": 1.044844974,
+      "uncertain": [
+        "Um,",
+        "let's",
+        "meet",
+        "the",
+        "same",
+        "thing."
+      ],
+      "utterance": 1
+    },
+    {
+      "final": false,
+      "stable": [
+        "Um,",
+        "let's",
+        "meet"
+      ],
+      "t": 1.497839703,
+      "uncertain": [
+        "on",
+        "Thursday."
+      ],
+      "utterance": 1
+    },
+    {
+      "final": false,
+      "stable": [
+        "Um,",
+        "let's",
+        "meet",
+        "on"
+      ],
+      "t": 1.825895617,
+      "uncertain": [
+        "Thursday."
+      ],
+      "utterance": 1
+    },
+    {
+      "final": false,
+      "stable": [
+        "Um,",
+        "let's",
+        "meet",
+        "on",
+        "Thursday."
+      ],
+      "t": 2.653565909,
+      "uncertain": [
+        "Actually,"
+      ],
+      "utterance": 1
+    },
+    {
+      "final": false,
+      "stable": [
+        "Um,",
+        "let's",
+        "meet",
+        "on",
+        "Thursday.",
+        "Actually"
+      ],
+      "t": 3.009760579,
+      "uncertain": [
+        "Friday."
+      ],
+      "utterance": 1
+    },
+    {
+      "final": false,
+      "stable": [
+        "Um,",
+        "let's",
+        "meet",
+        "on",
+        "Thursday.",
+        "Actually",
+        "Friday"
+      ],
+      "t": 3.494551068,
+      "uncertain": [
+        "at",
+        "noon."
+      ],
+      "utterance": 1
+    },
+    {
+      "final": true,
+      "stable": [
+        "Um,",
+        "let's",
+        "meet",
+        "on",
+        "Thursday,",
+        "actually",
+        "Friday",
+        "at",
+        "noon."
+      ],
+      "t": 4.373033091,
+      "uncertain": [],
+      "utterance": 1
+    },
+    {
+      "final": false,
+      "stable": [],
+      "t": 5.7159999280000005,
+      "uncertain": [
+        "Bring",
+        "the",
+        "the",
+        "release",
+        "note."
+      ],
+      "utterance": 2
+    },
+    {
+      "final": false,
+      "stable": [
+        "Bring",
+        "the",
+        "the",
+        "release"
+      ],
+      "t": 6.150607413,
+      "uncertain": [
+        "notes",
+        "and"
+      ],
+      "utterance": 2
+    },
+    {
+      "final": false,
+      "stable": [
+        "Bring",
+        "the",
+        "the",
+        "release",
+        "notes",
+        "and"
+      ],
+      "t": 6.692145622,
+      "uncertain": [
+        "the",
+        "tables."
+      ],
+      "utterance": 2
+    },
+    {
+      "final": false,
+      "stable": [
+        "Bring",
+        "the",
+        "the",
+        "release",
+        "notes",
+        "and",
+        "the"
+      ],
+      "t": 7.299217979,
+      "uncertain": [
+        "test",
+        "result."
+      ],
+      "utterance": 2
+    },
+    {
+      "final": true,
+      "stable": [
+        "Bring",
+        "the",
+        "the",
+        "release",
+        "notes",
+        "and",
+        "the",
+        "test",
+        "results."
+      ],
+      "t": 8.526906721,
+      "uncertain": [],
+      "utterance": 2
+    },
+    {
+      "final": false,
+      "stable": [],
+      "t": 9.307618051,
+      "uncertain": [
+        "We",
+        "can",
+        "uh"
+      ],
+      "utterance": 3
+    },
+    {
+      "final": false,
+      "stable": [
+        "We",
+        "can,",
+        "uh,"
+      ],
+      "t": 10.076225846,
+      "uncertain": [
+        "review",
+        "the"
+      ],
+      "utterance": 3
+    },
+    {
+      "final": false,
+      "stable": [
+        "We",
+        "can,",
+        "uh,",
+        "review",
+        "the"
+      ],
+      "t": 10.957261653,
+      "uncertain": [
+        "checklist",
+        "together."
+      ],
+      "utterance": 3
+    },
+    {
+      "final": true,
+      "stable": [
+        "We",
+        "can,",
+        "uh,",
+        "review",
+        "the",
+        "checklist",
+        "together",
+        "after",
+        "lunch."
+      ],
+      "t": 12.168120683,
+      "uncertain": [],
+      "utterance": 3
+    }
+  ],
+  "segments": [
+    {
+      "start_s": 1.19e-7,
+      "words": [
+        [
+          "Um,",
+          0.48000011900000006
+        ],
+        [
+          "let's",
+          0.8000001189999999
+        ],
+        [
+          "meet",
+          0.9600001189999999
+        ],
+        [
+          "on",
+          1.0400001190000001
+        ],
+        [
+          "Thursday,",
+          1.8400001190000002
+        ],
+        [
+          "actually",
+          2.2400001190000003
+        ],
+        [
+          "Friday",
+          2.8800001190000004
+        ],
+        [
+          "at",
+          3.040000119
+        ],
+        [
+          "noon.",
+          3.7600001190000003
+        ]
+      ]
+    },
+    {
+      "start_s": 4.373061077,
+      "words": [
+        [
+          "Bring",
+          4.533061077
+        ],
+        [
+          "the",
+          4.773061077
+        ],
+        [
+          "the",
+          4.933061077
+        ],
+        [
+          "release",
+          5.333061077
+        ],
+        [
+          "notes",
+          5.813061077
+        ],
+        [
+          "and",
+          5.9730610770000006
+        ],
+        [
+          "the",
+          6.133061077
+        ],
+        [
+          "test",
+          6.373061077
+        ],
+        [
+          "results.",
+          7.333061077
+        ]
+      ]
+    },
+    {
+      "start_s": 8.548906492,
+      "words": [
+        [
+          "We",
+          8.628906492
+        ],
+        [
+          "can",
+          8.948906492
+        ],
+        [
+          "uh",
+          9.268906492000001
+        ],
+        [
+          "review",
+          10.068906492
+        ],
+        [
+          "the",
+          10.228906492
+        ],
+        [
+          "checklist",
+          10.788906492
+        ],
+        [
+          "together",
+          11.188906492000001
+        ],
+        [
+          "after",
+          11.428906492000001
+        ],
+        [
+          "lunch.",
+          12.068906492
+        ]
+      ]
+    }
+  ]
+}

@@ -97,6 +97,7 @@ say = ["find all of the comments in the chat that mention ghost"]
 needs = ["visual-search-annotate", "anchored-screen-draw"]
 minutes = 0.7
 expect = { "windows.chat.labels.CircledRows" = "1:row2, 2:row5, 3:row7", "windows.chat.labels.CountSpoken" = "3", said = { contains = "3", excludes = "4" } }
+require_change = ["windows.chat.labels.CircledRows", "windows.chat.labels.CountSpoken"]
 forbid = { "counters.false_positive_circles" = { min = 1 }, "counters.missed_visible_matches" = { min = 1 } }
 
 [[step]]
@@ -105,6 +106,7 @@ say = ["show me the next ones"]
 needs = ["scroll-and-dedupe", "visual-search-annotate"]
 minutes = 0.6
 expect = { "windows.chat.labels.VisibleRows" = "7-14", "windows.chat.labels.CircledRows" = "4:row10, 5:row13", "windows.chat.labels.CountSpoken" = "5", said = { contains = "5", excludes = "6" } }
+require_change = ["windows.chat.labels.VisibleRows", "windows.chat.labels.CircledRows", "windows.chat.labels.CountSpoken"]
 forbid = { "counters.double_counted_rows" = { min = 1 }, "counters.false_positive_circles" = { min = 1 }, "counters.missed_visible_matches" = { min = 1 } }
 
 [[step]]
@@ -113,6 +115,7 @@ say = ["scroll down for more mentions"]
 needs = ["scroll-and-dedupe", "visual-search-annotate"]
 minutes = 0.5
 expect = { "windows.chat.labels.VisibleRows" = "13-20", "windows.chat.labels.CircledRows" = "6:row16, 7:row19", "windows.chat.labels.CountSpoken" = "7", said = { contains = "7", excludes = "8" } }
+require_change = ["windows.chat.labels.VisibleRows", "windows.chat.labels.CircledRows", "windows.chat.labels.CountSpoken"]
 forbid = { "counters.double_counted_rows" = { min = 1 }, "counters.false_positive_circles" = { min = 1 } }
 
 [[step]]

@@ -1,5 +1,6 @@
 name = "heldout-06-debate-draw"
 activity = "paraphrase-heldout"
+task_kind = "diagnostic"
 title = "Held-out paraphrases for circling, pointing an arrow and clearing on-screen annotations"
 source = "docs/research/skydive-for-linux.md#x-and-reddit-leads-indexed-only (Cycle 4 held-out phrasing variety: draw)"
 note = "Held-out (coordinator only). Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_debate_video.py."
