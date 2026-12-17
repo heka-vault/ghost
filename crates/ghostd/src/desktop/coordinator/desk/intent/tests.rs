@@ -1503,7 +1503,12 @@ async fn a_visible_activity_is_not_a_request_to_toggle_its_position() {
         title: "Rental Photos & Board Sidecar".into(),
         app_id: "gallery".into(),
     });
-    for joined in [false, true] {
+    for (joined, intent) in [
+        (false, "activate"),
+        (true, "activate"),
+        (false, "pair"),
+        (true, "pair"),
+    ] {
         let mut seat = Seat::default();
         let mut desk = Desk::new(None);
         let commands = if joined {
@@ -1526,11 +1531,21 @@ async fn a_visible_activity_is_not_a_request_to_toggle_its_position() {
             let pick = |s: &str, confidence, p| json!({"choice":s,"confidence":confidence,"probabilities":{s:p}});
             let mut choice = votes("move", "none", "none");
             if words.starts_with("Keep") {
-                choice.0["intent"] = pick("activate", 0.36, 0.39);
-                choice.0["then"] = pick("activate", 0.75, 0.80);
-                choice.0["target"] = pick(&index("Move board side"), 0.77, 0.80);
-                choice.0["secondary"] = pick(&index("Next photo"), 0.74, 0.77);
-                choice.0["supported"]["noul"] = json!(0.71);
+                let board = index("Move board side");
+                let photo = index("Next photo");
+                if intent == "pair" {
+                    choice.0["intent"] = pick("pair", 0.35, 0.38);
+                    choice.0["then"] = pick("activate", 0.68, 0.74);
+                    choice.0["target"] = pick(&board, 0.86, 0.88);
+                    choice.0["secondary"] = pick(&photo, 0.69, 0.73);
+                    choice.0["supported"]["noul"] = json!(0.77);
+                } else {
+                    choice.0["intent"] = pick("activate", 0.36, 0.39);
+                    choice.0["then"] = pick("activate", 0.75, 0.80);
+                    choice.0["target"] = pick(&board, 0.77, 0.80);
+                    choice.0["secondary"] = pick(&photo, 0.74, 0.77);
+                    choice.0["supported"]["noul"] = json!(0.71);
+                }
             } else {
                 choice.0["skill"] = pick("1", 0.98, 0.99);
             }
@@ -1553,7 +1568,7 @@ async fn a_visible_activity_is_not_a_request_to_toggle_its_position() {
                 .map(|(_, n)| *n)
                 .collect::<Vec<_>>(),
             [2, 3],
-            "joined={joined}"
+            "joined={joined} intent={intent}"
         );
     }
     view.labels.remove(0);
