@@ -171,8 +171,9 @@ def matches(name, events, journal, lines, attached, width, world=None, start=Non
     drafts = events.get("drafts", [])
     lab = events.get("threads", [])
     if name == "wake":
-        # Cycle 4 looks at the screen at the first request, not at the wake.
-        return attached and any(s.startswith(("seat: desktop", "seat: look:")) for s in lines)
+        # Cycle 4 reads the desktop at the first request, not at the wake: the
+        # worker's two compositor sockets are the evidence.
+        return attached
     if name == "save":
         return [e for e in drafts if e[0] in ("save", "discard")] == [["save", 1, ""]]
     if name == "write":
@@ -180,9 +181,9 @@ def matches(name, events, journal, lines, attached, width, world=None, start=Non
     if name == "write_done":
         return attached and [e[1] for e in drafts if e[0] == "text"][-1:] == [WRITE_EXPECTED_TEXT]
     if name == "tile":
-        return any(e[0] == "paint" and abs(e[1] - width / 2) <= 6 for e in drafts) and any(
-            r[0] == "place" and r[2] == "done" for r in journal
-        )
+        # Drafts' own repaint at half the width. Cycle 4 journals the attempt
+        # ("try place") but not a window action's outcome.
+        return any(e[0] == "paint" and abs(e[1] - width / 2) <= 6 for e in drafts)
     if name == "find":
         return any(" 2 hits on output" in s for s in lines) and any(
             r[0] == "find" and r[2] == "done" for r in journal
