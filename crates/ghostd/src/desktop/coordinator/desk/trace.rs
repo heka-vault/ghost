@@ -683,6 +683,9 @@ impl Controls for Traced<'_> {
     fn seat_mode(&self) -> bool {
         self.inner.seat_mode()
     }
+    async fn ready(&mut self, within: std::time::Duration) -> Option<Arc<world::Desktop>> {
+        self.inner.ready(within).await
+    }
     async fn seat(&mut self, request: Request) -> Option<SeatReply> {
         if !self.rec.active() {
             return self.inner.seat(request).await;
@@ -913,6 +916,12 @@ mod tests {
         fn cancel(&mut self) {}
         fn seat_mode(&self) -> bool {
             true
+        }
+        async fn ready(&mut self, _: std::time::Duration) -> Option<Arc<world::Desktop>> {
+            Some(Arc::new(world::Desktop {
+                serial: 42,
+                ..Default::default()
+            }))
         }
         fn memory(&mut self) -> Option<&mut memory::Memory> {
             Some(self.memory.get_or_insert_with(|| {
@@ -1440,5 +1449,18 @@ mod tests {
                 .any(|r| r["heard"]["words"] == "Type plainword."),
             "{records:?}"
         );
+    }
+
+    /// The trace's wrapper passes every call through: the seat worker is
+    /// started by `ready` at desktop mode's start, trace on or off.
+    #[tokio::test]
+    async fn the_wrapper_passes_ready_through() {
+        let mut fake = Fake::default();
+        let mut traced = Traced {
+            inner: &mut fake,
+            rec: Recorder::default(),
+        };
+        let ready = traced.ready(std::time::Duration::from_secs(1)).await;
+        assert_eq!(ready.map(|d| d.serial), Some(42));
     }
 }
