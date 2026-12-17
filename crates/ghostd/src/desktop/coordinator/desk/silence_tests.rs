@@ -100,6 +100,14 @@ async fn a_request_ghost_did_not_understand_draws_the_words_it_heard() {
     );
 }
 
+/// The name on its own gets an answer that Ghost is listening.
+#[tokio::test(start_paused = true)]
+async fn the_name_on_its_own_is_answered() {
+    let (seat, _tmp) = session(&["Ghost?", "Exit desktop mode."], world::Desktop::default()).await;
+    let texts: Vec<&str> = seat.drawn.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(texts.contains(&super::queue::LISTENING), "{texts:?}");
+}
+
 /// While a protected field has the keyboard the note says Ghost did not
 /// understand, without the words.
 #[tokio::test(start_paused = true)]

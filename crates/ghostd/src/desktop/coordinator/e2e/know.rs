@@ -224,3 +224,145 @@ pub(super) async fn run(
     let _ = app.kill();
     let _ = app.wait();
 }
+
+/// The pause and resume tests (`desktop::hold`) on what the recogniser
+/// writes, made the way the rig makes it: each line of
+/// `tools/desktop-access/hold/corpus.json` rendered by Kokoro (two voices),
+/// played in real time into the same `commands_with_partials` pipeline the
+/// daemon listens on, read by Parakeet. No compositor. Prints the counts and
+/// every miss; writes `hold.json` into `$GHOST_E2E_OUT` (default /tmp/ghost-e2e).
+#[test]
+#[ignore = "needs the speech models: GHOST_CACHE_DIR"]
+fn pause_and_resume_on_recognized_speech() {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(corpus());
+}
+
+async fn corpus() {
+    use crate::desktop::hold;
+    use crate::wake::{PartialConfig, WakeListener};
+    let out =
+        PathBuf::from(std::env::var("GHOST_E2E_OUT").unwrap_or_else(|_| "/tmp/ghost-e2e".into()));
+    std::fs::create_dir_all(&out).unwrap();
+    // `GHOST_HOLD_CORPUS` names another set (`fresh.json`, written after
+    // the rules were tuned and never used to tune them).
+    let file = std::env::var("GHOST_HOLD_CORPUS").unwrap_or_else(|_| "corpus.json".into());
+    let corpus: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo().join("tools/desktop-access/hold").join(&file)).unwrap(),
+    )
+    .unwrap();
+    let voices: Vec<String> = corpus["voices"]
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["am_michael".into(), "af_heart".into()]);
+    let cache = std::env::var("GHOST_CACHE_DIR").expect("GHOST_CACHE_DIR");
+    let vars = |name: &str| match name {
+        "GHOST_CACHE_DIR" => Some(cache.clone()),
+        "GHOST_ESPEAK_DATA" => std::env::var(name).ok(),
+        _ => None,
+    };
+    let voice = ghost_voice::VoiceSettings::from_vars(vars).unwrap();
+    let parakeet = ghost_infer::Parakeet::load(&voice.parakeet_paths(), voice.stt_threads)
+        .expect("Parakeet")
+        .english_only(voice.stt_english_only);
+    let model: ghost_voice::stt::SharedRecognizer = Arc::new(std::sync::Mutex::new(parakeet));
+    let synth: ghost_voice::tts::SharedSynth = Arc::new(std::sync::Mutex::new(
+        ghost_infer::Kokoro::load(&voice.kokoro_paths()).expect("Kokoro"),
+    ));
+    let utterances = PathBuf::from(
+        std::env::var("GHOST_E2E_UTTERANCES")
+            .unwrap_or_else(|_| "/tmp/ghost-e2e-utterances".into()),
+    );
+    let speaker = ghost_voice::perf::audio::Voice::new(synth, &utterances);
+    let (media, mouth, _ear) = ghost_voice::transport::scripted_media();
+    let input = Arc::new(std::sync::Mutex::new(Some(media.input)));
+    let factory: crate::wake::MediaFactory = Arc::new(move || {
+        input
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| "one capture per run".to_owned())
+    });
+    let stt = {
+        let model = model.clone();
+        Arc::new(move |params| {
+            Box::new(ghost_voice::stt::ParakeetStt::new(
+                model.clone(),
+                None,
+                params,
+                0.0,
+            )) as Box<dyn ghost_voice::frames::Stage>
+        })
+    };
+    let listener = WakeListener::new(Arc::new(voice.clone()), stt, vec![], factory, 0.9, None);
+    {
+        let model = model.clone();
+        listener.set_partial_stt(Some(Arc::new(move |params, config| {
+            Box::new(
+                ghost_voice::stt::ParakeetStt::new(model.clone(), None, params, 0.0)
+                    .with_partials(Some(config)),
+            ) as Box<dyn ghost_voice::frames::Stage>
+        })));
+    }
+    let (mut rx, _partials) = listener
+        .commands_with_partials(PartialConfig::default())
+        .expect("command stream");
+    let mut rows = Vec::new();
+    let mut counts = serde_json::Map::new();
+    for name in &voices {
+        let speaker = speaker.with_voice(name);
+        for (set, test, want) in [
+            ("resume", hold::resumes as fn(&str) -> bool, true),
+            ("talk", hold::resumes, false),
+            ("pause", hold::pauses, true),
+            ("requests", hold::pauses, false),
+        ] {
+            let (mut right, mut total) = (0, 0);
+            for line in corpus[set].as_array().unwrap() {
+                let said = line.as_str().unwrap();
+                let Ok(pcm) = speaker.render(said) else {
+                    eprintln!("hold: no voice {name}");
+                    break;
+                };
+                let mut audio = vec![0i16; 16_000 / 2];
+                audio.extend_from_slice(&trim(&pcm.pcm));
+                audio.extend(std::iter::repeat_n(0i16, 16_000));
+                mouth.say(&audio).await.ok();
+                let mut finals = Vec::new();
+                while let Ok(Some(u)) =
+                    tokio::time::timeout(Duration::from_millis(1500), rx.recv()).await
+                {
+                    finals.push(u.words.to_string());
+                }
+                // A sentence counts as the decision on any of its finals,
+                // as the loop would take each in turn.
+                let decided = finals.iter().any(|f| test(f));
+                total += 1;
+                if decided == want {
+                    right += 1;
+                } else {
+                    eprintln!("hold miss [{name} {set}] said {said:?} heard {finals:?}");
+                }
+                rows.push(json!({"voice": name, "set": set, "said": said, "heard": finals, "decided": decided, "want": want}));
+            }
+            eprintln!("hold [{name}] {set}: {right} of {total} right");
+            counts.insert(
+                format!("{name} {set}"),
+                json!({"right": right, "total": total}),
+            );
+        }
+    }
+    std::fs::write(
+        out.join(format!("hold-{}", file)),
+        serde_json::to_vec_pretty(&json!({"counts": counts, "rows": rows})).unwrap(),
+    )
+    .unwrap();
+}

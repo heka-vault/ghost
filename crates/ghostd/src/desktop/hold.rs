@@ -9,7 +9,7 @@
 //! pause itself is caught before any provider is asked about the words (a hold
 //! utterance and the words after it stay local). This is the local rule the
 //! amendment allows where the decision engine is not there. It is small on
-//! purpose and measured (`docs/benchmarks/2026-12-17-pause-and-resume.md`):
+//! purpose and measured (`docs/benchmarks/2026-12-17-always-know.md`):
 //! the whole utterance must be the request, so a request that merely mentions
 //! waiting or the name goes on to the decision as before.
 //!
@@ -74,6 +74,10 @@ const ABOUT: &[&str] = &[
     "mic",
     "microphone",
 ];
+
+/// How the recogniser bends the name ("Go stop listening"): counted as the
+/// name only before a pause or a resume request.
+const BENT: &[&str] = &["go", "ghosts", "goes", "host", "most", "post"];
 
 /// The words that make a following clause a reason to pause.
 const REASON: &[&str] = &[
@@ -153,7 +157,14 @@ fn pause_verb(w: &[String]) -> Option<usize> {
 /// long and what for. Normalized words (punctuation removed) or raw both work.
 pub fn pauses(text: &str) -> bool {
     let w = words(text);
-    let w = trim(&w, true);
+    let mut w = trim(&w, true);
+    // The recogniser's bent name before a pause ("Go stop listening").
+    if let [first, rest @ ..] = w
+        && BENT.contains(&first.as_str())
+        && pause_verb(rest).is_some()
+    {
+        w = rest;
+    }
     let Some(n) = pause_verb(w) else {
         return false;
     };
@@ -185,8 +196,10 @@ fn resume_request(w: &[String]) -> bool {
     matches!(
         s.as_slice(),
         ["i", "m", "back"]
+            | ["im", "back"]
             | ["i", "am", "back"]
             | ["we", "re", "back"]
+            | ["were", "back"]
             | ["we", "are", "back"]
             | ["back"]
             | ["back", "to", "work"]
@@ -259,10 +272,7 @@ pub fn resumes(raw: &str) -> bool {
     // A name the recogniser bent ("Go, I'm back", "Ghosts, resume") counts
     // only with a request to resume after it.
     if let Some(first) = all.get(i)
-        && matches!(
-            first.as_str(),
-            "go" | "ghosts" | "goes" | "host" | "most" | "post"
-        )
+        && BENT.contains(&first.as_str())
         && resume_request(trim(&all[i + 1..], true))
     {
         return true;
@@ -281,6 +291,8 @@ mod tests {
         for (said, pause) in [
             ("Stop listening.", true),
             ("Ghost, stop listening.", true),
+            ("Go stop listening.", true),
+            ("Go pause the video.", false),
             ("Stop listening for now.", true),
             ("Hang on.", true),
             ("Hang on a sec.", true),
@@ -320,6 +332,7 @@ mod tests {
         for (said, back) in [
             ("Ghost, I'm back.", true),
             ("Ghost I'm back.", true),
+            ("Ghost were back.", true),
             ("Ghost.", true),
             ("Hey Ghost.", true),
             ("Hey Ghost, open the browser.", true),

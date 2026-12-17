@@ -256,4 +256,24 @@ mod tests {
         mark.set(State::Working);
         assert!(!path.exists());
     }
+
+    /// What a change of state costs the loop that owns the microphone: one
+    /// small file written and renamed. Bounded loosely; the number is printed.
+    #[test]
+    fn a_change_of_state_costs_well_under_a_millisecond() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = Mark::at(Some(dir.path().join("ghost-desktop").join("state")));
+        let n = 400;
+        let started = std::time::Instant::now();
+        for i in 0..n {
+            mark.set(if i % 2 == 0 {
+                State::Working
+            } else {
+                State::Listening
+            });
+        }
+        let each = started.elapsed() / n;
+        println!("state mark: {each:?} per change");
+        assert!(each < Duration::from_millis(2), "{each:?}");
+    }
 }

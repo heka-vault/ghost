@@ -7,6 +7,9 @@ use super::super::{
 use super::*;
 use intent::dependency;
 
+/// The answer to the name said on its own.
+pub(super) const LISTENING: &str = "I'm listening.";
+
 fn decision(trace: &mut Trace, kind: &'static str, outcome: Outcome, line: String) {
     trace.kind = kind;
     trace.outcome = Some(outcome);
@@ -968,8 +971,15 @@ impl Desk {
                 }],
             );
         }
-        if words.is_empty() {
-            return (Reply::classified("", Kind::VisibleSuccess), Vec::new());
+        if words.trim().is_empty() {
+            // Only the name ("Ghost?"): say Ghost is listening, rather than
+            // nothing. With no words at all there is nothing to answer.
+            let line = if heard.words.trim().is_empty() {
+                ""
+            } else {
+                LISTENING
+            };
+            return (Reply::classified(line, Kind::Receipt), Vec::new());
         }
         if let Some(answer) = self.point(controls, &words, heard).await {
             return answer;
