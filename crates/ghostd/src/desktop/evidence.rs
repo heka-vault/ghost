@@ -10,9 +10,9 @@
 //! revalidates before every input of its own.
 //!
 //! An entry is usable only for the frame sequence and generation it was
-//! checked against, and only for 100 ms after that frame was produced. A
-//! still screen, a newer unconsumed frame, a scale change, a covering menu
-//! or a moved look-alike is a refusal or a refresh, never an old answer.
+//! checked against. The portal uses a 100 ms freshness window. Ghost's
+//! native seat instead checks the export, its generation and intervening
+//! damage again when it accepts an input.
 //! Needs no accessibility bus.
 
 #[cfg(test)]
@@ -69,6 +69,7 @@ fn now() -> i64 {
 struct Shared {
     map: Mutex<Map<Frame>>,
     capture: Weak<Capture>,
+    scope: watch::Sender<Vec<(u32, Rect)>>,
 }
 
 /// Owns the recorder thread and the OCR task. Hold it beside the Capture it
@@ -89,9 +90,11 @@ impl Recorder {
     /// Start from inside the tokio runtime, with the Capture the screen
     /// observer already holds. Starts one low-priority thread and one task.
     pub fn start(capture: &Arc<Capture>) -> Option<Self> {
+        let (scope, requested) = watch::channel(Vec::new());
         let shared = Arc::new(Shared {
-            map: Mutex::new(Map::default()),
+            map: Mutex::new(Map::for_seat()),
             capture: Arc::downgrade(capture),
+            scope,
         });
         let stop = Arc::new(AtomicBool::new(false));
         let (consumed, watch_consumed) = watch::channel(0u64);
@@ -105,7 +108,7 @@ impl Recorder {
                 thread_shared.map.lock().unwrap().clear(None);
             })
             .ok()?;
-        let ocr = tokio::spawn(read_text(shared.clone(), watch_consumed));
+        let ocr = tokio::spawn(read_text(shared.clone(), watch_consumed, requested));
         Some(Self {
             shared,
             stop,
@@ -194,21 +197,30 @@ fn record(shared: &Shared, stop: &AtomicBool, consumed: &watch::Sender<u64>) {
 /// and single-threaded inside Tesseract. Work already outdated is skipped
 /// before it starts, and a result is attached only to lines whose pixels
 /// have not changed since the frame it read.
-async fn read_text(shared: Arc<Shared>, mut consumed: watch::Receiver<u64>) {
-    let mut indexes: Vec<(u32, Index)> = Vec::new();
+async fn read_text(
+    shared: Arc<Shared>,
+    mut consumed: watch::Receiver<u64>,
+    mut requested: watch::Receiver<Vec<(u32, Rect)>>,
+) {
+    let mut indexes: HashMap<u32, Index> = HashMap::new();
     let mut known = Known::new();
-    // Start after the monitor read last, so a monitor that changes all the
-    // time (a blinking caret, a clock) cannot starve the others.
-    let mut last: Option<u32> = None;
-    while consumed.changed().await.is_ok() {
+    loop {
+        tokio::select! {
+            n = requested.changed() => if n.is_err() { return; },
+            n = consumed.changed() => if n.is_err() { return; },
+        }
         let Some(capture) = shared.capture.upgrade() else {
             return;
         };
-        let mut nodes = capture.nodes();
-        if let Some(at) = last.and_then(|l| nodes.iter().position(|n| *n == l)) {
-            nodes.rotate_left(at + 1);
+        let scope = requested.borrow_and_update().clone();
+        if scope.is_empty() {
+            continue;
         }
-        for node in nodes {
+        indexes.retain(|n, _| capture.nodes().contains(n));
+        for (node, area) in scope {
+            if !requested.borrow().contains(&(node, area)) {
+                break;
+            }
             let Some(obs) = capture.observe(node) else {
                 continue;
             };
@@ -217,50 +229,31 @@ async fn read_text(shared: Arc<Shared>, mut consumed: watch::Receiver<u64>) {
                 sequence: obs.arrival.sequence,
                 pts: obs.arrival.pts,
             };
-            let whole = {
+            {
                 let map = shared.map.lock().unwrap();
-                let Some(whole) = map.bounds(node) else {
+                let Some(bounds) = map.bounds(node) else {
                     continue;
                 };
-                let text_current = map
-                    .snapshot(node, Some(mark), now())
-                    .is_some_and(|s| s.coverage.text == TextCoverage::Current);
-                if text_current
+                if !tiles::contains(bounds, area)
+                    || map.page(node, area) == Some(mark)
                     || map.consumed(node) != Some(mark)
-                    || !map.ocr_wanted(node, mark, whole)
+                    || !map.ocr_wanted(node, mark, area)
                 {
                     continue;
                 }
-                whole
-            };
-            if obs.frame.transform() != 0 {
-                continue;
             }
-            let index = match indexes.iter_mut().position(|(n, _)| *n == node) {
-                Some(i) => &mut indexes[i].1,
-                None => {
-                    indexes.retain(|(n, _)| capture.nodes().contains(n));
-                    indexes.push((node, Index::default()));
-                    &mut indexes.last_mut().unwrap().1
-                }
-            };
-            if read_once(
-                &shared.map,
-                index,
-                &mut known,
-                node,
-                mark,
-                &obs.frame,
-                whole,
-            )
-            .await
-            .is_none()
-            {
-                continue;
+            if obs.frame.transform() == 0 {
+                let _ = read_once(
+                    &shared.map,
+                    indexes.entry(node).or_default(),
+                    &mut known,
+                    node,
+                    mark,
+                    &obs.frame,
+                    area,
+                )
+                .await;
             }
-            last = Some(node);
-            // One job per change notification: newer frames go first.
-            break;
         }
     }
 }
@@ -268,10 +261,7 @@ async fn read_text(shared: Arc<Shared>, mut consumed: watch::Receiver<u64>) {
 /// Control crops already read, by output, place and pixels.
 type Known = HashMap<(u32, Rect, u64), Vec<TextIn>>;
 
-/// One OCR job on one frame: the whole page through the perception index,
-/// then what it left unread (boxed controls, stray lines of glyphs), each
-/// read on its own, and only then both attached, so a Look never sees the
-/// page's text without them.
+/// Read the requested page, then batch the unread control crops within it.
 async fn read_once(
     map: &Mutex<Map<Frame>>,
     index: &mut Index,
@@ -279,9 +269,11 @@ async fn read_once(
     node: u32,
     mark: Mark,
     frame: &Arc<Frame>,
-    whole: Rect,
+    area: Rect,
 ) -> Option<()> {
-    index.update(frame.clone()).await?;
+    let began = std::time::Instant::now();
+    index.update_area(frame.clone(), area).await?;
+    let page_ms = began.elapsed().as_millis();
     let boxes = map.lock().unwrap().boxes(node);
     let lines: Vec<TextIn> = index
         .lines(frame)
@@ -295,6 +287,7 @@ async fn read_once(
     let [fw, _] = frame.size();
     let keyed: Vec<(Rect, u64)> = unread
         .iter()
+        .filter(|&&r| tiles::contains(area, r))
         .map(|&r| (r, tiles::digest(frame.pixels(), fw, r)))
         .collect();
     let missing: Vec<Rect> = keyed
@@ -302,6 +295,8 @@ async fn read_once(
         .filter(|(r, d)| !known.contains_key(&(node, *r, *d)))
         .map(|(r, _)| *r)
         .collect();
+    let crop_count = missing.len();
+    let crop_start = std::time::Instant::now();
     if !missing.is_empty() {
         // What the page found protected stays masked in the crops too.
         let hidden = index.protected(frame).unwrap_or_default().to_vec();
@@ -315,6 +310,12 @@ async fn read_once(
             }
         }
     }
+    if std::env::var_os("GHOST_SEAT_DEBUG").is_some() {
+        eprintln!(
+            "seat: OCR output={node} page_ms={page_ms} crop_ms={} new_crops={crop_count}",
+            crop_start.elapsed().as_millis()
+        );
+    }
     let controls: Vec<(Rect, Vec<TextIn>)> = keyed
         .iter()
         .filter_map(|(r, d)| {
@@ -323,7 +324,7 @@ async fn read_once(
         })
         .collect();
     let mut map = map.lock().unwrap();
-    map.attach_text(node, mark, whole, lines);
+    map.attach_page(node, mark, area, lines);
     // Each crop's words replace only the page's lines they overlap (a line
     // run across a control's edge), never a neighbour the crop's margin
     // touched.
@@ -388,6 +389,15 @@ pub struct Reader {
     shared: Arc<Shared>,
 }
 
+/// Keep reading only while an operation needs these pixels.
+pub struct TextRead<'a>(&'a watch::Sender<Vec<(u32, Rect)>>);
+
+impl Drop for TextRead<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(Vec::new());
+    }
+}
+
 /// A candidate's safe interior mapped through Capture::project, which
 /// revalidated the frame and the Shell's focus and geometry.
 #[derive(Debug, PartialEq)]
@@ -410,6 +420,15 @@ impl Reader {
         })
     }
 
+    pub fn read(&self, scope: &[(u32, Rect)]) -> TextRead<'_> {
+        self.shared.scope.send_replace(scope.to_vec());
+        TextRead(&self.shared.scope)
+    }
+
+    pub fn page(&self, node: u32, area: Rect) -> Option<Mark> {
+        self.shared.map.try_lock().ok()?.page(node, area)
+    }
+
     /// Candidates on one monitor now, or a refusal with none.
     pub fn snapshot(&self, node: u32) -> Option<Snapshot> {
         let latest = self.latest(node);
@@ -418,8 +437,44 @@ impl Reader {
         map.snapshot(node, latest, now())
     }
 
+    /// Keep the candidates, their pixels and the scoped OCR receipt together.
+    pub fn snapshot_frame(
+        &self,
+        node: u32,
+        area: Rect,
+    ) -> Option<(Snapshot, Arc<Frame>, Option<Mark>)> {
+        let latest = self.latest(node);
+        let map = self.shared.map.try_lock().ok()?;
+        Some((
+            map.snapshot(node, latest, now())?,
+            map.image(node)?.clone(),
+            map.page(node, area),
+        ))
+    }
+
+    /// Readings of a page that covered this crop on these exact pixels.
+    pub fn crop_readings(&self, frame: &Arc<Frame>, area: Rect) -> Option<Vec<(Rect, Words)>> {
+        let node = frame.node();
+        let latest = self.latest(node);
+        let map = self.shared.map.try_lock().ok()?;
+        if !Arc::ptr_eq(map.image(node)?, frame) || !map.page_covers(node, area) {
+            return None;
+        }
+        let seen = map.snapshot(node, latest, now())?;
+        seen.usable.ok()?;
+        (!seen.readings_truncated).then_some(seen.readings)
+    }
+
     /// Is this still what I saw? Never blocks behind a frame being consumed.
     pub fn still(&self, ticket: &Ticket) -> Verdict {
+        if self
+            .shared
+            .capture
+            .upgrade()
+            .is_some_and(|capture| capture.behind(ticket.node))
+        {
+            return Verdict::Refresh(Why::Behind);
+        }
         let latest = self.latest(ticket.node);
         match self.shared.map.try_lock() {
             Ok(map) => map.still(ticket, latest, now()),

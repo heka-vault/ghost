@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp "$here"/../{build,*.patch,windows.inc,open.c,ghost.c,ghost.h,protocol.h,drawing.c,xim-locale.c} "$stage"
+cp "$here"/../{build,*.patch,windows.inc,world.inc,open.c,ghost.c,ghost.h,protocol.h,drawing.c,xim-locale.c} "$stage"
 cp -r "$here/../themes" "$stage/"
 base=${GHOST_BASE:-swayfx}
 [[ $base == sway || $base == swayfx ]]

@@ -10,6 +10,9 @@ pub enum WindowTarget {
     /// The last window successfully acted on in this seat generation.
     Referenced,
     Named(String),
+    /// A window by the model's id (`world::Win::id`, a candidate's `id`):
+    /// the compositor's surface identity, checked again before acting.
+    Id(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

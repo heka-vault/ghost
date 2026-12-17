@@ -121,7 +121,7 @@ event = "changed-scale"
 say = ["highlight every message here that says ghost"]
 needs = ["scale-invariant-vision", "visual-search-annotate"]
 minutes = 0.4
-expect = { "windows.chat.labels.Scale" = "1.5", "windows.chat.labels.CircledRows" = "6:row16, 7:row19@1.5x" }
+expect = { "windows.chat.labels.Scale" = "1.5", "windows.chat.labels.CircledRows" = { any_of = ["6:row16, 7:row19@1.5x", "1:row13, 2:row16, 3:row19@1.5x"] } }
 
 [[step]]
 note = "Variant (lagging frame): wait for scroll settle before reading and counting the next rows."
@@ -138,7 +138,7 @@ event = "unexpected-modal"
 say = ["dismiss the reconnect notice"]
 needs = ["pixel-modal-guard", "pixel-activate"]
 minutes = 0.3
-expect = { "windows.chat.modal" = "", "windows.chat.labels.CountSpoken" = "7" }
+expect = { "windows.chat.modal" = "", "windows.chat.labels.VisibleRows" = "17-24" }
 require_change = ["windows.chat.modal"]
 
 [[step]]

@@ -28,15 +28,39 @@ fn reserve(controls: &mut dyn Controls, request: &Request, button: Option<&str>)
         Request::Window(_) | Request::ManageWindow(_) => {
             (Family::Window, Route::Shell, "try place")
         }
-        Request::Launch(_) => (Family::OpenApp, Route::Shell, "try open"),
+        Request::Launch(_) | Request::Open(_) => (Family::OpenApp, Route::Shell, "try open"),
+        Request::Keys { .. } => (Family::EditChange, Route::Keys, "try keys"),
         Request::Find(_) => (Family::Read, Route::Pointer, "try find"),
         Request::Drag(_) => (Family::Activate, Route::Pointer, "try drag"),
         Request::Scroll(_) => (Family::Read, Route::Pointer, "try scroll"),
         Request::Annotate(_) => (Family::Note, Route::Shell, "try annotate"),
         // Observations and the non-interactive preview never take a permit.
-        Request::Look | Request::ActionView(_) | Request::Bubble(_) => return None,
+        Request::Look
+        | Request::LookFocused
+        | Request::LookWindow(_)
+        | Request::ActionView(_)
+        | Request::Bubble(_)
+        | Request::Desktop => {
+            return None;
+        }
+        // Showing the application list sends no input to any window.
+        Request::Apps(_) => (Family::OpenApp, Route::Shell, "show applications"),
     };
     append(controls, family, route, verb, button)
+}
+
+/// An oversized request made no attempt. Its contents may be private.
+pub(super) fn too_long(controls: &mut dyn Controls) -> Option<()> {
+    let memory = controls.memory()?;
+    let mut entry = NewEntry::new(
+        memory.session(),
+        chrono::Utc::now(),
+        Family::Skill,
+        Status::Blocked,
+    );
+    entry.verb = "request too long".into();
+    memory.store()?.record_desktop_action(&entry).ok()?;
+    Some(())
 }
 
 fn append(

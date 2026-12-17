@@ -5,7 +5,7 @@
     "Drag export above review"
   ],
   "family": "move",
-  "pattern": "(?:move|put|drag) (?:the )?(?<item>.+?) (?:before|above) (?:the )?(?<destination>.+?)",
+  "pattern": "(?:move|put|drag) (?:the )?(?<item>.+?) (?:right |just )?(?:before|above) (?:the )?(?<destination>.+?)",
   "slots": [
     "item",
     "destination"

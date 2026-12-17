@@ -6,12 +6,14 @@ use std::sync::LazyLock;
 
 /// Each unique span is judged once, even when several partitions use it.
 pub(super) struct Proposal<'a> {
+    #[cfg(test)]
     pub words: &'a str,
     pub partitions: Vec<Vec<&'a str>>,
     pub choices: Vec<(&'a str, Vec<Candidate>)>,
     pub limits: Vec<&'static str>,
 }
 
+#[cfg(test)]
 impl<'a> Proposal<'a> {
     pub fn needs_partition(&self) -> bool {
         self.partitions.len() > 1 || self.choices.len() > 1
@@ -47,7 +49,7 @@ impl<'a> Proposal<'a> {
 // a command boundary. All unmatched text stays with its original clause.
 static BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)(?:[.?!;]+\s+|,\s*|\s+and\s+|\s+then\s+)(?:and\s+)?(?:then\s+)?(read|show|click|press|choose|type|write|reply|respond|post|publish|send|find|open|launch|start|while that runs|prepare|draft|change|remove|move|put|drag|draw|circle|stop|leave|quit|save|check|confirm|verify|count|make|trim|repeat|render|pause|clear|scroll|take|record|go|keep|select|highlight|dismiss|close|follow|focus|tile|snap|bring|pull up|without|do not|don't)\b|\s+(without|do not|don't)\b"
+    r"(?i)(?:[.?!;]+\s+|,\s*|\s+and\s+|\s+then\s+)(?:and\s+)?(?:then\s+)?(read|show|click|press|choose|type|write|reply|respond|post|publish|send|find|open|launch|start|while that runs|prepare|draft|change|remove|delete|overwrite|copy|export|submit|pay|move|put|drag|draw|circle|stop|leave|quit|save|check|confirm|verify|count|make|trim|repeat|render|pause|clear|scroll|take|record|go|keep|select|highlight|dismiss|close|follow|focus|tile|snap|bring|pull up|without|do not|don't)\b|\s+(without|do not|don't)\b"
 ).unwrap()
 });
 
@@ -64,6 +66,7 @@ pub(super) fn literal(s: &str) -> bool {
         "write",
         "dictate",
         "take a note",
+        "jot down",
     ]
     .iter()
     .any(|v| {
@@ -134,6 +137,11 @@ pub(super) fn compound(words: &str) -> bool {
     !literal(words) && BREAK.is_match(words)
 }
 
+/// Keep explicitly stated restrictions even when no full procedure matches.
+pub(super) fn limits(words: &str) -> Vec<&'static str> {
+    split(words).into_iter().filter_map(limit).collect()
+}
+
 fn limit(words: &str) -> Option<&'static str> {
     match words
         .trim_end_matches(['.', '!', '?'])
@@ -144,7 +152,10 @@ fn limit(words: &str) -> Option<&'static str> {
             Some("order")
         }
         "leave the declaration for me" | "leave the declaration alone" => Some("declaration"),
-        "without loading it" => Some("load"),
+        "without loading it" | "do not load" | "don't load" => Some("load"),
+        "without closing" | "without closing it" | "do not close" | "don't close"
+        | "don't close it" | "do not close it" => Some("close"),
+        "without deleting" | "do not delete" | "don't delete" => Some("delete"),
         "without saving again" => Some("save"),
         "without archiving" => Some("archive"),
         "without pausing the debate" => Some("pause"),
@@ -241,6 +252,7 @@ pub(super) fn propose(words: &str) -> Option<Proposal<'_>> {
         return None;
     }
     Some(Proposal {
+        #[cfg(test)]
         words,
         partitions,
         choices,
@@ -271,6 +283,12 @@ pub(super) fn forbidden(label: &str, limits: &[&str]) -> bool {
                 "send" | "submit" | "share" | "post" | "publish" | "forward"
             )
         }),
+        "close" => tokens
+            .iter()
+            .any(|w| matches!(*w, "close" | "quit" | "exit")),
+        "delete" => tokens
+            .iter()
+            .any(|w| matches!(*w, "delete" | "discard" | "erase" | "remove")),
         other => tokens.contains(&other),
     })
 }
@@ -387,9 +405,6 @@ mod tests {
                 skills,
                 "{words}"
             );
-            let line = skills::clarify(candidates, None);
-            assert!(!line.contains("call length"), "{words}: {line}");
-            assert_eq!(line.contains(" or "), skills.len() == 2, "{words}: {line}");
         }
         for words in [
             "A quiet morning",

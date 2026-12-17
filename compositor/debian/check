@@ -18,4 +18,14 @@ for i in "${!libraries[@]}"; do
     echo "Private ${libraries[i]} verified"
 done
 timeout -k 5s 20s "$prefix/bin/ghost-headless" "$prefix" /usr/bin/python3 -I /usr/share/ghost-desktop/install-client.py
+# The applications a person opens by voice on a fresh install.
+for app in foot gnome-text-editor nautilus gnome-calculator; do
+    command -v "$app" >/dev/null || { echo "missing $app" >&2; exit 1; }
+done
+browser=
+for b in firefox-esr firefox chromium chromium-browser google-chrome-stable google-chrome; do
+    command -v "$b" >/dev/null && { browser=$b; break; }
+done
+[[ -n $browser ]] || { echo 'no browser installed' >&2; exit 1; }
+echo "Applications present: terminal, text editor, files, calculator, browser ($browser)"
 echo 'Pass. The installed compositor supplied a fixture window and frame to its private client.'

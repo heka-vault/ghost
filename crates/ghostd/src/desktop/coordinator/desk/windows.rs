@@ -8,7 +8,7 @@ use super::adapter::{self, Plan, WindowAction, WindowTarget};
 
 fn target(words: &str) -> WindowTarget {
     match normal(words).as_str() {
-        "this" | "this window" | "it" => Focused,
+        "this" | "this window" | "it" | "window" | "current window" | "focused window" => Focused,
         "that" | "that one" | "that window" => Referenced,
         _ => Named(words.to_owned()),
     }
@@ -20,13 +20,23 @@ pub(super) fn refers_back(step: &Bound) -> bool {
 }
 
 fn action(step: &Bound) -> Option<WindowAction> {
-    let w = target(&step.target);
+    let w = match step.binding {
+        Some(snapshot::Binding::Window(id)) => Id(id),
+        Some(snapshot::Binding::Pair(left, right)) => return Some(Pair(Id(left), Id(right))),
+        _ => target(&step.target),
+    };
     if step.op == super::super::skills::Operation::Pair {
         return Some(Pair(w, target(&step.destination)));
     }
     Some(match normal(&step.destination).as_str() {
         "left" | "left half" => Place(w, Placement::Left),
         "right" | "right half" => Place(w, Placement::Right),
+        "top left quarter" => Place(w, Placement::TopLeft),
+        "top right quarter" => Place(w, Placement::TopRight),
+        "bottom left quarter" => Place(w, Placement::BottomLeft),
+        "bottom right quarter" => Place(w, Placement::BottomRight),
+        "whole screen" => Place(w, Placement::Full),
+        "background" => Place(w, Placement::Minimize),
         "front" | "forward" => Place(w, Placement::Front),
         "other monitor" | "other screen" => Place(w, Placement::OtherMonitor),
         "fullscreen" => Fullscreen(w, true),
@@ -37,70 +47,13 @@ fn action(step: &Bound) -> Option<WindowAction> {
     })
 }
 
-/// The single close that can be confirmed, scoped to the window with
-/// visible unsaved work. A new request or a changed surface cancels it.
-pub(super) struct Closing {
-    target: WindowTarget,
-    surface: u64,
-    generation: u64,
-    until: Instant,
-}
-
-impl Closing {
-    pub(super) fn accepts(&self, words: &str) -> bool {
-        use ghost_core::confirmation::{Verdict, classify_confirmation};
-        Instant::now() < self.until && matches!(classify_confirmation(words), Verdict::Affirmative)
-    }
-
-    pub(super) async fn confirm(self, controls: &mut dyn Controls, heard: &Utterance) -> Trace {
-        let mut trace = Trace {
-            kind: "window",
-            endpoint_ns: mono(heard.endpoint),
-            final_ns: mono(heard.recognized),
-            ..Default::default()
-        };
-        let current = adapter::inspect(controls, self.target.clone()).await;
-        if !current.is_some_and(|v| {
-            (v.viewport.surface, v.viewport.generation) == (self.surface, self.generation)
-        }) {
-            trace.outcome = Some(Outcome::Changed);
-            trace.said = "The window changed. I didn't close it.".into();
-            return trace;
-        }
-        execute(controls, Close(self.target), trace).await
-    }
-}
-
-pub(super) async fn manage(
-    desk: &mut Desk,
-    controls: &mut dyn Controls,
-    step: &Bound,
-    mut trace: Trace,
-) -> Trace {
+pub(super) async fn manage(controls: &mut dyn Controls, step: &Bound, mut trace: Trace) -> Trace {
     trace.kind = "window";
     let Some(action) = action(step) else {
         trace.outcome = Some(Outcome::Refused);
-        trace.said = "I didn't change the windows. Where should I put it?".into();
+
         return trace;
     };
-    if let Close(target) = &action
-        && let Some(view) = adapter::inspect(controls, target.clone()).await
-        && view.labels.iter().any(|l| {
-            normal(&l.text.0)
-                .split_whitespace()
-                .any(|word| word == "unsaved")
-        })
-    {
-        desk.closing = Some(Closing {
-            target: target.clone(),
-            surface: view.viewport.surface,
-            generation: view.viewport.generation,
-            until: Instant::now() + HOLD,
-        });
-        trace.outcome = Some(Outcome::Refused);
-        trace.said = "Close with unsaved changes? Say yes.".into();
-        return trace;
-    }
     execute(controls, action, trace).await
 }
 
@@ -112,6 +65,7 @@ async fn execute(controls: &mut dyn Controls, action: WindowAction, mut trace: T
         Fullscreen(_, false) => "Left full screen.".into(),
         Close(_) => "Closed the window.".into(),
     };
+    let can_already_hold = !matches!(action, Close(_));
     let Some(request) = adapter::request(Plan::ManageWindow(action)) else {
         trace.outcome = Some(Outcome::Refused);
         trace.said = "I can't make that window change here. I left the windows alone.".into();
@@ -121,8 +75,18 @@ async fn execute(controls: &mut dyn Controls, action: WindowAction, mut trace: T
         return journal::blocked(trace);
     };
     trace.record(&done);
+    // A model check can verify an existing placement without sending
+    // anything. It has a permit and verification, but no input receipt.
+    // A close and any actual input still require the full ordered proof.
+    let times = done.times;
+    let already = can_already_hold
+        && times.permit_ns != 0
+        && times.verified_ns >= times.permit_ns
+        && times.evidence_ns == 0
+        && times.input_ns == 0
+        && times.fresh_ns == 0;
     trace.said = match done.outcome {
-        Outcome::Verified if super::proof::ordered(&done.times) => line,
+        Outcome::Verified if already || super::proof::ordered(&times) => line,
         Outcome::Unverified if matches!(done.reason, Some(seat::Reason::TooWide(_))) => {
             done.reason.as_ref().map(|r| r.spoken()).unwrap_or_default()
         }
@@ -142,6 +106,25 @@ async fn execute(controls: &mut dyn Controls, action: WindowAction, mut trace: T
 mod tests {
     use super::super::super::skills;
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn already_in_place_needs_no_fictitious_input_stamp() {
+        use super::super::tests::Seat;
+        for (action, input, want) in [
+            (Place(Id(42), Placement::Front), 0, Outcome::Verified),
+            (Place(Id(42), Placement::Front), 2, Outcome::Unverified),
+            (Close(Id(42)), 0, Outcome::Unverified),
+        ] {
+            let mut seat = Seat::default();
+            let mut done = Done::refused(Outcome::Verified);
+            done.times.permit_ns = 1;
+            done.times.input_ns = input;
+            done.times.verified_ns = 3;
+            seat.script.push_back(Some(SeatReply::Done(done)));
+            let trace = execute(&mut seat, action.clone(), Trace::default()).await;
+            assert_eq!(trace.outcome, Some(want), "{action:?} input={input}");
+        }
+    }
+
     #[test]
     fn window_scope_survives_speech_binding() {
         for (words, want) in [

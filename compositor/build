@@ -58,7 +58,7 @@ if [[ -n ${GHOST_COMPOSITOR_SOURCE_DIR:-} ]]; then
 fi
 patch --batch --fuzz=0 -d "$wlr" -p1 <"$here/$scene_patch"
 patch --batch --fuzz=0 -d "$sway" -p1 <"$here/02-$base.patch"
-cp "$here"/{ghost.c,ghost.h,protocol.h,drawing.c,windows.inc} "$sway/sway/"
+cp "$here"/{ghost.c,ghost.h,protocol.h,drawing.c,windows.inc,world.inc} "$sway/sway/"
 common=(--prefix="$prefix" --libdir=lib --wrap-mode=nofallback -Dwerror=false --buildtype=debugoptimized)
 backend=(-Dbackends=[] -Drenderers=[] -Dallocators=[])
 if [[ $base == swayfx ]]; then

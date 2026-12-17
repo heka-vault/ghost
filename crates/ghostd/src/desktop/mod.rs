@@ -35,3 +35,4 @@ pub mod textinput;
 pub mod vision;
 pub mod windows;
 pub mod worker;
+pub mod world;

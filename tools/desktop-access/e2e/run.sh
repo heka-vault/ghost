@@ -28,6 +28,7 @@ slow=${GHOST_E2E_SLOW:-0}
 profile=()
 clicks=20
 scenarios=()
+include_heldout=()
 mode=plan
 print_config=0
 while (($#)); do
@@ -38,6 +39,7 @@ while (($#)); do
     --clicks) clicks=$2; shift ;;
     --render) mode=render; render=$(realpath "$2"); shift ;;
     --print-config) print_config=1 ;;
+    --include-heldout) include_heldout=(--include-heldout) ;;
     --scenarios)
         mode=scenarios
         while (($# > 1)) && [[ $2 != --* ]]; do scenarios+=(--scenario "$2"); shift; done
@@ -153,7 +155,7 @@ fi
 export GHOST_E2E_OUT=$scenario_out
 export GHOST_SEAT_DEBUG_FRAMES=$GHOST_E2E_OUT/frames
 mkdir -p "$GHOST_SEAT_DEBUG_FRAMES"
-python3 -B tools/desktop-access/e2e/score.py plan "$GHOST_E2E_OUT/plan.json" "${scenarios[@]}"
+python3 -B tools/desktop-access/e2e/score.py plan "$GHOST_E2E_OUT/plan.json" "${include_heldout[@]}" "${scenarios[@]}"
 export GHOST_E2E_PLAN=$GHOST_E2E_OUT/plan.json
 commit=$(git rev-parse HEAD)
 python3 -c 'import json,sys; json.dump(dict(date=sys.argv[1], commit=sys.argv[2], jev=sys.argv[3],
@@ -161,9 +163,10 @@ python3 -c 'import json,sys; json.dump(dict(date=sys.argv[1], commit=sys.argv[2]
     "$(date -u +%F)" "$commit" "$([[ $live == 1 ]] && echo "live (TypeSafe direct)" || echo fixture)" "$GHOST_E2E_OUT/run.json"
 "$test" "$name" --exact --ignored --nocapture --test-threads=1 || echo "the run ended with status $?" >&2
 python3 -B tools/desktop-access/e2e/score.py build "$GHOST_E2E_OUT" --commit "$commit" \
-    --ledger "$ledger" --card "$GHOST_E2E_OUT/scorecard.md"
+    "${include_heldout[@]}" --ledger "$ledger" --card "$GHOST_E2E_OUT/scorecard.md"
 if (("${#scenarios[@]}" == 0)); then
     python3 -B tools/desktop-access/e2e/rough_edges.py \
+        "${include_heldout[@]}" \
         --scorecard "$GHOST_E2E_OUT/scorecard.md" \
         --ledger "$ledger/skydive-real.jsonl"
 fi

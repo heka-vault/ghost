@@ -10,7 +10,7 @@ else
     work=$(mktemp -d)
 fi
 trap 'rm -rf "$work"' EXIT
-cp "$here"/../{build,*.patch,ghost.c,ghost.h,protocol.h,drawing.c,windows.inc,open.c,xim-locale.c} "$work"
+cp "$here"/../{build,*.patch,ghost.c,ghost.h,protocol.h,drawing.c,windows.inc,world.inc,open.c,xim-locale.c} "$work"
 cp -r "$here/../themes" "$work/"
 base=${GHOST_BASE:-swayfx}
 [[ $base == sway || $base == swayfx ]]

@@ -4,7 +4,7 @@
     "Put the browser and the terminal side by side"
   ],
   "family": "window",
-  "pattern": "(?:put|place|tile|arrange) (?:the )?(?<first>[\\w-]+)(?: window)? and (?:the )?(?<second>[\\w-]+)(?: window)? side by side",
+  "pattern": "(?:put|place|tile|arrange) (?:the )?(?<first>[\\w-]+)(?: window)? and (?:the )?(?<second>[\\w-]+)(?: window)? (?:side by side|next to each other)",
   "slots": [
     "first",
     "second"

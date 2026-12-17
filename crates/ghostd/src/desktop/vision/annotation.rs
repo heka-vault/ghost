@@ -303,7 +303,7 @@ fn line_width(text: &str) -> u32 {
 
 /// Check the live clean frame again before drawing.
 pub fn ready(before: &Frame, current: &Frame, placement: &Placement, origin: [i32; 2]) -> bool {
-    verify(before, current, placement, origin) && label_unchanged(before, current, placement.label)
+    fits(before, current, placement, origin) && label_unchanged(before, current, placement.label)
 }
 
 fn paired_mapping(before: &Frame, after: &Frame, p: &Placement) -> bool {
@@ -339,10 +339,8 @@ fn label_unchanged(before: &Frame, current: &Frame, [x, y, w, h]: Rect) -> bool 
     })
 }
 
-/// The paired export excludes Ghost's overlay. Combine the compositor's
-/// same-commit receipt with the clean patch, the subject bounds, and the
-/// conservative envelope of the exact caption that the worker requested.
-pub fn verify(before: &Frame, after: &Frame, placement: &Placement, origin: [i32; 2]) -> bool {
+/// Before input, leave enough room for the renderer's conservative text extent.
+fn fits(before: &Frame, after: &Frame, placement: &Placement, origin: [i32; 2]) -> bool {
     if !paired_mapping(before, after, placement) {
         return false;
     }
@@ -383,6 +381,28 @@ pub fn verify(before: &Frame, after: &Frame, placement: &Placement, origin: [i32
         && !overlaps(placement.subject, envelope)
         && plane.subject(placement.label) == Some(placement.subject)
         && plane.flat(placement.footprint).is_some()
+}
+
+/// Confirm the actual ink from the compositor on the paired export with
+/// the same mapping and subject. The plain pixels still show the space
+/// occupied by the annotation, prior to compositing it.
+pub fn verify(before: &Frame, after: &Frame, placement: &Placement, ink: [u32; 4]) -> bool {
+    if !paired_mapping(before, after, placement)
+        || !contains(placement.footprint, ink)
+        || overlaps(placement.subject, ink)
+    {
+        return false;
+    }
+    let window = placement.view.rect.map(u32::from);
+    let protected = perception::masks(after, window);
+    let plane = Plane {
+        frame: after,
+        window,
+        masks: &protected,
+    };
+    label_unchanged(before, after, placement.label)
+        && plane.subject(placement.label) == Some(placement.subject)
+        && plane.flat(ink).is_some()
 }
 
 #[cfg(test)]

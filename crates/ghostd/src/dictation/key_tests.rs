@@ -12,14 +12,23 @@ use ghost_voice::stt::Recognizer;
 use super::*;
 
 /// 20 ms frames, loud while `talking` is set and silent otherwise.
+/// When `scripted` is present, frames come deterministically from the channel
+/// instead of wall-clock sleeps so tests cannot race under CPU load.
 struct Mic {
     talking: Arc<AtomicBool>,
     frames: Option<usize>,
+    scripted: Option<tokio::sync::mpsc::UnboundedReceiver<Audio>>,
+    taken: Arc<AtomicUsize>,
 }
 
 #[async_trait]
 impl MediaIn for Mic {
     async fn next_frame(&mut self) -> Option<Audio> {
+        if let Some(rx) = self.scripted.as_mut() {
+            let frame = rx.recv().await?;
+            self.taken.fetch_add(1, Ordering::SeqCst);
+            return Some(frame);
+        }
         if let Some(left) = self.frames.as_mut() {
             if *left == 0 {
                 return None;
@@ -32,6 +41,7 @@ impl MediaIn for Mic {
         } else {
             0
         };
+        self.taken.fetch_add(1, Ordering::SeqCst);
         Some(Audio::new(vec![v; 320], RATE))
     }
 }
@@ -76,6 +86,8 @@ struct Host {
     model: SharedRecognizer,
     talking: Arc<AtomicBool>,
     frames: Option<usize>,
+    scripted: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Audio>>>,
+    taken: Arc<AtomicUsize>,
     pieces: bool,
     into: DictationInto,
 }
@@ -97,6 +109,8 @@ impl super::Host for Host {
         Ok(Box::new(Mic {
             talking: self.talking.clone(),
             frames: self.frames,
+            scripted: self.scripted.lock().unwrap().take(),
+            taken: self.taken.clone(),
         }))
     }
     fn recognizer(&self) -> Option<SharedRecognizer> {
@@ -266,6 +280,8 @@ struct World {
     escape: Arc<Esc>,
     host: Arc<Host>,
     talking: Arc<AtomicBool>,
+    feed: Option<tokio::sync::mpsc::UnboundedSender<Audio>>,
+    taken: Arc<AtomicUsize>,
     reads: Arc<AtomicUsize>,
     typed: Arc<Typed>,
     tidy: Arc<Tidy>,
@@ -275,9 +291,20 @@ struct World {
     keyboard: Arc<Keyboard>,
 }
 
+impl World {
+    fn push_frames(&self, loud: bool, count: usize) {
+        let tx = self.feed.as_ref().expect("scripted mic enabled");
+        let v = if loud { 4000 } else { 0 };
+        for _ in 0..count {
+            tx.send(Audio::new(vec![v; 320], RATE)).unwrap();
+        }
+    }
+}
+
 struct Setup {
     texts: Vec<&'static str>,
     pieces: bool,
+    scripted: bool,
     fail_typing: bool,
     fail_before_keys: bool,
     tidy: Option<&'static str>,
@@ -294,6 +321,7 @@ impl Default for Setup {
         Self {
             texts: vec!["Hello there."],
             pieces: false,
+            scripted: false,
             fail_typing: false,
             fail_before_keys: false,
             tidy: None,
@@ -334,6 +362,13 @@ impl Esc {
 
 fn world(s: Setup) -> World {
     let talking = Arc::new(AtomicBool::new(true));
+    let taken = Arc::new(AtomicUsize::new(0));
+    let (feed, scripted) = if s.scripted {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
     let reads = Arc::new(AtomicUsize::new(0));
     let model: SharedRecognizer = Arc::new(Mutex::new(Reader {
         texts: Mutex::new(s.texts),
@@ -344,6 +379,8 @@ fn world(s: Setup) -> World {
         model,
         talking: talking.clone(),
         frames: s.frames,
+        scripted: Mutex::new(scripted),
+        taken: taken.clone(),
         pieces: s.pieces,
         into: s.into,
     });
@@ -385,6 +422,8 @@ fn world(s: Setup) -> World {
         escape,
         host,
         talking,
+        feed,
+        taken,
         reads,
         typed,
         tidy,
@@ -1085,20 +1124,29 @@ async fn into_ghosts_window_nothing_is_typed_and_the_tidied_text_is_ready_to_cop
 
 #[tokio::test]
 async fn pieces_are_read_at_pauses_while_speaking_and_shown_live() {
+    // Deterministic frame feeder: each frame is 20 ms (320 samples at 16 kHz).
+    // PIECE_MIN is 600 ms (30 frames) and DICTATION_PARTIALS.first_secs is 800 ms
+    // (40 frames), so pushing 32 loud + 3 quiet frames (35 frames = 700 ms) cuts
+    // each piece cleanly without partials ever consuming a reader text and without
+    // wall-clock sleep pacing races on a loaded machine.
     let w = world(Setup {
         texts: vec!["First part.", "Second part.", "The end."],
         pieces: true,
+        scripted: true,
         ..Setup::default()
     });
+    // `acquire()` reads one initial frame before entering `record()`.
+    w.push_frames(true, 1);
     w.d.start_key().await;
-    // Speak, pause, speak, pause: two pieces read while recording goes on.
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    w.talking.store(false, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    w.talking.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    w.talking.store(false, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // Piece 1: 31 more loud frames (32 total with initial frame) + 3 quiet frames.
+    w.push_frames(true, 31);
+    w.push_frames(false, 3);
+    settle(|| w.reads.load(Ordering::SeqCst) == 1).await;
+
+    // Piece 2: 32 loud frames + 3 quiet frames.
+    w.push_frames(true, 32);
+    w.push_frames(false, 3);
     settle(|| w.reads.load(Ordering::SeqCst) == 2).await;
     assert_eq!(
         w.d.state(),
@@ -1114,9 +1162,14 @@ async fn pieces_are_read_at_pauses_while_speaking_and_shown_live() {
             .any(|v| v.text.as_deref() == Some("First part. Second part."))
     })
     .await;
-    // The rest is read at the end.
-    w.talking.store(true, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Let LEVEL_EVERY elapse before the trailing speech frames so a non-zero live
+    // level is emitted regardless of how fast the first two pieces ran.
+    tokio::time::sleep(LEVEL_EVERY + Duration::from_millis(10)).await;
+    let before_tail = w.taken.load(Ordering::SeqCst);
+    w.push_frames(true, 10);
+    settle(|| w.taken.load(Ordering::SeqCst) >= before_tail + 10).await;
+
     let v = w.d.stop().await;
     assert_eq!(outcome(&v).0, DictationOutcome::Typed);
     assert_eq!(

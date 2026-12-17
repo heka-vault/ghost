@@ -362,6 +362,104 @@ impl Desk {
     }
 }
 
+/// What a refused gesture needs to be carried onto a newer view of the
+/// same window: the old view, where its subject was, and where the
+/// window's content started.
+pub(super) struct Seen {
+    view: Viewport,
+    origin: [i32; 2],
+    subject: Option<[u16; 4]>,
+}
+
+impl Desk {
+    /// The cached view a gesture is about to consume, for a second try.
+    pub(super) fn seen_for(&self, view: Viewport, label: Option<&str>) -> Option<Seen> {
+        let seen = self.action_view.as_ref().filter(|s| s.key == view)?;
+        Some(Seen {
+            view,
+            origin: seen.surface_origin,
+            subject: label.and_then(|l| label_rect(&seen.labels, l)),
+        })
+    }
+
+    /// Look again at the same window (by its surface, never by name) and
+    /// move a refused drag onto the new view: the press follows its
+    /// subject's label, everything else follows the window. None when the
+    /// window or its subject is gone, or the gesture no longer fits.
+    pub(super) async fn drag_again(
+        &mut self,
+        seen: &Seen,
+        action: &DragAction,
+    ) -> Option<DragAction> {
+        let fresh = self
+            .action_view(WindowTarget::Id(seen.view.surface))
+            .await?;
+        let moved = shift_of(seen.origin, fresh.surface_origin);
+        let subject = label_rect(&fresh.labels, &action.label)?;
+        let lifted = seen.subject.map(|old| {
+            [
+                i32::from(subject[0]) - i32::from(old[0]),
+                i32::from(subject[1]) - i32::from(old[1]),
+            ]
+        })?;
+        let mut path = Vec::with_capacity(action.path.len());
+        for (i, p) in action.path.iter().enumerate() {
+            path.push(shifted(
+                *p,
+                if i == 0 { lifted } else { moved },
+                fresh.viewport.rect,
+            )?);
+        }
+        let effect = match &action.effect {
+            DragEffect::Inside([x, y, w, h]) => {
+                let [x, y] = shifted([*x, *y], moved, fresh.viewport.rect)?;
+                DragEffect::Inside([x, y, *w, *h])
+            }
+            other => other.clone(),
+        };
+        Some(DragAction {
+            view: fresh.viewport,
+            path,
+            effect,
+            ..action.clone()
+        })
+    }
+
+    /// The same for a page of scrolling: the region and the wheel's place
+    /// follow the window.
+    pub(super) async fn scroll_again(
+        &mut self,
+        seen: &Seen,
+        action: &ScrollPage,
+    ) -> Option<ScrollPage> {
+        let fresh = self
+            .action_view(WindowTarget::Id(seen.view.surface))
+            .await?;
+        let moved = shift_of(seen.origin, fresh.surface_origin);
+        let [x, y, w, h] = action.region;
+        let [x, y] = shifted([x, y], moved, fresh.viewport.rect)?;
+        Some(ScrollPage {
+            view: fresh.viewport,
+            region: [x, y, w, h],
+            pointer: shifted(action.pointer, moved, fresh.viewport.rect)?,
+            ..action.clone()
+        })
+    }
+}
+
+fn shift_of(old: [i32; 2], new: [i32; 2]) -> [i32; 2] {
+    [new[0] - old[0], new[1] - old[1]]
+}
+
+/// A buffer pixel moved by `by`, still inside `within`.
+fn shifted([x, y]: [u16; 2], by: [i32; 2], within: [u16; 4]) -> Option<[u16; 2]> {
+    let p = [
+        u16::try_from(i32::from(x) + by[0]).ok()?,
+        u16::try_from(i32::from(y) + by[1]).ok()?,
+    ];
+    point_in(within, p).then_some(p)
+}
+
 fn pointer_failure(e: Failure, times: Times) -> Done {
     match e {
         Failure::Uncertain => uncertain(times),
@@ -448,5 +546,29 @@ fn effect_holds(
             let above = matches!(effect, DragEffect::Above(_));
             Some(same_column && if above { y + h <= ay } else { ay + ah <= y })
         }
+    }
+}
+
+#[cfg(test)]
+mod moved_tests {
+    use super::*;
+
+    #[test]
+    fn a_gesture_follows_its_window_and_stays_inside_it() {
+        let rect = [100, 100, 400, 300];
+        for (case, p, by, expected) in [
+            ("unmoved", [150, 150], [0, 0], Some([150, 150])),
+            (
+                "window moved right",
+                [150, 150],
+                [40, -10],
+                Some([190, 140]),
+            ),
+            ("pushed outside", [490, 150], [40, 0], None),
+            ("negative", [5, 5], [-10, 0], None),
+        ] {
+            assert_eq!(shifted(p, by, rect), expected, "{case}");
+        }
+        assert_eq!(shift_of([10, 20], [50, 10]), [40, -10]);
     }
 }

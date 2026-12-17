@@ -5,7 +5,7 @@
     "Drag the refund card into Review"
   ],
   "family": "move",
-  "pattern": "(?:move|put|drag) (?:the )?(?<item>.+?) card (?:in|into|to) (?:the )?(?<destination>[\\w ]+?)",
+  "pattern": "(?:move|put|drag|slide) (?:the )?(?<item>.+?) card (?:over )?(?:in|into|to) (?:the )?(?<destination>[\\w ]+?)",
   "slots": [
     "item",
     "destination"

@@ -138,14 +138,21 @@ pub fn default_search_dirs(env: &XdgEnv) -> Vec<SearchDir> {
         push(source, app_dir);
     }
 
-    push(
-        EntrySource::Flatpak,
-        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
-    );
-    push(
-        EntrySource::Snap,
-        PathBuf::from("/var/lib/snapd/desktop/applications"),
-    );
+    // The system's Flatpak and Snap exports only when the session did not
+    // say where its applications are: an explicit XDG_DATA_DIRS is the
+    // whole list (a distribution's own sets them in it already; Ghost's
+    // disposable sessions set a private catalog).
+    let explicit = env.xdg_data_dirs.as_ref().is_some_and(|v| !v.is_empty());
+    if !explicit {
+        push(
+            EntrySource::Flatpak,
+            PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+        );
+        push(
+            EntrySource::Snap,
+            PathBuf::from("/var/lib/snapd/desktop/applications"),
+        );
+    }
 
     dirs
 }
@@ -193,6 +200,12 @@ pub struct AppEntry {
     pub working_dir: Option<PathBuf>,
     pub startup_wm_class: Option<String>,
     pub terminal: bool,
+    /// `Keywords`, localized, for finding the entry by what it does.
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// `Categories` ("Utility;Calculator;"), for kinds of application.
+    #[serde(default)]
+    pub categories: Vec<String>,
 }
 
 impl fmt::Debug for AppEntry {
@@ -645,6 +658,20 @@ pub fn parse_desktop_entry(
         .map(unescape_desktop_string)
         .filter(|v| !v.is_empty() && !v.chars().any(char::is_control));
     let terminal = parse_bool(keys.get("Terminal").copied());
+    let list = |raw: Option<&str>, most: usize| -> Vec<String> {
+        raw.map(unescape_desktop_string)
+            .unwrap_or_default()
+            .split(';')
+            .map(|v| sanitize_spoken(v, 64))
+            .filter(|v| !v.is_empty())
+            .take(most)
+            .collect()
+    };
+    let keywords = list(
+        localized_key(&keys, "Keywords", options.locale.as_deref()),
+        32,
+    );
+    let categories = list(keys.get("Categories").copied(), 16);
 
     Some(AppEntry {
         desktop_id: desktop_id.to_owned(),
@@ -656,6 +683,8 @@ pub fn parse_desktop_entry(
         working_dir,
         startup_wm_class,
         terminal,
+        keywords,
+        categories,
     })
 }
 

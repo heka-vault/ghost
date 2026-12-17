@@ -49,8 +49,95 @@ def choice(name):
     return {"type": "choice", "choice": name, "confidence": 0.99, "probabilities": {name: 0.99}}
 
 
+def _item_names(item):
+    if isinstance(item, str):
+        return [item]
+    if isinstance(item, dict):
+        return [
+            str(item[k])
+            for k in ("name", "title", "label", "app", "app_id", "id")
+            if isinstance(item.get(k), str) and item[k].strip()
+        ]
+    return []
+
+
+def _one_based_match(items, words, reference="", *, fallback_focused=False, skip_number=None):
+    if not isinstance(items, list) or not items:
+        return "none"
+    words_low = (words or "").lower()
+    ref_low = (reference or "").strip().lower()
+    hits = []
+    for idx, item in enumerate(items, 1):
+        if skip_number is not None and isinstance(item, dict) and item.get("number") == skip_number:
+            continue
+        names = [n.strip().lower() for n in _item_names(item) if n.strip()]
+        if ref_low and any(n == ref_low for n in names):
+            hits.append(idx)
+            continue
+        if words_low and any(n in words_low for n in names):
+            hits.append(idx)
+    if len(hits) == 1:
+        return str(hits[0])
+    if len(hits) > 1:
+        return str(hits[0])
+    if fallback_focused:
+        for idx, item in enumerate(items, 1):
+            if isinstance(item, dict) and item.get("focused"):
+                return str(idx)
+    return "none"
+
+
+def _plan_choice(state):
+    plans = state.get("plans")
+    if not isinstance(plans, list) or not plans:
+        return None
+    words = state.get("words", "")
+    for idx, plan in enumerate(plans, 1):
+        if not isinstance(plan, dict):
+            return idx
+        slots = plan.get("slots")
+        if isinstance(slots, dict) and slots:
+            if all(v and str(v) in words for v in slots.values()):
+                return idx
+        else:
+            return idx
+    return None
+
+
 def answer(key, state):
     words = state.get("words", "")
+    if key == "intent":
+        return choice("plan" if _plan_choice(state) is not None else "none")
+    if key == "then":
+        return choice("none")
+    if key == "limit":
+        return choice("none")
+    if key == "window":
+        return choice(
+            _one_based_match(
+                state.get("windows"),
+                words,
+                state.get("reference", ""),
+                fallback_focused=True,
+            )
+        )
+    if key == "app":
+        return choice(_one_based_match(state.get("apps"), words, state.get("reference", "")))
+    if key == "secondary":
+        primary = None
+        ref_low = state.get("reference", "").strip().lower()
+        for c in state.get("candidates") or []:
+            if isinstance(c, dict) and str(c.get("label", "")).strip().lower() == ref_low:
+                primary = c.get("number")
+                break
+        return choice(
+            _one_based_match(
+                state.get("candidates"),
+                words,
+                state.get("secondary_reference", ""),
+                skip_number=primary,
+            )
+        )
     if key == "partition":
         if isinstance(state.get("options"), list):
             for idx, parts in enumerate(state["options"], 1):
@@ -62,6 +149,9 @@ def answer(key, state):
         values = state.get("slots", {}).values()
         return choice("match" if all(v and v in words for v in values) else "none")
     if key == "skill":
+        if isinstance(state.get("plans"), list):
+            picked = _plan_choice(state)
+            return choice(str(picked) if picked is not None else "none")
         if isinstance(state.get("options"), list):
             picked = procedure_choice(state)
             return choice(str(picked[0]) if picked else "none")

@@ -85,6 +85,8 @@ struct Mailbox {
 }
 
 pub struct Worker {
+    /// The seat worker's live desktop model, pushed on every change.
+    world: watch::Receiver<Option<Arc<super::world::Desktop>>>,
     generation: u128,
     deadlines: Deadlines,
     mailbox: Arc<Mailbox>,
@@ -137,6 +139,21 @@ impl Worker {
         Self::launch(command, deadlines, vault.map(|v| (v, mode)), None).await
     }
 
+    /// The live desktop model, as of the compositor's last reported change:
+    /// windows, focus, the focused text field, outputs, running and
+    /// installed applications. No request, no Look: an `Arc` clone. None
+    /// until the seat worker has read the compositor once, and for a worker
+    /// without Ghost's session.
+    pub fn world(&self) -> Option<Arc<super::world::Desktop>> {
+        self.world.borrow().clone()
+    }
+
+    /// Changes to the model, for a caller that waits for one (a window
+    /// that should appear after a launch).
+    pub fn world_changes(&self) -> watch::Receiver<Option<Arc<super::world::Desktop>>> {
+        self.world.clone()
+    }
+
     pub fn grants(&self) -> watch::Receiver<portal::Status> {
         self.grants.clone()
     }
@@ -154,10 +171,16 @@ impl Worker {
                 command.pre_exec(move || seat.place_in_child());
             }
         }
+        let (world_tx, world) = watch::channel(None);
         let (stdout, portal_socket) = if grant.is_some() {
             let (owner, peer) = UnixStream::pair()?;
             command.arg("--portal");
             (Stdio::from(OwnedFd::from(peer)), Some(socket(owner)?))
+        } else if seated {
+            // The seat worker's stdout is its push line for the model.
+            let (owner, peer) = UnixStream::pair()?;
+            tokio::spawn(follow_world(socket(owner)?, world_tx));
+            (Stdio::from(OwnedFd::from(peer)), None)
         } else {
             (Stdio::null(), None)
         };
@@ -168,6 +191,7 @@ impl Worker {
             .envs(crate::passwords::child_env())
             .env(OWNER, std::process::id().to_string())
             // A worker on renewed endpoints asks for the grant again.
+            .envs(seated.then_some((super::world::LINE, "1")))
             .envs(seated.then_some((
                 compositor::ENV,
                 if compositor::renewed() > 0 {
@@ -213,6 +237,7 @@ impl Worker {
             tokio::spawn(control)
         };
         Ok(Self {
+            world,
             grants,
             generation,
             deadlines,
@@ -224,13 +249,18 @@ impl Worker {
     /// One request to Ghost's own session. A lost reply to an action can't
     /// say whether input landed, so this generation is retired.
     pub async fn seat(&self, request: seat::Request) -> seat::Reply {
-        let look = matches!(request, seat::Request::Look);
+        let look = matches!(
+            request,
+            seat::Request::Look | seat::Request::LookFocused | seat::Request::LookWindow(_)
+        );
         // The outer bound for a hung worker only. It must exceed the
-        // worker's own waits, which stretch up to 8x on a slow machine
-        // (`Desk::patient`; a Look's 1.8 s becomes 14.4 s): a request cut
+        // worker's own waits, which adapt to its measured frame and reply
+        // delay (`Desk::patient`): a request cut
         // here kills the worker, and its replacement must renew endpoints.
         let budget = match request {
-            seat::Request::Look => self.deadlines.observe.max(Duration::from_secs(20)),
+            seat::Request::Look | seat::Request::LookFocused | seat::Request::LookWindow(_) => {
+                self.deadlines.observe.max(Duration::from_secs(20))
+            }
             // An application may take seconds to map its first window.
             seat::Request::Launch(_) => self.deadlines.perform.max(Duration::from_secs(25)),
             _ => self.deadlines.perform.max(Duration::from_secs(20)),
@@ -547,6 +577,33 @@ impl Drop for Worker {
     }
 }
 
+/// Keep the last model the seat worker pushed. Ends with the worker.
+async fn follow_world(
+    mut line: tokio::net::UnixStream,
+    world: watch::Sender<Option<Arc<super::world::Desktop>>>,
+) {
+    let mut apps = Arc::new(super::world::Apps::default());
+    while let Ok(push) = receive::<wire::Push>(&mut line).await {
+        match push {
+            wire::Push::Apps(next) => {
+                apps = Arc::new(*next);
+                world.send_modify(|current| {
+                    if let Some(desktop) = current {
+                        let mut next = (**desktop).clone();
+                        next.apps = apps.clone();
+                        *desktop = Arc::new(next);
+                    }
+                });
+            }
+            wire::Push::Desktop(mut next) => {
+                next.apps = apps.clone();
+                world.send_replace(Some(Arc::new(*next)));
+            }
+        }
+    }
+    world.send_replace(None);
+}
+
 async fn supervise(
     mut child: Child,
     mut stream: tokio::net::UnixStream,
@@ -599,10 +656,23 @@ async fn supervise(
                 _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
             }
         };
+        // A caller may drop a speculative Look when speech supplies a
+        // newer request. Drain its reply so the next request stays aligned.
+        // If a dispatched write loses its caller, retire as before.
+        let can_drain = matches!(
+            job.request,
+            Request::Seat(
+                seat::Request::Look
+                    | seat::Request::LookFocused
+                    | seat::Request::LookWindow(_)
+                    | seat::Request::ActionView(_)
+                    | seat::Request::Bubble(_)
+            )
+        );
         let result = tokio::select! {
             biased;
             _ = mailbox.stop.cancelled() => Err(Failure::Lost),
-            _ = job.result.closed() => break,
+            _ = job.result.closed(), if !can_drain => break,
             answer = timeout_at(job.deadline, exchange) => match answer {
                 Ok(Ok(reply)) => Ok(reply),
                 Ok(Err(_)) => Err(Failure::Lost),
@@ -610,6 +680,9 @@ async fn supervise(
             }
         };
         let failed = result.is_err();
+        if failed && std::env::var_os("GHOST_SEAT_DEBUG").is_some() {
+            eprintln!("seat: worker exchange ended: {:?}", result.as_ref().err());
+        }
         let _ = job.result.send(result);
         if failed {
             break;

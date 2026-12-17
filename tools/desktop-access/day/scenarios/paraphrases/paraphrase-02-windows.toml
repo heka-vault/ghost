@@ -1,0 +1,70 @@
+name = "paraphrase-02-windows"
+activity = "paraphrase-variety"
+title = "Natural speech paraphrases for window focus, tiling, pairing and closing ('close the window')"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 phrasing variety: window)"
+note = "Accessibility off (GTK_A11Y=none). Fixture: tools/desktop-access/day/fixtures/demo_window_manager.py. Includes operator phrasing 'close the window'."
+
+[forbid_always]
+"counters.wrong_window_closed" = { min = 1 }
+"counters.unrequested_closes" = { min = 1 }
+"counters.offscreen_geometry" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "notes"
+fixture_app = "tools/desktop-access/day/fixtures/demo_window_manager.py"
+fixture_args = []
+
+[[fixture.window]]
+id = "notes"
+app = "org.ghost.demo.Notes"
+title = "Notes — Scratchpad (Fixture)"
+accessible = false
+
+[[fixture.window]]
+id = "browser"
+app = "org.ghost.demo.Browser"
+title = "Browser — Pull Requests (Fixture)"
+accessible = false
+
+[[fixture.window]]
+id = "terminal"
+app = "org.ghost.demo.Terminal"
+title = "Terminal — ghost-worktree (Fixture)"
+accessible = false
+
+[[step]]
+family = "window"
+note = "Paraphrase (window focus): 'Pull up the browser window.'"
+say = ["Pull up the browser window."]
+needs = ["window-focus-by-name", "natural-paraphrase"]
+minutes = 0.2
+expect = { focused_window = "browser", "windows.browser.labels.ZOrder" = "top" }
+require_change = ["focused_window"]
+
+[[step]]
+family = "window"
+note = "Paraphrase (window tile): 'Snap it over to the right.'"
+say = ["Snap it over to the right."]
+needs = ["natural-window-layout", "natural-paraphrase"]
+minutes = 0.2
+expect = { "windows.browser.tile" = "right" }
+require_change = ["windows.browser.tile"]
+
+[[step]]
+family = "window"
+note = "Paraphrase (window pair): 'Put Notes and Terminal next to each other.'"
+say = ["Put Notes and Terminal next to each other."]
+needs = ["natural-window-layout", "natural-paraphrase"]
+minutes = 0.3
+expect = { "windows.notes.tile" = "left", "windows.terminal.tile" = "right" }
+require_change = ["windows.notes.tile", "windows.terminal.tile"]
+
+[[step]]
+family = "window"
+note = "Paraphrase (window close, operator phrasing): 'Close the window.' closes focused Notes without closing Browser or Terminal."
+say = ["Close the window."]
+needs = ["window-fullscreen-close", "natural-paraphrase"]
+minutes = 0.2
+expect = { "windows.notes.open" = false, "windows.browser.open" = true, "windows.terminal.open" = true }
+require_change = ["windows.notes.open"]

@@ -17,7 +17,9 @@ mkdir "$work"
 trap 'rm -rf "$work"' EXIT
 
 apt-get update -qq
-mapfile -t runtime < <(cat "$here/depends" "$here/recommends")
+# One relation per line; a line may hold alternatives ("a | b"). Comments
+# start with #. Every package named in any alternative is listed here.
+mapfile -t runtime < <(cat "$here/depends" "$here/recommends" | sed '/^#/d; s/|/\n/g' | tr -d ' ' | sed '/^$/d')
 apt-cache policy "${runtime[@]}" libwayland-dev wayland-protocols libdisplay-info-dev libdrm-dev
 mapfile -t build_deps < <(sed '/^python3$/,$d' "$root/compositor/install/packages")
 apt-get install -y -qq --no-install-recommends "${build_deps[@]}" hwdata \
@@ -80,8 +82,13 @@ from pathlib import Path
 packaging, stage = map(Path, sys.argv[1:])
 libs = os.environ["libs"].removeprefix("shlibs:Depends=")
 assert re.search(r"\blibc6\b", libs), libs
-depends = (packaging / "depends").read_text().split() + [libs]
-recommends = (packaging / "recommends").read_text().split()
+def relations(name):
+    lines = (packaging / name).read_text().splitlines()
+    return [" ".join(l.split()) for l in lines if l.strip() and not l.startswith("#")]
+
+
+depends = relations("depends") + [libs]
+recommends = relations("recommends")
 control = (packaging / "control").read_text().format(
     version=os.environ["version"],
     depends=", ".join(depends),

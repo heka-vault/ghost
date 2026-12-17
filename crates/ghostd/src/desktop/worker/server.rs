@@ -417,7 +417,13 @@ async fn run(stream: UnixStream, mut backend: impl Backend) -> io::Result<()> {
             Request::Browser(command) => Reply::Browsed(backend.browser(command).await),
             Request::Seat(request) => Reply::Seat(match desk.as_mut() {
                 Some(desk) => desk.handle(request).await,
-                None if matches!(request, crate::desktop::seat::Request::Look) => {
+                None if matches!(
+                    request,
+                    crate::desktop::seat::Request::Look
+                        | crate::desktop::seat::Request::LookFocused
+                        | crate::desktop::seat::Request::LookWindow(_)
+                ) =>
+                {
                     crate::desktop::seat::Reply::Look(None)
                 }
                 None => crate::desktop::seat::Reply::Done(crate::desktop::seat::Done::refused(

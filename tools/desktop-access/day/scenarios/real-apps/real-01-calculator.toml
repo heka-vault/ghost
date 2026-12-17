@@ -1,0 +1,44 @@
+name = "real-01-calculator"
+activity = "real-apps"
+real_app = true
+requires_bins = ["gnome-calculator"]
+requires_packages = "gnome-calculator (not yet in ghost-desktop Recommends; recommend adding)"
+title = "Real app: open GNOME Calculator, tile it left, and close the window"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 real installed apps: Calculator)"
+note = "Runs real /usr/bin/gnome-calculator inside an isolated SwayFX session with a fresh throwaway HOME. Observed exclusively from compositor WINDOWS (op 17); zero hooks inside the app. Skips cleanly if gnome-calculator is absent."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Launch real GNOME Calculator by voice ('Open the calculator.')."
+say = ["Open the calculator."]
+needs = ["real-app-launch", "open-any-app"]
+minutes = 0.3
+expect = { "windows.calculator.open" = true, focused_window = "calculator", "counters.calculator_window_id" = { min = 1 } }
+require_change = ["windows.calculator.open", "counters.calculator_window_id"]
+
+[[step]]
+family = "window"
+note = "Tile real Calculator to the left half; verified from compositor window geometry."
+say = ["Put the calculator on the left half."]
+needs = ["natural-window-layout", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.calculator.open" = true, "windows.calculator.tile" = "left" }
+require_change = ["windows.calculator.tile"]
+
+[[step]]
+family = "window"
+note = "Close the real Calculator window using the operator's exact phrasing 'Close the window.'."
+say = ["Close the window."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.calculator.open" = false }
+require_change = ["windows.calculator.open"]

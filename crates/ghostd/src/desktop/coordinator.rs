@@ -301,6 +301,9 @@ fn names_a_note(rest: &str) -> bool {
 
 #[async_trait]
 trait Controls: Send {
+    fn world(&self) -> Option<Arc<super::world::Desktop>> {
+        None
+    }
     async fn screen(&mut self, _changes: bool) -> Option<String> {
         None
     }
@@ -465,6 +468,10 @@ impl Local {
 
 #[async_trait]
 impl Controls for Local {
+    fn world(&self) -> Option<Arc<super::world::Desktop>> {
+        self.worker.as_ref().and_then(Worker::world)
+    }
+
     async fn screen(&mut self, changes: bool) -> Option<String> {
         self.connect(portal::Mode::Startup)
             .await
@@ -649,21 +656,9 @@ impl Controls for Local {
     async fn seat(&mut self, request: super::seat::Request) -> Option<super::seat::Reply> {
         self.seat_stop.as_ref()?;
         let worker = self.seat_worker().await.ok()?;
-        let reply = worker.seat(request).await;
-        // A worker whose connection was retired is replaced on the next
-        // request; its replacement attaches afresh (never replaying).
-        if matches!(
-            reply,
-            super::seat::Reply::Done(super::seat::Done {
-                outcome: super::seat::Outcome::Unavailable,
-                ..
-            })
-        ) && let Some(worker) = self.worker.take()
-        {
-            worker.cancel();
-            self.retiring = Some(tokio::spawn(worker.shutdown()));
-        }
-        Some(reply)
+        // Unavailable can mean a frame or an output was temporarily absent.
+        // The worker exits itself if its underlying connection has closed.
+        Some(worker.seat(request).await)
     }
 
     async fn focused_app(&mut self) -> Option<ghost_core::desktop_memory::App> {

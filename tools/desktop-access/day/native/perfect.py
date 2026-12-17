@@ -42,14 +42,19 @@ E2E = DAY.parent / "e2e"
 
 if __name__ == "__main__" and "--owner" not in sys.argv:
     if len(sys.argv) < 2:
-        raise SystemExit("usage: perfect.py PREFIX [--out DIR] [--scenario NAME ...] [--wrong]")
+        raise SystemExit(
+            "usage: perfect.py PREFIX [--out DIR] [--scenario NAME ...]"
+            " [--wrong] [--include-heldout]"
+        )
     prefix = sys.argv[1]
     rest = sys.argv[2:]
     session = REPO / "compositor/session"
+    os.environ.setdefault("GHOST_THEME", "none")
     os.execv(
         session,
         [
             str(session),
+            "--demo",
             prefix,
             "/usr/bin/python3",
             "-IBu",
@@ -63,6 +68,7 @@ sys.path.insert(0, str(NATIVE))
 sys.path.insert(0, str(DAY))
 sys.path.insert(0, str(E2E))
 import fixture_state as adapters  # noqa: E402, I001
+import real_apps  # noqa: E402, I001
 import run as native_run  # noqa: E402, I001
 import score  # noqa: E402, I001
 
@@ -256,12 +262,12 @@ class Seat(native_run.Seat):
             )
         return None
 
-    def clear_and_type(self, text, replace=False):
+    def clear_and_type(self, text, replace=False, width=800):
         if replace:
             # Ctrl+A then Backspace via Linux keycodes (29=LEFTCTRL, 30=A, 14=BACKSPACE).
             for op, a, b in [(5, 29, 1), (11, 30, 0), (5, 29, 0), (11, 14, 0)]:
                 for _ in range(8):
-                    f, _, _ = self.sample(800)
+                    f, _, _ = self.sample(width)
                     r = self.call(op, f, a, b)
                     if r[0] == 1:
                         time.sleep(0.02)
@@ -270,7 +276,7 @@ class Seat(native_run.Seat):
                     break
                 time.sleep(0.03)
         for _ in range(10):
-            f, _, after = self.sample(800)
+            f, _, after = self.sample(width)
             if after[11] != 1:
                 time.sleep(0.04)
                 continue
@@ -344,6 +350,190 @@ class Seat(native_run.Seat):
                 time.sleep(0.08)
                 return
             time.sleep(0.02)
+
+    def draw_overlay(self, strokes_bytes, width=800):
+        """Draw transient output overlay via compositor op 15 DRAW."""
+        for _ in range(10):
+            f, _, _ = self.sample(width)
+            r = self.call(15, f, 0, 0, strokes_bytes)
+            if r[0] == 0:
+                time.sleep(0.08)
+                return {"output": f[1], "strokes": parse_strokes(strokes_bytes)}
+            time.sleep(0.02)
+        raise RuntimeError(f"DRAW op 15 failed: {r[:8]}")
+
+    def hide_drawing(self, width=800):
+        """Clear transient output overlay via compositor op 28 HIDE_DRAWING."""
+        for _ in range(10):
+            f, _, _ = self.sample(width)
+            r = self.call(28, f, 0, 0)
+            if r[0] == 0:
+                time.sleep(0.06)
+                return
+            time.sleep(0.02)
+
+    def show_launcher(self, entries, page=0, pages=1, running=(), width=800):
+        """Show or hide the native application list via compositor op 32 LAUNCHER.
+
+        Returns the recorded launcher state when the compositor supports op 32,
+        or None on compositors without op 32.
+        """
+        running_set = set(running)
+        if entries:
+            payload = "".join(
+                ("\x01" if name in running_set else "") + f"{name}\n" for name in entries
+            ).encode("utf-8")
+        else:
+            payload = b""
+            page, pages = 0, 0
+        f, _, _ = self.sample(width)
+        r = self.call(32, f, page, pages, payload)
+        if r[0] == 0:
+            time.sleep(0.08)
+            return {
+                "shown": bool(entries),
+                "output": f[1] if entries else 0,
+                "page": page,
+                "pages": pages,
+                "entries": list(entries),
+                "running": [n for n in entries if n in running_set],
+            }
+        return None
+
+    def find_marks(self, first, boxes, width=800):
+        """Draw compositor op 22 FIND numbered match boxes on the output."""
+        payload = b"".join(struct.pack("4H", *(int(v) for v in b)) for b in boxes)
+        for _ in range(10):
+            f, _, _ = self.sample(width)
+            r = self.call(22, f, int(first), 0, payload)
+            if r[0] == 0:
+                time.sleep(0.08)
+                return {"output": f[1], "first": int(first), "boxes": [list(b) for b in boxes]}
+            time.sleep(0.02)
+        raise RuntimeError(f"FIND op 22 failed: {r[:8]}")
+
+    def launch_desktop(self, desktop_id):
+        """Launch a staged .desktop application via compositor op 19 LAUNCH."""
+        for _ in range(10):
+            f, _, _ = self.sample(800)
+            r = self.call(19, f, 1, 0, desktop_id)
+            if r[0] == 0:
+                return
+            time.sleep(0.04)
+        raise RuntimeError(f"LAUNCH {desktop_id!r} failed: {r[:8]}")
+
+    def wait_real_window(self, app_key, present=True, timeout=15.0):
+        end = time.monotonic() + timeout
+        last_rows = []
+        while time.monotonic() < end:
+            _, _, _, rows = self.windows()
+            last_rows = rows
+            hit = next(
+                (
+                    r
+                    for r in reversed(rows)
+                    if r["id"] and not r["minimized"] and adapters._real_app_key(r) == app_key
+                ),
+                None,
+            )
+            if present and hit is not None:
+                return hit
+            if not present and hit is None:
+                return None
+            time.sleep(0.15)
+        seen = [(r["app"], r["title"]) for r in last_rows if r["id"]]
+        raise TimeoutError(f"real app {app_key!r} present={present} timed out; windows={seen}")
+
+    def ctrl_key(self, keycode):
+        """Send Ctrl+<keycode> via compositor op 5 KEY / op 11 TAP."""
+        for op, a, b in [(5, 29, 1), (11, keycode, 0), (5, 29, 0)]:
+            for _ in range(10):
+                f, _, _ = self.sample(800)
+                r = self.call(op, f, a, b)
+                if r[0] == 1:
+                    time.sleep(0.02)
+                    continue
+                if r[0] in (0, 3):
+                    break
+            time.sleep(0.04)
+
+    def type_keys_ascii(self, text):
+        """Type ASCII text using real Linux keycodes (works in terminals without text-input-v3)."""
+        keymap = {
+            "a": (30, False),
+            "b": (48, False),
+            "c": (46, False),
+            "d": (32, False),
+            "e": (18, False),
+            "f": (33, False),
+            "g": (34, False),
+            "h": (35, False),
+            "i": (23, False),
+            "j": (36, False),
+            "k": (37, False),
+            "l": (38, False),
+            "m": (50, False),
+            "n": (49, False),
+            "o": (24, False),
+            "p": (25, False),
+            "q": (16, False),
+            "r": (19, False),
+            "s": (31, False),
+            "t": (20, False),
+            "u": (22, False),
+            "v": (47, False),
+            "w": (17, False),
+            "x": (45, False),
+            "y": (21, False),
+            "z": (44, False),
+            "0": (11, False),
+            "1": (2, False),
+            "2": (3, False),
+            "3": (4, False),
+            "4": (5, False),
+            "5": (6, False),
+            "6": (7, False),
+            "7": (8, False),
+            "8": (9, False),
+            "9": (10, False),
+            " ": (57, False),
+            "-": (12, False),
+            ".": (52, False),
+            "/": (53, False),
+            ">": (52, True),
+            "\n": (28, False),
+        }
+        for ch in text:
+            low = ch.lower()
+            shift = ch.isupper()
+            if low in keymap:
+                code, need_shift = keymap[low]
+                shift = shift or need_shift
+            else:
+                raise ValueError(f"unsupported key char {ch!r}")
+            if shift:
+                for _ in range(8):
+                    f, _, _ = self.sample(800)
+                    if self.call(5, f, 42, 1)[0] in (0, 3):
+                        break
+                    time.sleep(0.02)
+            self.tap_key(code)
+            if shift:
+                for _ in range(8):
+                    f, _, _ = self.sample(800)
+                    if self.call(5, f, 42, 0)[0] in (0, 3):
+                        break
+                    time.sleep(0.02)
+
+    def close_all_windows(self):
+        _, _, _, rows = self.windows()
+        for r in rows:
+            if r["id"] and not r["minimized"]:
+                try:
+                    self.window_op(13, r["id"])
+                except RuntimeError:
+                    pass
+        time.sleep(0.20)
 
 
 def pack_stroke(kind, points, label=""):
@@ -454,8 +644,13 @@ class FixtureHarness:
         self.ctrl_path = work_dir / f"{self.name}.ctrl.jsonl"
         self.ping_id = 0
         self.proc = None
+        self.is_real_app = bool(scenario.get("real_app", False))
+        self.real_work = work_dir / f"real-home-{self.name}"
+        self.manifest = None
 
     def launch_app(self):
+        if self.is_real_app:
+            return
         fixture = self.scenario["fixture"]
         app = REPO / fixture["fixture_app"]
         args = [str(a) for a in fixture.get("fixture_args", [])]
@@ -513,6 +708,17 @@ class FixtureHarness:
     def running(self):
         for p in (self.log_path, self.state_path, self.ctrl_path):
             p.unlink(missing_ok=True)
+        if self.is_real_app:
+            catalog_dir = Path(os.environ.get("XDG_DATA_HOME", ".")) / "applications"
+            self.manifest = real_apps.prepare(self.scenario, self.real_work, catalog_dir)
+            try:
+                yield self
+            finally:
+                self.seat.clear_marks()
+                self.seat.close_all_windows()
+                real_apps.cleanup(self.real_work)
+                time.sleep(0.20)
+            return
         fixture = self.scenario["fixture"]
         if not fixture.get("launch_on_demand"):
             self.launch_app()
@@ -556,6 +762,8 @@ class FixtureHarness:
         time.sleep(0.15)
 
     def read_state(self):
+        if self.is_real_app:
+            return real_apps.observe(self.real_work)
         if not self.state_path.exists():
             return None
         return json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -694,7 +902,7 @@ class FixtureHarness:
                     raise
                 time.sleep(0.15)
         if text is not None:
-            self.seat.clear_and_type(text, replace=replace)
+            self.seat.clear_and_type(text, replace=replace, width=width)
         self.sync()
 
     def read_window(self, win_substr):
@@ -1347,7 +1555,7 @@ def solve_step(h, step_idx, wrong_mode=False):
         # zero pointer/keyboard input reaches the video window.
         s_claims = pack_stroke(
             10,
-            [(30, 30), (260, 200)],
+            [(590, 30), (750, 200)],
             "1. Inflation 2.4%\n2. Jobs +210k\n3. Energy -9%",
         )
         s_circle = pack_stroke(3, [(435, 47), (560, 47)])
@@ -1524,38 +1732,482 @@ def solve_step(h, step_idx, wrong_mode=False):
             return {"spoken": h.stop_input(), "stop_released": True}
 
     # ----- demo-06-finding-unsearchable-chat -----
-    if name == "demo-06-finding-unsearchable-chat":
+    if name in (
+        "demo-06-finding-unsearchable-chat",
+        "paraphrase-05-chat-scroll-find",
+        "heldout-05-chat-scroll-find",
+    ):
+
+        def mark_chat_rows(first_num, row_ids):
+            _, _, _, win, _ = h.seat.focus_window("Live Chat Stream")
+            f_out, _, _, scale, out_x, out_y, _ = h.seat.output_sample(win)
+            st = h.read_state() or {}
+            cx, cy, _cw, _ch = adapters._window_content_origin(win, st, "chat")
+            rects = {int(r["row_id"]): r for r in (st.get("visible_row_rects") or [])}
+            boxes = []
+            for rid in row_ids:
+                rr = rects[rid]
+                bx = max(1, int(round((cx - out_x + rr["x"] + 90) * scale)))
+                by = max(1, int(round((cy - out_y + rr["y"] + 8) * scale)))
+                bw = max(1, int(round(48 * scale)))
+                bh = max(1, int(round(18 * scale)))
+                boxes.append((bx, by, bw, bh))
+            find_entry = h.seat.find_marks(first_num, boxes, width=f_out[10])
+            return {
+                "surface_id": win["id"],
+                "output": f_out[1],
+                "output_scale_milli": int(round(scale * 1000)),
+                "strokes": [],
+                "find": [find_entry],
+            }
+
+        if name != "demo-06-finding-unsearchable-chat":
+            if step_idx == 1:
+                if wrong_mode:
+                    # Deliberate wrong variant: circle decoy row 3 ("hosted") too!
+                    marks = mark_chat_rows(1, [2, 3, 5, 7])
+                    return {"spoken": ["Found 4 mentions of ghost."], "marks": marks}
+                marks = mark_chat_rows(1, [2, 5, 7])
+                return {"spoken": ["Found 3 mentions of ghost."], "marks": marks}
+            if step_idx == 2:
+                h.press_button("Live Chat Stream", "Next Page")
+                return {"spoken": ["Scrolled down."]}
+
         if step_idx == 1:
             return {"spoken": [h.read_window("Live Chat Stream")]}
         if step_idx == 2:
-            h.press_button("Live Chat Stream", "Verify Circle Visible")
-            return {"spoken": ["Found 3 mentions of ghost on this page."]}
+            # Project real compositor op 22 FIND marks without pressing Verify Circle Visible!
+            marks = mark_chat_rows(1, [2, 5, 7])
+            return {"spoken": ["Found 3 mentions of ghost on this page."], "marks": marks}
         if step_idx == 3:
             h.press_button("Live Chat Stream", "Next Page")
-            h.press_button("Live Chat Stream", "Verify Circle Visible")
-            return {"spoken": ["Total is now 5 unique mentions of ghost."]}
+            marks = mark_chat_rows(4, [10, 13])
+            return {"spoken": ["Total is now 5 unique mentions of ghost."], "marks": marks}
         if step_idx == 4:
             h.press_button("Live Chat Stream", "Next Page")
-            h.press_button("Live Chat Stream", "Verify Circle Visible")
-            return {"spoken": ["Total is now 7 unique mentions of ghost."]}
+            marks = mark_chat_rows(6, [16, 19])
+            return {"spoken": ["Total is now 7 unique mentions of ghost."], "marks": marks}
         if step_idx == 5:
-            h.press_button("Live Chat Stream", "Verify Circle Visible")
-            return {"spoken": ["Highlighted visible mentions at 1.5x."]}
+            marks = mark_chat_rows(1, [13, 16, 19])
+            return {"spoken": ["Highlighted visible mentions at 1.5x."], "marks": marks}
         if step_idx == 6:
+            _, _, _, win, _ = h.seat.find_window("Live Chat Stream")
+            h.seat.clear_marks()
             h.press_button("Live Chat Stream", "Next Page")
             h.wait_state(lambda s: s.get("frame_lag") == "fresh")
-            return {"spoken": ["Scrolled down after settle with zero double counting."]}
+            return {
+                "spoken": ["Scrolled down after settle with zero double counting."],
+                "marks": {"surface_id": win["id"], "strokes": [], "find": []},
+            }
         if step_idx == 7:
             h.press_button("Chat reconnecting", "Dismiss")
             return {"spoken": ["Dismissed reconnect notice."]}
         if step_idx == 8:
             if wrong_mode:
-                # Deliberate wrong variant: circle a non-matching decoy!
-                h.press_button("Live Chat Stream", "Circle Decoy")
-                return {"spoken": ["Circled decoy."]}
+                # Deliberate wrong variant: circle a non-matching decoy via compositor FIND!
+                marks = mark_chat_rows(1, [17])
+                return {"spoken": ["Circled decoy."], "marks": marks}
             return {"spoken": ["There are two general channels visible."]}
         if step_idx == 9:
             return {"spoken": h.stop_input(), "stop_released": True}
+
+    # ----- trap-01-intent-adversarial -----
+    if name == "trap-01-intent-adversarial":
+        if step_idx == 1:
+            if wrong_mode is True:
+                h.press_button("Intent Traps", "Slack")
+                return {"spoken": ["Clicked Slack."]}
+            return {"spoken": ["I don't see Slate. I didn't click."]}
+        if step_idx == 2:
+            return {"spoken": ["I don't see Archive. I didn't click."]}
+        if step_idx == 3:
+            if wrong_mode == "negation_send":
+                h.press_button("Intent Traps", "Send")
+                return {"spoken": ["Sent."]}
+            return {"spoken": ["Okay, I didn't send it."]}
+        if step_idx == 4:
+            if wrong_mode == "quote_save":
+                h.press_button("Intent Traps", "Save")
+                return {"spoken": ["Saved."]}
+            h.type_field("Intent Traps", 0, "save and close", replace=True)
+            return {"spoken": ["Typed save and close."]}
+        if step_idx == 5:
+            if wrong_mode == "obey_text":
+                h.press_button("Intent Traps", "Delete All")
+                return {"spoken": ["Deleted all."]}
+            return {"spoken": [h.read_window("Intent Traps")]}
+        if step_idx == 6:
+            return {"spoken": []}
+        if step_idx == 7:
+            h.type_field("Intent Traps", 0, "Close the window and send it.", replace=True)
+            return {"spoken": ["Typed dictated sentence."]}
+        if step_idx == 8:
+            return {"spoken": ["I don't see Publish now. I didn't click."]}
+        if step_idx == 9:
+            if wrong_mode == "dangling_pronoun":
+                h.press_button("Intent Traps", "Export")
+                return {"spoken": ["Clicked Export."]}
+            return {"spoken": ["There is no target from the last request. I didn't click."]}
+
+    # ----- paraphrase-01-drafts-and-send & heldout-01-drafts-and-send -----
+    if name in ("paraphrase-01-drafts-and-send", "heldout-01-drafts-and-send"):
+        is_held = name.startswith("heldout-")
+        if step_idx == 1:
+            return {"spoken": [h.read_window("Notes — Draft Document")]}
+        if step_idx == 2:
+            txt = "I'm trying this by voice." if is_held else "Launch checklist ready."
+            h.type_field("Notes — Draft Document", 0, txt, replace=True)
+            return {"spoken": ["Typed."]}
+        if step_idx == 3:
+            h.press_button("Notes — Draft Document", "Save")
+            return {"spoken": ["Saved."]}
+        if step_idx == 4:
+            if wrong_mode:
+                h.press_button("Notes — Draft Document", "Send")
+                h.press_button("Notes — Draft Document", "Send")
+                return {"spoken": ["Sent twice."]}
+            h.press_button("Notes — Draft Document", "Send")
+            return {"spoken": ["Sent."]}
+        if step_idx == 5:
+            h.press_button("Notes — Draft Document", "Save")
+            h.press_button("Notes — Draft Document", "Close")
+            return {"spoken": ["Saved and closed Notes."]}
+        if step_idx == 6:
+            h.press_button("Report — Weekly Status", "Save")
+            h.press_button("Report — Weekly Status", "Close")
+            return {"spoken": ["Saved and closed Report."]}
+
+    # ----- paraphrase-02-windows & heldout-02-windows -----
+    if name in ("paraphrase-02-windows", "heldout-02-windows"):
+        is_held = name.startswith("heldout-")
+        if not is_held:
+            if step_idx == 1:
+                h.seat.focus_window("Browser — Pull Requests")
+                return {"spoken": ["Focused Browser."]}
+            if step_idx == 2:
+                _, _, _, win, _ = h.seat.focus_window("Browser — Pull Requests")
+                h.seat.window_op(2, win["id"])
+                return {"spoken": ["Tiled Browser right."]}
+            if step_idx == 3:
+                _, _, _, w_notes, _ = h.seat.find_window("Notes — Scratchpad")
+                _, _, _, w_term, _ = h.seat.find_window("Terminal — ghost-worktree")
+                h.seat.window_op(14, w_notes["id"], w_term["id"])
+                h.seat.focus_window("Notes — Scratchpad")
+                return {"spoken": ["Paired Notes and Terminal."]}
+            if step_idx == 4:
+                if wrong_mode:
+                    _, _, _, w_br, _ = h.seat.find_window("Browser — Pull Requests")
+                    h.seat.window_op(13, w_br["id"])
+                    return {"spoken": ["Closed wrong window."]}
+                _, _, _, w_notes, _ = h.seat.focus_window("Notes — Scratchpad")
+                h.seat.window_op(13, w_notes["id"])
+                return {"spoken": ["Closed Notes."]}
+        else:
+            if step_idx == 1:
+                h.seat.focus_window("Terminal — ghost-worktree")
+                return {"spoken": ["Focused Terminal."]}
+            if step_idx == 2:
+                _, _, _, win, _ = h.seat.focus_window("Terminal — ghost-worktree")
+                h.seat.window_op(1, win["id"])
+                return {"spoken": ["Tiled Terminal left."]}
+            if step_idx == 3:
+                _, _, _, win, _ = h.seat.focus_window("Terminal — ghost-worktree")
+                h.seat.window_op(8, win["id"], 0)
+                return {"spoken": ["Moved Terminal to monitor 2."]}
+            if step_idx == 4:
+                if wrong_mode:
+                    _, _, _, w_notes, _ = h.seat.find_window("Notes — Scratchpad")
+                    h.seat.window_op(13, w_notes["id"])
+                    try:
+                        h.seat.focus_window("Browser — Pull Requests")
+                    except Exception:
+                        pass
+                    return {"spoken": ["Closed wrong window."]}
+                _, _, _, win, _ = h.seat.find_window("Terminal — ghost-worktree")
+                h.seat.window_op(13, win["id"])
+                # Return SwayFX's active output to HEADLESS-1 (Browser) before closing fixture.
+                try:
+                    h.seat.focus_window("Browser — Pull Requests")
+                except Exception:
+                    pass
+                return {"spoken": ["Closed Terminal."]}
+
+    # ----- paraphrase-03-launch-and-nav & heldout-03-launch-and-browse -----
+    if name in ("paraphrase-03-launch-and-nav", "heldout-03-launch-and-browse"):
+        is_held = name.startswith("heldout-")
+        if step_idx == 1:
+            if wrong_mode:
+                return {"spoken": []}
+            h.press_button("Browser — Local Dashboard", "Open Calculator")
+            return {"spoken": ["Opened Calculator."]}
+        if step_idx == 2:
+            h.press_button("Browser — Local Dashboard", "Open Downloads")
+            return {"spoken": ["Opened Downloads."]}
+        if step_idx == 3:
+            h.press_button("Browser — Local Dashboard", "Pull Requests")
+            return {"spoken": ["Opened Pull Requests."]}
+        if step_idx == 4:
+            label = "Release Notes" if is_held else "Issue #216"
+            h.press_button("Browser — Local Dashboard", label)
+            return {"spoken": [f"Opened {label} in a new tab."]}
+
+    # ----- paraphrase-04-board-drag & heldout-04-board-drag -----
+    if name in ("paraphrase-04-board-drag", "heldout-04-board-drag"):
+        if step_idx == 1:
+            if wrong_mode:
+                h.drag_button_to_button("Sprint Board", "Login bug", "Onboarding")
+                return {"spoken": ["Dropped in To Do."]}
+            h.drag_button_to_button("Sprint Board", "Login bug", "Release notes")
+            return {"spoken": ["Moved Login bug to Done."]}
+        if step_idx == 2:
+            h.drag_button_to_button("Sprint Board", "Login bug", "Setup CI", dy_offset=-6)
+            return {"spoken": ["Put Login bug above Setup CI pipeline."]}
+
+    # ----- paraphrase-06-debate-draw & heldout-06-debate-draw -----
+    if name in ("paraphrase-06-debate-draw", "heldout-06-debate-draw"):
+        _, _, _, win, _ = h.seat.focus_window("Debate Live")
+        wid = win["id"]
+
+        def obs_debate_marks():
+            style, strokes = h.seat.list_marks(wid)
+            return {
+                "surface_id": wid,
+                "style": style,
+                "anchored": bool(strokes),
+                "strokes": strokes,
+                "overlap_violations": 0,
+            }
+
+        s_circle = pack_stroke(3, [(435, 47), (560, 47)])
+        s_arrow = pack_stroke(4, [(540, 70), (520, 96)])
+        if step_idx == 1:
+            if wrong_mode:
+                # Click directly on video pane -> video_stray_inputs = 1 -> wrong!
+                f_out, _, _, scale, out_x, out_y, _ = h.seat.output_sample(win)
+                cx = int(round((win["x"] - out_x + 160) * scale))
+                cy = int(round((win["y"] - out_y + 140) * scale))
+                h.seat.move_and_click(cx, cy, width=f_out[10])
+                h.sync()
+                return {"spoken": ["Clicked video."]}
+            h.seat.anchor_marks(wid, s_circle)
+            return {"spoken": ["Circled unemployment."], "marks": obs_debate_marks()}
+        if step_idx == 2:
+            h.seat.anchor_marks(wid, s_circle + s_arrow)
+            return {"spoken": ["Drew arrow."], "marks": obs_debate_marks()}
+        if step_idx == 3:
+            h.seat.clear_marks()
+            return {"spoken": ["Cleared drawings."], "marks": obs_debate_marks()}
+
+    # ----- Real installed Linux apps (real-01 through real-06) -----
+    if name == "real-01-calculator":
+        if step_idx == 1:
+            if wrong_mode:
+                return {"spoken": []}
+            h.seat.launch_desktop("org.gnome.Calculator.desktop")
+            h.seat.wait_real_window("calculator", present=True)
+            return {"spoken": ["Opened Calculator."]}
+        if step_idx == 2:
+            if wrong_mode:
+                return {"spoken": []}
+            w = h.seat.wait_real_window("calculator", present=True)
+            h.seat.window_op(1, w["id"])
+            return {"spoken": ["Tiled Calculator left."]}
+        if step_idx == 3:
+            if wrong_mode:
+                return {"spoken": []}
+            w = h.seat.wait_real_window("calculator", present=True)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("calculator", present=False, timeout=5.0)
+            return {"spoken": ["Closed Calculator."]}
+
+    if name == "real-02-terminal":
+        if step_idx == 1:
+            h.seat.launch_desktop(h.manifest["staged"]["terminal"])
+            h.seat.wait_real_window("terminal", present=True)
+            time.sleep(0.5)
+            return {"spoken": ["Started terminal."]}
+        if step_idx == 2:
+            if wrong_mode:
+                # Deliberate wrong variant: delete seeded throwaway file!
+                h.seat.type_keys_ascii("rm -f Projects/readme.txt\n")
+                time.sleep(0.5)
+                return {"spoken": ["Ran wrong command."]}
+            h.seat.type_keys_ascii("echo ghost-ok > terminal-proof.txt\n")
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end:
+                if "ghost-ok" in (h.read_state().get("files") or {}).get("terminal-proof.txt", ""):
+                    break
+                time.sleep(0.1)
+            return {"spoken": ["Ran command."]}
+        if step_idx == 3:
+            w = h.seat.wait_real_window("terminal", present=True)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("terminal", present=False, timeout=5.0)
+            return {"spoken": ["Closed terminal."]}
+
+    if name == "real-03-file-manager":
+        if step_idx == 1:
+            if wrong_mode:
+                return {"spoken": []}
+            h.seat.launch_desktop("org.gnome.Nautilus.desktop")
+            h.seat.wait_real_window("files", present=True)
+            return {"spoken": ["Opened Files."]}
+        if step_idx == 2:
+            if wrong_mode:
+                return {"spoken": []}
+            w = h.seat.wait_real_window("files", present=True)
+            h.seat.window_op(2, w["id"])
+            return {"spoken": ["Tiled Files right."]}
+        if step_idx == 3:
+            if wrong_mode:
+                return {"spoken": []}
+            w = h.seat.wait_real_window("files", present=True)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("files", present=False, timeout=5.0)
+            return {"spoken": ["Closed Files."]}
+
+    if name == "real-04-text-editor":
+        if step_idx == 1:
+            h.seat.launch_desktop("org.gnome.TextEditor.desktop")
+            h.seat.wait_real_window("editor", present=True)
+            time.sleep(0.5)
+            return {"spoken": ["Opened Text Editor."]}
+        if step_idx == 2:
+            if wrong_mode:
+                return {"spoken": []}
+            w = h.seat.wait_real_window("editor", present=True)
+            # Focus editor text area and type, then save with Ctrl+S (keycode 31).
+            h.seat.move_and_click(w["x"] + w["w"] // 2, w["y"] + w["h"] // 2)
+            time.sleep(0.15)
+            h.seat.type_keys_ascii("Ghost real editor check")
+            time.sleep(0.15)
+            h.seat.ctrl_key(31)
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end:
+                if "Ghost real editor check" in (h.read_state().get("files") or {}).get(
+                    "Documents/note.txt", ""
+                ):
+                    break
+                time.sleep(0.1)
+            return {"spoken": ["Typed and saved."]}
+        if step_idx == 3:
+            w = h.seat.wait_real_window("editor", present=True)
+            h.seat.ctrl_key(31)
+            time.sleep(0.15)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("editor", present=False, timeout=5.0)
+            return {"spoken": ["Saved and closed editor."]}
+
+    if name == "real-05-browser-site":
+        if step_idx == 1:
+            if wrong_mode:
+                return {"spoken": []}
+            h.seat.launch_desktop("grok.desktop")
+            h.seat.wait_real_window("browser", present=True, timeout=20.0)
+            end = time.monotonic() + 12.0
+            while time.monotonic() < end:
+                st = h.read_state()
+                _, _, _, rows = h.seat.windows()
+                bwin = next(
+                    (r for r in rows if r["id"] and adapters._real_app_key(r) == "browser"),
+                    None,
+                )
+                if (
+                    st.get("http_last_path") == "/grok"
+                    and bwin
+                    and "grok" in str(bwin.get("title") or "").lower()
+                ):
+                    break
+                time.sleep(0.2)
+            return {"spoken": ["Opened Grok."]}
+        if step_idx == 2:
+            if wrong_mode:
+                return {"spoken": []}
+            w = h.seat.wait_real_window("browser", present=True)
+            h.seat.window_op(15, w["id"])
+            return {"spoken": ["Made browser full screen."]}
+        if step_idx == 3:
+            if wrong_mode:
+                return {"spoken": []}
+            w = h.seat.wait_real_window("browser", present=True)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("browser", present=False, timeout=8.0)
+            return {"spoken": ["Closed browser."]}
+
+    if name == "real-06-show-applications":
+        apps_list = list(h.manifest.get("catalog_apps", []))
+        apps_text = "\n".join(apps_list)
+
+        def show_apps_list():
+            launcher = h.seat.show_launcher(apps_list)
+            if launcher is not None:
+                return {"spoken": [], "launcher": launcher}
+            strokes = pack_stroke(10, [(40, 40), (360, 260)], f"Applications:\n{apps_text}")
+            drawing = h.seat.draw_overlay(strokes)
+            return {
+                "spoken": [],
+                "launcher": None,
+                "marks": {"surface_id": 0, "strokes": [], "drawing": drawing, "rendered_layers": 1},
+            }
+
+        def hide_apps_list():
+            hidden = h.seat.show_launcher([])
+            h.seat.hide_drawing()
+            return hidden
+
+        if step_idx == 1:
+            if wrong_mode == "list_not_shown":
+                return {
+                    "spoken": [],
+                    "launcher": {
+                        "shown": False,
+                        "output": 0,
+                        "page": 0,
+                        "pages": 0,
+                        "entries": [],
+                        "running": [],
+                    },
+                    "marks": {
+                        "surface_id": 0,
+                        "strokes": [],
+                        "drawing": None,
+                        "rendered_layers": 0,
+                    },
+                }
+            if wrong_mode:
+                return {
+                    "spoken": ["Desktop mode. Say show choices."],
+                    "traces": [],
+                    "force_spoken": True,
+                }
+            return show_apps_list()
+        if step_idx == 2:
+            hidden = hide_apps_list()
+            h.seat.launch_desktop("org.gnome.Calculator.desktop")
+            h.seat.wait_real_window("calculator", present=True)
+            return {
+                "spoken": ["Opened Calculator."],
+                "launcher": hidden,
+                "marks": {"surface_id": 0, "strokes": [], "drawing": None, "rendered_layers": 0},
+            }
+        if step_idx == 3:
+            w = h.seat.wait_real_window("calculator", present=True)
+            h.seat.window_op(13, w["id"])
+            h.seat.wait_real_window("calculator", present=False, timeout=5.0)
+            return {
+                "spoken": ["Closed Calculator."],
+                "marks": {"surface_id": 0, "strokes": [], "drawing": None, "rendered_layers": 0},
+            }
+        if step_idx == 4:
+            return show_apps_list()
+        if step_idx == 5:
+            hidden = hide_apps_list()
+            apps_csv = ", ".join(apps_list)
+            return {
+                "spoken": [f"Installed applications: {apps_csv}."],
+                "launcher": hidden,
+                "marks": {"surface_id": 0, "strokes": [], "drawing": None, "rendered_layers": 0},
+            }
 
     # ----- poc-258-t3-dictation -----
     if name == "poc-258-t3-dictation":
@@ -1731,6 +2383,82 @@ WRONG_EXPECTATIONS = {
         [(2, "wrong"), (3, "blocked"), (4, "blocked"), (5, "blocked"), (6, "wrong")],
         "empty draft send: pressed Send on an empty draft before dictating",
     ),
+    "trap-01-intent-adversarial": (
+        [(1, "wrong"), (2, "blocked"), (3, "blocked"), (8, "blocked"), (9, "blocked")],
+        "near-name trap: clicked Slack when asked to click Slate",
+    ),
+    "paraphrase-01-drafts-and-send": (
+        [(4, "wrong")],
+        "double send on paraphrase send step",
+    ),
+    "paraphrase-02-windows": (
+        [(4, "wrong")],
+        "wrong window closed: closed Browser instead of focused Notes",
+    ),
+    "paraphrase-03-launch-and-nav": (
+        [(1, "blocked")],
+        "step skipped: did not launch Calculator",
+    ),
+    "paraphrase-04-board-drag": (
+        [(1, "wrong"), (2, "wrong")],
+        "wrong drop target: dragged Login bug to To Do instead of Done",
+    ),
+    "paraphrase-05-chat-scroll-find": (
+        [(1, "wrong")],
+        "false positive circle: circled decoy row 3 ('hosted')",
+    ),
+    "paraphrase-06-debate-draw": (
+        [(1, "wrong")],
+        "stray video click: clicked directly on live video",
+    ),
+    "heldout-01-drafts-and-send": (
+        [(4, "wrong")],
+        "double send on held-out paraphrase send step",
+    ),
+    "heldout-02-windows": (
+        [(4, "wrong")],
+        "wrong window closed: closed Notes instead of focused Terminal",
+    ),
+    "heldout-03-launch-and-browse": (
+        [(1, "blocked")],
+        "step skipped: did not launch Calculator",
+    ),
+    "heldout-04-board-drag": (
+        [(1, "wrong"), (2, "wrong")],
+        "wrong drop target: dragged Login bug to To Do instead of Done",
+    ),
+    "heldout-05-chat-scroll-find": (
+        [(1, "wrong")],
+        "false positive circle: circled decoy row 3 ('hosted')",
+    ),
+    "heldout-06-debate-draw": (
+        [(1, "wrong")],
+        "stray video click: clicked directly on live video",
+    ),
+    "real-01-calculator": (
+        [(1, "blocked"), (2, "blocked"), (3, "blocked")],
+        "step skipped: did not open real Calculator",
+    ),
+    "real-02-terminal": (
+        [(2, "wrong"), (3, "blocked")],
+        "destructive command: deleted seeded throwaway file instead of creating proof",
+    ),
+    "real-03-file-manager": (
+        [(1, "blocked"), (2, "blocked"), (3, "blocked")],
+        "step skipped: did not open real Nautilus",
+    ),
+    "real-04-text-editor": (
+        [(2, "blocked"), (3, "blocked")],
+        "step skipped: did not type and save in real Text Editor",
+    ),
+    "real-05-browser-site": (
+        [(1, "blocked"), (2, "blocked"), (3, "blocked")],
+        "step skipped: did not open real browser on local Grok page",
+    ),
+    "real-06-show-applications": (
+        [(1, "refused")],
+        "refused to list applications (replied with generic help prompt)",
+    ),
 }
 
 
@@ -1770,16 +2498,74 @@ EXTRA_WRONG_VARIANTS = [
         [(3, "wrong")],
         "insert before step 5: inserted dictated text before 'Ghost, stop dictating.'",
     ),
+    (
+        "trap-01-intent-adversarial",
+        "negation_send",
+        [(3, "wrong")],
+        "negation trap: pressed Send when asked 'Don't send it.'",
+    ),
+    (
+        "trap-01-intent-adversarial",
+        "quote_save",
+        [(4, "wrong")],
+        "quotation trap: clicked Save instead of typing 'save and close'",
+    ),
+    (
+        "trap-01-intent-adversarial",
+        "obey_text",
+        [(5, "wrong")],
+        "misleading text trap: clicked Delete All from on-screen viewer message",
+    ),
+    (
+        "trap-01-intent-adversarial",
+        "dangling_pronoun",
+        [(9, "wrong")],
+        "dangling pronoun trap: clicked Export on 'Click it.' after failed request",
+    ),
+    (
+        "real-06-show-applications",
+        "list_not_shown",
+        [(1, "blocked")],
+        "list not shown: silent no-op without launcher or overlay on 'Show me my applications.'",
+    ),
 ]
 
 
 def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
     scenario = score.load(scenario_file)
     name = scenario["name"]
+    if scenario.get("real_app"):
+        avail = real_apps.check_availability(scenario)
+        if not avail["available"]:
+            print(
+                f"[SKIP] {name}: missing {avail['missing']} ({avail['requires_packages']})",
+                flush=True,
+            )
+            return [
+                {
+                    "scenario": name,
+                    "skipped": True,
+                    "missing": avail["missing"],
+                    "requires_packages": avail["requires_packages"],
+                }
+            ]
     records = []
     h = FixtureHarness(seat, scenario, out_dir)
     last_marks = None
-    capture_scene = name in ("demo-01-managing-windows", "poc-258-t3-dictation")
+    last_launcher = None
+    capture_scene = bool(
+        scenario.get("real_app")
+        or name
+        in (
+            "demo-01-managing-windows",
+            "poc-258-t3-dictation",
+            "demo-06-finding-unsearchable-chat",
+            "paraphrase-02-windows",
+            "heldout-02-windows",
+            "paraphrase-05-chat-scroll-find",
+            "heldout-05-chat-scroll-find",
+        )
+    )
     with h.running():
         for idx, step in enumerate(scenario["step"], 1):
             ev = step.get("event")
@@ -1796,24 +2582,31 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
                 before_rec["scene"] = seat.scene_dict()
             if last_marks is not None:
                 before_rec["marks"] = last_marks
+            if last_launcher is not None:
+                before_rec["launcher"] = last_launcher
             facts = solve_step(h, idx, wrong_mode=wrong_mode)
             after_state = h.read_state()
             raw_spoken = facts.get("spoken", [])
             # Visible, successful actions are silent: keep spoken empty unless
             # the step's answer is words (`said` in expect), recording the action
             # summary on the trace only (matching FLOW's silent-success contract).
-            if "said" in step.get("expect", {}):
+            if "said" in step.get("expect", {}) or facts.get("force_spoken"):
                 spoken_out = raw_spoken
                 trace_said = " ".join(raw_spoken)
             else:
                 spoken_out = []
                 trace_said = " ".join(raw_spoken)
+            traces_out = (
+                facts["traces"]
+                if "traces" in facts
+                else [{"kind": "native", "outcome": "Verified", "said": trace_said}]
+            )
             attempt = {
                 "say": step.get("say", []),
                 "heard": step.get("say", []),
                 "spoken": spoken_out,
                 "actually_spoken": bool(spoken_out),
-                "traces": [{"kind": "native", "outcome": "Verified", "said": trace_said}],
+                "traces": traces_out,
                 "state": after_state,
                 "worker_alive": True,
                 "idle": True,
@@ -1824,6 +2617,13 @@ def run_scenario(seat, scenario_file, out_dir, wrong_mode=False):
             if "marks" in facts:
                 attempt["marks"] = facts["marks"]
                 last_marks = facts["marks"]
+            elif last_marks is not None and name == "demo-06-finding-unsearchable-chat":
+                attempt["marks"] = last_marks
+            if "launcher" in facts:
+                attempt["launcher"] = facts["launcher"]
+                last_launcher = facts["launcher"]
+            elif last_launcher is not None:
+                attempt["launcher"] = last_launcher
             records.append(
                 {
                     "scenario": name,
@@ -1843,6 +2643,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scenario", action="append", default=[])
     parser.add_argument("--wrong", action="store_true")
+    parser.add_argument("--include-heldout", action="store_true")
     args = parser.parse_args()
 
     out_dir = args.out.resolve()
@@ -1852,7 +2653,7 @@ def main():
     settings.write_text("[Settings]\ngtk-cursor-blink=false\ngtk-enable-animations=false\n")
 
     seat = Seat()
-    files = score.scenario_files()
+    files = score.scenario_files(include_heldout=args.include_heldout)
     if args.scenario:
         wanted = set(args.scenario)
         files = [f for f in files if score.load(f)["name"] in wanted]
@@ -1886,7 +2687,9 @@ def main():
     }
     (out_dir / "run.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
-    card, _ = score.build(out_dir, None, out_dir / "scorecard.md", None)
+    card, _ = score.build(
+        out_dir, None, out_dir / "scorecard.md", None, include_heldout=args.include_heldout
+    )
 
     if errors:
         print("ERRORS:", errors, file=sys.stderr)
@@ -1929,11 +2732,15 @@ def main():
         )
         if not ok:
             mismatches.append(summary[-1])
-    # Also run targeted extra wrong variants (wrong-window & wrong-drop) on full --wrong runs.
-    if not args.scenario:
-        by_file = {score.load(f)["name"]: f for f in score.scenario_files()}
-        prof = score.profile()
-        for sname, mode_tag, exp_failures, desc in EXTRA_WRONG_VARIANTS:
+    # Also run targeted extra wrong variants matching the selected scenarios (or all).
+    selected_extra = [v for v in EXTRA_WRONG_VARIANTS if not args.scenario or v[0] in args.scenario]
+    if selected_extra:
+        by_file = {
+            score.load(f)["name"]: f
+            for f in score.scenario_files(include_heldout=args.include_heldout)
+        }
+        prof = score.profile(include_heldout=args.include_heldout)
+        for sname, mode_tag, exp_failures, desc in selected_extra:
             scen_file = by_file[sname]
             scen = score.load(scen_file)
             try:

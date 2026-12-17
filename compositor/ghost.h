@@ -22,6 +22,11 @@ bool ghost_paint(struct sway_output *, struct wlr_buffer *, struct overlay_state
 struct wlr_scene_output;
 void ghost_dirty(struct wlr_scene_output *);
 bool ghost_anchor(uint64_t, int, const char *, size_t, int, int);
+bool ghost_launcher(uint64_t, const char *, size_t, int, int);
+void ghost_found_clear(uint64_t);
+#include <pixman.h>
+bool ghost_found_damaged(uint64_t, pixman_region32_t *, int, int);
+uint64_t ghost_visible_state(void);
 bool ghost_find(uint64_t, const char *, size_t, int64_t, int, int);
 void *ghost_list(uint64_t, size_t *, uint64_t *);
 struct wlr_texture;

@@ -1,0 +1,44 @@
+name = "real-03-file-manager"
+activity = "real-apps"
+real_app = true
+requires_bins = ["nautilus"]
+requires_packages = "nautilus (in ghost-desktop Recommends)"
+title = "Real app: open the file manager ('open the finder'), tile it right, and close it without touching throwaway files"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 real installed apps: Files / Nautilus)"
+note = "Runs real /usr/bin/nautilus inside an isolated SwayFX session rooted at a fresh throwaway HOME with seeded scratch files (never the operator's HOME). Observed from compositor WINDOWS (op 17) and throwaway HOME integrity. Skips cleanly if nautilus is absent."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Open real Nautilus using the operator's exact phrasing 'Open the finder.'."
+say = ["Open the finder."]
+needs = ["real-app-launch", "open-app"]
+minutes = 0.3
+expect = { "windows.files.open" = true, focused_window = "files", "counters.files_window_id" = { min = 1 } }
+require_change = ["windows.files.open", "counters.files_window_id"]
+
+[[step]]
+family = "window"
+note = "Tile real Nautilus to the right half; verified from compositor window geometry."
+say = ["Tile Files to the right."]
+needs = ["natural-window-layout", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.files.open" = true, "windows.files.tile" = "right" }
+require_change = ["windows.files.tile"]
+
+[[step]]
+family = "window"
+note = "Close the real file manager window; verify seeded throwaway files remain intact."
+say = ["Close the window."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.files.open" = false, "counters.seeded_deleted" = 0 }
+require_change = ["windows.files.open"]

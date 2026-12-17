@@ -35,7 +35,7 @@ fn contains(line: &str, marker: &str) -> bool {
 }
 
 fn changed_row<'a>(old: &View, new: &'a View, marker: &str) -> Option<&'a str> {
-    if old.partial || new.partial {
+    if old.partial {
         return None;
     }
     rows(new).find(|line| contains(line, marker) && !rows(old).any(|l| normal(l) == normal(line)))
@@ -47,9 +47,6 @@ fn incremented(old: &View, new: &View, marker: &str) -> bool {
     use std::collections::BTreeMap;
     fn counters(view: &View, marker: &str) -> Option<BTreeMap<String, u32>> {
         let mut counts = BTreeMap::new();
-        if view.partial {
-            return None;
-        }
         for label in rows(view) {
             let line = normal(label);
             let words = line.split_whitespace().collect::<Vec<_>>();
@@ -99,15 +96,6 @@ fn sent(old: &View, new: &View) -> bool {
         counts.next().is_none().then_some(first)
     }
     matches!((count(old),count(new)),(Some(a),Some(b)) if a.checked_add(1)==Some(b))
-}
-
-fn launched(view: &View, old: &View, name: &str) -> bool {
-    view.windows.iter().any(|w| {
-        w.focused
-            && w.output != 0
-            && !old.windows.iter().any(|prior| prior.id == w.id)
-            && contains(&w.app_id, name)
-    })
 }
 
 impl Desk {
@@ -165,19 +153,22 @@ impl Desk {
         // Look carries the newest sample across all outputs. The seat's
         // evidence is for one display and may reuse an unchanged image.
         // Both must precede input, in either order.
-        if !ordered(&done.times)
+        let ordered_delivery = ordered(&done.times);
+        trace.visible_delivery = ordered_delivery
+            && done.outcome == Outcome::Verified
+            && !matches!(task, Task::Send)
+            && !matches!(task, Task::Click(label) if is_submission(label));
+        if !ordered_delivery
             || prior.is_some_and(|v| v.frame_ns == 0 || v.frame_ns >= done.times.input_ns)
         {
             done.outcome = Outcome::Unverified;
             return None;
         }
-        // A window crop has no monitor origin. Its geometry comes from
-        // the seat's scene receipt. A launch has no before crop at all:
-        // the worker currently returns two rectangles of the *after* frame.
-        if matches!(task, Task::Window(_)) {
+        // The worker proved window placement or matched the newly focused
+        // application's identity in the compositor's scene.
+        if matches!(task, Task::Window(_) | Task::Launch(_)) {
             return None;
         }
-        let launch = matches!(task, Task::Launch(_));
         let expectation = if marker.is_empty() {
             expectation(task)
         } else {
@@ -192,25 +183,35 @@ impl Desk {
         // An explicit result row can be anywhere on the screen. A crop of
         // the pressed button missed the new project heading in both live
         // runs. Require the fresh row itself after a verified delivery.
-        let receipt = !marker.is_empty() && done.outcome == Outcome::Verified;
-        let effect = if launch || private || receipt {
+        if done.closed_dialog && !private && marker.is_empty() {
+            done.outcome = Outcome::Verified;
+            return None;
+        }
+        let effect = if private || !marker.is_empty() {
             None
         } else {
             self.judge_effect(done, &expectation, trace).await
         };
         let verified = if effect == Some(false) {
             false
-        } else if launch || !marker.is_empty() {
+        } else if !marker.is_empty() {
             // Safe local OCR and scene data only, including when the seat
             // withheld a crop. Never attempt to reconstruct that crop.
-            let fresh = self.inspect(controls).await;
+            let draft_window = prior
+                .filter(|_| marker == "receipts")
+                .and_then(|view| view.windows.iter().find(|w| w.focused));
+            let fresh = match draft_window {
+                Some(window) => match controls.seat(Request::LookWindow(window.id)).await {
+                    Some(SeatReply::Look(view)) => view,
+                    _ => None,
+                },
+                None => self.inspect(controls).await,
+            };
             match (prior, fresh) {
                 (Some(old), Some(new))
                     if new.frame_ns >= done.times.fresh_ns && new.frame_ns > old.frame_ns =>
                 {
-                    if let Task::Launch(name) = task {
-                        launched(&new, old, name)
-                    } else if marker == "receipts" {
+                    if marker == "receipts" {
                         sent(old, &new)
                     } else if matches!(marker, "drafts" | "replies" | "comment") {
                         incremented(old, &new, marker)
@@ -230,13 +231,17 @@ impl Desk {
                 _ => false,
             }
         } else {
-            // Typing has a separate compositor receipt: editor serial,
-            // keyboard identity, change inside the field and nowhere else.
-            matches!(task, Task::Type(_)) || effect == Some(true)
+            // Type already carries the compositor's receipt and the field
+            // repaint. For a click the bound effect answer can establish a
+            // result the worker's pixel comparison alone could not prove.
+            (matches!(task, Task::Type(_)) && done.outcome == Outcome::Verified)
+                || effect == Some(true)
         };
-        if !verified {
-            done.outcome = Outcome::Unverified;
-        }
+        done.outcome = if verified {
+            Outcome::Verified
+        } else {
+            Outcome::Unverified
+        };
         effect
     }
 }
@@ -244,37 +249,6 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn launch_needs_a_new_focused_window_with_the_app_name() {
-        for (app, focused, seen, ok) in [
-            ("t3", true, false, true),
-            ("t3", true, true, false),
-            ("t3", false, false, false),
-            ("T33", true, false, false),
-            ("electron", true, false, false),
-        ] {
-            let mut current = View::default();
-            current.windows.push(seat::WindowInfo {
-                id: 2,
-                output: 1,
-                focused,
-                bounds: [0, 0, 400, 300],
-                app_id: app.into(),
-                title: "T3 — Lab threads".into(),
-            });
-            let old = if seen {
-                current.clone()
-            } else {
-                View::default()
-            };
-            assert_eq!(
-                launched(&current, &old, "t3"),
-                ok,
-                "{app} focus={focused} seen={seen}"
-            );
-        }
-    }
-
     #[test]
     fn only_one_new_receipt_can_confirm_a_send() {
         use super::super::queue::tests::view;

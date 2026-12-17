@@ -274,6 +274,83 @@ prints 2 and the packaged supervisor refuses any other answer with a
 sentence in the session log. An owner without the line (an older
 launcher) falls back to copying the adopted descriptors.
 
+## Live desktop model (17 December)
+
+Ghost never starts from a blank canvas: the compositor tells it what the
+desktop is. [world.inc](world.inc) keeps a digest of the window list
+(WINDOWS' records with titles and app ids), every output's geometry,
+scale, usable area and full-screen window, the focused output, the
+keyboard destination and that surface's FIELDS flags. It checks the digest
+on the loop's next turn after every render, every control request, every
+focus or grab change and every output layout change, and every 250 ms for
+titles and app ids, which change without a signal Sway exposes. When the
+digest changes it sends a 256-byte WORLD_CHANGED notice (type 4, word 2 the
+new serial) on the frame line. A notice the line could not take is sent
+again on the next check.
+
+WORLD (31) answers all of it with no export guard: information for the
+model, never a binding for input. The tail is a 64-byte head (serial,
+keyboard, field, field flags, outputs, windows, focused output), one
+128-byte record per output (id, x, y, width, height, scale in thousandths,
+transform, the usable area, the full-screen surface and a 32-byte name),
+then WINDOWS' 320-byte records. The Rust side is `Client::world` and
+`compositor::WorldSignal` ([world.rs](../crates/ghostd/src/desktop/compositor/world.rs));
+`Observer::receive` consumes the notices so the capture thread never sees
+them. The seat worker's `desktop-world` thread turns each answer into
+`world::Desktop` and pushes it to the coordinator
+([docs/benchmarks/2026-12-17-desktop-model.md](../docs/benchmarks/2026-12-17-desktop-model.md)).
+
+The head's last word says what the person sees of Ghost's own lists:
+bits 0–15 the find highlights on screen, 16–31 the application list's rows
+(zero when hidden), 32–47 its page and 48–63 its pages. Find highlights
+never outlive what they marked. Ghost's own scroll, wheel or drag on that
+output clears them in the same turn as the input, before the reply says
+it was sent, and so does a window operation (on every output). Content
+damage that crosses a highlight in a frame clears it too; damage over the
+whole output is a repaint and does not.
+
+WINDOW (18) and LAUNCH (19) are bound by identity, like TEXT, KEY and TAP:
+pending damage never refuses them, since a window operation names its
+window and a launch touches nothing on screen. The epoch and generation
+still do. They may also name no export at all (output and sequence zero)
+with the epoch of a WORLD answer: the window is resolved on the model and
+acted on with no frame wait, and any change to the scene's structure
+since that answer refuses it (`Client::window_on`, `Client::launch_on`).
+
+## The application list (17 December)
+
+LAUNCHER (32) shows the numbered application list over every window on
+the output in the header, or the focused one when it is zero: `a` the
+page, `b` the number of pages, the literal the names in number order, one
+per line ending `\n`, a leading 0x01 marking a running application. An
+empty literal hides it. It is drawn in Dracula colours by
+[drawing.c](drawing.c), never in the plain view, and takes no permit
+since it sends no input. "Show me my applications" and "open the finder"
+show it; "open number 7", "next page" and an application's name act on it
+(`seat::Request::Apps`, `world::OpenTarget::Listed`).
+
+`ghost-open` opens a folder (LOCAL_FILE with a directory) in the default
+file manager, and a web address in any default browser, Firefox and the
+Chromium family with their own new-window switches. APP_URI (launch mode
+5) opens an http(s) address in a named desktop entry, the literal being
+the desktop id, a newline and the address: the person's browser role.
+
+## Named shortcuts (17 December)
+
+CHORD (33) presses one shortcut as one operation: the modifiers in `b`
+(1 Ctrl, 2 Shift, 4 Alt, 8 Super) down, the key `a` (a Linux key code)
+tapped, the modifiers up, in one turn of the loop, so Ghost never leaves
+a modifier held and Stop has nothing to release. It is bound like KEY:
+`surface` must be the keyboard destination, visible on the output in the
+header. Like WINDOW it may name a WORLD answer's epoch with sequence zero,
+but it names the destination's output. Which keys a shortcut is in each
+kind of application is Ghost's own table
+([keys.rs](../crates/ghostd/src/desktop/world/keys.rs)).
+
+TEXT, KEY, TAP and CHORD need their keyboard destination visible on the
+named output, not wholly inside it: GTK's file dialog is larger than an
+800×600 output, and a person names a file in it all the same.
+
 ## Slow-machine lab
 
 A `--lab` build reads `GHOST_LAB_REPLY_DELAY_MS` (the loop sleeps that
@@ -363,6 +440,12 @@ independent. A submitted operation still needs new evidence.
 | 22 FIND | first number 1–255, 0 | Replace one output's highlights with up to 32 match_box records (u16 x, y, width, height in clean buffer pixels). Empty clears that output. |
 | 23 DRAG | press 1, glide 2 or release 3, surface ID | Only glide carries a u16 x,y pair. Check hit, keyboard and pointer focus on every step. Glide checks the destination hit too. |
 | 24 SCAN | surface ID, signed steps | Vertical wheel guarded by the current pointer hit and focus. Use negative steps to return and verify each previous viewport. |
+| 30 OVERLAY_RENDER | surface ID, 0 for counts or 1 for counts and label rectangle | Two u64 payload words give the layer and painted stroke counts. With b=1, reply header words 4, 5, 6 and 10 carry x, y, width and height of the last painted label for the requested surface. The rectangle is clipped to the output and given in buffer pixels. Zero width or height means there is no painted label. |
+
+FIELDS bits 8 and 16 report whether the focused, unprotected text input
+supplies text-input-v3 surrounding text, and whether that snapshot is
+nonempty. Missing support is unknown. Protected surfaces never set either
+bit. FIELDS includes neither the text nor its length.
 
 The Rust adapter reuses the existing perception index. On the capture
 side project the clean buffer into the full, unrotated Frame, run

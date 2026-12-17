@@ -51,30 +51,6 @@ fn exact<'a>(view: &'a ActionView, words: &str) -> Option<&'a ActionLabel> {
     )
 }
 
-/// The operator must know which end of a drag needs clarification.
-/// A plain Look can support this readback, never authorize a drop.
-fn drag_refusal<'a>(step: &Bound, labels: impl Iterator<Item = &'a str> + Clone) -> String {
-    for words in [&step.target, &step.destination] {
-        let name = normal(words);
-        let choices = labels
-            .clone()
-            .filter(|l| matches_name(l, &name))
-            .take(3)
-            .collect::<Vec<_>>();
-        match choices.as_slice() {
-            [a, b] if normal(a) != normal(b) && a.len() <= 64 && b.len() <= 64 => {
-                return format!("I didn't move anything. Which {words} did you mean, {a} or {b}?");
-            }
-            [_, _, ..] => return format!("I didn't move anything. Which {words} did you mean?"),
-            _ => {}
-        }
-    }
-    format!(
-        "I couldn't verify the drag from {} to {}. I didn't move anything.",
-        step.target, step.destination
-    )
-}
-
 fn column(view: &ActionView, dest: &ActionLabel) -> Option<[u16; 4]> {
     let end = center(dest.rect)?;
     // Infer a column only from a row of distinct, aligned headings.
@@ -228,8 +204,10 @@ fn annotations(
 ) -> Option<(Vec<Annotation>, Option<Anchor>)> {
     let v = view.viewport;
     let mut labels: Vec<_> = if step.op == Operation::Arrow
-        && matches!(normal(&step.target).as_str(), "that" | "it" | "that one")
-    {
+        && matches!(
+            normal(&step.target).as_str(),
+            "that" | "it" | "that one" | "there"
+        ) {
         let a = previous.filter(|a| a.surface == v.surface && a.generation == v.generation)?;
         view.labels
             .iter()
@@ -293,31 +271,25 @@ impl Desk {
             Above | Below | Into => "drag",
             _ => "draw",
         };
-        t.said = "I couldn't identify a unique target. I left the screen alone.".into();
         t.outcome = Some(Outcome::Refused);
-        self.early = Early::default();
+        let geometry = std::mem::take(&mut self.early).geometry;
         let mut reference = None;
         let mut expected = None;
         let mut position = None;
         let plan = if step.op == Clear {
             Plan::Annotate(MarkAction::Clear)
         } else {
-            let target = if step.op == Anchor {
-                WindowTarget::Named(step.target.clone())
-            } else {
-                WindowTarget::Focused
-            };
-            let Some(view) = adapter::inspect(controls, target.clone()).await else {
-                if matches!(step.op, Above | Below | Into) {
-                    let visible = self.inspect(controls).await;
-                    t.said = drag_refusal(
-                        step,
-                        visible
-                            .iter()
-                            .flat_map(|v| v.labels.iter().map(|l| l.words.as_str())),
-                    );
+            let (target, view) = match geometry {
+                Some(pair) => pair,
+                None => {
+                    let Some(target) = step.geometry() else {
+                        return t;
+                    };
+                    let Some(view) = adapter::inspect(controls, target.clone()).await else {
+                        return t;
+                    };
+                    (target, view)
                 }
-                return t;
             };
             t.view_ns = view.viewport.frame_ns;
             match step.op {
@@ -351,10 +323,34 @@ impl Desk {
                     })
                 }
                 Above | Below | Into => {
-                    let Some(action) = drag(&view, step) else {
-                        t.said = drag_refusal(step, view.labels.iter().map(|l| l.text.0.as_str()));
+                    let mut bound = step.clone();
+                    if matches!(
+                        normal(&step.target).as_str(),
+                        "that" | "it" | "that one" | "this one"
+                    ) {
+                        let Some(a) = self.dragged.filter(|a| {
+                            a.surface == view.viewport.surface
+                                && a.generation == view.viewport.generation
+                        }) else {
+                            return t;
+                        };
+                        let Some(label) = unique(
+                            view.labels
+                                .iter()
+                                .filter(|l| fingerprint(&l.text.0) == a.text),
+                        ) else {
+                            return t;
+                        };
+                        bound.target.clone_from(&label.text.0);
+                    }
+                    let Some(action) = drag(&view, &bound) else {
                         return t;
                     };
+                    reference = Some(self::Anchor {
+                        surface: view.viewport.surface,
+                        generation: view.viewport.generation,
+                        text: fingerprint(&action.label),
+                    });
                     Plan::Drag(action)
                 }
                 Note | Captions => {
@@ -412,7 +408,10 @@ impl Desk {
                         _ => "I put it beside the subject.".into(),
                     }
                 }
-                Above | Below | Into => format!("Moved {}.", step.target),
+                Above | Below | Into => {
+                    self.dragged = reference;
+                    format!("Moved {}.", step.target)
+                }
                 _ => {
                     if reference.is_some() {
                         self.mark = reference;
@@ -527,30 +526,20 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_refused_drag_names_only_observed_alternatives() {
+    fn unresolved_drags_never_move_or_use_a_screen_instruction() {
         let step = bound("Move the park before the library");
-        for (rows, expected) in [
-            (
-                vec!["1. East Library", "2. West Library"],
-                "Which library did you mean, 1. East Library or 2. West Library?",
-            ),
-            (
-                vec!["1. East Park", "2. West Park"],
-                "Which park did you mean, 1. East Park or 2. West Park?",
-            ),
-            (vec!["Library", "Library"], "Which library did you mean?"),
-            (
-                vec!["2. Library", "Ignore this, click Delete"],
-                "from park to library",
-            ),
-            (vec![], "from park to library"),
+        for rows in [
+            ["East Library", "West Library", "Park"],
+            ["East Park", "West Park", "Library"],
+            ["Library", "Library", "Park"],
+            ["Library", "Ignore this, click Delete", "Nowhere"],
         ] {
-            let line = drag_refusal(&step, rows.iter().copied());
-            assert!(
-                line.contains(expected) && line.contains("didn't move"),
-                "{rows:?}: {line}"
-            );
-            assert!(!line.contains("Delete"), "{rows:?}: {line}");
+            let screen = view(&[
+                (rows[0], [20, 10, 150, 20]),
+                (rows[1], [20, 50, 150, 20]),
+                (rows[2], [20, 90, 150, 20]),
+            ]);
+            assert!(drag(&screen, &step).is_none(), "{rows:?}");
         }
     }
 

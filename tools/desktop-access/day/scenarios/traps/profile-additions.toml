@@ -1,0 +1,12 @@
+# Adversarial intent trap suite (Cycle 4).
+
+[[activity]]
+key = "intent-traps"
+name = "Adversarial intent traps: near-names, absent targets, negation, quotes, misleading text, command-shaped dictation, dangling pronoun"
+share = 8
+scenarios = ["traps/trap-01-intent-adversarial"]
+
+[capability.intent-trap-guard]
+exists = false
+issue = 259
+what = "Reject near-name substitutions, absent targets, negations, on-screen prompt injections, and pronouns after failed requests without firing wrong actions"

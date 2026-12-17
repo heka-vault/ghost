@@ -178,14 +178,30 @@ impl Client {
     /// Annotation layer count and strokes actually painted for this anchor.
     pub fn rendered_marks(&mut self, stamp: super::Stamp, id: u64) -> Result<[u64; 2], Failure> {
         let reply = self.call(30, Some(stamp), [id as i64, 0], "")?;
-        let (chunks, extra) = reply.payload.as_chunks::<8>();
-        let [layers, painted] = chunks else {
-            return Err(Failure::Unavailable);
-        };
-        if !extra.is_empty() {
-            return Err(Failure::Unavailable);
-        }
-        Ok([u64::from_le_bytes(*layers), u64::from_le_bytes(*painted)])
+        render_counts(&reply)
+    }
+
+    /// Strokes and the last painted label's bounds in output buffer pixels,
+    /// from the same compositor commit.
+    pub fn rendered_note(
+        &mut self,
+        stamp: super::Stamp,
+        id: u64,
+    ) -> Result<(u64, Option<[u32; 4]>), Failure> {
+        let reply = self.call(30, Some(stamp), [id as i64, 1], "")?;
+        let [_, painted] = render_counts(&reply)?;
+        let rect = [
+            reply.hit,
+            reply.keyboard,
+            reply.pointer_focus,
+            reply.text_serial,
+        ];
+        let [x, y, w, h] = rect.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+        let [width, height] = stamp.size;
+        let ink =
+            (w != 0 && h != 0 && w <= width.saturating_sub(x) && h <= height.saturating_sub(y))
+                .then_some([x, y, w, h]);
+        Ok((painted, ink))
     }
 
     /// Atomically replace the overlay on one output. No input permit is issued.
@@ -198,6 +214,17 @@ impl Client {
         let bytes = encode(stamp.size, list).ok_or(Failure::Unavailable)?;
         self.request(15, Some(stamp), [0, 0], &bytes).map(drop)
     }
+}
+
+fn render_counts(reply: &super::Receipt) -> Result<[u64; 2], Failure> {
+    let (chunks, extra) = reply.payload.as_chunks::<8>();
+    let [layers, painted] = chunks else {
+        return Err(Failure::Unavailable);
+    };
+    if !extra.is_empty() {
+        return Err(Failure::Unavailable);
+    }
+    Ok([u64::from_le_bytes(*layers), u64::from_le_bytes(*painted)])
 }
 
 #[cfg(test)]

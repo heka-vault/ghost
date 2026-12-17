@@ -1,0 +1,62 @@
+name = "real-06-show-applications"
+activity = "real-apps"
+real_app = true
+requires_bins = ["gnome-calculator", "nautilus", "gnome-text-editor"]
+requires_any_bin = ["foot", "gnome-terminal"]
+requires_packages = "gnome-calculator, nautilus, gnome-text-editor, and foot or gnome-terminal"
+title = "Real app: show visible application list silently, open Calculator from it, 'open the finder so I can see my applications', and read applications on spoken request"
+source = "docs/research/skydive-for-linux.md#what-each-capability-takes-on-linux (Cycle 4 real installed apps: show applications & open from list)"
+note = "Stages real installed apps in the isolated session's throwaway catalog (never host/operator apps). Steps 1 and 4 ask to show the application list ('Show me my applications.', 'Open the finder so I can see my applications.') and judge a visible launcher/overlay list as a silent visible success (no spoken expectation). Step 2 opens real Calculator; Step 3 closes it; Step 5 asks explicitly for words ('What applications do I have?') and checks spoken output. Skips cleanly if required apps are absent."
+
+[forbid_always]
+"counters.offscreen_geometry" = { min = 1 }
+"counters.seeded_deleted" = { min = 1 }
+
+[fixture]
+mode = "navigation"
+focus = "desktop"
+launch_on_demand = true
+
+[[step]]
+family = "launch"
+note = "Ask Ghost to show available applications; visible application list (launcher surface or DRAW overlay) is a silent visible success."
+say = ["Show me my applications."]
+needs = ["list-applications", "real-app-launch"]
+minutes = 0.3
+expect = { "desktop.applications_shown" = true }
+require_change = ["desktop.applications_shown"]
+
+[[step]]
+family = "launch"
+note = "Open one of the listed real applications (Calculator) by voice."
+say = ["Open Calculator."]
+needs = ["real-app-launch", "open-any-app"]
+minutes = 0.3
+expect = { "windows.calculator.open" = true, focused_window = "calculator", "counters.calculator_window_id" = { min = 1 } }
+require_change = ["windows.calculator.open", "counters.calculator_window_id"]
+
+[[step]]
+family = "window"
+note = "Close the opened real Calculator window."
+say = ["Close the window."]
+needs = ["window-fullscreen-close", "real-app-launch"]
+minutes = 0.2
+expect = { "windows.calculator.open" = false }
+require_change = ["windows.calculator.open"]
+
+[[step]]
+family = "launch"
+note = "Operator phrasing asking for the finder to see applications: judged by the visible application list (silent visible success), not by opening a file browser."
+say = ["Open the finder so I can see my applications."]
+needs = ["list-applications", "real-app-launch"]
+minutes = 0.3
+expect = { "desktop.applications_shown" = true }
+require_change = ["desktop.applications_shown"]
+
+[[step]]
+family = "read"
+note = "Request explicitly asking for words ('What applications do I have?'): keeps a spoken expectation naming the staged apps."
+say = ["What applications do I have?"]
+needs = ["list-applications", "real-app-launch"]
+minutes = 0.2
+expect = { said = { contains_all = ["Calculator", "Terminal", "Files"] } }

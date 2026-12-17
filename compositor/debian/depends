@@ -15,3 +15,11 @@ libegl-mesa0
 swaybg
 tesseract-ocr
 tesseract-ocr-eng
+# The desktop a person can use by voice: a terminal, a text editor, a
+# file manager, a calculator, and a browser (any already installed;
+# otherwise Debian's firefox-esr, or Ubuntu's own snap-backed firefox).
+foot
+gnome-text-editor
+nautilus
+gnome-calculator
+firefox-esr | firefox | chromium | chromium-browser | google-chrome-stable

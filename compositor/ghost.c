@@ -44,6 +44,7 @@ _Static_assert(offsetof(struct reply, stack) == 96, "reply ABI");
 _Static_assert(sizeof(struct surface) == 80, "surface ABI");
 
 static struct sway_seat *seat;
+static void world_soon(void);
 static struct sway_output *slots[OUTPUTS];
 static struct {
 	uint64_t seq;
@@ -253,6 +254,7 @@ static void capture(struct sway_output *o, struct wlr_output_state *state) {
 			pixman_region32_union(&e->since, &e->since, &o->scene_output->damage_ring.current);
 		}
 	}
+	if (ghost_found_damaged(o->node.id, &state->damage, buf->width, buf->height)) world_soon();
 	observe();
 	o->ghost_seq = 0;
 	if (slot < 0 || buf->width > 4096 || buf->height > 2160) {
@@ -496,6 +498,7 @@ static void field_of(struct wlr_scene_buffer *buf, int x, int y, void *data) {
 	struct field f = {.surface = identity(s->surface),
 		.scale_milli = (uint64_t)s->surface->current.scale * 1000,
 		.visible = {clip.x, clip.y, clip.x + clip.width, clip.y + clip.height}};
+	if (protected_app(s->surface)) f.flags |= PROTECTED_APP;
 	struct sway_text_input *t;
 	wl_list_for_each(t, &seat->im_relay.text_inputs, link) {
 		struct wlr_text_input_v3 *in = t->input;
@@ -505,13 +508,21 @@ static void field_of(struct wlr_scene_buffer *buf, int x, int y, void *data) {
 		f.hint = in->current.content_type.hint;
 		// Purpose password (8) or PIN (9); hint hidden text (64) or sensitive data (128).
 		if (f.purpose == 8 || f.purpose == 9 || (f.hint & (64 | 128))) f.flags |= PROTECTED_INPUT;
+		if (!(f.flags & (PROTECTED_INPUT | PROTECTED_APP)) &&
+				s->surface == seat->wlr_seat->keyboard_state.focused_surface &&
+				in->current.surrounding.text) {
+			f.flags |= SURROUNDING_KNOWN;
+			if (in->current.surrounding.text[0]) f.flags |= SURROUNDING_NONEMPTY;
+		}
 		struct wlr_box c = in->current.cursor_rectangle;
 		f.cursor[0] = x + c.x;
 		f.cursor[1] = y + c.y;
 		f.cursor[2] = c.width;
 		f.cursor[3] = c.height;
 	}
-	if (protected_app(s->surface)) f.flags |= PROTECTED_APP;
+	if (f.flags & (PROTECTED_INPUT | PROTECTED_APP)) {
+		f.flags &= ~(SURROUNDING_KNOWN | SURROUNDING_NONEMPTY);
+	}
 	if (!w->flagged || f.flags) w->out[w->n++] = f;
 }
 
@@ -526,6 +537,8 @@ static size_t flagged_fields(struct field *out, size_t max) {
 	return walk_fields(out, max, true);
 }
 #endif
+
+#include "world.inc"
 
 static void describe(struct wlr_scene_buffer *buf, int x, int y, void *data) {
 	struct reply *r = data;
@@ -614,6 +627,7 @@ static void observe(void) {
 		op = seat->seatop_impl;
 	}
 	view = fresh;
+	world_soon();
 }
 
 static bool in_transition, pending_loss;
@@ -747,6 +761,7 @@ static int expired(void *data) {
 
 static void focus_changed(struct wl_listener *listener, void *data) {
 	epoch++;
+	world_soon();
 	if (!connected || releasing) return;
 	// These focus and grab signals are emitted synchronously while Sway
 	// starts the data drag for our press, or finishes our drop.
@@ -771,6 +786,7 @@ static struct wl_listener listeners[9];
 static struct wl_event_source *stop_source;
 
 static void layout_changed(struct wl_listener *listener, void *data) {
+	world_soon();
 	if (connected) revoke_seat();
 }
 
@@ -831,11 +847,20 @@ static bool pointer_in_box(struct request *r, struct sway_output *o) {
 		x < r->box[0] + r->box[2] && y < r->box[1] + r->box[3];
 }
 
+// Inputs bound by identity, not by what is on screen: text and keys go to
+// the keyboard destination, a window operation to the window it names, a
+// launch to nothing on screen at all. A repaint elsewhere (a clock, a
+// caret, a spinner) never refuses them; the epoch still does.
+static bool by_identity(struct request *r) {
+	return r->op == TEXT || r->op == KEY || r->op == TAP || r->op == CHORD || r->op == WINDOW ||
+		r->op == LAUNCH;
+}
+
 // Pending damage that matters to this input. Text and keys go to the
 // keyboard destination by identity; a pointer input with a box cares only
 // for damage over its target; without a box, any damage on the output.
 static bool damage_in_box(struct request *r, pixman_region32_t *d) {
-	if (!pixman_region32_not_empty(d) || r->op == TEXT || r->op == KEY || r->op == TAP) return false;
+	if (!pixman_region32_not_empty(d) || by_identity(r)) return false;
 	if (!r->box[2] || !r->box[3]) return true;
 	pixman_box32_t b = {r->box[0], r->box[1], r->box[0] + r->box[2], r->box[1] + r->box[3]};
 	return pixman_region32_contains_rectangle(d, &b) != PIXMAN_REGION_OUT;
@@ -855,7 +880,7 @@ static struct export_record *named(struct request *r, struct sway_output *o) {
 
 static bool damaged(struct request *r, struct sway_output *o) {
 	pixman_region32_t *d = &o->scene_output->damage_ring.current;
-	if (!pixman_region32_not_empty(d) || r->op == TEXT || r->op == KEY || r->op == TAP) return false;
+	if (!pixman_region32_not_empty(d) || by_identity(r)) return false;
 	if (!r->box[2] || !r->box[3]) return true;
 	pixman_box32_t b = {r->box[0], r->box[1], r->box[0] + r->box[2], r->box[1] + r->box[3]};
 	return pixman_region32_contains_rectangle(d, &b) != PIXMAN_REGION_OUT;
@@ -912,12 +937,14 @@ static int dispatch(struct request *r, struct sway_output *o) {
 		// Bound: text and keys go to the keyboard destination the request
 		// resolved to, or nowhere. Never redirected.
 		if (!r->surface || r->surface != view.keyboard) return CHANGED;
+		// Visible on this output: a dialog larger than a small screen still
+		// takes its keys; the binding is the surface's identity.
 		bool visible = false;
 		for (size_t i = 0; i < view.count; ++i) {
 			struct surface *v = &view.stack[i];
 			if (v->id == view.keyboard && v->right > v->left && v->bottom > v->top &&
-					v->left >= o->lx && v->top >= o->ly &&
-					v->right <= o->lx + o->width && v->bottom <= o->ly + o->height) visible = true;
+					v->left < o->lx + o->width && v->top < o->ly + o->height &&
+					v->right > o->lx && v->bottom > o->ly) visible = true;
 		}
 		if (!visible) return CHANGED;
 	}
@@ -964,6 +991,22 @@ static int dispatch(struct request *r, struct sway_output *o) {
 		if (cancelled() || generation != r->generation) return UNCERTAIN;
 		transition(r->a, false);
 		return SUBMITTED;
+	}
+	if (r->op == CHORD && r->a > 0 && r->a < 248 && r->b >= 0 && r->b < 16 && !held[r->a]) {
+		static const int mods[] = {29, 42, 56, 125}; // Ctrl, Shift, Alt, Super
+		for (int i = 0; i < 4; ++i) {
+			if ((r->b & (1 << i)) && held[mods[i]]) return CHANGED;
+		}
+		for (int i = 0; i < 4; ++i) {
+			if (r->b & (1 << i)) transition(mods[i], true);
+		}
+		transition(r->a, true);
+		bool lost = cancelled() || generation != r->generation;
+		if (held[r->a]) transition(r->a, false);
+		for (int i = 3; i >= 0; --i) {
+			if ((r->b & (1 << i)) && held[mods[i]]) transition(mods[i], false);
+		}
+		return lost || generation != r->generation ? UNCERTAIN : SUBMITTED;
 	}
 	if (((r->op == KEY && r->a > 0 && r->a < 248) ||
 			(r->op == BUTTON && r->a >= 272 && r->a <= 274)) &&
@@ -1136,6 +1179,9 @@ static int command(int fd, uint32_t mask, void *data) {
 		}
 		list_free(results);
 #endif
+	} else if (r.op == WORLD) {
+		result.count = 0;
+		extra = world_reply();
 	} else if (r.op == INSPECT || r.op == WINDOWS || r.op == LIST_MARKS ||
 			r.op == FIELDS || r.op == WORK_AREA || r.op == OVERLAY_RENDER) {
 		struct export_record *e = named(&r, o);
@@ -1173,12 +1219,31 @@ static int command(int fd, uint32_t mask, void *data) {
 				struct overlay_state *overlay = &rendered[i].overlay;
 				counts[0] = overlay->layers;
 				counts[1] = 0;
+				if (r.b == 1) result.hit = result.keyboard = result.pointer = result.text_serial = 0;
 				for (size_t k = 0; k < overlay->n_ink; ++k) {
-					if (overlay->ink[k].anchor == (uint64_t)r.a) counts[1] += overlay->ink[k].count;
+					struct overlay_ink *ink = &overlay->ink[k];
+					if (ink->anchor != (uint64_t)r.a) continue;
+					counts[1] += ink->count;
+					if (r.b == 1) {
+						result.hit = ink->label[0];
+						result.keyboard = ink->label[1];
+						result.pointer = ink->label[2];
+						result.text_serial = ink->label[3];
+					}
 				}
 				result.count = 0;
 				extra = (struct iovec){counts, sizeof(counts)};
 			}
+		}
+	} else if (r.op == LAUNCHER) {
+		struct sway_workspace *ws = seat_get_focused_workspace(seat);
+		struct sway_output *at = o ?: (ws ? ws->output : NULL);
+		size_t n = len - HEAD;
+		if ((n && !at) || r.a < 0 || r.b < 0 || r.a > 1000 || r.b > 1000 ||
+				!ghost_launcher(at ? at->node.id : 0, r.literal, n, r.a, r.b)) {
+			result.status = CHANGED;
+		} else {
+			repaint();
 		}
 	} else if (r.op == DRAW) {
 		if (!o || view.status || r.generation != generation || r.epoch != epoch ||
@@ -1227,11 +1292,17 @@ static int command(int fd, uint32_t mask, void *data) {
 			last_permit = r.permit;
 			struct pollfd owner = {.fd = fd, .events = POLLRDHUP};
 			struct export_record *e = named(&r, o);
-			if (poll(&owner, 1, 0) == 0 && !view.status && e &&
-					r.epoch == epoch && epoch == e->epoch && r.generation == generation &&
+			// A window operation or a launch may name the model's epoch
+			// instead of an export (README, "Live desktop model"): it binds
+			// by identity, so only an unchanged scene and generation matter.
+			bool modelled = ((r.op == WINDOW || r.op == LAUNCH) && !r.seq && !r.output) ||
+				(r.op == CHORD && !r.seq && o);
+			if (poll(&owner, 1, 0) == 0 && !view.status && (e || modelled) &&
+					r.epoch == epoch && r.generation == generation &&
+					(modelled || (epoch == e->epoch &&
 					(!e->early || (r.op == MOVE && !held[272] && !held[273] && !held[274])) &&
 					!damaged(&r, o) && !damage_in_box(&r, &e->since) &&
-					now() - e->ns < EVIDENCE_NS && !cancelled()) {
+					now() - e->ns < EVIDENCE_NS)) && !cancelled()) {
 				if (r.op == AUTHORIZE && !authorized && !uncertain) {
 					authorized = true;
 					epoch++;
@@ -1241,6 +1312,16 @@ static int command(int fd, uint32_t mask, void *data) {
 					result.status = UNAVAILABLE;
 				} else {
 					result.status = desktop(&r, len - HEAD, o);
+					// Marks never outlive the content they marked: retired
+					// with Ghost's own scroll or drag there, or a window
+					// operation anywhere, before the reply says it was sent.
+					bool moved = r.op == SCAN || r.op == WHEEL || r.op == AXIS || r.op == DRAG;
+					if ((result.status == SUBMITTED || result.status == UNCERTAIN) &&
+							(moved || r.op == WINDOW)) {
+						ghost_found_clear(r.op == WINDOW || !o ? 0 : o->node.id);
+						repaint();
+						world_soon();
+					}
 				}
 			}
 		}
@@ -1307,6 +1388,7 @@ void ghost_init(void) {
 	lab_frame_delay_ms = lab_env("GHOST_LAB_FRAME_DELAY_MS");
 #endif
 	watch_seat();
+	world_start();
 	source = wl_event_loop_add_fd(server.wl_event_loop, CONTROL, WL_EVENT_READABLE, command, NULL);
 	if (!source || !wl_event_loop_add_fd(server.wl_event_loop, BROKER, WL_EVENT_READABLE, reconnect, NULL)) abort();
 	char hello[128] = {0};

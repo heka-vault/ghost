@@ -97,6 +97,10 @@ impl Placement {
 pub enum Request {
     /// Current candidates from pixels and the scene's windows.
     Look,
+    /// Current candidate controls and OCR within the focused window.
+    LookFocused,
+    /// Current candidates within the window identified by the desktop model.
+    LookWindow(u64),
     /// One numbered candidate from the view the worker announced.
     Click {
         view: u64,
@@ -131,6 +135,28 @@ pub enum Request {
         view: u64,
         number: u64,
         typed: Typed,
+    },
+    /// The live desktop model now (`world::Desktop`): windows, focus, the
+    /// focused text field, outputs, running and installed applications.
+    /// No Look, no capture, no export wait. The coordinator normally reads
+    /// the copy the worker pushes (`worker::Worker::world`) instead.
+    Desktop,
+    /// Open an installed application, a website, a folder or a number on
+    /// the application list. A running application is brought forward
+    /// unless a new window was asked for. Verified from the compositor's
+    /// own window list; the window opened or raised becomes "that one".
+    Open(super::world::Open),
+    /// Show, page or hide the application list.
+    Apps(super::world::AppsAction),
+    /// A named shortcut to one window (`world::Chord`: Enter, Save, Undo,
+    /// Copy, …), as this kind of application spells it (`world::keys_for`):
+    /// the window is brought forward first, the keys go only to its
+    /// keyboard destination and never into a protected field, and the
+    /// effect is judged on the model (a title change, a new dialog, the
+    /// window gone) where the model can see it.
+    Keys {
+        window: WindowTarget,
+        chord: super::world::Chord,
     },
 }
 
@@ -292,6 +318,9 @@ pub struct Done {
     /// A verified Type's receipt, for a `ClickIf` that sends it.
     #[serde(default)]
     pub typed: Option<Typed>,
+    /// The pressed dialog closed and its parent regained focus.
+    #[serde(default)]
+    pub closed_dialog: bool,
 }
 
 impl Done {
@@ -303,6 +332,7 @@ impl Done {
             count: 0,
             reason: None,
             typed: None,
+            closed_dialog: false,
         }
     }
 
@@ -340,6 +370,17 @@ pub enum Reason {
     /// A send's precondition failed: the field that took the text lost
     /// focus, changed since, or took nothing. Nothing was pressed.
     DraftChanged,
+    /// The window the request named by the model's id is gone.
+    WindowGone,
+    /// No installed application, site or folder answers to the name.
+    NoApp(String),
+    /// This kind of application has no shortcut for that (a terminal has
+    /// no Save).
+    NoShortcut,
+    /// The application opened a dialog asking for a file name.
+    AsksForName,
+    /// The application asked whether to save first.
+    AsksToSave,
 }
 
 impl Reason {
@@ -366,6 +407,11 @@ impl Reason {
             Self::DraftChanged => {
                 "The message isn't the one I typed anymore, so I didn't send it.".into()
             }
+            Self::WindowGone => "That window has closed.".into(),
+            Self::NoApp(name) => format!("I don't see an app called {name}."),
+            Self::NoShortcut => "That app has no shortcut for that.".into(),
+            Self::AsksForName => "It's asking for a file name.".into(),
+            Self::AsksToSave => "It's asking whether to save first.".into(),
         }
     }
 }
@@ -666,6 +712,8 @@ pub enum Reply {
     Look(Option<View>),
     Done(Done),
     ActionView(Option<ActionView>),
+    /// The model, or None without a session.
+    Desktop(Option<Box<super::world::Desktop>>),
 }
 
 /// CLOCK_MONOTONIC nanoseconds, the clock the compositor stamps with.

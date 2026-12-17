@@ -237,11 +237,13 @@ pub fn same_named(words: &str, seen: &[([u32; 4], &str)]) -> usize {
         let (cx, cy) = (a[0] + a[2] / 2, a[1] + a[3] / 2);
         a != b && cx >= b[0] && cx < b[0] + b[2] && cy >= b[1] && cy < b[1] + b[3]
     };
-    let same: Vec<[u32; 4]> = seen
+    let mut same: Vec<[u32; 4]> = seen
         .iter()
         .filter(|(_, w)| fit(words, w) == Some(Fit::Exact))
         .map(|(r, _)| *r)
         .collect();
+    same.sort_unstable();
+    same.dedup();
     same.iter()
         .filter(|&&r| {
             !same
@@ -511,6 +513,11 @@ mod tests {
             (
                 "one button and its own line",
                 vec![(button, "Next month"), (its_line, "Next month")],
+                1,
+            ),
+            (
+                "the same rectangle with another reading",
+                vec![(button, "Next month"), (button, "NextMonth")],
                 1,
             ),
             (
