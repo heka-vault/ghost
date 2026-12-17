@@ -31,6 +31,43 @@ static bool accessible(void) {
 	return v && !strcmp(v, "on");
 }
 
+// An entry started over the session bus (DBusActivatable=true: Text Editor,
+// Files) gets its window request as a message that is still on its way when
+// the plain launch call returns, and the bus drops it when its sender is
+// gone before the application is up: the application starts and no window
+// opens. So the launcher stays until the request is answered, or for WAIT
+// seconds. Nothing waits on the launcher itself (the compositor spawns it
+// and moves on), and an entry started as a command answers at once.
+#define WAIT 20
+
+struct waiting {
+	GMainLoop *loop;
+	bool ok, folder;
+};
+
+static void answered(GObject *source, GAsyncResult *result, gpointer data) {
+	struct waiting *w = data;
+	w->ok = w->folder ? g_app_info_launch_default_for_uri_finish(result, NULL) :
+		g_app_info_launch_uris_finish(G_APP_INFO(source), result, NULL);
+	g_main_loop_quit(w->loop);
+}
+
+static gboolean waited(gpointer data) {
+	g_main_loop_quit(data);
+	return G_SOURCE_REMOVE;
+}
+
+// `app` with `uris` (none for a plain start), or with no `app` the default
+// application for the one address in `folder`.
+static bool launch(GAppInfo *app, GList *uris, const char *folder) {
+	struct waiting w = {g_main_loop_new(NULL, false), false, !app};
+	if (app) g_app_info_launch_uris_async(app, uris, NULL, NULL, answered, &w);
+	else g_app_info_launch_default_for_uri_async(folder, NULL, NULL, answered, &w);
+	g_timeout_add_seconds(WAIT, waited, w.loop);
+	g_main_loop_run(w.loop);
+	return w.ok;
+}
+
 // The installed session (install/launch.py) starts the browsers and Electron
 // apps it knows through its wrapper, which adds the Wayland switches: a
 // system entry is shadowed by one whose command begins with the wrapper, and
@@ -147,7 +184,7 @@ int main(int argc, char **argv) {
 		// Only to add the accessibility switch: off, an entry starts as before,
 		// and on it gets that one switch and nothing else.
 		if (accessible()) open_entry_chromium(app, NULL, false, false);
-		return !g_app_info_launch(G_APP_INFO(app), NULL, NULL, NULL);
+		return !launch(G_APP_INFO(app), NULL, NULL);
 	}
 	if (kind == APP_URI) {
 		char *uri = strchr(value, '\n');
@@ -164,9 +201,7 @@ int main(int argc, char **argv) {
 		// started directly so it can skip its first-run window.
 		open_entry_chromium(app, uri, true, false);
 		GList *one = g_list_prepend(NULL, uri);
-		bool ok = g_app_info_launch_uris(G_APP_INFO(app), one, NULL, NULL);
-		g_list_free(one);
-		return !ok;
+		return !launch(G_APP_INFO(app), one, NULL);
 	}
 	if (kind == LOCAL_FILE) {
 		// A regular file in its default application, or a folder in the
@@ -174,7 +209,7 @@ int main(int argc, char **argv) {
 		if (!g_path_is_absolute(value) ||
 				!g_file_test(value, G_FILE_TEST_IS_REGULAR | G_FILE_TEST_IS_DIR)) return 1;
 		char *uri = g_filename_to_uri(value, NULL, NULL);
-		return !uri || !g_app_info_launch_default_for_uri(uri, NULL, NULL);
+		return !uri || !launch(NULL, NULL, uri);
 	}
 	GUri *uri = g_uri_parse(value, G_URI_FLAGS_NONE, NULL);
 	if (!uri || !g_uri_get_host(uri) || !*g_uri_get_host(uri) || g_uri_get_userinfo(uri) ||
@@ -201,7 +236,5 @@ int main(int argc, char **argv) {
 	}
 	// Any other default browser opens the address its own way.
 	GList *one = g_list_prepend(NULL, (gpointer)value);
-	bool ok = g_app_info_launch_uris(app, one, NULL, NULL);
-	g_list_free(one);
-	return !ok;
+	return !launch(app, one, NULL);
 }
