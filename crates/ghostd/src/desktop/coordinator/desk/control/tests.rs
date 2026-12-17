@@ -540,7 +540,12 @@ fn hear_the_writing_set() {
     let model: SharedRecognizer = Arc::new(std::sync::Mutex::new(
         Parakeet::load(&s.parakeet_paths(), s.stt_threads).unwrap(),
     ));
-    let plan: Value = serde_json::from_str(include_str!("said.json")).unwrap();
+    // WRITING_PLAN=openings reads the openings instead of the endings.
+    let plan: Value = serde_json::from_str(match std::env::var("WRITING_PLAN").as_deref() {
+        Ok("openings") => include_str!("openings.json"),
+        _ => include_str!("said.json"),
+    })
+    .unwrap();
     let out = std::env::var("WRITING_HEARD").unwrap();
     let mut lines = vec![];
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -667,4 +672,144 @@ async fn writing_set_live_engine() {
         let body: Vec<String> = answers.iter().map(Value::to_string).collect();
         std::fs::write(path, body.join("\n") + "\n").unwrap();
     }
+}
+
+// ---- Openings -----------------------------------------------------------------
+
+#[test]
+fn the_local_opening_hears_an_announcement_by_the_person_only() {
+    for (words, want) in [
+        ("I'm going to write a short note about the heating.", true),
+        ("Okay, let me dictate a reply to Sam.", true),
+        ("Ghost, take a note.", true),
+        ("Take this down.", true),
+        ("He's going to write a note about the heating.", false),
+        ("I wrote a note about the heating yesterday.", false),
+        ("I'm going to get a coffee.", false),
+        ("Write a short note about the heating.", false),
+        ("“I'm going to write” is what she said.", false),
+    ] {
+        assert_eq!(local_opening(words), want, "{words:?}");
+    }
+    let state = opening_state("Take this down.", Some(true)).unwrap();
+    let keys: Vec<_> = state.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["field_has_text", "name_like_first", "words"]);
+}
+
+struct Opening {
+    id: String,
+    said: String,
+    heard: String,
+    field_has_text: bool,
+    want: bool,
+}
+
+fn openings() -> Vec<Opening> {
+    let plan: Value = serde_json::from_str(include_str!("openings.json")).unwrap();
+    let by_id: BTreeMap<String, Value> = plan["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_str().unwrap().to_owned(), i.clone()))
+        .collect();
+    include_str!("openings_heard.jsonl")
+        .lines()
+        .map(|line| {
+            let h: Value = serde_json::from_str(line).unwrap();
+            let p = &by_id[h["id"].as_str().unwrap()];
+            Opening {
+                id: format!(
+                    "{}/{}",
+                    h["id"].as_str().unwrap(),
+                    h["voice"].as_str().unwrap()
+                ),
+                said: p["said"].as_str().unwrap().into(),
+                heard: h["heard"].as_str().unwrap().into(),
+                field_has_text: p["field_has_text"] == true,
+                want: p["want"] == "intro",
+            }
+        })
+        .collect()
+}
+
+/// As built, before the engine: a known command or a short sentence the
+/// local stand-in does not suspect is never asked about.
+fn asked(o: &Opening) -> bool {
+    worth_asking(&o.heard) && (fast(&o.heard).is_none() || local_opening(&o.heard))
+}
+
+/// Right, a draft started while the person was only talking or asking,
+/// and no draft when they meant to write.
+fn opening_table(name: &str, rows: &[(&Opening, bool)]) -> (usize, usize, usize) {
+    let right = rows.iter().filter(|(o, g)| o.want == *g).count();
+    let started = rows.iter().filter(|(o, g)| !o.want && *g).count();
+    let missed = rows.iter().filter(|(o, g)| o.want && !*g).count();
+    println!(
+        "\n### {name}: {right} of {} right. A draft started when the person was not writing: {started}. No draft when they meant to write: {missed}.",
+        rows.len()
+    );
+    for (o, g) in rows.iter().filter(|(o, g)| o.want != *g) {
+        println!(
+            "- {} said {:?} heard {:?}: wanted {}, got {}",
+            o.id,
+            o.said,
+            o.heard,
+            if o.want { "a draft" } else { "no draft" },
+            if *g { "a draft" } else { "no draft" }
+        );
+    }
+    (right, started, missed)
+}
+
+#[test]
+fn the_local_opening_on_the_labelled_openings() {
+    let items = openings();
+    assert!(items.len() >= 90, "{} openings", items.len());
+    let rows: Vec<_> = items
+        .iter()
+        .map(|o| (o, asked(o) && local_opening(&o.heard)))
+        .collect();
+    let (_, started, missed) = opening_table("The local stand-in alone", &rows);
+    assert!(
+        started <= 6 && missed <= 12,
+        "{started} started, {missed} missed"
+    );
+}
+
+#[tokio::test]
+#[ignore = "live Jev, generated fixture text only"]
+async fn openings_live_engine() {
+    let key = std::env::var("TYPESAFE_API_KEY").unwrap();
+    let jev = decide::client(Some(&key), None).unwrap();
+    let items = openings();
+    let (mut alone, mut built, mut unsure, mut times) = (vec![], vec![], 0, vec![]);
+    for o in &items {
+        let started = std::time::Instant::now();
+        let got = ask_opening(jev.as_ref(), &o.heard, Some(o.field_has_text)).await;
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        if got.is_some_and(|(_, c)| c < SURE) {
+            unsure += 1;
+        }
+        if o.want {
+            println!("engine on {:?}: {got:?}", o.heard);
+        }
+        alone.push((o, got.is_some_and(|(intro, c)| intro && c >= SURE)));
+        built.push((o, asked(o) && choose_opening(got, &o.heard).0));
+    }
+    let local: Vec<_> = items
+        .iter()
+        .map(|o| (o, asked(o) && local_opening(&o.heard)))
+        .collect();
+    opening_table("The local stand-in alone", &local);
+    opening_table("The engine alone", &alone);
+    opening_table(
+        "As built: asked when worth it, the engine, the stand-in behind it",
+        &built,
+    );
+    times.sort_by(f64::total_cmp);
+    println!(
+        "\nUnsure: {unsure}. Round trip ms p50 {:.0} p90 {:.0}.",
+        times[times.len() / 2],
+        times[times.len() * 9 / 10]
+    );
 }

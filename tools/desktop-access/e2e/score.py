@@ -1021,6 +1021,10 @@ def plan(names, include_heldout=False):
                 "steps": step_rows,
             }
         )
+    if names:
+        # Named scenarios run in the order given, so a scenario can be
+        # proven both as the session's first and after others.
+        out.sort(key=lambda row: list(names).index(row["name"]))
     return out
 
 

@@ -165,15 +165,6 @@ VERBS = {
     "paste",
     "submit",
 }
-INTRO = (
-    "going to write",
-    "going to dictate",
-    "want to write",
-    "jot down for me",
-    "words i say next",
-    "what i want you to put",
-    "let me dictate",
-)
 
 
 AFTER = ("now", "thanks", "thank you", "please", "here", "for now")
@@ -223,12 +214,49 @@ def writing(state):
     return "text"
 
 
+WHO = (
+    "i m going to ",
+    "i am going to ",
+    "i m gonna ",
+    "i want to ",
+    "i d like to ",
+    "i ll ",
+    "i need to ",
+    "let me ",
+    "let s ",
+)
+WHAT = ("write", "dictate", "type", "jot down", "put down", "take down")
+PLAIN = (
+    "take this down",
+    "take a note",
+    "start writing",
+    "write what i say",
+    "type what i say",
+    "write down what i say",
+)
+
+
+def opening(words):
+    """The opening of a draft (control.rs `fixture_opening`), without the name matcher."""
+    plain = _normal(words)
+    for lead in ("okay ", "ok ", "so ", "alright ", "right "):
+        if plain.startswith(lead):
+            plain = plain[len(lead) :]
+            break
+    if plain.startswith("ghost "):
+        plain = plain[len("ghost ") :]
+    announced = any(plain.startswith(who) and plain[len(who) :].startswith(WHAT) for who in WHO)
+    if announced or plain.startswith(PLAIN):
+        return "intro"
+    return "talk" if plain.startswith("i ") else "request"
+
+
 def answer(key, state):
     words = state.get("words", "")
     if key == "writing":
         return choice(writing(state))
-    if key == "passage":
-        return choice("intro" if any(p in _normal(words) for p in INTRO) else "request")
+    if key == "opening":
+        return choice(opening(words))
     if key == "intent":
         return choice("plan" if _plan_choice(state) is not None else "none")
     if key == "then":

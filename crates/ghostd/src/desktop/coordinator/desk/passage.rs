@@ -3,7 +3,6 @@
 //! a fresh desktop request. Only the confirmed text span goes to Compose.
 use super::*;
 use seat::{Compose, FieldRef, TypedText};
-use serde_json::json;
 use std::sync::LazyLock;
 
 pub(super) struct Passage {
@@ -68,24 +67,6 @@ fn join(left: &str, right: &str) -> String {
         };
         format!("{left} {right}")
     }
-}
-
-#[cfg(test)]
-/// The rig's fixture engine: a confident engine's answer to whether a
-/// sentence of the rig's fixture speech opens a passage to be written.
-pub(in crate::desktop::coordinator) fn fixture_intro(words: &str) -> bool {
-    let plain = normal(words);
-    [
-        "going to write",
-        "going to dictate",
-        "want to write",
-        "jot down for me",
-        "words i say next",
-        "what i want you to put",
-        "let me dictate",
-    ]
-    .iter()
-    .any(|p| plain.contains(p))
 }
 
 impl Passage {
@@ -294,13 +275,26 @@ impl Desk {
         let _ = traces.send(trace);
     }
 
-    /// Whether this sentence introduces a passage to be written next.
-    async fn passage_kind(&self, words: &str, d: &world::Desktop) -> Option<String> {
-        let make = || self.observation(d.serial, u64::MAX);
-        let criteria = json!({"intro":"The speaker is introducing a passage they will speak NEXT to be written in a text box, for example announcing what they are about to write. This sentence itself supplies no content.",
-            "request":"All other speech, including requests containing the text to write, literal text, descriptions, commands and ordinary conversation."});
-        make().select(self.jev.as_deref()?,json!({"words":words,"in_draft":false,"field":d.field.is_some()}),
-            "passage","Decide whether this is dictation or a desktop request. A short standalone editing, window or delivery command after a complete passage is a desktop request. Quoted sentences and directions to a recipient remain message content.",criteria,make).await
+    /// Whether this sentence opens a draft: one closed question with what a
+    /// person would use, the local stand-in where the engine is not there
+    /// or unsure. Nothing is sent for a protected field.
+    pub(super) async fn opening(&mut self, words: &str, d: &world::Desktop) -> bool {
+        let field = d.field.filter(|f| !f.protected);
+        let engine = match (self.jev.as_deref(), field) {
+            (Some(jev), Some(f)) => control::ask_opening(jev, words, f.nonempty).await,
+            _ => None,
+        };
+        let (intro, by) = control::choose_opening(engine, words);
+        // Only an opening that starts a draft has a writing trace; a
+        // request keeps its own.
+        if intro {
+            self.decided = Some(control::Decided {
+                meaning: control::Meaning::Text,
+                by,
+                at_ns: now_ns(),
+            });
+        }
+        intro
     }
 
     pub(super) async fn passage_partial(
@@ -401,17 +395,21 @@ impl Desk {
             if dictation::opening(words).is_some() || !intent::addressed(words) {
                 return Ok(Endpoint::Route);
             }
-            let Some(d) = controls
-                .world()
-                .filter(|d| d.focused.is_some() && !d.field.is_some_and(|f| f.protected))
+            // A worker started again has no model yet: wait for it, briefly.
+            let desktop = match controls.world() {
+                Some(d) => Some(d),
+                None => controls.ready(Duration::from_secs(3)).await,
+            };
+            let Some(d) =
+                desktop.filter(|d| d.focused.is_some() && !d.field.is_some_and(|f| f.protected))
             else {
                 return Ok(Endpoint::Route);
             };
             let payload = replacement(words);
             if payload.is_none()
-                && (words.split_whitespace().count() < 6
-                    || fast(words).is_some()
-                    || self.passage_kind(words, &d).await.as_deref() != Some("intro"))
+                && (!control::worth_asking(words)
+                    || (fast(words).is_some() && !control::local_opening(words))
+                    || !self.opening(words, &d).await)
             {
                 return Ok(Endpoint::Route);
             }
@@ -980,7 +978,7 @@ mod tests {
         // (control_tests.rs); this asks only whether a passage begins.
         let (seat, _) = editor();
         let jev = decide::client(Some(&std::env::var("TYPESAFE_API_KEY").unwrap()), None).unwrap();
-        let desk = Desk::new(Some(jev.into()));
+        let mut desk = Desk::new(Some(jev.into()));
         let mut errors = vec![];
         for (words, want) in [
             (
@@ -998,10 +996,12 @@ mod tests {
                 "request",
             ),
         ] {
-            let got = desk
-                .passage_kind(words, seat.desktop.as_deref().unwrap())
-                .await;
-            if got.as_deref() != Some(want) {
+            let got = if desk.opening(words, seat.desktop.as_deref().unwrap()).await {
+                "intro"
+            } else {
+                "request"
+            };
+            if got != want {
                 errors.push((words, want, got));
             }
         }

@@ -317,3 +317,83 @@ Thursday.": −0.82 s). The decision landed 0.36 to 0.59 s after the last
 syllable: the recogniser's final read, then the engine. A control such as
 "Go stop dictating." showed provisionally (−0.29 s) and was withdrawn
 before it was committed.
+
+## Follow-up, 17 December afternoon
+
+### The first request of a session
+
+**Cause.** The seat worker that keeps the desktop model started lazily, on
+the first request that needed the seat (`Local::seat_worker`). Until then
+`Controls::world()` was `None`. Its reader also waited up to its one-second
+idle tick before the first read. The first utterance's draft check read the
+model synchronously, found nothing, and routed the words as a request, which
+was refused. Every later request found the worker running. In Ghost's
+session, Stop keeps the worker, so this was the session's first request
+only. It also hits any request after the worker is restarted.
+
+**Fix.**
+- `Controls::ready(within)` starts the seat worker and waits for its first
+  model. The listen loop calls it once as the session begins, with a bound
+  of 5 s.
+- The reader reads at once on start.
+- A draft's start waits up to 3 s when the model is missing.
+- With the rig's debug switch on, the worker reports how long readiness
+  took (numbers only).
+
+**Proof.**
+- The desktop model was ready **202 ms** and **153 ms** after the session
+  began in the two rig runs.
+- `writing-01-name` run first (offline): the draft started and was written,
+  "Ghost stop dictating." finished it, and nothing of the control was written.
+- Run third (live, after writing-02 and writing-04): the same result.
+- Before the fix, the same first step had failed in all three runs.
+
+### "Stap." in the rig, live, on the final code
+
+The recogniser heard "Stop." as "Stap." again. The engine answered stop at
+0.81, with `sounds_like_stop` true and a pause before it. Ghost stopped. The
+document kept "…The heating engineer comes on Thursday." and nothing of
+"Stap." was written. The next sentence after the Stop was not written either.
+
+### The opening of a draft
+
+The opening is now one closed question (`opening`: dictate, request or
+talk) with the utterance, `name_like_first` and `field_has_text`, never the
+field's contents. It is asked only for a sentence of six words or more or
+one the local stand-in suspects. A local stand-in decides where the engine
+is not there or is unsure: a first-person announcement that writing comes
+next ("I'm going to / let me / I want to … write / dictate / type / jot
+down"), or "take this down", "start writing", "write what I say". A
+suspected opening is also let past the fast-command gate, which had
+blocked "Start writing." and "Write what I say next.".
+
+Labelled set: 32 lines (14 openings, 8 talk about writing, 10 requests).
+They were spoken in the three voices and read by Parakeet, giving 96 items,
+9 of them misheard ("Goes to take a note.", "Start riding.", "…the
+healing."). Two errors are counted: a draft started when the person was
+not writing, and no draft when they meant to write.
+
+| rule | right | draft started wrongly | opening missed |
+|---|---|---|---|
+| Before this change (the old question; live, the fleet sentence abstained) | not measured on this set | | |
+| The local stand-in alone | 85 of 96 | 3 | 8 |
+| The engine alone | 70 of 96 | 0 | 26 |
+| As built | **90 of 96** | **0** | **6** |
+
+The engine is unsure on 26 of 96 and never confidently wrong about talk.
+"I'm going to write a short note about the heating." is now an opening for
+all three voices: the engine said dictate at 0.58 and 0.73, and in the
+third voice it was unsure and the local stand-in took it. Still missed:
+- "Let's write the summary for the release." three times. The engine is
+  sure (0.97) that it is a request to compose; the label is arguable.
+- "Goes to take a note.", "Start riding." and "Write what I say next." in
+  the third voice.
+- The local stand-in's three false starts are "I'm going to write to him
+  next week. Not now."; the engine overrules them.
+
+The question was reworded once after a first run on this set: the first
+wording scored 77 as built. So 90 is optimistic.
+
+A regression: the live check's "Can you put the words I say next in this
+field?" opened a draft with the old question and now does not (engine
+unsure, and the local stand-in has no form for it).
