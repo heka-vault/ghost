@@ -1087,7 +1087,9 @@ impl Menu<'_> {
         if understand::literal(self.words) && choice != "type" {
             return None;
         }
-        if choice == "activate"
+        // The first vote may describe the arrangement itself. If that
+        // arrangement is already visible, preserve the independent action.
+        if matches!(choice, "pair" | "activate")
             && then == "activate"
             && let Some(remaining) = after_visible_context(self.words, view)
             && remaining

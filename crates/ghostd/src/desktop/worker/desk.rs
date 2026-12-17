@@ -121,6 +121,9 @@ pub struct Desk {
     sending: Option<seat::Typed>,
     /// Typed receipts a `ClickIf` already tried: each authorises one press.
     spent: Spent,
+    /// The field FocusField itself focused, last: its output, its surface
+    /// and the outlined box pressed (buffer pixels).
+    focused_box: Option<FocusedBox>,
     /// A live-text passage in progress (`seat::Request::Compose`).
     passage: Option<compose_actions::Passage>,
     search: Option<find_actions::Scan>,
@@ -235,6 +238,7 @@ impl Desk {
             reply_ns,
             sending: None,
             spent: Spent::default(),
+            focused_box: None,
             passage: None,
             search: None,
         };
@@ -1588,7 +1592,24 @@ impl Desk {
             .fields_at(stamp)
             .ok()
             .and_then(|f| focused_field(&stamp, receipt.keyboard, &f));
-        let Ok(pressed_box) = press_box(rect, label, field.map(|f| f.visible)) else {
+        // A field's record covers its whole surface (every toolkit reports
+        // the window's surface, not the field): the field itself is the
+        // outlined box in the window's pixels that holds its caret.
+        let field_box = field.and_then(|f| {
+            let [fw, _] = before.0.size();
+            let outlined = super::super::vision::field::outlined(before.0.pixels(), fw, f.visible);
+            // The field Ghost itself focused, while that surface still holds
+            // the keyboard and the box is still outlined where it was; else
+            // the outlined box holding the reported caret.
+            known_field(self.focused_box, node, f.surface, &outlined)
+                .or_else(|| field_around(&outlined, f.caret?))
+        });
+        if field.is_some_and(|f| f.caret.is_some()) && field_box.is_none() {
+            debug(format_args!(
+                "click: the focused field's caret is in no outlined box; field unknown, press as found"
+            ));
+        }
+        let Ok(pressed_box) = press_box(rect, label, field_box) else {
             debug(format_args!(
                 "click: the press point is in the focused field and the control's own words are too; nothing pressed"
             ));
@@ -1604,7 +1625,13 @@ impl Desk {
             return Done::refused(Outcome::Changed);
         };
         let pixel = [x + w / 2, y + h / 2];
-        let caret: Vec<[u32; 4]> = field.and_then(|f| f.caret).into_iter().collect();
+        // Not effects of a press: the caret blinking, and anything inside the
+        // focused field's own box (a send is proved by its own receipt).
+        let caret: Vec<[u32; 4]> = field
+            .and_then(|f| f.caret)
+            .into_iter()
+            .chain(field_box.filter(|b| *b != pressed_box))
+            .collect();
         let target = logical(&stamp, pixel);
         let surface = receipt
             .stack
@@ -1741,12 +1768,38 @@ impl Desk {
         let mut closed_dialog = false;
         let mut proof = None;
         let mut after_ns = pressed;
+        // The model the live thread already pushed (on WORLD_CHANGED): no
+        // compositor round trip per pass, which on a slow machine cost a
+        // reply each time and starved the wait for exports.
+        let modelled = |generation: u64| {
+            let old = model_before.as_ref()?;
+            let now = self.live.current()?;
+            (generation == hovered.generation && now.taken_ns > pressed)
+                .then(|| super::super::evidence::model::pressed(old, &now, expected))
+                .flatten()
+                .map(|found| (found, now.taken_ns))
+        };
         while Instant::now() < end {
             let Some(stamp) = self
                 .export(node, after_ns, Duration::from_millis(80), |s| s.commit != 0)
                 .await
             else {
-                break;
+                // No new frame for a while (a page navigating draws nothing
+                // until the next one loads): the effect may still come, from
+                // the model or a later frame, until the bound. A press that
+                // worked and is reported unverified costs more than one that
+                // did nothing taking the bound to say so.
+                if self.capture.closed() {
+                    break;
+                }
+                let generation = self.capture.stamp(node).map_or(0, |s| s.generation);
+                if let Some((found, taken_ns)) = modelled(generation) {
+                    debug(format_args!("click: the model shows {found:?}"));
+                    times.fresh_ns = taken_ns;
+                    proof = Some(found);
+                    break;
+                }
+                continue;
             };
             after_ns = stamp.sample_ns;
             if !parents.is_empty()
@@ -1760,17 +1813,9 @@ impl Desk {
                 closed_dialog = true;
                 break;
             }
-            // The model the live thread already pushed (on WORLD_CHANGED): no
-            // compositor round trip per pass, which on a slow machine cost a
-            // reply each time and starved the wait for exports.
-            if let Some(old) = &model_before
-                && stamp.generation == hovered.generation
-                && let Some(now) = self.live.current()
-                && now.taken_ns > pressed
-                && let Some(found) = super::super::evidence::model::pressed(old, &now, expected)
-            {
+            if let Some((found, taken_ns)) = modelled(stamp.generation) {
                 debug(format_args!("click: the model shows {found:?}"));
-                times.fresh_ns = now.taken_ns;
+                times.fresh_ns = taken_ns;
                 proof = Some(found);
                 break;
             }
@@ -2452,8 +2497,32 @@ pub(super) struct PressTarget {
 /// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FocusedRects {
+    surface: u64,
     visible: [u32; 4],
     caret: Option<[u32; 4]>,
+}
+
+/// A field FocusField focused: where, by its outlined box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FocusedBox {
+    pub(super) node: u32,
+    pub(super) surface: u64,
+    pub(super) rect: [u32; 4],
+}
+
+/// The remembered field, when it is still the keyboard's (same output and
+/// surface) and still outlined where it was (a few pixels allowed).
+fn known_field(
+    remembered: Option<FocusedBox>,
+    node: u32,
+    surface: u64,
+    outlined: &[[u32; 4]],
+) -> Option<[u32; 4]> {
+    let r = remembered.filter(|r| r.node == node && r.surface == surface)?;
+    outlined
+        .iter()
+        .find(|o| o.iter().zip(r.rect).all(|(a, b)| a.abs_diff(b) <= 4))
+        .copied()
 }
 
 fn focused_field(stamp: &Stamp, keyboard: u64, fields: &[Field]) -> Option<FocusedRects> {
@@ -2466,7 +2535,23 @@ fn focused_field(stamp: &Stamp, keyboard: u64, fields: &[Field]) -> Option<Focus
     let caret = (cw > 0 || ch > 0)
         .then(|| buffer_rect(stamp, [cx - 2, cy - 2, cw.max(1) + 4, ch.max(1) + 4]))
         .flatten();
-    Some(FocusedRects { visible, caret })
+    Some(FocusedRects {
+        surface: f.surface,
+        visible,
+        caret,
+    })
+}
+
+/// The focused field's own box: the smallest outlined box that holds the
+/// middle of its caret.
+fn field_around(outlined: &[[u32; 4]], caret: [u32; 4]) -> Option<[u32; 4]> {
+    let [cx, cy, cw, ch] = caret;
+    let [mx, my] = [cx + cw / 2, cy + ch / 2];
+    outlined
+        .iter()
+        .filter(|[x, y, w, h]| mx >= *x && my >= *y && mx < x + w && my < y + h)
+        .min_by_key(|[_, _, w, h]| u64::from(*w) * u64::from(*h))
+        .copied()
 }
 
 /// Where to press a control at `rect` whose read words are at `label`,
@@ -2691,6 +2776,95 @@ mod tests {
             transform: 0,
             pointer: [0., 0.],
         }
+    }
+
+    /// What the reader returns for rectangles of a saved plain frame: the
+    /// crop read of each and the strip read of the whole. For diagnosing a
+    /// recorded run offline; no session.
+    /// GHOST_LAB_PNG=frame.png GHOST_LAB_SCALE=2000 GHOST_LAB_RECTS='x,y,w,h;x,y,w,h' \
+    ///   cargo test -p ghostd --lib ocr_png_lab -- --ignored --nocapture
+    #[test]
+    #[ignore = "offline: set GHOST_LAB_PNG and GHOST_LAB_RECTS"]
+    fn ocr_png_lab() {
+        let path = std::env::var("GHOST_LAB_PNG").expect("GHOST_LAB_PNG");
+        let (w, h, raw) = decode(&std::fs::read(path).unwrap());
+        let n = raw.len() / (w * h) as usize;
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for p in raw.chunks(n) {
+            px.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+        let mut st = stamp([w, h]);
+        st.scale_milli = std::env::var("GHOST_LAB_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1000);
+        let frame = Frame::for_test(st, px, vec![]);
+        let rects: Vec<[u32; 4]> = std::env::var("GHOST_LAB_RECTS")
+            .unwrap()
+            .split(';')
+            .map(|r| {
+                let v: Vec<u32> = r.split(',').map(|n| n.trim().parse().unwrap()).collect();
+                [v[0], v[1], v[2], v[3]]
+            })
+            .collect();
+        if std::env::var_os("GHOST_LAB_SHAPES").is_some() {
+            let pixels = frame.pixels();
+            let bg = crate::desktop::evidence::shapes::background(pixels, w, h);
+            let found = crate::desktop::evidence::shapes::detect(pixels, w, h, [0, 0, w, h], bg);
+            for s in found.into_iter().flatten() {
+                if rects
+                    .iter()
+                    .any(|r| crate::desktop::evidence::tiles::overlaps(*r, s.rect))
+                {
+                    println!("lab shape {:?} {:?} label {:?}", s.kind, s.rect, s.label);
+                }
+            }
+            return;
+        }
+        if std::env::var_os("GHOST_LAB_OUTLINE").is_some() {
+            for r in &rects {
+                let found = crate::desktop::vision::field::outlined(frame.pixels(), w, *r);
+                println!("lab outline in {r:?}: {found:?}");
+            }
+            return;
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let read = crate::desktop::perception::controls(frame.clone(), rects.clone(), vec![])
+                .await
+                .unwrap_or_default();
+            for (rect, lines) in read {
+                let words: Vec<String> = lines
+                    .iter()
+                    .map(|l| {
+                        l.words
+                            .iter()
+                            .map(|w| w.text.clone())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect();
+                println!("lab ocr crop {rect:?}: {words:?}");
+            }
+            let all = rects.iter().copied().reduce(|a, b| {
+                let x = a[0].min(b[0]);
+                let y = a[1].min(b[1]);
+                [
+                    x,
+                    y,
+                    (a[0] + a[2]).max(b[0] + b[2]) - x,
+                    (a[1] + a[3]).max(b[1] + b[3]) - y,
+                ]
+            });
+            if let Some(area) = all
+                && let Some(lines) = crate::desktop::perception::strip(frame.clone(), area).await
+            {
+                for l in lines {
+                    let words: Vec<&str> = l.words.iter().map(|w| w.text.as_str()).collect();
+                    println!("lab ocr strip {:?}: {words:?}", l.rect);
+                }
+            }
+        });
     }
 
     fn decode(png_bytes: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -3013,6 +3187,93 @@ mod tests {
             ("no field has the keyboard", merged, words, None, Ok(merged)),
         ] {
             assert_eq!(press_box(rect, label, field), want, "{name}");
+        }
+    }
+
+    /// Every toolkit's FIELDS record covers its whole surface (fields_lab,
+    /// 17 December): the field is the outlined box holding the caret.
+    #[test]
+    fn the_focused_field_is_the_outlined_box_holding_its_caret() {
+        let page = [26, 31, 748, 538];
+        let textarea = [34, 291, 182, 36];
+        let button = [216, 312, 86, 22];
+        let merged = [34, 291, 268, 43];
+        for (name, boxes, caret, want) in [
+            (
+                "the textarea holds the caret",
+                vec![page, textarea, button],
+                [109, 311, 5, 19],
+                Some(textarea),
+            ),
+            (
+                "the smallest box that holds it",
+                vec![page, merged, textarea],
+                [109, 311, 5, 19],
+                Some(textarea),
+            ),
+            (
+                "a caret in no box",
+                vec![textarea, button],
+                [500, 500, 5, 19],
+                None,
+            ),
+        ] {
+            assert_eq!(field_around(&boxes, caret), want, "{name}");
+        }
+    }
+
+    /// ns-m1 in the rig: Chrome's caret, reported behind the real one in a
+    /// long wrapped reply, fell outside the textarea's box; the field
+    /// FocusField itself focused is known without it.
+    #[test]
+    fn the_field_ghost_focused_is_known_while_it_holds_the_keyboard() {
+        let textarea = [35, 291, 180, 36];
+        let button = [217, 312, 83, 21];
+        let remembered = Some(FocusedBox {
+            node: 3,
+            surface: 9,
+            rect: textarea,
+        });
+        for (name, remembered, node, surface, outlined, want) in [
+            (
+                "same output, surface and box",
+                remembered,
+                3,
+                9,
+                vec![[35, 291, 180, 37], button],
+                Some([35, 291, 180, 37]),
+            ),
+            (
+                "another surface has the keyboard",
+                remembered,
+                3,
+                8,
+                vec![textarea, button],
+                None,
+            ),
+            ("the box is gone", remembered, 3, 9, vec![button], None),
+            (
+                "another output",
+                remembered,
+                4,
+                9,
+                vec![textarea, button],
+                None,
+            ),
+            (
+                "nothing remembered",
+                None,
+                3,
+                9,
+                vec![textarea, button],
+                None,
+            ),
+        ] {
+            assert_eq!(
+                known_field(remembered, node, surface, &outlined),
+                want,
+                "{name}"
+            );
         }
     }
 

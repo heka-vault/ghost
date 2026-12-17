@@ -193,14 +193,14 @@ pub async fn controls(
             .map(|(inner, _)| (*inner, Vec::new()))
             .collect();
         for line in lines {
-            let [lx, ly, lw, lh] = line.rect;
-            let Some(i) = slots.iter().position(|([_, _, w, h], [sx, sy])| {
-                lx >= *sx && ly >= *sy && lx + lw <= sx + w && ly + lh <= sy + h
-            }) else {
+            let Some(i) = slot_of(line.rect, &slots) else {
                 continue;
             };
-            let ([x, y, _, _], [sx, sy]) = slots[i];
-            let shift = |[a, b, c, d]: Rect| [a - sx + x, b - sy + y, c, d];
+            let ([x, y, w, h], [sx, sy]) = slots[i];
+            let shift = |r: Rect| {
+                let [a, b, c, d] = clip(r, [sx, sy, w, h]);
+                [a - sx + x, b - sy + y, c, d]
+            };
             out[i].1.push(Line {
                 rect: shift(line.rect),
                 confidence: line.confidence,
@@ -221,6 +221,30 @@ pub async fn controls(
     })
     .await
     .ok()?
+}
+
+/// The crop a line read on the batched page belongs to: the one it lies in,
+/// give or take half the gap between crops. Tesseract's box for a line can
+/// reach past a short crop into the white around it ("Send Reply" in a
+/// 15-pixel crop came back 18 pixels tall); crops are a whole gap apart,
+/// so the line is still one crop's alone.
+fn slot_of([lx, ly, lw, lh]: Rect, slots: &[(Rect, [u32; 2])]) -> Option<usize> {
+    let half = GAP / 2;
+    slots.iter().position(|([_, _, w, h], [sx, sy])| {
+        lx + half >= *sx && ly + half >= *sy && lx + lw <= sx + w + half && ly + lh <= sy + h + half
+    })
+}
+
+/// `r` cut to `to` (a word or line box that reached past its crop).
+fn clip([a, b, c, d]: Rect, [x, y, w, h]: Rect) -> Rect {
+    let (left, top) = (a.max(x), b.max(y));
+    let (right, bottom) = ((a + c).min(x + w), (b + d).min(y + h));
+    [
+        left.min(x + w),
+        top.min(y + h),
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    ]
 }
 
 pub fn scale_for(frame: &Frame) -> u32 {

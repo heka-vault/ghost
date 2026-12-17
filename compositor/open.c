@@ -31,31 +31,75 @@ static bool accessible(void) {
 	return v && !strcmp(v, "on");
 }
 
+// The installed session (install/launch.py) starts the browsers and Electron
+// apps it knows through its wrapper, which adds the Wayland switches: a
+// system entry is shadowed by one whose command begins with the wrapper, and
+// a person's own entry gets a second one under "ghost-wayland-<id>". A lab
+// session has neither, and everything below is then as it was.
+#define WAYLAND_ENTRY "ghost-wayland-"
+
+static bool wrapper(const char *exe) {
+	char *name = g_path_get_basename(exe);
+	bool yes = !strcmp(name, "ghost-ozone");
+	g_free(name);
+	return yes;
+}
+
+// Whether an entry's command begins with the wrapper. The entry's own
+// "executable" is its first word with any quotes still on it, so the
+// command is parsed as it will be run.
+static bool wrapped(GAppInfo *app) {
+	const char *line = g_app_info_get_commandline(app);
+	char **args = NULL;
+	if (!line || !g_shell_parse_argv(line, NULL, &args, NULL)) return false;
+	bool yes = args[0] && wrapper(args[0]);
+	g_strfreev(args);
+	return yes;
+}
+
+// An entry by its id, the session's Wayland one first when there is one.
+static GDesktopAppInfo *entry(const char *id) {
+	char *wayland = g_strconcat(WAYLAND_ENTRY, id, NULL);
+	GDesktopAppInfo *app = g_desktop_app_info_new(wayland);
+	g_free(wayland);
+	return app ? app : g_desktop_app_info_new(id);
+}
+
+// The default browser by its executable. Inside the installed session the
+// wrapper is on the PATH, and a browser whose entry the session did not
+// wrap is started through it all the same.
 static void open_chromium(const char *exe, bool window, const char *uri) {
-	const char *argv[8] = {exe, "--no-first-run", "--no-default-browser-check",
-		"--disable-search-engine-choice-screen"};
-	int n = 4;
+	const char *argv[9];
+	int n = 0;
+	char *ozone = g_find_program_in_path("ghost-ozone");
+	if (ozone) argv[n++] = ozone;
+	argv[n++] = exe;
+	argv[n++] = "--no-first-run";
+	argv[n++] = "--no-default-browser-check";
+	argv[n++] = "--disable-search-engine-choice-screen";
 	if (accessible()) argv[n++] = "--force-renderer-accessibility";
 	if (window) argv[n++] = "--new-window";
 	argv[n++] = uri;
 	argv[n] = NULL;
-	execvp(exe, (char **)argv);
+	execvp(argv[0], (char **)argv);
 }
 
 // A Chromium-family browser's own desktop entry, started as the entry says
 // (an `env` prefix and its settings, the entry's own switches) with the
 // first-run switches added after the browser and the address in place of
 // its URI field code, or after the rest when it has none (no address: the
-// field codes are dropped, for a plain start). Never through a
-// shell; the entry was found by its id, never given as a path. Returns
-// only when the entry is not such a browser.
-static void open_entry_chromium(GDesktopAppInfo *app, const char *uri, bool first_run) {
+// field codes are dropped, for a plain start). The session's wrapper before
+// the browser is kept where it is. Never through a shell; the entry was
+// found by its id, never given as a path. Returns only when the entry is
+// not such a browser.
+static void open_entry_chromium(GDesktopAppInfo *app, const char *uri, bool first_run,
+		bool window) {
 	const char *line = g_app_info_get_commandline(G_APP_INFO(app));
 	char **args = NULL;
 	if (!line || !g_shell_parse_argv(line, NULL, &args, NULL)) return;
-	int at = 0;
-	if (args[0] && !strcmp(g_path_get_basename(args[0]), "env")) {
-		for (at = 1; args[at] && (args[at][0] == '-' || strchr(args[at], '=')); ++at) {}
+	int at = args[0] && wrapper(args[0]) ? 1 : 0;
+	if (args[at] && !strcmp(g_path_get_basename(args[at]), "env")) {
+		for (++at; args[at] && (args[at][0] == '-' || strchr(args[at], '=')); ++at) {}
 	}
 	if (!args[at] || !chromium(args[at])) {
 		g_strfreev(args);
@@ -81,6 +125,7 @@ static void open_entry_chromium(GDesktopAppInfo *app, const char *uri, bool firs
 				g_ptr_array_add(out, "--disable-search-engine-choice-screen");
 			}
 			if (accessible()) g_ptr_array_add(out, "--force-renderer-accessibility");
+			if (window) g_ptr_array_add(out, "--new-window");
 		}
 	}
 	if (!placed && uri) g_ptr_array_add(out, (gpointer)uri);
@@ -97,11 +142,11 @@ int main(int argc, char **argv) {
 	int kind = argv[1][0] - '0';
 	if (kind == APPLICATION) {
 		if (strchr(value, '/') || !g_str_has_suffix(value, ".desktop")) return 1;
-		GDesktopAppInfo *app = g_desktop_app_info_new(value);
+		GDesktopAppInfo *app = entry(value);
 		if (!app) return 1;
 		// Only to add the accessibility switch: off, an entry starts as before,
 		// and on it gets that one switch and nothing else.
-		if (accessible()) open_entry_chromium(app, NULL, false);
+		if (accessible()) open_entry_chromium(app, NULL, false, false);
 		return !g_app_info_launch(G_APP_INFO(app), NULL, NULL, NULL);
 	}
 	if (kind == APP_URI) {
@@ -113,11 +158,11 @@ int main(int argc, char **argv) {
 		if (!parsed || !g_uri_get_host(parsed) || !*g_uri_get_host(parsed) ||
 				g_uri_get_userinfo(parsed) || (strcmp(g_uri_get_scheme(parsed), "https") &&
 				strcmp(g_uri_get_scheme(parsed), "http"))) return 1;
-		GDesktopAppInfo *app = g_desktop_app_info_new(value);
+		GDesktopAppInfo *app = entry(value);
 		if (!app) return 1;
 		// The person's browser by its own entry: a Chromium-family one is
 		// started directly so it can skip its first-run window.
-		open_entry_chromium(app, uri, true);
+		open_entry_chromium(app, uri, true, false);
 		GList *one = g_list_prepend(NULL, uri);
 		bool ok = g_app_info_launch_uris(G_APP_INFO(app), one, NULL, NULL);
 		g_list_free(one);
@@ -136,6 +181,16 @@ int main(int argc, char **argv) {
 			(strcmp(g_uri_get_scheme(uri), "https") && strcmp(g_uri_get_scheme(uri), "http"))) return 1;
 	GAppInfo *app = g_app_info_get_default_for_uri_scheme(g_uri_get_scheme(uri));
 	if (!app) return 1;
+	if (g_app_info_get_id(app)) {
+		char *id = g_strconcat(WAYLAND_ENTRY, g_app_info_get_id(app), NULL);
+		GDesktopAppInfo *wayland = g_desktop_app_info_new(id);
+		g_free(id);
+		if (wayland) app = G_APP_INFO(wayland);
+	}
+	// The session's wrapped entry: the browser is the word after the wrapper.
+	if (G_IS_DESKTOP_APP_INFO(app) && wrapped(app)) {
+		open_entry_chromium(G_DESKTOP_APP_INFO(app), value, true, kind == URL_WINDOW);
+	}
 	const char *exe = g_app_info_get_executable(app);
 	if (!exe) return 1;
 	char *name = g_path_get_basename(exe);

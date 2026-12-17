@@ -972,3 +972,431 @@ async fn surrounding(desk: &mut Desk) {
     let _ = child.kill().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const FIELDS_TEST: &str = "desktop::worker::desk::proof_lab::fields_lab";
+
+/// What the compositor reports for a focused field, per toolkit: the World
+/// model's field beside every flagged FIELDS record (flags, purpose, hint,
+/// rectangles; never text), the protected mask Ghost would apply to the
+/// frame, and whether typing is refused, for a textarea, a password field
+/// and a one-time-code field in Chrome and Electron and an entry and a
+/// password entry in GTK 4, at 1x and on the 2x output. Prints one line per
+/// case and saves the plain frames (GHOST_SEAT_DEBUG_FRAMES). Asserts
+/// nothing: it is an observation.
+///
+/// GHOST_ACTIONS_PREFIX=PREFIX GHOST_E2E_ELECTRON=/path/to/electron \
+///   cargo test -p ghostd --lib fields_lab -- --ignored --nocapture
+#[test]
+#[ignore = "native: GHOST_ACTIONS_PREFIX=PREFIX GHOST_E2E_ELECTRON=ELECTRON cargo test -p ghostd --lib fields_lab -- --ignored --nocapture"]
+fn fields_lab() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if std::env::var_os(compositor::ENV).is_none() {
+        let prefix = std::env::var_os("GHOST_ACTIONS_PREFIX").expect("lab compositor prefix");
+        let status = Command::new(repo.join("compositor/session"))
+            .args(["--keep-env", "GHOST_SEAT_DEBUG"])
+            .args(["--keep-env", "GHOST_SEAT_DEBUG_FRAMES"])
+            .args(["--keep-env", "GHOST_E2E_ELECTRON"])
+            .args(["--keep-env", "GHOST_LAB_ONLY"])
+            .arg(prefix)
+            .arg(std::env::current_exe().unwrap())
+            .args([FIELDS_TEST, "--exact", "--ignored", "--nocapture"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+        return;
+    }
+    let fds = compositor::inherited().expect("private seat");
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut desk = Desk::start(fds).unwrap();
+            fields(&mut desk).await;
+        });
+}
+
+/// Three fields; the URL's hash says which takes focus on load.
+const FIELDS_PAGE: &str = "<!doctype html><html><head><meta charset='utf-8'><title>Fields (Fixture)</title></head><body style='font:16px sans-serif;margin:16px'><p>Reply</p><textarea id='ta' style='width:300px;height:60px'></textarea><p>Password</p><input id='pw' type='password' style='width:300px'><p>Code</p><input id='otp' autocomplete='one-time-code' inputmode='numeric' style='width:300px'><script>const id=location.hash.slice(1)||'ta';window.addEventListener('load',()=>{const e=document.getElementById(id);e.focus();document.title='Fields '+id+' (Fixture)';});</script></body></html>";
+
+const ELECTRON_MAIN: &str = "const {app,BrowserWindow}=require('electron');app.whenReady().then(()=>{const w=new BrowserWindow({width:760,height:520});w.loadURL(process.env.LAB_URL);});";
+
+const GTK_FIELDS: &str = r#"
+import sys, gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib
+which = sys.argv[1]
+def activate(app):
+    w = Gtk.ApplicationWindow(application=app, title=f"Fields {which} (Fixture)")
+    w.set_default_size(520, 300)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    for m in ("margin-top", "margin-bottom", "margin-start", "margin-end"):
+        box.set_property(m, 12)
+    box.append(Gtk.Label(label="Reply", xalign=0))
+    ta = Gtk.Entry()
+    box.append(ta)
+    box.append(Gtk.Label(label="Password", xalign=0))
+    pw = Gtk.PasswordEntry()
+    box.append(pw)
+    w.set_child(box)
+    w.present()
+    target = pw if which == "pw" else ta
+    GLib.timeout_add(300, lambda: (target.grab_focus(), False)[1])
+app = Gtk.Application(application_id="org.ghost.ProofFields" + which)
+app.connect("activate", activate)
+app.run([])
+"#;
+
+async fn dump_fields(desk: &mut Desk, case: &str) {
+    let Some(d) = desk.model_now() else { return };
+    let world = d.field.map(|f| {
+        format!(
+            "surface {} window {:?} protected {} nonempty {:?}",
+            f.surface, f.window, f.protected, f.nonempty
+        )
+    });
+    let window = d.focused_window().map(|w| (w.id, w.bounds, w.output));
+    let Some(node) = window
+        .and_then(|(_, _, o)| o)
+        .and_then(|o| u32::try_from(o).ok())
+    else {
+        println!("lab fields {case}: no focused window");
+        return;
+    };
+    desk.sample_on(Some(node));
+    sleep(Duration::from_millis(300)).await;
+    let Some((stamp, fields)) = desk.fields(node).await else {
+        println!("lab fields {case}: no FIELDS answer");
+        return;
+    };
+    let keyboard = d.keyboard.unwrap_or(0);
+    let flagged: Vec<String> = fields
+        .iter()
+        .filter(|f| f.flags != 0)
+        .map(|f| {
+            format!(
+                "{{surface {}{} flags {} purpose {} hint {} visible {:?} cursor {:?}}}",
+                f.surface,
+                if f.surface == keyboard {
+                    " (keyboard)"
+                } else {
+                    ""
+                },
+                f.flags,
+                f.purpose,
+                f.hint,
+                f.visible,
+                f.cursor
+            )
+        })
+        .collect();
+    let mask = crate::desktop::capture::protected_rects(&stamp, &fields);
+    let frame_mask = desk
+        .capture
+        .observe(node)
+        .map(|o| o.frame.protected().to_vec())
+        .unwrap_or_default();
+    println!(
+        "lab fields {case}: output {node} scale {} window {:?}; world field {:?}; keyboard {keyboard}; FIELDS {} records, flagged: [{}]; mask from FIELDS {:?}; mask on the frame {:?}",
+        stamp.scale_milli,
+        window.map(|(id, b, _)| (id, b)),
+        world,
+        fields.len(),
+        flagged.join(" "),
+        mask,
+        frame_mask
+    );
+    desk.debug_frames(&format!("fields-{}", case.replace(' ', "-")));
+}
+
+/// ns-m1 in the lab: the rig's mail page, FocusField, a long reply typed,
+/// then the reported caret beside the outlined boxes of the window.
+async fn mail_caret(desk: &mut Desk, dir: &Path) {
+    std::fs::write(dir.join("mail.html"), MAIL).unwrap();
+    let mut c = App::new("/usr/bin/google-chrome");
+    c.arg(format!("--user-data-dir={}", dir.join("mail-p").display()))
+        .args([
+            "--no-sandbox",
+            "--ozone-platform=wayland",
+            "--disable-sync",
+            "--disable-background-networking",
+        ])
+        .args(SWITCHES)
+        .arg("--new-window")
+        .arg(format!("file://{}", dir.join("mail.html").display()))
+        .kill_on_drop(true);
+    let mut child = c.spawn().unwrap();
+    let wid = window_titled(desk, "Mail — Sam Review Thread").await;
+    let focused = desk
+        .dispatch(Request::FocusField {
+            window: WindowTarget::Id(wid),
+            near: None,
+            exclude: Vec::new(),
+        })
+        .await;
+    println!(
+        "lab mail focus -> {:?}",
+        matches!(focused, Reply::Done(ref d) if d.outcome == Outcome::Verified)
+    );
+    let _ = desk
+        .dispatch(Request::Type(
+            TypedText("Approved. The review result: totals match, $14,200 approved.".into()),
+            None,
+        ))
+        .await;
+    for when in ["right after typing", "a second later"] {
+        if when == "a second later" {
+            sleep(Duration::from_secs(1)).await;
+        }
+        let Some(d) = desk.model_now() else { return };
+        let Some(node) = d
+            .focused_window()
+            .and_then(|w| w.output)
+            .and_then(|o| u32::try_from(o).ok())
+        else {
+            return;
+        };
+        desk.sample_on(Some(node));
+        sleep(Duration::from_millis(200)).await;
+        let Some((stamp, fields)) = desk.fields(node).await else {
+            return;
+        };
+        let keyboard = d.keyboard.unwrap_or(0);
+        let f = fields.iter().find(|f| f.surface == keyboard);
+        let frame = desk.capture.observe(node).map(|o| o.frame);
+        let outlined = match (f, frame) {
+            (Some(f), Some(frame)) => {
+                let [l, t, r, b] = f.visible;
+                super::buffer_rect(&stamp, [l, t, r - l, b - t]).map(|v| {
+                    crate::desktop::vision::field::outlined(frame.pixels(), frame.size()[0], v)
+                })
+            }
+            _ => None,
+        };
+        println!(
+            "lab mail {when}: caret (global logical) {:?} visible {:?}; outlined (buffer) {:?}",
+            f.map(|f| f.cursor),
+            f.map(|f| f.visible),
+            outlined
+        );
+    }
+    // Press "Send Reply" the way a spoken send does: the numbered control
+    // from a Look of the window, then the worker's press.
+    let mut press = None;
+    for _ in 0..5 {
+        let _ = desk.look(LookScope::Window(wid)).await;
+        let tickets = desk.view.take().map(|(_, t)| t).unwrap_or_default();
+        println!(
+            "lab mail look read {:?}",
+            tickets
+                .iter()
+                .map(|(_, _, w)| w.as_str())
+                .collect::<Vec<_>>()
+        );
+        press = tickets
+            .into_iter()
+            .find(|(_, _, w)| w.to_lowercase().contains("send reply"));
+        if press.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+    match press {
+        Some((_, ticket, words)) => {
+            let done = desk.click(ticket, &words).await;
+            sleep(Duration::from_millis(500)).await;
+            let sent = desk
+                .model_now()
+                .and_then(|d| d.window(wid).map(|w| w.title.contains("SENT")))
+                .unwrap_or(false);
+            println!(
+                "lab mail Send Reply -> {:?}; the page saw the press: {sent}",
+                done.outcome
+            );
+        }
+        None => println!("lab mail: no Send Reply control read"),
+    }
+    desk.debug_frames("mail-caret");
+    let _ = child.kill().await;
+}
+
+/// Three buttons for the effect wait: one that changes the page, one that
+/// loads another page from a server that answers late (no frame for a
+/// while, then a new title, as a form posting to a slow server), one that
+/// does nothing.
+const TIMING: &str = "<!doctype html><html><head><meta charset='utf-8'><title>Press timing (Fixture)</title></head><body style='font:18px sans-serif;margin:16px'><p id='said'>Nothing yet</p><button type='button' style='padding:8px 16px' onclick=\"document.getElementById('said').textContent='Changed '+Date.now()\">Change it</button> <button type='button' style='padding:8px 16px' onclick=\"location.href='/next'\">Go next</button> <button type='button' style='padding:8px 16px'>Do nothing</button></body></html>";
+const TIMING_NEXT: &str = "<!doctype html><html><head><meta charset='utf-8'><title>Next page (Fixture)</title></head><body style='font:18px sans-serif;margin:16px'><p>Arrived</p><button type='button' style='padding:8px 16px' onclick=\"location.href='/'\">Return</button></body></html>";
+
+/// A loopback server for the timing page: `/next` answers after `late`.
+fn timing_server(late: Duration) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let next = String::from_utf8_lossy(&buf[..n]).starts_with("GET /next");
+                if next {
+                    std::thread::sleep(late);
+                }
+                let body = if next { TIMING_NEXT } else { TIMING };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    port
+}
+
+/// Time from the press to the verdict for presses that work and one that
+/// does nothing, through the worker's own click.
+async fn press_timing(desk: &mut Desk, dir: &Path) {
+    let port = timing_server(Duration::from_millis(600));
+    let mut c = App::new("/usr/bin/google-chrome");
+    c.arg(format!(
+        "--user-data-dir={}",
+        dir.join("timing-p").display()
+    ))
+    .args([
+        "--no-sandbox",
+        "--ozone-platform=wayland",
+        "--disable-sync",
+        "--disable-background-networking",
+    ])
+    .args(SWITCHES)
+    .arg("--new-window")
+    .arg(format!("http://127.0.0.1:{port}/"))
+    .kill_on_drop(true);
+    let mut child = c.spawn().unwrap();
+    let wid = window_titled(desk, "Press timing (Fixture)").await;
+    sleep(Duration::from_millis(500)).await;
+    for round in 0..3 {
+        for name in ["change it", "do nothing", "go next", "return"] {
+            let mut press = None;
+            for _ in 0..8 {
+                let _ = desk.look(LookScope::Window(wid)).await;
+                let tickets = desk.view.take().map(|(_, t)| t).unwrap_or_default();
+                press = tickets
+                    .into_iter()
+                    .find(|(_, _, w)| w.to_lowercase().contains(name));
+                if press.is_some() {
+                    break;
+                }
+                sleep(Duration::from_millis(300)).await;
+            }
+            let Some((_, ticket, words)) = press else {
+                println!("lab timing {round} {name}: not read");
+                continue;
+            };
+            let done = desk.click(ticket, &words).await;
+            let ms = done.times.verified_ns.saturating_sub(done.times.input_ns) / 1_000_000;
+            println!(
+                "lab timing {round} {name}: {:?} {:?} press to verdict {ms} ms",
+                done.outcome, done.proof
+            );
+            sleep(Duration::from_millis(900)).await;
+        }
+    }
+    let _ = child.kill().await;
+}
+
+async fn fields(desk: &mut Desk) {
+    if std::env::var("GHOST_LAB_ONLY").is_ok_and(|v| v == "timing") {
+        let dir = std::env::temp_dir().join(format!("ghost-proof-timing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        press_timing(desk, &dir).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    if std::env::var("GHOST_LAB_ONLY").is_ok_and(|v| v == "mail") {
+        let dir = std::env::temp_dir().join(format!("ghost-proof-mail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        mail_caret(desk, &dir).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ghost-proof-fields-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fields.html"), FIELDS_PAGE).unwrap();
+    std::fs::write(dir.join("main.js"), ELECTRON_MAIN).unwrap();
+    std::fs::write(dir.join("gtk.py"), GTK_FIELDS).unwrap();
+    let page = |id: &str| format!("file://{}#{id}", dir.join("fields.html").display());
+    let electron = std::env::var("GHOST_E2E_ELECTRON").ok();
+    let mut cases: Vec<(String, App)> = Vec::new();
+    for id in ["ta", "pw", "otp"] {
+        let mut c = App::new("/usr/bin/google-chrome");
+        c.arg(format!(
+            "--user-data-dir={}",
+            dir.join(format!("c-{id}")).display()
+        ))
+        .args([
+            "--no-sandbox",
+            "--ozone-platform=wayland",
+            "--disable-sync",
+            "--disable-background-networking",
+        ])
+        .args(SWITCHES)
+        .arg("--new-window")
+        .arg(page(id));
+        cases.push((format!("chrome {id}"), c));
+        if let Some(e) = &electron {
+            let mut c = App::new(e);
+            c.args([
+                "--no-sandbox",
+                "--ozone-platform=wayland",
+                "--enable-wayland-ime",
+                "--wayland-text-input-version=3",
+            ])
+            .arg(format!(
+                "--user-data-dir={}",
+                dir.join(format!("e-{id}")).display()
+            ))
+            .arg(dir.join("main.js"))
+            .env("LAB_URL", page(id));
+            cases.push((format!("electron {id}"), c));
+        }
+    }
+    for id in ["ta", "pw"] {
+        let mut c = App::new("/usr/bin/python3");
+        c.args(["-IBu"]).arg(dir.join("gtk.py")).arg(id);
+        cases.push((format!("gtk {id}"), c));
+    }
+    for (case, mut app) in cases {
+        let id = case.split(' ').nth(1).unwrap_or("ta").to_owned();
+        let mut child = app.kill_on_drop(true).spawn().unwrap();
+        let wid = window_titled(desk, &format!("Fields {id}")).await;
+        if let Some(now) = desk.model_now() {
+            let _ = desk.window_op(&now, wid, WindowOp::Front, now_ns()).await;
+        }
+        sleep(Duration::from_millis(500)).await;
+        dump_fields(desk, &format!("{case} 1x")).await;
+        let typed = desk
+            .dispatch(Request::Type(TypedText("ab".into()), None))
+            .await;
+        let typed = match typed {
+            Reply::Done(d) => format!("{:?} {:?}", d.outcome, d.reason),
+            other => format!("{other:?}"),
+        };
+        println!("lab fields {case} 1x: typing -> {typed}");
+        dump_fields(desk, &format!("{case} 1x after typing")).await;
+        if let Some(now) = desk.model_now() {
+            let _ = desk
+                .window_op(&now, wid, WindowOp::OtherMonitor, now_ns())
+                .await;
+        }
+        sleep(Duration::from_millis(800)).await;
+        dump_fields(desk, &format!("{case} 2x")).await;
+        let _ = child.kill().await;
+        sleep(Duration::from_millis(400)).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
