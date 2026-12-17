@@ -1294,6 +1294,20 @@ impl Feedback for reader::Reader {
     }
 }
 
+/// The words after an entry to desktop mode ("desktop mode", "start" or
+/// "enter desktop mode"), or None when the words are not one. The rest is
+/// the first request, said in the same breath; empty when there is none.
+pub(crate) fn desktop_entry(words: &str) -> Option<String> {
+    static ENTRY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^[\s,.;:!?…—–-]*(?:(?:hey|okay|ok)\W+)?(?:ghost\W+)?(?:(?:start|enter)\s+)?desktop\s+mode\b[\s,.;:!?…—–-]*",
+        )
+        .unwrap()
+    });
+    let found = ENTRY.find(words)?;
+    Some(words[found.end()..].trim().to_owned())
+}
+
 pub(crate) struct Coordinator {
     mode: Mode,
     opening: Option<Action>,
@@ -1364,10 +1378,14 @@ impl Coordinator {
                 super::output::command(&core),
                 Some(super::output::Control::SetVoice(_))
             );
+        // In Ghost's session a request said in the same breath as the
+        // entry is the first request: every word is for Ghost (ADR 0082).
+        let first = desktop_entry(words)
+            .filter(|rest| !rest.is_empty() && self.controls.seat_mode() && !answer_setting);
         let opening = match core.as_str() {
             "desktop mode" | "start desktop mode" | "enter desktop mode" => Action::Enter,
             "show choices" | "show desktop choices" => Action::Show,
-            _ if answer_setting => Action::Enter,
+            _ if answer_setting || first.is_some() => Action::Enter,
             _ => return false,
         };
         let bridge = d.late.voice_bridge.get();
@@ -1379,6 +1397,8 @@ impl Coordinator {
             self.opening = Some(opening);
             if answer_setting {
                 self.desk.open_with_answer_control(words);
+            } else if let Some(first) = first {
+                self.desk.open_with_answer_control(&first);
             }
         }
         true
