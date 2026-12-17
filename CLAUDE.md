@@ -104,6 +104,8 @@ Conventional commits. Every change reaches `main` through a pull request: `main`
 
 ## Agent skills
 
+Shared skills (Matt Pocock's engineering set, including `tdd`, ponytail, council, discord-ask, here-now, agentlog, forgejo-ci-logs, fleet-shared-files) come from heka's fleet skills, installed per user on every agent host. This repo's skill folders hold only its own (`voice-rubric`, and the vendored pstack set in `.cursor/`). Testing rules for Ghost are under Tests and cleanup above.
+
 ### Issue tracker
 
 GitHub Issues on `heka-vault/ghost`, through the `gh` CLI. See `docs/agents/issue-tracker.md`.
