@@ -2699,16 +2699,38 @@ fn trial_frames() -> Option<std::path::PathBuf> {
     crate::desktop::trial::frames_dir(ROOT.get_or_init(crate::desktop::trial::root).as_deref()?)
 }
 
-/// Frames being encoded for the trace now; past this many, one is skipped
-/// rather than queued behind the person's next request.
-static TRIAL_WRITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// One frame for the trace's encoder: where it goes and what to paint over.
+type TrialJob = (std::path::PathBuf, Arc<Frame>, Vec<[u32; 4]>);
+
+/// The trace's one encoder thread, at the lowest priority (nice 19, as the
+/// evidence thread lowers its own), fed by a short queue: when it is full a
+/// frame is skipped rather than queued behind the person's next request.
+fn trial_encoder() -> &'static std::sync::mpsc::SyncSender<TrialJob> {
+    static ENCODER: std::sync::OnceLock<std::sync::mpsc::SyncSender<TrialJob>> =
+        std::sync::OnceLock::new();
+    ENCODER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<TrialJob>(6);
+        let _ = std::thread::Builder::new()
+            .name("trace-frames".into())
+            .spawn(move || {
+                // On Linux this sets the calling thread only.
+                let _ = rustix::process::setpriority_process(None, 19);
+                for (path, frame, labelled) in rx {
+                    if let Some(png) = plain_png_with(&frame, &labelled, png::Compression::Fast) {
+                        let _ = crate::desktop::trial::private_file(&path, &png);
+                    }
+                }
+            });
+        tx
+    })
+}
 
 /// Keep one plain view for the trial trace, as the debug frames are kept
-/// (protected areas and secret labels painted over), encoded and written on
-/// a thread of its own: nothing on the request's path waits for it. While a
-/// protected field has the keyboard (a password or PIN, hidden or sensitive
-/// text, or what may be a one-time code) no picture is kept, only a marker
-/// saying why.
+/// (protected areas and secret labels painted over), encoded and written by
+/// the trace's own low-priority thread: nothing on the request's path waits
+/// for it. While a protected field has the keyboard (a password or PIN,
+/// hidden or sensitive text, or what may be a one-time code) no picture is
+/// kept, only a marker saying why.
 fn trial_frame(
     dir: &std::path::Path,
     what: &str,
@@ -2731,32 +2753,25 @@ fn trial_frame(
         );
         return;
     }
-    if TRIAL_WRITING.fetch_add(1, Ordering::Relaxed) >= 4 {
-        TRIAL_WRITING.fetch_sub(1, Ordering::Relaxed);
-        return;
-    }
-    let dir = dir.to_path_buf();
-    let spawned = std::thread::Builder::new()
-        .name("trace-frame".into())
-        .spawn(move || {
-            if let Some(png) = plain_png(&frame, &labelled) {
-                let _ = trial::private_file(&dir.join(format!("{name}.png")), &png);
-            }
-            TRIAL_WRITING.fetch_sub(1, Ordering::Relaxed);
-        });
-    if spawned.is_err() {
-        TRIAL_WRITING.fetch_sub(1, Ordering::Relaxed);
-    }
+    let _ = trial_encoder().try_send((dir.join(format!("{name}.png")), frame, labelled));
 }
 
 fn plain_png(frame: &Frame, labelled: &[[u32; 4]]) -> Option<Vec<u8>> {
+    plain_png_with(frame, labelled, png::Compression::default())
+}
+
+fn plain_png_with(
+    frame: &Frame,
+    labelled: &[[u32; 4]],
+    compression: png::Compression,
+) -> Option<Vec<u8>> {
     let [w, h] = frame.size();
     let mut pixels = frame.pixels().to_vec();
     let mut masks: Vec<[u32; 4]> = frame.protected().to_vec();
     masks.extend(protect::bullet_rows(frame.pixels(), w, [0, 0, w, h]));
     masks.extend_from_slice(labelled);
     paint(&mut pixels, w, h, &masks);
-    png_of(&pixels, w, [0, 0, w, h], 1)
+    png_with(&pixels, w, [0, 0, w, h], 1, compression)
 }
 
 /// A metadata-free RGB PNG of `rect` grown to Jev's 280-pixel minimum per
@@ -2820,7 +2835,17 @@ fn crop_area(frame: &Frame, rect: [u32; 4]) -> Option<([u32; 4], u32)> {
 }
 
 /// Every `step`th pixel of `rect` in packed BGRx rows `width` pixels wide.
-fn png_of(pixels: &[u8], width: u32, [x, y, w, h]: [u32; 4], step: u32) -> Option<Vec<u8>> {
+fn png_of(pixels: &[u8], width: u32, rect: [u32; 4], step: u32) -> Option<Vec<u8>> {
+    png_with(pixels, width, rect, step, png::Compression::default())
+}
+
+fn png_with(
+    pixels: &[u8],
+    width: u32,
+    [x, y, w, h]: [u32; 4],
+    step: u32,
+    compression: png::Compression,
+) -> Option<Vec<u8>> {
     let (ow, oh) = (w / step, h / step);
     let stride = width as usize * 4;
     let mut rgb = Vec::with_capacity(ow as usize * oh as usize * 3);
@@ -2836,6 +2861,7 @@ fn png_of(pixels: &[u8], width: u32, [x, y, w, h]: [u32; 4], step: u32) -> Optio
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, ow, oh);
+        encoder.set_compression(compression);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().ok()?;

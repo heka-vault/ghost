@@ -46,6 +46,10 @@ tools/desktop-access/e2e/run.sh /tmp/ghost-e2e-prefix --release --clicks 3  # sh
   numbers only) and the test's `e2e …` lines go to the terminal.
   `GHOST_SEAT_DEBUG_FRAMES=DIR` also writes each Look's output pixels there
   (fixture content only, for debugging).
+  `GHOST_E2E_DESKTOP_TRACE=DIR` turns on the operator's trial trace for the
+  run with `DIR` as the state folder: one record per request and the frames
+  the worker read, under `DIR/ghost-desktop/trace/`, read back with
+  `XDG_STATE_HOME=DIR ghostd desktop-trace show` (fixture content only).
 
 No microphone, speaker, accessibility bus, operator session or real account
 is touched. The session has its own HOME, runtime directory and displays.
