@@ -1,0 +1,96 @@
+{
+  "name": "real_save_as",
+  "text": "Save it as notes.",
+  "expected": "A file named notes holding \u201cGhost was here\u201d",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": 2435,
+  "played": "Save it as notes.",
+  "quiet_wait_ms": 4,
+  "settle_ms": 3292,
+  "events": {
+    "threads": [
+      {
+        "kind": "key",
+        "thread": "notes",
+        "key": "Control"
+      },
+      {
+        "kind": "key",
+        "thread": "notes",
+        "key": "Shift"
+      },
+      {
+        "kind": "key",
+        "thread": "notes",
+        "key": "S"
+      }
+    ],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try keys",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ]
+  ],
+  "lines": [
+    "seat: keys: SaveAs 283 us from request to input",
+    "seat: keys took 2981 ms",
+    "2026-12-17T07:25:39.140316Z  INFO audio out: default sink @ 24000",
+    "2026-12-17T07:25:39.155702Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": [
+    {
+      "at": 6.72,
+      "text": "I couldn't verify save app."
+    }
+  ]
+}

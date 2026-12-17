@@ -1,0 +1,98 @@
+{
+  "name": "save",
+  "text": "Click Save draft",
+  "expected": "One Save draft click and no discard",
+  "passed": true,
+  "ms": 6105,
+  "first_event_ms": 6105,
+  "played": "Click Save Draft.",
+  "quiet_wait_ms": 8,
+  "events": {
+    "drafts": [
+      [
+        "save",
+        1,
+        ""
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try click",
+      "Save draft",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "click",
+      "Save draft",
+      "unchanged",
+      "unverified",
+      1034
+    ]
+  ],
+  "lines": [
+    "seat: desktop took 24 ms",
+    "seat: pairs: plain view on",
+    "seat: look stages: windows_ms=6 scope_wait_ms=0 wait_ms=1846 no readable frame",
+    "seat: look stages: view_ms=1853 field_ms=0",
+    "seat: look took 1853 ms",
+    "seat: OCR output=3 page_ms=760 crop_ms=827 new_crops=1",
+    "seat: look stages: windows_ms=8 scope_wait_ms=0 wait_ms=1883 no readable frame",
+    "seat: look stages: view_ms=1891 field_ms=0",
+    "seat: look took 1891 ms",
+    "seat: look: 3 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 19 shapes, 5 named",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 first_frame_ms=0 wait_ms=0 assemble_ms=9",
+    "seat: look stages: view_ms=9 field_ms=0",
+    "seat: look took 9 ms",
+    "seat: refused on a busy export; arming again",
+    "seat: OCR output=3 page_ms=1203 crop_ms=231 new_crops=4",
+    "seat: click took 915 ms"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": []
+}

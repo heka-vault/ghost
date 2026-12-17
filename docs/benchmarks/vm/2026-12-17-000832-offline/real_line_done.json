@@ -1,0 +1,100 @@
+{
+  "name": "real_line_done",
+  "text": "Ghost, stop dictating.",
+  "expected": "Ghost reports the dictated line typed (seen in the saved file next)",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Ghost stop dictating.",
+  "quiet_wait_ms": 7,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-17T05:17:04.180917Z  INFO audio out: default sink @ 24000",
+    "2026-12-17T05:17:04.217503Z  INFO audio out: streaming",
+    "seat: renewed seat: grant given",
+    "seat: desktop took 42 ms",
+    "seat: pairs: plain view on",
+    "seat: OCR output=3 page_ms=1565 crop_ms=0 new_crops=0",
+    "seat: look: 7 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 20 shapes, 8 named",
+    "seat: look stages: windows_ms=116 scope_wait_ms=0 first_frame_ms=788 wait_ms=2401 assemble_ms=16",
+    "seat: look stages: view_ms=2533 field_ms=0",
+    "seat: look took 2533 ms",
+    "seat: OCR output=3 page_ms=202 crop_ms=0 new_crops=0",
+    "seat: OCR output=3 page_ms=951 crop_ms=136 new_crops=1",
+    "seat: look: 7 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 19 shapes, 8 named",
+    "seat: look stages: windows_ms=92 scope_wait_ms=0 first_frame_ms=0 wait_ms=1187 assemble_ms=10",
+    "seat: look stages: view_ms=1289 field_ms=0",
+    "seat: look took 1289 ms",
+    "seat: OCR output=3 page_ms=0 crop_ms=133 new_crops=1",
+    "seat: OCR output=3 page_ms=510 crop_ms=0 new_crops=0",
+    "seat: look: 7 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 20 shapes, 8 named",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 first_frame_ms=0 wait_ms=532 assemble_ms=17",
+    "seat: look stages: view_ms=549 field_ms=0",
+    "seat: look took 549 ms",
+    "seat: OCR output=3 page_ms=154 crop_ms=152 new_crops=1",
+    "seat: OCR output=3 page_ms=925 crop_ms=0 new_crops=0",
+    "seat: OCR output=3 page_ms=0 crop_ms=0 new_crops=0",
+    "seat: look: 8 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 20 shapes, 9 named",
+    "seat: look stages: windows_ms=1 scope_wait_ms=0 first_frame_ms=0 wait_ms=1214 assemble_ms=9",
+    "seat: look stages: view_ms=1224 field_ms=0",
+    "seat: look took 1224 ms"
+  ],
+  "attached": false,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 0,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": [
+    {
+      "at": 1.47,
+      "text": "I couldn't confirm that it opened."
+    }
+  ]
+}

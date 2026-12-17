@@ -1,0 +1,83 @@
+{
+  "name": "write_done",
+  "text": "Ghost, stop dictating.",
+  "expected": "The field contains exactly \u201cI'm trying this by voice.\u201d after Ghost, stop dictating.",
+  "passed": true,
+  "ms": 3495,
+  "first_event_ms": 3495,
+  "played": "Ghost stop dictating.",
+  "quiet_wait_ms": 5,
+  "events": {
+    "drafts": [
+      [
+        "text",
+        "I'm trying this by voice."
+      ]
+    ]
+  },
+  "journal": [
+    [
+      "try type",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "type",
+      "",
+      "done",
+      "receipt",
+      238
+    ]
+  ],
+  "lines": [
+    "seat: bubble took 0 ms",
+    "seat: text submitted, serial 1",
+    "seat: type took 234 ms"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": []
+}

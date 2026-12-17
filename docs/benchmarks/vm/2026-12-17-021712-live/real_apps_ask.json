@@ -1,0 +1,90 @@
+{
+  "name": "real_apps_ask",
+  "text": "What applications do I have?",
+  "expected": "The application list drawn on screen (silent unless asked for words)",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "What applications do I have?",
+  "quiet_wait_ms": 9,
+  "settle_ms": 4509,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-17T07:29:59.723980Z  INFO audio out: default sink @ 24000",
+    "2026-12-17T07:29:59.753948Z  INFO audio out: streaming"
+  ],
+  "attached": false,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 11
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 1
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 11
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 1
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": [
+      "search.test /?q=new+shoes",
+      "search.test /favicon.ico"
+    ]
+  },
+  "shown": [
+    1209,
+    16,
+    1225,
+    26
+  ],
+  "said": [
+    {
+      "at": 15.96,
+      "text": "Page one of one"
+    },
+    {
+      "at": 17.46,
+      "text": "Advanced network configuration Bluetooth."
+    }
+  ]
+}

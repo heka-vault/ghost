@@ -1,0 +1,88 @@
+{
+  "name": "real_line_done",
+  "text": "Ghost, stop dictating.",
+  "expected": "Ghost reports the dictated line typed (seen in the saved file next)",
+  "passed": false,
+  "ms": null,
+  "first_event_ms": null,
+  "played": "Ghost stop dictating.",
+  "quiet_wait_ms": 8,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-17T05:42:12.174175Z  INFO audio out: default sink @ 24000",
+    "2026-12-17T05:42:12.189724Z  INFO audio out: streaming",
+    "seat: pairs: plain view on",
+    "seat: renewed seat: grant given",
+    "seat: desktop took 1 ms",
+    "seat: OCR output=3 page_ms=1924 crop_ms=603 new_crops=1",
+    "seat: look: 8 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 19 shapes, 9 named",
+    "seat: look stages: windows_ms=200 scope_wait_ms=0 first_frame_ms=812 wait_ms=3950 assemble_ms=26",
+    "seat: look stages: view_ms=4176 field_ms=0",
+    "seat: look took 4176 ms",
+    "seat: look: 8 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 19 shapes, 9 named",
+    "seat: look stages: windows_ms=67 scope_wait_ms=0 first_frame_ms=0 wait_ms=0 assemble_ms=29",
+    "seat: look stages: view_ms=96 field_ms=0",
+    "seat: look took 96 ms",
+    "seat: look: 8 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 19 shapes, 9 named",
+    "seat: look stages: windows_ms=15 scope_wait_ms=0 first_frame_ms=0 wait_ms=0 assemble_ms=12",
+    "seat: look stages: view_ms=27 field_ms=0",
+    "seat: look took 27 ms"
+  ],
+  "attached": false,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 0,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": [
+    {
+      "at": 0.06,
+      "text": "Opened."
+    }
+  ]
+}

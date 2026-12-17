@@ -1,0 +1,68 @@
+OpenGL ES profile renderer: virgl (Mesa Intel(R) Graphics (ADL-N))
+426e2b108cd49ab015b58ff444d764954f86790e3f307a07d2986e314de93fe3  ghost-desktop_2026.12.6_amd64.deb
+e861e2ebd79a02eeac404df13ac00a0959a071a42f38c637a5dd65e6a679498f  heka-ghost-desktop_2026.12.6_amd64.deb
+pulls: firefox
+pulls: foot
+pulls: libeditorconfig0
+pulls: gnome-text-editor
+pulls: gnome-calculator
+pulls: nm-connection-editor
+ghost-desktop	2026.12.6
+heka-ghost-desktop	2026.12.6
+dep: foot 1.25.0-1 ii
+dep: gnome-text-editor 50.1-0ubuntu0.1 ii
+dep: nautilus 1:50.2.2-0ubuntu0.2 ii
+dep: gnome-calculator 1:50.0-1ubuntu1 ii
+dep: firefox 1:1snap1-0ubuntu9.1 ii
+dep: firefox-esr  un
+dep: chromium  un
+dep: chromium-browser  un
+snap: firefox 162.0.1-1
+Name=tester
+Service=gdm-autologin
+Type=wayland
+State=active
+Type=wayland
+State=active
+Service=gdm-autologin
+Name=tester
+swayfx
+XDG_SESSION_DESKTOP=ghost
+GHOST_THEME=dracula
+WLR_RENDERER=gles2
+8704 waybar -c /usr/share/ghost-desktop/desktop/waybar/config.jsonc -s /usr/share/ghost-desktop/desktop/waybar/style.css
+ghostd: attached to Ghost's desktop session
+ghostd desktop-session-abi=2
+u_seq ESTAB 0      0                                                          * 50395            * 50396 users:(("ghostd",pid=8719,fd=80))
+u_seq ESTAB 6912   0                                                          * 50397            * 50398 users:(("ghostd",pid=8719,fd=81))
+55	alsa_output.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	SUSPENDED
+56	alsa_input.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	RUNNING
+eng
+9531 fuzzel
+ghostd: attached to Ghost's desktop session
+2026-12-17T05:51:58.177693Z ERROR llm: ANTHROPIC_API_KEY is not set
+2026-12-17T05:51:58.177753Z  INFO confirmation classifier: jev via typesafe, regex fallback
+(nm-applet:8700): libayatana-appindicator-WARNING **: 05:51:58.313: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.
+(nm-applet:8700): Gtk-CRITICAL **: 05:51:58.652: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed
+blueman-applet 05.51.58 WARNING  PluginManager:93 load_plugin: Failed to start plugin GameControllerWakelock: Only X11 platform is supported
+blueman-applet 05.51.58 WARNING  PluginManager:153 __load_plugin: Not loading PPPSupport because its conflict has higher priority
+blueman-applet 05.51.58 WARNING  TransferService:212 _make_share_path: Failed to get Download dir from XDG
+blueman-applet 05.51.58 WARNING  PluginManager:153 __load_plugin: Not loading DhcpClient because its conflict has higher priority
+2026-12-17T05:52:09.277918Z  INFO models ready
+2026-12-17T05:52:09.451688Z  INFO audio in: streaming
+2026-12-17T05:52:23.369088Z  INFO audio in: streaming
+blueman-applet 05.52.24 WARNING  DiscvManager:122 update_menuitems: warning: Adapter is None
+(gnome-calculator:12475): Adwaita-WARNING **: 05:53:43.926: The resource style-dark.css is deprecated and shouldn't be used anymore. Use style.css with media queries instead.
+(gnome-calculator:12475): Adwaita-WARNING **: 05:53:43.927: The resource style-hc.css is deprecated and shouldn't be used anymore. Use style.css with media queries instead.
+** (gnome-calculator:12475): WARNING **: 05:53:44.055: imf-provider.vala:100: Failed to read exchange rates: Failed to open file “/home/tester/.cache/gnome-calculator/rms_five.xls”: No such file or directory
+** (gnome-calculator:12475): WARNING **: 05:53:44.055: currency-provider.vala:105: Cannot use United Nations Treasury rates as we don't have USD rate yet, retrying
+** (gnome-calculator:12475): WARNING **: 05:53:44.055: currency-provider.vala:105: Cannot use European Central Bank rates as we don't have EUR rate yet, retrying
+** (gnome-calculator:12475): WARNING **: 05:53:44.055: currency-provider.vala:105: Cannot use Bank of Canada rates as we don't have CAD rate yet, retrying
+** (gnome-calculator:12475): WARNING **: 05:53:46.306: currency-provider.vala:105: Cannot use European Central Bank rates as we don't have EUR rate yet, retrying
+** (gnome-calculator:12475): WARNING **: 05:53:46.307: currency-provider.vala:105: Cannot use Bank of Canada rates as we don't have CAD rate yet, retrying
+** (gnome-calculator:12475): WARNING **: 05:53:46.320: currency-provider.vala:105: Cannot use United Nations Treasury rates as we don't have USD rate yet, retrying
+WARNING: Glycin running without additional sandbox inside snap confinement.
+Gdm: GdmDisplay: Session never registered, failing
+Gdm: GdmDisplay: Session never registered, failing
+gkr-pam: no password is available for user
+gkr-pam: couldn't unlock the login keyring.

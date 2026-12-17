@@ -1,0 +1,111 @@
+{
+  "name": "find",
+  "text": "Find all the comments that mention ghost",
+  "expected": "Two visible matching lines marked in Chat",
+  "passed": true,
+  "ms": 9790,
+  "first_event_ms": null,
+  "played": "Find all the comments that mention ghosts.",
+  "quiet_wait_ms": 4,
+  "settle_ms": null,
+  "events": {
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try find",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "find",
+      "",
+      "done",
+      "receipt",
+      4351
+    ]
+  ],
+  "lines": [
+    "seat: OCR output=3 page_ms=1902 crop_ms=0 new_crops=0",
+    "seat: look: 16 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 44 shapes, 17 named",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 first_frame_ms=950 wait_ms=1914 assemble_ms=56",
+    "seat: look stages: view_ms=1971 field_ms=0",
+    "seat: look took 1971 ms",
+    "seat: OCR output=3 page_ms=1616 crop_ms=0 new_crops=0",
+    "seat: find: 28 lines, 0 hits on output 3",
+    "seat: find: 28 lines, 2 hits on output 3",
+    "seat: find took 4349 ms",
+    "2026-12-17T06:28:39.332494Z  INFO audio out: default sink @ 24000",
+    "2026-12-17T06:28:39.350894Z  INFO audio out: streaming"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 0,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "chat_at_start": [
+    [
+      "open",
+      "chat"
+    ],
+    [
+      "paint",
+      620,
+      420,
+      0,
+      1
+    ],
+    [
+      "focus",
+      true
+    ]
+  ],
+  "said": [
+    {
+      "at": 13.26,
+      "text": "Two places mention ghosts, their number."
+    }
+  ]
+}

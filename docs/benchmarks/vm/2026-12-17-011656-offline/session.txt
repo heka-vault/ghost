@@ -1,0 +1,83 @@
+OpenGL ES profile renderer: virgl (Mesa Intel(R) Graphics (ADL-N))
+426e2b108cd49ab015b58ff444d764954f86790e3f307a07d2986e314de93fe3  ghost-desktop_2026.12.6_amd64.deb
+e861e2ebd79a02eeac404df13ac00a0959a071a42f38c637a5dd65e6a679498f  heka-ghost-desktop_2026.12.6_amd64.deb
+pulls: firefox
+pulls: foot
+pulls: libeditorconfig0
+pulls: gnome-text-editor
+pulls: gnome-calculator
+pulls: nm-connection-editor
+ghost-desktop	2026.12.6
+heka-ghost-desktop	2026.12.6
+dep: foot 1.25.0-1 ii
+dep: gnome-text-editor 50.1-0ubuntu0.1 ii
+dep: nautilus 1:50.2.2-0ubuntu0.2 ii
+dep: gnome-calculator 1:50.0-1ubuntu1 ii
+dep: firefox 1:1snap1-0ubuntu9.1 ii
+dep: firefox-esr  un
+dep: chromium  un
+dep: chromium-browser  un
+snap: firefox 162.0.1-1
+Name=tester
+Service=gdm-autologin
+Type=wayland
+State=active
+Type=wayland
+State=active
+Service=gdm-autologin
+Name=tester
+swayfx
+XDG_SESSION_DESKTOP=ghost
+GHOST_THEME=dracula
+WLR_RENDERER=gles2
+9593 waybar -c /usr/share/ghost-desktop/desktop/waybar/config.jsonc -s /usr/share/ghost-desktop/desktop/waybar/style.css
+ghostd: attached to Ghost's desktop session
+ghostd desktop-session-abi=2
+u_seq ESTAB 0      0                                                          * 58232            * 58233 users:(("ghostd",pid=9622,fd=80))
+u_seq ESTAB 5888   0                                                          * 58234            * 58235 users:(("ghostd",pid=9622,fd=81))
+55	alsa_output.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	SUSPENDED
+56	alsa_input.pci-0000_00_04.0.analog-stereo	PipeWire	s16le 2ch 48000Hz	RUNNING
+eng
+10556 fuzzel
+ghostd: attached to Ghost's desktop session
+2026-12-17T06:27:03.647376Z ERROR llm: ANTHROPIC_API_KEY is not set
+2026-12-17T06:27:03.647414Z  INFO confirmation classifier: jev via typesafe, regex fallback
+(nm-applet:9586): libayatana-appindicator-WARNING **: 06:27:03.973: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.
+(nm-applet:9586): Gtk-CRITICAL **: 06:27:04.332: gtk_widget_get_scale_factor: assertion 'GTK_IS_WIDGET (widget)' failed
+blueman-applet 06.27.04 WARNING  PluginManager:93 load_plugin: Failed to start plugin GameControllerWakelock: Only X11 platform is supported
+blueman-applet 06.27.04 WARNING  PluginManager:153 __load_plugin: Not loading PPPSupport because its conflict has higher priority
+blueman-applet 06.27.04 WARNING  TransferService:212 _make_share_path: Failed to get Download dir from XDG
+blueman-applet 06.27.04 WARNING  PluginManager:153 __load_plugin: Not loading DhcpClient because its conflict has higher priority
+2026-12-17T06:27:17.823737Z  INFO models ready
+2026-12-17T06:27:18.083017Z  INFO audio in: streaming
+blueman-applet 06.27.29 WARNING  DiscvManager:122 update_menuitems: warning: Adapter is None
+2026-12-17T06:27:34.606475Z  INFO audio in: streaming
+(gnome-calculator:13344): Adwaita-WARNING **: 06:28:48.490: The resource style-dark.css is deprecated and shouldn't be used anymore. Use style.css with media queries instead.
+(gnome-calculator:13344): Adwaita-WARNING **: 06:28:48.490: The resource style-hc.css is deprecated and shouldn't be used anymore. Use style.css with media queries instead.
+** (gnome-calculator:13344): WARNING **: 06:28:48.589: imf-provider.vala:100: Failed to read exchange rates: Failed to open file “/home/tester/.cache/gnome-calculator/rms_five.xls”: No such file or directory
+** (gnome-calculator:13344): WARNING **: 06:28:48.589: currency-provider.vala:105: Cannot use United Nations Treasury rates as we don't have USD rate yet, retrying
+** (gnome-calculator:13344): WARNING **: 06:28:48.589: currency-provider.vala:105: Cannot use European Central Bank rates as we don't have EUR rate yet, retrying
+** (gnome-calculator:13344): WARNING **: 06:28:48.589: currency-provider.vala:105: Cannot use Bank of Canada rates as we don't have CAD rate yet, retrying
+** (gnome-calculator:13344): WARNING **: 06:28:50.936: currency-provider.vala:105: Cannot use Bank of Canada rates as we don't have CAD rate yet, retrying
+WARNING: Glycin running without additional sandbox inside snap confinement.
+Gdm: GdmDisplay: Session never registered, failing
+Gdm: GdmDisplay: Session never registered, failing
+gkr-pam: no password is available for user
+gkr-pam: couldn't unlock the login keyring.
+fixture Jev addressed:0.95 complete:finished cut:0.05 mode:command
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:1 then:none window:none
+fixture Jev effect:observed
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:1 then:none window:none
+fixture Jev effect:observed
+fixture Jev complete:finished cut:0.05 intent:none limit:none risk:ordinary then:none window:none
+fixture Jev complete:finished cut:0.05 intent:none limit:none risk:ordinary then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:none then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary skill:1 then:close window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:none then:none window:none
+fixture Jev complete:finished cut:0.05 intent:plan limit:none risk:ordinary secondary:none skill:1 supported:0.95 target:none then:none window:none

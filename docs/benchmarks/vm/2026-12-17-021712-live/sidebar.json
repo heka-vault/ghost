@@ -1,0 +1,94 @@
+{
+  "name": "sidebar",
+  "text": "Open the sidebar",
+  "expected": "Sidebar becomes visible",
+  "passed": true,
+  "ms": 7064,
+  "first_event_ms": 7064,
+  "played": "Open the sidebar.",
+  "quiet_wait_ms": 7,
+  "settle_ms": null,
+  "events": {
+    "threads": [
+      {
+        "kind": "sidebar",
+        "thread": "login",
+        "open": true
+      }
+    ],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try click",
+      "Sidebar",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "click",
+      "Sidebar",
+      "done",
+      "effect",
+      3199
+    ]
+  ],
+  "lines": [
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 18 shapes, 6 named",
+    "seat: look stages: windows_ms=1 scope_wait_ms=0 first_frame_ms=3667 wait_ms=3667 assemble_ms=13",
+    "seat: look stages: view_ms=3681 field_ms=0",
+    "seat: look took 3681 ms",
+    "seat: click: renewing the target: Refresh(Context)",
+    "seat: OCR output=3 page_ms=434 crop_ms=0 new_crops=0",
+    "seat: click: no effect test; pressing, judged by pixels",
+    "seat: OCR output=3 page_ms=395 crop_ms=0 new_crops=0",
+    "seat: click took 3042 ms"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 0,
+      "foot": 0,
+      "nautilus": 0,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": []
+}

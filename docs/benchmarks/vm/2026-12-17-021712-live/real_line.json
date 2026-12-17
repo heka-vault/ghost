@@ -1,0 +1,77 @@
+{
+  "name": "real_line",
+  "text": "Write this Ghost was here.",
+  "expected": "Nothing saved while dictation is still open",
+  "passed": true,
+  "ms": 1226,
+  "first_event_ms": null,
+  "played": "Right this ghost was here.",
+  "quiet_wait_ms": 6,
+  "settle_ms": 4489,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [],
+  "lines": [
+    "2026-12-17T07:24:59.875974Z  INFO audio out: default sink @ 24000",
+    "2026-12-17T07:24:59.902065Z  INFO audio out: streaming",
+    "seat: OCR output=3 page_ms=2183 crop_ms=409 new_crops=1",
+    "seat: OCR output=3 page_ms=1 crop_ms=0 new_crops=0",
+    "seat: look: 8 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 20 shapes, 9 named",
+    "seat: look stages: windows_ms=42 scope_wait_ms=0 first_frame_ms=3037 wait_ms=3453 assemble_ms=14",
+    "seat: look stages: view_ms=3509 field_ms=0",
+    "seat: look took 3509 ms"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": [
+    {
+      "at": 0.03,
+      "text": "Request was too long. I didn't do anything."
+    }
+  ]
+}

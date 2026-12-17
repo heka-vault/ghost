@@ -1,0 +1,104 @@
+{
+  "name": "real_run",
+  "text": "Type touch hello and press enter.",
+  "expected": "The command ran: ~/hello exists",
+  "passed": true,
+  "ms": 8702,
+  "first_event_ms": null,
+  "played": "Type touch hello and press enter.",
+  "quiet_wait_ms": 7,
+  "events": {
+    "threads": [],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try type",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "type",
+      "",
+      "done",
+      "receipt",
+      230
+    ],
+    [
+      "try keys",
+      "",
+      "uncertain",
+      "unverified",
+      0
+    ]
+  ],
+  "lines": [
+    "seat: OCR output=3 page_ms=1487 crop_ms=0 new_crops=0",
+    "seat: look stages: windows_ms=0 scope_wait_ms=0 wait_ms=1881 no readable frame",
+    "seat: look stages: view_ms=1881 field_ms=0",
+    "seat: look took 1881 ms",
+    "seat: look stages: windows_ms=2 scope_wait_ms=0 wait_ms=1879 no readable frame",
+    "seat: look stages: view_ms=1881 field_ms=0",
+    "seat: look took 1881 ms",
+    "seat: OCR output=3 page_ms=679 crop_ms=0 new_crops=0",
+    "seat: OCR output=3 page_ms=646 crop_ms=160 new_crops=8",
+    "seat: look: 9 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Current, 57 shapes, 9 named",
+    "seat: look stages: windows_ms=1 scope_wait_ms=0 first_frame_ms=0 wait_ms=959 assemble_ms=10",
+    "seat: look stages: view_ms=970 field_ms=0",
+    "seat: look took 970 ms",
+    "seat: text submitted, serial 2",
+    "seat: type took 225 ms",
+    "seat: keys: Submit 1064 us from request to input",
+    "seat: keys took 1 ms"
+  ],
+  "attached": false,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 0,
+      "foot": 1,
+      "nautilus": 0,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai",
+      "hello": ""
+    },
+    "hello": true,
+    "files": [
+      "hello",
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 1,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": []
+}

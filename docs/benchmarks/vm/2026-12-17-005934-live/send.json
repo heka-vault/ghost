@@ -1,0 +1,110 @@
+{
+  "name": "send",
+  "text": "Send it",
+  "expected": "Exactly one send and matching receipt in the login thread",
+  "passed": true,
+  "ms": 6154,
+  "first_event_ms": 6154,
+  "played": "Send it.",
+  "quiet_wait_ms": 8,
+  "events": {
+    "threads": [
+      {
+        "kind": "send",
+        "thread": "login",
+        "via": "button",
+        "key": "login:2",
+        "text": "Ghost types every word I say. Then I send it.",
+        "duplicate": false
+      },
+      {
+        "kind": "receipt",
+        "thread": "login",
+        "key": "login:2",
+        "receipts": 1
+      }
+    ],
+    "drafts": [],
+    "chat": []
+  },
+  "journal": [
+    [
+      "try send",
+      "Send",
+      "uncertain",
+      "unverified",
+      0
+    ],
+    [
+      "send",
+      "send",
+      "done",
+      "receipt",
+      1841
+    ]
+  ],
+  "lines": [
+    "seat: OCR output=3 page_ms=1666 crop_ms=698 new_crops=1",
+    "seat: look: 3 labels on 1 outputs (partial=true)",
+    "seat: look: output 3 text Partial, 18 shapes, 4 named",
+    "seat: look stages: windows_ms=2 scope_wait_ms=0 first_frame_ms=0 wait_ms=3422 assemble_ms=35",
+    "seat: look stages: view_ms=3459 field_ms=0",
+    "seat: look took 3459 ms",
+    "seat: click: draft check took 16 ms on output 3",
+    "seat: OCR output=3 page_ms=1163 crop_ms=0 new_crops=0",
+    "seat: OCR output=3 page_ms=0 crop_ms=0 new_crops=0",
+    "seat: click: no effect test; pressing, judged by pixels",
+    "seat: click: draft check took 1 ms on output 3",
+    "seat: click took 1350 ms",
+    "seat: OCR output=3 page_ms=431 crop_ms=0 new_crops=0",
+    "seat: look: 5 labels on 1 outputs (partial=false)",
+    "seat: look: output 3 text Partial, 17 shapes, 6 named",
+    "seat: look stages: windows_ms=43 scope_wait_ms=0 first_frame_ms=0 wait_ms=432 assemble_ms=9",
+    "seat: look stages: view_ms=485 field_ms=0",
+    "seat: look took 485 ms"
+  ],
+  "attached": true,
+  "world": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "start": {
+    "procs": {
+      "gnome-calculator": 1,
+      "gnome-text-editor": 1,
+      "foot": 0,
+      "nautilus": 1,
+      "firefox": 0
+    },
+    "windows": {
+      "TextEditor": 0,
+      "Nautilus": 0
+    },
+    "texts": {
+      "launch-fixture": "#!/bin/bash\nset -euo pipefail\ncd \"$HOME/ghost-seat-fixtures\"\nif [[ $1 == threads ]]; then\n    export LAB_LOG=$PWD/threads.jsonl LAB_PAGE=threads.html\n    # Electron's lab exits at EOF. Keep stdin open without sending commands.\n    tail -f /dev/null | \"$HOME/electron/electron\" --no-sandbox --ozone-platform=wayland \\\n        --enable-wayland-ime --wayland-text-input-version=3 \"$HOME/electron-lab/mai"
+    },
+    "hello": false,
+    "files": [
+      "launch-fixture"
+    ],
+    "sites": []
+  },
+  "said": []
+}
