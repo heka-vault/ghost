@@ -27,6 +27,7 @@ The note clears itself (a Note's lifetime) and the next request is taken at once
 | A late final from a passage interrupted by a focus change | `desk.rs` (`moved_at`) | Not changed (CONTROL's area). The words are dropped |
 | A natural request interrupted by a dictation opener during gathering | `desk.rs` (after `gather`) | Not changed. The first request is dropped |
 | “Exit desktop mode” | `desk.rs` | Not changed. The mark says Not listening |
+| “Turn the microphone off” | `desk.rs` | A note that Ghost can't hear until the microphone is turned back on, and how to pause instead (found in the rig) |
 | Words heard while paused | `desk.rs` | Dropped by design. The mark says Paused |
 
 A request said while writing that the writing decision (`control.rs`, #274) judges to be a request goes back to the normal path. It gets the note too.
@@ -56,7 +57,7 @@ The listen loop that owns the microphone sets the state. When that loop ends for
 
 ## 3. A pause that voice can undo
 
-“Stop listening”, “hang on”, “give me a minute”, “pause” and similar requests put Ghost in Paused. The whole utterance must be the request, optionally with a reason (“I need to take this call”). Work in flight is cancelled as Stop cancels it, whether Ghost is in the middle of an action or an answer. An unsent draft stays as it is.
+“Stop listening”, “hang on”, “give me a minute”, “pause” and similar requests put Ghost in Paused. The whole utterance must be the request, optionally with a reason (“I need to take this call”). Work in flight is cancelled as Stop cancels it, whether Ghost is in the middle of an action or an answer. An unsent draft stays as it is. A pause between requests does not signal the compositor's Stop: nothing is in flight at the seat then, and the first rig run showed that the Stop signal wiped the pause's own receipt.
 
 While paused, every utterance is dropped on this machine before anything else sees it. That includes the trial trace (where it is built), the speech bubble, the decision engine, logs and audio debug lines (`ghost_voice::debug::withhold`). The one exception is the local resume test. These bring Ghost back:
 

@@ -43,6 +43,15 @@ async fn with_mark(
     said: &[&str],
     desktop: world::Desktop,
 ) -> (Seat, Arc<crate::desktop::state::Mark>, tempfile::TempDir) {
+    let timed: Vec<(u64, &str)> = said.iter().map(|w| (2000, *w)).collect();
+    with_gaps(&timed, desktop).await
+}
+
+/// [`with_mark`], each utterance after its own gap in milliseconds.
+async fn with_gaps(
+    said: &[(u64, &str)],
+    desktop: world::Desktop,
+) -> (Seat, Arc<crate::desktop::state::Mark>, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();
     let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
     let mut seat = Seat::default();
@@ -57,10 +66,10 @@ async fn with_mark(
     let (tx, mut rx) = mpsc::channel(1);
     let mut mode = Mode::Navigation;
     let mut voice = Voice;
-    let words: Vec<String> = said.iter().map(|s| (*s).to_owned()).collect();
+    let words: Vec<(u64, String)> = said.iter().map(|(g, s)| (*g, (*s).to_owned())).collect();
     let script = async move {
-        for w in words {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+        for (gap, w) in words {
+            tokio::time::sleep(Duration::from_millis(gap)).await;
             tx.send(heard(&w)).await.unwrap();
         }
     };
@@ -220,4 +229,35 @@ async fn turning_the_microphone_off_is_not_the_pause() {
     assert_eq!(mark.current(), Some(State::MicOff));
     let drawn: Vec<&str> = seat.drawn.iter().map(|(_, t)| t.as_str()).collect();
     assert_eq!(drawn, [super::MIC_OFF], "{drawn:?}");
+}
+
+/// The recogniser splits "Ghost, read me the letter" after the name. A bare
+/// name followed at once by more speech is not a resume; the name followed by
+/// silence is.
+#[tokio::test(start_paused = true)]
+async fn a_bare_name_resumes_only_when_silence_follows_it() {
+    use crate::desktop::state::State;
+    let (seat, mark, _tmp) = with_gaps(
+        &[
+            (2000, "Stop listening."),
+            (2000, "Ghost,"),
+            (300, "read me the letter about the budget."),
+            (2000, "Click Review."),
+            (2000, "Ghost."),
+            (2000, "Click Review."),
+            (2000, "Exit desktop mode."),
+        ],
+        world::Desktop::default(),
+    )
+    .await;
+    assert_eq!(
+        seat.presses.lock().unwrap().len(),
+        1,
+        "only the click after the deliberate name ran"
+    );
+    let shown = mark.shown.lock().unwrap().clone();
+    let paused = shown.iter().position(|s| *s == State::Paused).unwrap();
+    let back = shown.iter().rposition(|s| *s == State::Paused).unwrap();
+    assert_eq!(paused, back, "one pause: {shown:?}");
+    assert_eq!(shown[paused + 1], State::Listening, "{shown:?}");
 }

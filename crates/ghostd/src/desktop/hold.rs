@@ -243,6 +243,22 @@ fn plain_resume(w: &[String]) -> bool {
     )
 }
 
+/// Only the name, with "hey" or "okay" before it at most ("Ghost.", "Hey
+/// Ghost."). The recogniser ends a segment at a pause, so "Ghost, read me the
+/// letter" can arrive as "Ghost," and then the rest: a bare name resumes only
+/// when silence follows it (`BARE_QUIET`), which the listen loop checks.
+pub fn bare_name(raw: &str) -> bool {
+    let all = words(raw);
+    let mut i = 0;
+    while i < all.len() && matches!(all[i].as_str(), "hey" | "ok" | "okay" | "oh" | "hi") {
+        i += 1;
+    }
+    i + 1 == all.len() && all[i] == "ghost"
+}
+
+/// How long a bare name must be followed by silence to count as deliberate.
+pub const BARE_QUIET: std::time::Duration = std::time::Duration::from_millis(900);
+
 /// While paused: does this utterance bring Ghost back? Raw recogniser words,
 /// punctuation kept.
 pub fn resumes(raw: &str) -> bool {
@@ -324,6 +340,21 @@ mod tests {
             ("Just a test.", false),
         ] {
             assert_eq!(pauses(said), pause, "{said:?}");
+        }
+    }
+
+    #[test]
+    fn a_bare_name_is_only_the_name() {
+        for (said, bare) in [
+            ("Ghost.", true),
+            ("Ghost,", true),
+            ("Hey Ghost.", true),
+            ("Okay Ghost?", true),
+            ("Ghost, I'm back.", false),
+            ("Ghost stories.", false),
+            ("Hey.", false),
+        ] {
+            assert_eq!(bare_name(said), bare, "{said:?}");
         }
     }
 

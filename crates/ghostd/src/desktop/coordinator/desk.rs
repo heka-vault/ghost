@@ -1627,7 +1627,12 @@ pub(super) async fn listen(
         // nothing heard is shown, sent, traced, logged or kept, and the
         // resume utterance itself is dropped with the rest.
         if *mode == Mode::Paused {
-            let back = crate::desktop::hold::resumes(&heard.words);
+            let mut back = crate::desktop::hold::resumes(&heard.words);
+            // A bare name is deliberate only when silence follows it: the
+            // recogniser splits "Ghost, read me the letter" at the comma.
+            if back && crate::desktop::hold::bare_name(&heard.words) {
+                back = deliberate(rx, &mut partials).await;
+            }
             drop(heard);
             if back {
                 *mode = Mode::Navigation;
@@ -2021,6 +2026,43 @@ async fn follow(desk: &mut Desk, controls: &mut dyn Controls) {
                 lifetime_ms: 3000,
             }))
             .await;
+    }
+}
+
+/// While paused, after a bare name: is it followed by silence? Speech that
+/// starts within [`hold::BARE_QUIET`] means the name began a sentence, so
+/// Ghost stays paused and that speech is dropped with the name, whole.
+async fn deliberate(
+    rx: &mut mpsc::Receiver<Utterance>,
+    partials: &mut Option<PartialWatch>,
+) -> bool {
+    use crate::desktop::hold::BARE_QUIET;
+    let onset = async {
+        match partials.as_mut() {
+            // New speech, not the closing event of the name's own segment.
+            Some(w) => loop {
+                if w.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
+                if w.borrow_and_update().as_ref().is_some_and(|p| !p.is_final) {
+                    return;
+                }
+            },
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep(BARE_QUIET) => true,
+        _ = onset => {
+            // The rest of the sentence: wait for its words and drop them.
+            let _ = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+            false
+        }
+        next = rx.recv() => {
+            drop(next);
+            false
+        }
     }
 }
 
