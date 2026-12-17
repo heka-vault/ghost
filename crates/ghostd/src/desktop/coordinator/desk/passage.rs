@@ -171,7 +171,11 @@ impl Passage {
             {
                 return Err(MOVED);
             }
+            // The silence before the next words is measured from the last
+            // piece, not from the new composition.
+            let ended = self.ended;
             *self = next;
+            self.ended = ended;
             self.continued = true;
         }
         self.quiet_since = None;
@@ -876,6 +880,66 @@ mod tests {
             }
             assert!(seat.presses.lock().unwrap().is_empty(), "{label}");
         }
+    }
+
+    /// After a quiet commit the next words start a new composition while
+    /// they are spoken. The pause before them still counts, so a request
+    /// after the quiet is a request, not more text (fleet check, offline).
+    #[tokio::test(start_paused = true)]
+    async fn the_pause_survives_a_new_composition_after_a_quiet_commit() {
+        let (mut seat, field) = editor();
+        let mut desk = Desk::new(None);
+        let typed = seat::Typed {
+            field,
+            serial: 5,
+            generation: 1,
+            nonempty: true,
+        };
+        let (first, second) = [12, 13]
+            .map(|token| Composed {
+                token,
+                field: Some(field),
+                inline: true,
+                ..Default::default()
+            })
+            .into();
+        let done = |r: Composed| Composed {
+            ended: true,
+            typed: Some(typed),
+            ..r
+        };
+        for r in [
+            first,
+            first,
+            done(first),
+            second,
+            second,
+            second,
+            done(second),
+        ] {
+            seat.script.push_back(Some(SeatReply::Composed(r)));
+        }
+        desk.passage = Some(Passage::begin(&mut seat, false).await.unwrap());
+        assert_eq!(
+            desk.passage_endpoint(&mut seat, &heard("Meet Alex at noon."))
+                .await,
+            Ok(Endpoint::Consumed)
+        );
+        tokio::time::advance(QUIET).await;
+        assert!(desk.retire_moved_passage(&mut seat).await.is_none());
+        assert!(desk.passage.as_ref().unwrap().settled);
+        assert!(desk.passage_partial(&mut seat, "", "Open").await);
+        assert_eq!(
+            desk.passage_endpoint(&mut seat, &heard("Open Files."))
+                .await,
+            Ok(Endpoint::Route)
+        );
+        assert_eq!(
+            desk.decided.map(|d| d.meaning),
+            Some(control::Meaning::Request)
+        );
+        assert!(desk.passage.is_none());
+        assert!(seat.script.is_empty(), "{} replies left", seat.script.len());
     }
 
     /// A protected field never sends a word to the engine.
