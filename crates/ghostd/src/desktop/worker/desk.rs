@@ -2789,6 +2789,20 @@ mod tests {
                 [v[0], v[1], v[2], v[3]]
             })
             .collect();
+        if std::env::var_os("GHOST_LAB_SHAPES").is_some() {
+            let pixels = frame.pixels();
+            let bg = crate::desktop::evidence::shapes::background(pixels, w, h);
+            let found = crate::desktop::evidence::shapes::detect(pixels, w, h, [0, 0, w, h], bg);
+            for s in found.into_iter().flatten() {
+                if rects
+                    .iter()
+                    .any(|r| crate::desktop::evidence::tiles::overlaps(*r, s.rect))
+                {
+                    println!("lab shape {:?} {:?} label {:?}", s.kind, s.rect, s.label);
+                }
+            }
+            return;
+        }
         if std::env::var_os("GHOST_LAB_OUTLINE").is_some() {
             for r in &rects {
                 let found = crate::desktop::vision::field::outlined(frame.pixels(), w, *r);

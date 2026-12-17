@@ -395,6 +395,71 @@ fn pointer_comes_from_metadata_only() {
 }
 
 #[test]
+fn a_text_area_and_the_button_touching_it_are_two_controls() {
+    // A text area and the button touching it (ns-m1's reply and "Send
+    // Reply") are one component. Found as one box, the page read the reply
+    // and missed the button's words, and the box was not read on its own
+    // (a read line lies in it), so "Send Reply" was never a control. Each
+    // is a control of its own, and the button is read on its own.
+    let world = desk();
+    let s = &world.screens[0];
+    let mut img = render(&world, 0).img;
+    let w = img.width;
+    let mut paint = |[x, y, cw, ch]: [u32; 4], c: u8| {
+        for py in y..y + ch {
+            for px in x..x + cw {
+                let i = ((py * w + px) * 4) as usize;
+                img.px[i..i + 4].copy_from_slice(&[c, c, c, 255]);
+            }
+        }
+    };
+    // The text area: a one-pixel dark outline around white, two lines of
+    // ink inside. The button touches its right edge: a grey fill, outlined.
+    let (area, button) = ([600, 500, 180, 37], [780, 521, 83, 21]);
+    paint(area, 20);
+    paint([601, 501, 178, 35], 255);
+    let read = [604, 506, 112, 12];
+    paint(read, 0);
+    paint([604, 521, 69, 11], 0);
+    paint(button, 118);
+    paint([781, 522, 81, 19], 239);
+    paint([790, 527, 60, 10], 0);
+    let mut map: Map<Img> = Map::default();
+    map.consume(
+        Arrival {
+            node: s.node,
+            mark: Mark {
+                generation: s.generation,
+                sequence: 1,
+                pts: 0,
+            },
+            layout: layout(s),
+            image: Arc::new(img),
+            damage: None,
+            gap: false,
+        },
+        &|| false,
+    )
+    .unwrap();
+    let first = map.consumed(41).unwrap();
+    let boxes = map.boxes(41);
+    assert!(
+        boxes.contains(&button) && boxes.contains(&area),
+        "the area {area:?} and the button {button:?} apart: {boxes:?}"
+    );
+    let crops = map.unread(41, first, &[read, [604, 521, 69, 11]]);
+    let [x, y, cw, ch] = button;
+    assert!(
+        crops.contains(&[x + 3, y + 3, cw - 6, ch - 6]),
+        "the button {button:?} is read on its own: {crops:?}"
+    );
+    assert!(
+        !crops.iter().any(|c| tiles::overlaps(*c, read)),
+        "the read line {read:?} is not read again: {crops:?}"
+    );
+}
+
+#[test]
 fn an_unchanged_screen_sampled_again_keeps_its_words_and_is_judged_by_arrival() {
     // Capture hands the same pixel storage back for an unchanged sample
     // (its stamp stays the first sample's). The map judges freshness by

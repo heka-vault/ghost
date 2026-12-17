@@ -365,3 +365,29 @@ fn small_dark_buttons_in_a_light_window_become_paper_with_dark_ink() {
     );
     assert!(body[10 * w + 20] < 20, "the light stroke is dark ink");
 }
+
+#[test]
+fn a_line_read_on_the_batched_page_belongs_to_the_crop_it_lies_in() {
+    // ns-m1's batch: "Send Reply" in a 15-pixel crop came back as a line
+    // 18 pixels tall, reaching into the gap below it.
+    let slots = [
+        ([220, 315, 77, 15], [12, 12]),
+        ([212, 85, 417, 23], [12, 39]),
+        ([153, 84, 51, 22], [12, 74]),
+    ];
+    let cases = [
+        ([14, 12, 73, 18], Some(0), "taller than its crop"),
+        ([16, 42, 411, 17], Some(1), "inside its crop"),
+        ([36, 78, 23, 13], Some(2), "inside its crop"),
+        ([14, 20, 73, 40], None, "across two crops"),
+        ([500, 12, 40, 12], None, "beside every crop"),
+    ];
+    for (line, want, why) in cases {
+        assert_eq!(super::slot_of(line, &slots), want, "{line:?}: {why}");
+    }
+    assert_eq!(
+        super::clip([14, 12, 73, 18], [12, 12, 77, 15]),
+        [14, 12, 73, 15],
+        "a line past its crop is cut to it"
+    );
+}

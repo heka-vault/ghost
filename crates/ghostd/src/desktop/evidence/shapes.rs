@@ -8,7 +8,7 @@
 //! rebuild of the whole image would, unless a component crosses the area's
 //! edge. detect() reports that instead of returning a fragment.
 
-use super::tiles::{Rect, union};
+use super::tiles::{Rect, contains, overlaps, union};
 
 /// Luma distance that separates ink from its background.
 const INK: u8 = 24;
@@ -389,11 +389,63 @@ pub fn detect(
     let plane = Plane::new(pixels, width, area);
     let mut out = Vec::new();
     shapes_in(&plane, area, bg, [width, height], None, 0, &mut out)?;
+    let mut out = split_touching(pixels, [width, height], out);
     sort(&mut out);
     // An area looked into from two containers (a surface and an outline
     // around it) yields the same shapes twice: one control, never twins.
     out.dedup_by(|a, b| a.kind == b.kind && a.rect == b.rect);
     Ok(out)
+}
+
+/// A text area and the button touching it are one component: one box, or
+/// an outline that is not one box. When the outlined boxes inside it are
+/// two or more, apart from each other, and fill most of it, they are the
+/// controls instead, each with the part of the label inside it.
+fn split_touching(pixels: &[u8], [width, height]: [u32; 2], shapes: Vec<Shape>) -> Vec<Shape> {
+    let mut out = Vec::with_capacity(shapes.len());
+    for s in shapes {
+        let [x, y, w, h] = s.rect;
+        // A control, or an outline of a control's size that is not one box.
+        let sized = (30..=640).contains(&w) && (20..=120).contains(&h);
+        if !(s.kind == Kind::Control || s.kind == Kind::Mark && sized) {
+            out.push(s);
+            continue;
+        }
+        let (left, top) = (x.saturating_sub(4), y.saturating_sub(4));
+        let around = [
+            left,
+            top,
+            (x + w + 4).min(width) - left,
+            (y + h + 4).min(height) - top,
+        ];
+        let within = [x.saturating_sub(1), y.saturating_sub(1), w + 2, h + 2];
+        let parts: Vec<Rect> = crate::desktop::vision::field::outlined(pixels, width, around)
+            .into_iter()
+            .filter(|&p| contains(within, p) && p[2] * p[3] < w * h * 9 / 10)
+            .collect();
+        let apart = parts
+            .iter()
+            .enumerate()
+            .all(|(i, a)| parts[i + 1..].iter().all(|b| !overlaps(*a, *b)));
+        let filled: u32 = parts.iter().map(|p| p[2] * p[3]).sum();
+        if parts.len() < 2 || !apart || filled < w * h * 7 / 10 {
+            out.push(s);
+            continue;
+        }
+        out.extend(parts.into_iter().map(|p| Shape {
+            kind: Kind::Control,
+            rect: p,
+            label: s.label.and_then(|l| intersect(l, p)),
+            parent: s.parent,
+        }));
+    }
+    out
+}
+
+fn intersect([x, y, w, h]: Rect, [a, b, c, d]: Rect) -> Option<Rect> {
+    let (left, top) = (x.max(a), y.max(b));
+    let (right, bottom) = ((x + w).min(a + c), (y + h).min(b + d));
+    (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
 }
 
 pub fn sort(shapes: &mut [Shape]) {
