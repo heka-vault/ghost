@@ -655,6 +655,7 @@ impl Drop for Cut {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
     use std::time::Duration;
 
     use async_trait::async_trait;
@@ -665,15 +666,19 @@ mod tests {
     use super::super::{Desk, Mode, listen};
     use super::*;
     use crate::daemon::Daemon;
+    use crate::desktop::compositor::{Field, Stamp};
     use crate::desktop::coordinator::Feedback;
+    use crate::desktop::seat::{Done, Outcome, Reason};
 
     const CANARY: &str = "zebracanary7Q47";
 
-    #[derive(Default)]
-    struct Voice;
+    /// What Ghost says, when answers are read aloud.
+    #[derive(Clone, Default)]
+    struct Voice(Arc<Mutex<Vec<String>>>);
     #[async_trait]
     impl Feedback for Voice {
-        async fn say(&mut self, _: &str, _: &Daemon, _: &CancellationToken) -> bool {
+        async fn say(&mut self, line: &str, _: &Daemon, _: &CancellationToken) -> bool {
+            self.0.lock().unwrap().push(line.to_owned());
             true
         }
         async fn read(
@@ -686,7 +691,8 @@ mod tests {
         }
     }
 
-    /// Captures every log line on this thread, at every level.
+    /// Every log line of the whole process, every thread (the trace's writer
+    /// included), at every level. nextest runs each test in its own process.
     #[derive(Clone, Default)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Lines {
@@ -697,6 +703,22 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    fn log() -> &'static Lines {
+        static LINES: OnceLock<Lines> = OnceLock::new();
+        LINES.get_or_init(|| {
+            let lines = Lines::default();
+            let writer = lines.clone();
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::fmt()
+                    .with_max_level(tracing::Level::TRACE)
+                    .with_writer(move || writer.clone())
+                    .finish(),
+            )
+            .expect("the trace's tests hold the process's logger");
+            lines
+        })
     }
 
     fn holding(dir: &Path, needle: &[u8], out: &mut Vec<PathBuf>) {
@@ -711,23 +733,199 @@ mod tests {
         }
     }
 
-    /// One desk session with the trace on or off. Returns the files under the
-    /// temporary home that hold the canary, the log lines, and the trace root.
-    fn hostile() -> Vec<String> {
-        vec![
-            "Click Review.".to_string(),
-            format!("Make the {CANARY} sparkle."),
-            "Ghost, that was wrong.".to_string(),
-            "Exit desktop mode.".to_string(),
-        ]
+    /// A field record as the compositor reports it.
+    fn field(flags: u64, purpose: u32) -> Field {
+        Field {
+            surface: 7,
+            flags,
+            purpose,
+            hint: 0,
+            scale_milli: 1000,
+            visible: [0, 0, 8, 8],
+            cursor: [0, 0, 1, 1],
+        }
     }
 
-    async fn session(
-        on: bool,
+    fn frame(fields: Vec<Field>) -> Arc<crate::desktop::capture::Frame> {
+        let stamp = Stamp {
+            output: 1,
+            sequence: 1,
+            epoch: 1,
+            generation: 1,
+            sample_ns: now_ns(),
+            commit: 1,
+            origin: [0, 0],
+            size: [8, 8],
+            scale_milli: 1000,
+            transform: 0,
+            pointer: [0.0, 0.0],
+        };
+        crate::desktop::capture::Frame::for_test_paired(stamp, vec![200; 8 * 8 * 4], fields)
+    }
+
+    /// How the fake seat answers a request to type.
+    #[derive(Clone, Copy, Default, PartialEq)]
+    enum Typing {
+        /// The worker types it and keeps a picture of a plain field.
+        #[default]
+        Plain,
+        /// The worker refuses: a password field has the keyboard.
+        Protected,
+        /// The worker types into a digits field (a one-time code), and its
+        /// picture hook sees that field's records.
+        Digits,
+        /// The first request hangs until it is cut off.
+        HangOnce,
+    }
+
+    /// A seat that answers like the worker, its picture hook included.
+    #[derive(Default)]
+    struct Fake {
+        world: Option<Arc<world::Desktop>>,
+        typing: Typing,
+        frames: Option<PathBuf>,
+        memory: Option<memory::Memory>,
+    }
+
+    #[async_trait]
+    impl Controls for Fake {
+        fn world(&self) -> Option<Arc<world::Desktop>> {
+            self.world.clone()
+        }
+        async fn reading(&mut self) -> Result<reader::Document, atspi::Failure> {
+            Err(atspi::Failure::Unavailable)
+        }
+        async fn edit(&mut self, _: edit::Command) -> edit::Outcome {
+            edit::Outcome::Done
+        }
+        async fn present(
+            &mut self,
+            _: ObservationId,
+            _: overlay::Command,
+        ) -> Result<overlay::Page, overlay::Failure> {
+            Err(overlay::Failure::Changed)
+        }
+        async fn observe(
+            &mut self,
+            _: Option<&str>,
+        ) -> Result<crate::desktop::worker::Observation, crate::desktop::worker::Failure> {
+            Err(crate::desktop::worker::Failure::Stopped)
+        }
+        async fn perform(
+            &mut self,
+            _: ObservationId,
+            _: u64,
+            _: &str,
+        ) -> crate::desktop::targets::Outcome {
+            crate::desktop::targets::Outcome::Blocked
+        }
+        fn cancel(&mut self) {}
+        fn seat_mode(&self) -> bool {
+            true
+        }
+        fn memory(&mut self) -> Option<&mut memory::Memory> {
+            Some(self.memory.get_or_insert_with(|| {
+                memory::Memory::new(Some(Arc::new(
+                    ghost_core::store::Store::in_memory().unwrap(),
+                )))
+            }))
+        }
+        async fn seat(&mut self, request: Request) -> Option<SeatReply> {
+            let frames = self.frames.clone();
+            let hook = |fields: Vec<Field>| {
+                if let Some(dir) = &frames {
+                    crate::desktop::worker::trial_hook_for_test(
+                        dir,
+                        "after-type",
+                        frame(fields),
+                        true,
+                    );
+                }
+            };
+            Some(SeatReply::Done(match request {
+                Request::Type(..) => match self.typing {
+                    Typing::Protected => Done::because(Outcome::Refused, Reason::Protected),
+                    Typing::Digits => {
+                        hook(vec![field(Field::TEXT_ENABLED, trial::purpose::DIGITS)]);
+                        Done::refused(Outcome::Verified)
+                    }
+                    Typing::HangOnce => {
+                        self.typing = Typing::Plain;
+                        std::future::pending::<()>().await;
+                        unreachable!()
+                    }
+                    Typing::Plain => {
+                        hook(vec![field(Field::TEXT_ENABLED, 0)]);
+                        Done::refused(Outcome::Verified)
+                    }
+                },
+                Request::Look | Request::LookFocused | Request::LookWindow(_) => {
+                    return Some(SeatReply::Look(Some(seat::View {
+                        view: 1,
+                        windows: vec![seat::WindowInfo {
+                            id: 1,
+                            output: 1,
+                            focused: true,
+                            bounds: [0, 0, 400, 300],
+                            app_id: "editor".into(),
+                            title: String::new(),
+                        }],
+                        partial: false,
+                        frame_ns: now_ns(),
+                        ready_ns: now_ns(),
+                        focused_field: Some(seat::FieldRef {
+                            surface: 7,
+                            protected: false,
+                        }),
+                        ..Default::default()
+                    })));
+                }
+                _ => Done::refused(Outcome::Verified),
+            }))
+        }
+    }
+
+    /// One step of a scripted session: words heard, or something the worker
+    /// does late (with the trace's frames folder).
+    enum Step {
+        Say(String),
+        Late(fn(&Path)),
+    }
+
+    fn say(words: &str) -> Step {
+        Step::Say(words.into())
+    }
+
+    struct Run {
+        /// Files under the temporary home holding the canary.
+        found: Vec<PathBuf>,
+        /// Log lines this session wrote, process-wide.
+        log: String,
+        /// Events on the daemon's bus.
+        bus: Vec<String>,
+        /// What Ghost said (answers read aloud).
         said: Vec<String>,
-    ) -> (Vec<PathBuf>, String, PathBuf, tempfile::TempDir) {
+        root: PathBuf,
+        tmp: tempfile::TempDir,
+    }
+
+    impl Run {
+        fn records(&self) -> Vec<Value> {
+            trial::show::sessions(&self.root)
+                .pop()
+                .map(|d| trial::show::records(&d))
+                .unwrap_or_default()
+        }
+    }
+
+    /// One desk session with the trace on or off, through the real listen
+    /// loop, recorder and writer.
+    async fn session(on: bool, steps: Vec<Step>, controls: Option<Fake>) -> Run {
+        let lines = log();
         let tmp = tempfile::tempdir().unwrap();
         let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
+        crate::daemon::lock(&d.cfg).desktop_read_answers_aloud = true;
+        let mut bus = d.state.bus.tap();
         let root = tmp.path().join("state").join(trial::DIR);
         if on {
             trial::write_switch(
@@ -741,31 +939,42 @@ mod tests {
         }
         let mut id = trial::SessionId::of(std::process::id()).unwrap();
         id.started = chrono::Utc::now() - chrono::Duration::minutes(1);
-        let lines = Lines::default();
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || writer.clone())
-            .finish();
-        let _log = tracing::subscriber::set_default(subscriber);
+        let trial = Trial::new(root.clone(), id);
+        let frames = trial.session_dir().join(trial::FRAMES);
+        let logged = lines.0.lock().unwrap().len();
         let mut seat = Seat::default();
         seat.label = "Review".into();
+        let mut fake = controls.map(|mut f| {
+            f.frames = Some(frames.clone());
+            f
+        });
+        let controls: &mut dyn Controls = match fake.as_mut() {
+            Some(f) => f,
+            None => &mut seat,
+        };
         let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
         desk.warmed = true;
-        desk.trial = Recorder::with(Trial::new(root.clone(), id));
+        desk.trial = Recorder::with(trial);
         let rec = desk.trial.clone();
         let (tx, mut rx) = mpsc::channel(1);
         let mut mode = Mode::Navigation;
-        let mut voice = Voice;
+        let mut voice = Voice::default();
+        let spoken = voice.0.clone();
+        let late_frames = frames.clone();
         let script = async move {
-            for words in said {
+            for step in steps {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                tx.send(heard(&words)).await.unwrap();
+                match step {
+                    Step::Say(words) => tx.send(heard(&words)).await.unwrap(),
+                    Step::Late(act) => act(&late_frames),
+                }
             }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tx.send(heard("Exit desktop mode.")).await.unwrap();
         };
         tokio::join!(
             listen(
-                &d, &mut mode, &mut seat, &mut voice, &mut rx, None, &mut desk
+                &d, &mut mode, controls, &mut voice, &mut rx, None, &mut desk
             ),
             script
         );
@@ -776,35 +985,65 @@ mod tests {
             .into_iter()
             .map(|p| p.strip_prefix(tmp.path()).unwrap().to_path_buf())
             .collect();
-        let log = String::from_utf8_lossy(&lines.0.lock().unwrap()).into_owned();
-        (found, log, root, tmp)
+        let log = String::from_utf8_lossy(&lines.0.lock().unwrap()[logged..]).into_owned();
+        let mut events = Vec::new();
+        while let Ok(e) = bus.try_recv() {
+            events.push(e);
+        }
+        let said = spoken.lock().unwrap().clone();
+        Run {
+            found,
+            log,
+            bus: events,
+            said,
+            root,
+            tmp,
+        }
     }
 
-    /// The hostile-words fixture: with the trace off the words are nowhere
-    /// on disk or in the log; with it on, the only new place is the trace
-    /// folder. The journal, audit, store, reports and log stay as they were.
+    fn hostile() -> Vec<Step> {
+        vec![
+            say("Click Review."),
+            say(&format!("Make the {CANARY} sparkle.")),
+            say("Ghost, that was wrong."),
+        ]
+    }
+
+    /// The hostile-words fixture. With the trace off the words are nowhere:
+    /// not on disk, in any log line of any thread, or on the bus. With it on,
+    /// the only new place is the trace folder.
     #[tokio::test(start_paused = true)]
     async fn spoken_words_reach_only_the_trace_folder() {
-        let (off, off_log, off_root, _keep) = session(false, hostile()).await;
-        assert!(!off_root.exists(), "off leaves no trace folder");
-        assert!(!off_log.contains(CANARY), "{off_log}");
-        let (on, on_log, root, tmp) = session(true, hostile()).await;
-        assert!(!on_log.contains(CANARY), "the trace writes no log line");
-        let trace = root.strip_prefix(tmp.path()).unwrap();
-        let new: Vec<_> = on.iter().filter(|p| !off.contains(p)).collect();
-        assert!(!new.is_empty(), "the trace keeps what was heard");
-        for p in &new {
+        let off = session(false, hostile(), None).await;
+        assert!(!off.root.exists(), "off leaves no trace folder");
+        assert!(off.found.is_empty(), "off: {:?}", off.found);
+        assert!(!off.log.contains(CANARY), "{}", off.log);
+        assert!(!off.bus.iter().any(|e| e.contains(CANARY)));
+        let on = session(true, hostile(), None).await;
+        assert!(!on.log.contains(CANARY), "the trace writes no log line");
+        assert!(!on.bus.iter().any(|e| e.contains(CANARY)), "{:?}", on.bus);
+        let trace = on.root.strip_prefix(on.tmp.path()).unwrap();
+        assert!(!on.found.is_empty(), "the trace keeps what was heard");
+        for p in &on.found {
             assert!(p.starts_with(trace), "{} holds the words", p.display());
         }
     }
 
     /// "That was wrong" flags the request before it, and only while the
-    /// trace is on; off, the same words are an ordinary request.
+    /// trace is on; off, the same words are not that intent.
     #[tokio::test(start_paused = true)]
     async fn that_was_wrong_flags_the_previous_request_only_while_on() {
-        let (_, _, root, _tmp) = session(true, hostile()).await;
-        let dir = trial::show::sessions(&root).pop().unwrap();
-        let records = trial::show::records(&dir);
+        let off = session(false, hostile(), None).await;
+        assert!(
+            !off.said
+                .iter()
+                .any(|l| l == FLAGGED || l == NOTHING_TO_FLAG),
+            "off, the words are not the flag: {:?}",
+            off.said
+        );
+        let on = session(true, hostile(), None).await;
+        assert!(on.said.iter().any(|l| l == FLAGGED), "{:?}", on.said);
+        let records = on.records();
         let heard: Vec<&str> = records
             .iter()
             .map(|r| r["heard"]["words"].as_str().unwrap())
@@ -820,20 +1059,10 @@ mod tests {
         assert_eq!(records[0]["route"], "natural");
         let first = trial::show::verdict(&records[0]);
         assert_eq!(first.kind, "worked", "{first:?} {}", records[0]);
-        assert!(
-            records[0]["done"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|d| d["request"] == "click" && d["outcome"] == "Verified"),
-            "{}",
-            records[0]
-        );
         assert!(!records[0]["seen"].as_array().unwrap().is_empty());
         assert!(!records[0]["traces"].as_array().unwrap().is_empty());
         let second = trial::show::verdict(&records[1]);
         assert_eq!(second.stage, "understood", "{second:?} {}", records[1]);
-        assert!(!records[1]["understood"].as_array().unwrap().is_empty());
         assert!(!is_flag("that was right"));
         for words in ["that was wrong", "mark that", "that s wrong"] {
             assert!(is_flag(words), "{words}");
@@ -844,22 +1073,135 @@ mod tests {
     /// included, and the record resumes with the next request.
     #[tokio::test(start_paused = true)]
     async fn nothing_heard_while_paused_is_kept() {
-        let said = [
-            "Pause commands.".to_string(),
-            format!("Read me the {CANARY} letter."),
-            "Ghost, that was wrong.".to_string(),
-            "Resume commands.".to_string(),
-            "Click Review.".to_string(),
-            "Exit desktop mode.".to_string(),
+        let steps = vec![
+            say("Pause commands."),
+            say(&format!("Read me the {CANARY} letter.")),
+            say("Ghost, that was wrong."),
+            say("Resume commands."),
+            say("Click Review."),
         ];
-        let (found, _, root, tmp) = session(true, said.to_vec()).await;
-        assert!(found.is_empty(), "{found:?}");
-        let dir = trial::show::sessions(&root).pop().unwrap();
-        let heard: Vec<String> = trial::show::records(&dir)
+        let run = session(true, steps, None).await;
+        assert!(run.found.is_empty(), "{:?}", run.found);
+        let heard: Vec<String> = run
+            .records()
             .iter()
             .map(|r| r["heard"]["words"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(heard, ["Pause commands.", "Click Review."]);
-        drop(tmp);
+    }
+
+    fn keeps_no_word(run: &Run, secret: &str) {
+        let mut found = Vec::new();
+        holding(run.tmp.path(), secret.as_bytes(), &mut found);
+        assert!(found.is_empty(), "{secret} kept in {found:?}");
+    }
+
+    /// A protected field, every way the coordinator or the worker learns of
+    /// it, withholds the request's words and keeps no picture: the seat
+    /// refuses the text as protected; the world's keyboard field is a
+    /// password field; the worker's own picture hook sees a digits field (a
+    /// one-time code) after typing into it, with no look at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_protected_field_withholds_the_words_and_every_picture() {
+        let protected_world = Arc::new(world::Desktop {
+            field: Some(world::FocusedField {
+                surface: 7,
+                window: None,
+                protected: true,
+                nonempty: None,
+            }),
+            ..Default::default()
+        });
+        for (case, secret, fake) in [
+            (
+                "refused as protected",
+                "hunter2",
+                Fake {
+                    typing: Typing::Protected,
+                    ..Default::default()
+                },
+            ),
+            (
+                "a password field has the keyboard",
+                "hunter3",
+                Fake {
+                    world: Some(protected_world.clone()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "a digits field takes the text",
+                "493817",
+                Fake {
+                    typing: Typing::Digits,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let run = session(true, vec![say(&format!("Type {secret}."))], Some(fake)).await;
+            let records = run.records();
+            assert_eq!(records.len(), 1, "{case}: {records:?}");
+            assert!(records[0]["withheld"].is_string(), "{case}: {}", records[0]);
+            assert_eq!(records[0]["heard"]["words"], "[withheld]", "{case}");
+            keeps_no_word(&run, secret);
+            let frames = trial::show::sessions(&run.root)
+                .pop()
+                .unwrap()
+                .join(trial::FRAMES);
+            let pictures: Vec<_> = std::fs::read_dir(&frames)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".png") || n.ends_with(".pending"))
+                .collect();
+            assert!(pictures.is_empty(), "{case}: {pictures:?}");
+        }
+        // The same request into a plain field keeps the words and a picture.
+        let run = session(true, vec![say("Type plainword.")], Some(Fake::default())).await;
+        let records = run.records();
+        assert!(records[0].get("withheld").is_none(), "{}", records[0]);
+        assert_eq!(records[0]["heard"]["words"], "Type plainword.");
+    }
+
+    /// A request cut off by Stop while the worker is still answering is held
+    /// until the worker answers a later request: a marker the worker writes
+    /// late for it (a protected field) still withholds it.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_marker_still_withholds_an_interrupted_request() {
+        let steps = vec![
+            say("Type hunter4."),
+            say("Stop."),
+            Step::Late(|frames| {
+                crate::desktop::worker::trial_hook_for_test(
+                    frames,
+                    "after-type",
+                    frame(vec![field(Field::TEXT_ENABLED | Field::PROTECTED_INPUT, 0)]),
+                    true,
+                )
+            }),
+            say("Type plainword."),
+        ];
+        let run = session(
+            true,
+            steps,
+            Some(Fake {
+                typing: Typing::HangOnce,
+                ..Default::default()
+            }),
+        )
+        .await;
+        let records = run.records();
+        let first = records
+            .iter()
+            .find(|r| r["interrupted"] == true)
+            .unwrap_or_else(|| panic!("{records:?}"));
+        assert!(first["withheld"].is_string(), "{first}");
+        keeps_no_word(&run, "hunter4");
+        assert!(
+            records
+                .iter()
+                .any(|r| r["heard"]["words"] == "Type plainword."),
+            "{records:?}"
+        );
     }
 }

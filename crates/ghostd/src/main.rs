@@ -439,11 +439,7 @@ async fn debug_audio(args: &[String]) -> i32 {
 /// `ghostd desktop-trace on|off|status|clear|show`: Ghost Desktop's trial trace, a folder
 /// of files the session's daemon follows. No control API route reaches it.
 fn desktop_trace(args: &[String]) -> i32 {
-    let Some(root) = ghostd::desktop::trial::root() else {
-        eprintln!("no home folder: set HOME or XDG_STATE_HOME");
-        return 2;
-    };
-    ghostd::desktop::trial::cli::cli(args, &root, &mut std::io::stdout(), &mut std::io::stderr())
+    ghostd::desktop::trial::cli::main(args)
 }
 
 /// `ghostd memory [--history [HOURS]] [--json]` (#196), through the running daemon.

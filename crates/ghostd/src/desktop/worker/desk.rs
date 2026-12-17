@@ -2806,6 +2806,18 @@ fn trial_frame(
     let _ = trial_encoder().try_send((path, frame, labelled));
 }
 
+/// The worker's picture hook as the worker calls it, for the trace's tests.
+#[cfg(test)]
+pub(crate) fn trial_hook_for_test(
+    dir: &std::path::Path,
+    what: &str,
+    frame: Arc<Frame>,
+    current: bool,
+) {
+    let fields = frame.fields().map(<[Field]>::to_vec);
+    trial_frame(dir, what, 1, frame, Vec::new(), fields.as_deref(), current);
+}
+
 fn trial_marker(dir: &std::path::Path, name: &str, kind: &str, why: &str) {
     use crate::desktop::trial;
     if trial::private_file(&dir.join(format!("{name}.{kind}")), why.as_bytes()).is_err() {

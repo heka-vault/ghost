@@ -24,6 +24,19 @@ fn session_running() -> bool {
     })
 }
 
+/// `ghostd desktop-trace`, with the folder from the environment. Its own
+/// messages only: never a word the trace keeps.
+pub fn main(args: &[String]) -> i32 {
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    match super::root() {
+        Some(root) => cli(args, &root, &mut out, &mut err),
+        None => {
+            let _ = writeln!(err, "no home folder: set HOME or XDG_STATE_HOME");
+            2
+        }
+    }
+}
+
 pub fn cli(args: &[String], root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     run(args, root, session_running(), out, err)
 }

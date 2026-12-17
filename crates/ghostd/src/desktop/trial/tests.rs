@@ -338,37 +338,330 @@ fn the_command_turns_it_on_off_shows_and_clears() {
     assert_eq!(run(&["sideways"]).0, 2);
 }
 
-/// The trace is a store of its own: its code writes no log line, sends no
-/// event, keeps nothing in the audit or the database and reaches no network.
+/// The text of `source` from `from` up to `to`, which must both be there.
+fn between<'a>(name: &str, source: &'a str, from: &str, to: &str) -> &'a str {
+    let i = source
+        .find(from)
+        .unwrap_or_else(|| panic!("{name}: {from}"));
+    let j = source[i..]
+        .find(to)
+        .unwrap_or_else(|| panic!("{name}: {to}"));
+    &source[i..i + j]
+}
+
+/// The trace is a store of its own: no code of it, wherever it lives, writes
+/// a log line or to stderr, sends an event, keeps anything in the audit, the
+/// store or the journal, or reaches the network.
 #[test]
 fn the_trace_code_reaches_no_log_event_audit_store_or_network() {
-    for (name, source) in [
-        ("mod.rs", include_str!("mod.rs")),
-        ("show.rs", include_str!("show.rs")),
-        ("cli.rs", include_str!("cli.rs")),
+    let worker = include_str!("../worker/desk.rs");
+    let desk = include_str!("../coordinator/desk.rs");
+    let intent = include_str!("../coordinator/desk/intent.rs");
+    let main = include_str!("../../main.rs");
+    let parts = [
+        ("trial/mod.rs", include_str!("mod.rs")),
+        ("trial/show.rs", include_str!("show.rs")),
+        ("trial/cli.rs", include_str!("cli.rs")),
         (
             "coordinator/desk/trace.rs",
             include_str!("../coordinator/desk/trace.rs"),
         ),
-    ] {
+        (
+            "worker/desk.rs: the picture hooks",
+            between(
+                "worker",
+                worker,
+                "/// The trial trace's frames folder",
+                "fn plain_png(frame",
+            ),
+        ),
+        (
+            "worker/desk.rs: after an action",
+            between(
+                "worker",
+                worker,
+                "/// The trial trace after an action.",
+                "/// Field areas of protected labels",
+            ),
+        ),
+        (
+            "coordinator/desk.rs: follow",
+            between(
+                "desk",
+                desk,
+                "/// Follow the operator's trace switch",
+                "\n}\n",
+            ),
+        ),
+        (
+            "intent.rs: traced",
+            between("intent", intent, "fn traced(", "fn unresolved("),
+        ),
+        (
+            "main.rs: desktop_trace",
+            between("main", main, "fn desktop_trace(", "\n}\n"),
+        ),
+    ];
+    for (name, source) in parts {
         let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
         for forbidden in [
             "tracing::",
             "info!(",
             "warn!(",
             "debug!(",
+            "error!(",
+            "trace!(",
+            "debug(format_args",
             "eprintln!",
+            "eprint!",
             "println!",
+            "std::io::stderr()",
             ".audit",
             "events",
+            ".bus",
             "reqwest",
+            "std::net",
+            "TcpStream",
+            "rusqlite",
+            "store()",
             "ghost_reports",
             "record_desktop_action",
-            "TcpStream",
         ] {
+            // The command's own terminal is where the operator reads it.
+            if name == "trial/cli.rs" && forbidden == "std::io::stderr()" {
+                continue;
+            }
             assert!(!code.contains(forbidden), "{name} uses {forbidden}");
         }
     }
+    // Every line in the listen loop that touches the recorder only calls it.
+    for line in desk.lines().filter(|l| l.contains("rec.")) {
+        assert!(
+            !["tracing", "eprintln", "bus", "audit"]
+                .iter()
+                .any(|w| line.contains(w)),
+            "{line}"
+        );
+    }
+}
+
+fn paired(
+    fields: Vec<crate::desktop::compositor::Field>,
+) -> std::sync::Arc<crate::desktop::capture::Frame> {
+    crate::desktop::capture::Frame::for_test_paired(test_stamp(), vec![200; 8 * 8 * 4], fields)
+}
+
+fn test_stamp() -> crate::desktop::compositor::Stamp {
+    crate::desktop::compositor::Stamp {
+        output: 1,
+        sequence: 1,
+        epoch: 1,
+        generation: 1,
+        sample_ns: 1,
+        commit: 1,
+        origin: [0, 0],
+        size: [8, 8],
+        scale_milli: 1000,
+        transform: 0,
+        pointer: [0.0, 0.0],
+    }
+}
+
+fn record_field(flags: u64, purpose: u32, hint: u32) -> crate::desktop::compositor::Field {
+    crate::desktop::compositor::Field {
+        surface: 7,
+        flags,
+        purpose,
+        hint,
+        scale_milli: 1000,
+        visible: [0, 0, 8, 8],
+        cursor: [0, 0, 1, 1],
+    }
+}
+
+#[test]
+fn the_field_records_of_the_moment_decide_and_unknown_fails_closed() {
+    use crate::desktop::compositor::Field as F;
+    let editing = F::TEXT_ENABLED;
+    for (case, fields, withheld) in [
+        ("unknown records", None, true),
+        ("no field", Some(vec![]), false),
+        (
+            "a plain field",
+            Some(vec![record_field(editing, 0, 0)]),
+            false,
+        ),
+        (
+            "a password field",
+            Some(vec![record_field(editing | F::PROTECTED_INPUT, 8, 0)]),
+            true,
+        ),
+        (
+            "a PIN",
+            Some(vec![record_field(editing, purpose::PIN, 0)]),
+            true,
+        ),
+        (
+            "digits (a one-time code?)",
+            Some(vec![record_field(editing, purpose::DIGITS, 0)]),
+            true,
+        ),
+        (
+            "a number",
+            Some(vec![record_field(editing, purpose::NUMBER, 0)]),
+            true,
+        ),
+        (
+            "sensitive text",
+            Some(vec![record_field(editing, 0, purpose::SENSITIVE_DATA)]),
+            true,
+        ),
+        (
+            "a password manager, not typing",
+            Some(vec![record_field(F::PROTECTED_APP, 0, 0)]),
+            true,
+        ),
+        // A password box on screen that does not have the keyboard: its
+        // pixels are painted over, the words are not about it.
+        (
+            "a password box not focused",
+            Some(vec![record_field(F::PROTECTED_INPUT, 8, 0)]),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            fields_withhold(fields.as_deref()).is_some(),
+            withheld,
+            "{case}"
+        );
+    }
+}
+
+/// The worker's own picture hook: a picture only of a known, safe, current
+/// moment; a marker for everything else; a marker it cannot write turns the
+/// trace off.
+#[test]
+fn the_worker_keeps_a_picture_only_of_a_known_safe_moment() {
+    use crate::desktop::compositor::Field as F;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    on(&root);
+    let frames = root.join("session").join(FRAMES);
+    private_dir(&frames).unwrap();
+    let unpaired =
+        crate::desktop::capture::Frame::for_test(test_stamp(), vec![200; 8 * 8 * 4], vec![]);
+    for (what, frame, current, kept) in [
+        (
+            "safe",
+            paired(vec![record_field(F::TEXT_ENABLED, 0, 0)]),
+            true,
+            PENDING,
+        ),
+        (
+            "stale",
+            paired(vec![record_field(F::TEXT_ENABLED, 0, 0)]),
+            false,
+            NOPICTURE,
+        ),
+        (
+            "password",
+            paired(vec![record_field(
+                F::TEXT_ENABLED | F::PROTECTED_INPUT,
+                8,
+                0,
+            )]),
+            true,
+            WITHHELD,
+        ),
+        (
+            "code",
+            paired(vec![record_field(F::TEXT_ENABLED, purpose::DIGITS, 0)]),
+            true,
+            WITHHELD,
+        ),
+        ("unpaired", unpaired, true, WITHHELD),
+    ] {
+        crate::desktop::worker::trial_hook_for_test(&frames, what, frame, current);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let names = loop {
+            let names: Vec<String> = std::fs::read_dir(&frames)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(&format!("{what}-")) && !n.ends_with(".tmp"))
+                .collect();
+            if !names.is_empty() || std::time::Instant::now() > deadline {
+                break names;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(names.len(), 1, "{what}: {names:?}");
+        assert!(names[0].ends_with(&format!(".{kept}")), "{what}: {names:?}");
+    }
+    // A marker that cannot be written: the trace turns itself off.
+    let gone = root.join("gone").join(FRAMES);
+    crate::desktop::worker::trial_hook_for_test(&gone, "lost", paired(vec![]), true);
+    assert!(
+        read_switch(&root).is_some(),
+        "a safe picture needs no marker"
+    );
+    let gone = root.join("session-gone").join(FRAMES);
+    crate::desktop::worker::trial_hook_for_test(
+        &gone,
+        "lost",
+        paired(vec![record_field(
+            F::TEXT_ENABLED | F::PROTECTED_INPUT,
+            8,
+            0,
+        )]),
+        true,
+    );
+    assert!(
+        read_switch(&root).is_none(),
+        "an unwritable marker turns it off"
+    );
+}
+
+/// The writer publishes a pending picture only with a record written whole,
+/// deletes a withheld record's pictures (one landing late too) and orphans.
+#[test]
+fn the_writer_publishes_or_deletes_the_workers_pictures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    on(&root);
+    let mut t = Trial::new(
+        root.clone(),
+        session(Utc::now() - chrono::Duration::minutes(1)),
+    );
+    t.poll();
+    let frames = t.session_dir().join(FRAMES);
+    let put = |name: &str| std::fs::write(frames.join(name), b"png").unwrap();
+    put(&format!("after-click-1-15.{PENDING}"));
+    put(&format!("after-type-1-35.{PENDING}"));
+    put(&format!("after-type-1-36.{WITHHELD}"));
+    put(&format!("look-9-1-5.{PENDING}"));
+    t.write(draft("click it", 10, 20));
+    let mut secret = draft("type it", 30, 40);
+    secret.withheld = Some("a password or PIN field had the keyboard".into());
+    t.write(secret);
+    t.sync();
+    // A picture of the withheld request lands late.
+    put(&format!("after-type-1-38.{PENDING}"));
+    t.sync();
+    let mut names: Vec<String> = std::fs::read_dir(&frames)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "after-click-1-15.png".to_string(),
+            format!("after-type-1-36.{WITHHELD}")
+        ],
+        "published, withheld and orphan pictures"
+    );
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
