@@ -2297,6 +2297,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghost-desktop-core"
+version = "2026.12.7"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "ghost-desktop-platform"
+version = "2026.12.7"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "ghost-core",
+ "ghost-desktop-core",
+ "ghost-voice",
+ "percent-encoding",
+ "pipewire",
+ "reis",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "ghost-desktop-seat"
+version = "2026.12.7"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "ghost-api",
+ "ghost-core",
+ "ghost-desktop-core",
+ "ghost-desktop-platform",
+ "ghost-voice",
+ "nix",
+ "pipewire",
+ "png",
+ "regex",
+ "reqwest 0.13.5",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
 name = "ghost-infer"
 version = "2026.12.7"
 dependencies = [
@@ -2428,6 +2498,9 @@ dependencies = [
  "ghost-api",
  "ghost-audio",
  "ghost-core",
+ "ghost-desktop-core",
+ "ghost-desktop-platform",
+ "ghost-desktop-seat",
  "ghost-infer",
  "ghost-llm",
  "ghost-reports",
@@ -2443,7 +2516,6 @@ dependencies = [
  "png",
  "rand 0.9.5",
  "regex",
- "reis",
  "reqwest 0.13.5",
  "rmcp",
  "rustix",

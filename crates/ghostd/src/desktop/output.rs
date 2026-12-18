@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
+
+pub use ghost_desktop_seat::output::{Drawing, MAX_ITEMS, MAX_TEXT};
 
 use super::{Action, Controls, Feedback, Reply, normalize, route};
 use crate::daemon::{Daemon, lock};
@@ -16,8 +17,6 @@ use crate::desktop::{seat, world::DrawnKind};
 use crate::wake::Utterance;
 
 pub const READ_ANSWERS_ALOUD: &str = "GHOST_DESKTOP_READ_ANSWERS_ALOUD";
-pub(in crate::desktop) const MAX_TEXT: usize = 3000;
-pub(in crate::desktop) const MAX_ITEMS: usize = 32;
 
 #[derive(Default)]
 pub enum Kind {
@@ -42,31 +41,6 @@ impl Kind {
             Self::Resolved(_) => self,
             kind => Self::Resolved(Box::new(kind)),
         }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum Drawing {
-    Begin,
-    Dismiss,
-    Resolve,
-    Show {
-        kind: DrawnKind,
-        text: String,
-        geometry: Vec<[[u16; 2]; 2]>,
-        lifetime_ms: u32,
-    },
-}
-
-// The worker protocol's Debug path can report the operation, never its words.
-impl std::fmt::Debug for Drawing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Begin => "Begin",
-            Self::Dismiss => "Dismiss",
-            Self::Resolve => "Resolve",
-            Self::Show { .. } => "Show",
-        })
     }
 }
 

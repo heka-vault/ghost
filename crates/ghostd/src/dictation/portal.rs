@@ -33,7 +33,7 @@ const SESSION: &str = "org.freedesktop.portal.Session";
 const REGISTRY: &str = "org.freedesktop.host.portal.Registry";
 
 /// The app id the portals know Ghost by: the installed `.desktop` file's name.
-pub const APP_ID: &str = "heka-ghost-desktop";
+pub use ghost_desktop_platform::portal::APP_ID;
 /// The one shortcut Ghost binds.
 pub const SHORTCUT: &str = "dictate";
 /// What GNOME's dialog and Settings › Keyboard call it.

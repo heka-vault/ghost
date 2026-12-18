@@ -2028,8 +2028,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         // 1. Every single key in decide/questions.json must be handled without HTTP 400.
-        let catalog: Value =
-            serde_json::from_str(include_str!("../../decide/questions.json")).unwrap();
+        let catalog: Value = serde_json::from_str(decide::QUESTIONS_JSON).unwrap();
         let all_keys: Vec<String> = catalog.as_object().unwrap().keys().cloned().collect();
         let rich_state = json!([serde_json::to_string(&json!({
             "words": "open the sidebar and switch to release notes",

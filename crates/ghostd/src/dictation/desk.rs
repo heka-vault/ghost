@@ -43,7 +43,7 @@ use crate::daemon::{Daemon, lock};
 /// The setting's key in the store.
 pub const SETTING: &str = "dictation_key";
 /// Typing's restore token in the vault.
-pub const TYPING_TOKEN: &str = "GHOST_DICTATION_TYPING";
+pub use ghost_desktop_platform::portal::TYPING_TOKEN;
 /// The one-time note that the key exists (it leads to Settings › Sound).
 pub const INTRO_KEY: &str = "dictation:key";
 pub const INTRO: &str = "You can dictate by holding a key: Ghost types what you say where your \

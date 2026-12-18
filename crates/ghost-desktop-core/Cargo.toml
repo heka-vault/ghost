@@ -1,0 +1,22 @@
+[package]
+name = "ghost-desktop-core"
+description = "Pure hands-free desktop access logic and types (ADR 0082)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+test-helpers = []
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

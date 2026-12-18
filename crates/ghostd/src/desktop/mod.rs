@@ -1,43 +1,48 @@
 //! Hands-free desktop access (ADR 0082). The coordinator and worker share
 //! these rules without opening a desktop connection.
 
-pub mod adaptive;
-pub mod anticipate;
-pub mod atspi;
-pub mod browser;
-pub mod capture;
-pub mod compositor;
+pub use ghost_desktop_core::anticipate;
+pub use ghost_desktop_core::decision;
+pub use ghost_desktop_core::effort;
+pub use ghost_desktop_core::hold;
+pub use ghost_desktop_core::skills;
+pub use ghost_desktop_core::state;
+pub use ghost_desktop_core::targets;
+pub use ghost_desktop_core::terminal;
+pub use ghost_desktop_core::understand;
+
+pub use ghost_desktop_platform::fusion;
+pub use ghost_desktop_platform::input;
+pub use ghost_desktop_platform::notes;
+pub use ghost_desktop_platform::shell;
+pub use ghost_desktop_platform::windows;
+
+pub use ghost_desktop_seat::adaptive;
+pub use ghost_desktop_seat::atspi;
+pub use ghost_desktop_seat::browser;
+pub use ghost_desktop_seat::capture;
+pub use ghost_desktop_seat::compositor;
+pub use ghost_desktop_seat::decide;
+pub use ghost_desktop_seat::edit;
+pub use ghost_desktop_seat::evidence;
+pub use ghost_desktop_seat::hands;
+pub use ghost_desktop_seat::memory;
+pub use ghost_desktop_seat::overlay;
+pub use ghost_desktop_seat::perception;
+pub use ghost_desktop_seat::pointer;
+pub use ghost_desktop_seat::portal;
+pub use ghost_desktop_seat::screen;
+pub use ghost_desktop_seat::seat;
+pub use ghost_desktop_seat::structure;
+pub use ghost_desktop_seat::textinput;
+pub use ghost_desktop_seat::trial;
+pub use ghost_desktop_seat::vision;
+pub use ghost_desktop_seat::worker;
+pub use ghost_desktop_seat::world;
+
 pub mod coordinator;
-pub mod decide;
-mod decision;
-pub mod edit;
-pub mod effort;
 pub mod electron;
-pub mod evidence;
-pub mod fusion;
-pub mod hands;
-pub mod hold;
-pub mod input;
 #[cfg(test)]
 mod lab;
-pub mod memory;
-pub mod notes;
 pub use coordinator::output;
-pub mod overlay;
-pub mod perception;
-pub mod pointer;
-pub mod portal;
 pub mod reader;
-mod screen;
-pub mod seat;
-pub mod shell;
-pub mod state;
-pub mod structure;
-pub mod targets;
-pub mod terminal;
-pub mod textinput;
-pub mod trial;
-pub mod vision;
-pub mod windows;
-pub mod worker;
-pub mod world;
