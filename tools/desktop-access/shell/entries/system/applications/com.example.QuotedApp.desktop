@@ -1,4 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Quoted Tool
-Exec="/opt/My Tool/bin/tool" --label "Hello \\"World\\"" --entry=%k %U

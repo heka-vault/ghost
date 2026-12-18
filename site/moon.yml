@@ -21,8 +21,6 @@ fileGroups:
     - "/packages/client-ts/package.json"
     - "/packages/ui/src/**/*"
     - "/packages/ui/package.json"
-    - "/apps/desktop/src/**/*"
-    - "/apps/desktop/shots/**/*"
     - "/docs/screenshots/**/*"
     - "/docs/agent-setup.md"
 

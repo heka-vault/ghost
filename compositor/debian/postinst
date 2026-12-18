@@ -1,5 +1,0 @@
-#!/bin/sh
-set -eu
-if [ "$1" = configure ] && [ -n "${2:-}" ]; then
-    echo 'Ghost Desktop updated. Log out and choose Ghost Desktop again to use the new compositor.'
-fi

@@ -6,10 +6,10 @@ on:
   # artifact and published nowhere (docs/releasing.md).
   workflow_dispatch:
 
-# The bundle (ADR 0038): one .deb and one AppImage carrying the desktop app and ghostd,
-# built the way CI builds them, each signed for the app's updater (ADR 0066), the .deb
-# installed into a clean Ubuntu 24.04 and 26.04 and Debian 13, the AppImage run in a clean
-# Arch and Fedora (ADR 0075), and, for a tag only, published as a GitHub release
+# The bundle: one .deb and one AppImage carrying the desktop app and ghostd,
+# built the way CI builds them, each signed for the app's updater, the .deb
+# installed into clean Ubuntu 24.04, Ubuntu 26.04, and Debian 13, the AppImage run in clean
+# Arch and Fedora, and, for a tag only, published as a GitHub release
 # with the update manifest (latest.json) the installed apps read. Nothing here bumps a
 # version or makes a tag.
 jobs:
@@ -30,15 +30,15 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             libxdo-dev libssl-dev clang libclang-dev lld patchelf \
             libpipewire-0.3-dev libspa-0.2-dev libpulse-dev libasound2-dev \
-            libespeak-ng-dev libopus-dev minisign
+            minisign
       - uses: Swatinem/rust-cache@v2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      # The updater's artifacts are signed with the repository's key (ADR 0066); the key
+      # The updater's artifacts are signed with the repository's key; the key
       # has no password. Never printed: the bundler reads it from the environment.
-      # GHOST_POSTHOG_PROJECT_TOKEN: the error reports' project token (ADR 0067), compiled into
+      # GHOST_POSTHOG_PROJECT_TOKEN: the error reports' project token, compiled into
       # ghostd and the shell (`option_env!`); a build without it, CI's and a checkout's, has no
       # sender.
       # A dry run builds with it too, so the wiring is proven before a tag; its install test
@@ -87,42 +87,26 @@ jobs:
             minisign -V -q -p "$RUNNER_TEMP/ghost.pub" -m "$f" -x "$RUNNER_TEMP/one.minisig"
             echo "signed: $(basename "$f")"
           done
-      # The way the Python package's `make deb-test` ran it: in /usr/bin, with nothing set,
-      # the daemon must say the commit the bundle recorded (ghost-build.json in its
-      # resources) and find ONNX Runtime and the four model files in the bundle's
-      # /usr/lib/heka-ghost-desktop/ on its own (W10 of #39). Parakeet and Kokoro are not
-      # in the bundle: the app downloads them in its first run (ADR 0066), so `ghostd
-      # check` names them and exits 1; what it must not name is a script from the
-      # checkout, which a person with the .deb does not have.
-      # ADR 0075: Debian 13 too (glibc 2.41 runs a 24.04 build; Debian 12's 2.36 does not, and
-      # is not supported). Each must start espeak-ng, Kokoro's tokenizer, with data that fits
-      # its library: the system's (24.04's is the bundle's own version, so the bundle's copy).
+      # In /usr/bin, with nothing set, the daemon must report the commit recorded in
+      # ghost-build.json and find ONNX Runtime and Silero VAD under /usr/lib/heka-ghost-desktop/
+      # on its own. Parakeet is downloaded on first run rather than bundled. Debian 13 (glibc
+      # 2.41) runs the Ubuntu 24.04 build; Debian 12 (glibc 2.36) is not supported.
       - name: install test in a clean Ubuntu 24.04 and 26.04 and Debian 13
         run: |
           for image in ubuntu:24.04 ubuntu:26.04 debian:13; do
             echo "::group::$image"
-            # GHOST_REPORTS_URL points at nothing: no command here sends a report, and if one
-            # did it would go nowhere. `reports status` proves the key is compiled in.
             docker run --rm -e COMMIT="$(git rev-parse HEAD)" -e GHOST_REPORTS_URL=http://127.0.0.1:9 -v "$PWD/dist/bundle":/bundle:ro "$image" bash -ec '
               apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /bundle/*.deb >/dev/null
               ghostd version | tee /dev/stderr | grep -qF "release ${COMMIT:0:7}"
               ghostd restore-volumes
-              ghost-mock-github --help >/dev/null && ghost-scripts --help >/dev/null
-              out=$(ANTHROPIC_BASE_URL=http://x ghostd check 2>&1) || true
+              out=$(ghostd check 2>&1) || true
               printf "%s\n" "$out"
-              grep -q "^onnxruntime: /usr/lib/heka-ghost-desktop/onnxruntime/libonnxruntime.so.1.24.4$" <<<"$out"
-              grep -q "^models: /usr/lib/heka-ghost-desktop/models$" <<<"$out"
-              grep -q "Parakeet: .* is not there" <<<"$out"
-              grep -Eq "^espeak-ng: [0-9.]+, data at /usr/lib/.*espeak-ng-data \((the bundle.s|the system.s)\)$" <<<"$out"
-              ! grep -q "Ghost can.t speak" <<<"$out"
-              ! grep -q "scripts/onnxruntime.sh\|scripts/models.sh\|make models" <<<"$out"
+              grep -q "onnxruntime: /usr/lib/heka-ghost-desktop/onnxruntime/libonnxruntime.so.1.24.4" <<<"$out"
+              grep -q "silero: /usr/lib/heka-ghost-desktop/models/silero_vad.onnx" <<<"$out"
               ghostd reports status | tee /dev/stderr | grep -qx "error reports: on"
               ldd /usr/bin/heka-ghost-desktop /usr/bin/ghostd | { ! grep "not found"; }
-              # #147: the package deletes nothing in a home folder. A person with Ghost in
-              # their home; reinstalling (prerm upgrade) says nothing; removing says what stays
-              # and that ghostd uninstall removes it; their home is the same file for file.
               useradd -m person
-              su person -c "mkdir -p ~/.config/ghost ~/.local/share/ghost ~/.config/autostart ~/.cache/ghost/models && echo x > ~/.local/share/ghost/ghost.db && echo x > ~/.config/autostart/heka-ghost-desktop.desktop && echo x > ~/.cache/ghost/models/m.onnx"
+              su person -c "mkdir -p ~/.config/ghost ~/.local/share/ghost ~/.config/autostart ~/.cache/ghost/models && echo x > ~/.local/share/ghost/dictation.json && echo x > ~/.config/autostart/heka-ghost-desktop.desktop && echo x > ~/.cache/ghost/models/m.onnx"
               before=$(find /home/person -printf "%y %s %p\n" | sort)
               upgrade=$(dpkg -i /bundle/*.deb 2>&1)
               if grep -q "ghostd uninstall" <<<"$upgrade"; then echo "the note printed on an upgrade"; exit 1; fi
@@ -134,30 +118,20 @@ jobs:
               [ "$before" = "$(find /home/person -printf "%y %s %p\n" | sort)" ]'
             echo "::endgroup::"
           done
-      # The AppImage carries the same daemon and record.
       - name: the AppImage carries the daemon
         run: |
           cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE"/dist/bundle/*.AppImage --appimage-extract >/dev/null
           squashfs-root/usr/bin/ghostd version | tee /dev/stderr | grep -qF "release $(git -C "$GITHUB_WORKSPACE" rev-parse --short=7 HEAD)"
-      # ADR 0075, #168: the AppImage on two other families, in clean containers with a minimal
-      # desktop stack and no espeak-ng of their own (scripts/distro-check.sh): every binary
-      # finds its libraries, `ghostd check` finds the bundle's runtime, models and espeak-ng
-      # data, Kokoro renders one sentence into memory (its 340 MB, pinned, fetched once here),
-      # and a voice that cannot start is reported, with its part and kind, to a stub on the
-      # container's loopback, never to the real service.
-      - name: Kokoro, for the voice test
-        run: scripts/models.sh kokoro
       - name: the AppImage on Arch and Fedora
         run: |
           for image in archlinux:latest fedora:latest; do
             echo "::group::$image"
             docker run --rm -v "$RUNNER_TEMP/squashfs-root":/app:ro \
-              -v "$HOME/.cache/ghost/kokoro":/kokoro:ro \
               -v "$PWD/scripts/distro-check.sh":/check.sh:ro \
               "$image" bash /check.sh "$(git rev-parse HEAD)"
             echo "::endgroup::"
           done
-      # ADR 0067: the page source maps never ship. The build moved them out of dist before the
+      # The page source maps never ship. The build moved them out of dist before the
       # shell embedded it (tools/report_chunks.py refuses to finish otherwise); this checks the
       # files themselves: neither package carries a .map, the shell's embedded assets name
       # none, and the manifest the shell reads is there with an id for every map kept aside.
@@ -204,20 +178,8 @@ jobs:
             "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" "$RUNNER_TEMP/notes.md" \
             > dist/bundle/latest.json
           cat dist/bundle/latest.json
-      # Ghost Desktop session packaging has not yet run in CI. The app's
-      # updater manifest above continues to reference only the signed Tauri bundle.
-      - name: build and install-test Ghost Desktop on Ubuntu 26.04
-        run: |
-          set -euo pipefail
-          docker run --rm -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" \
-            -v "$PWD":/src:ro -v "$PWD/dist/bundle":/out ubuntu:26.04 \
-            /src/compositor/debian/build /out "$VERSION"
-          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist/bundle":/bundle:ro ubuntu:26.04 \
-            /src/scripts/distro-check.sh --ghost-desktop-deb \
-            "/bundle/ghost-desktop_${VERSION}_amd64.deb" \
-            "/bundle/heka-ghost-desktop_${VERSION}_amd64.deb" /src
-      # A tag only: the page source maps to PostHog's error tracking, so a page's frames resolve
-      # to TypeScript (ADR 0067). The PERSONAL key (error tracking write, organization read) is
+      # A tag only: upload page source maps to PostHog's error tracking so JS frames resolve
+      # to TypeScript. The PERSONAL key (error tracking write, organization read) is
       # this step's alone: never the build's, never compiled in, never printed. A dry run
       # uploads nothing. The release in PostHog is named ghost-desktop and versioned as Ghost.
       - name: the page source maps, uploaded

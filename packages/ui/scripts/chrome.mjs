@@ -1,5 +1,5 @@
 /**
- * Headless Chrome over the DevTools protocol, the way scripts/floating-shots.mjs drives it: no
+ * Headless Chrome over the DevTools protocol: no
  * Playwright, no Puppeteer, Node 22+ (its own WebSocket). Opens a file and captures exact clips.
  * Used by marks.mjs to turn the mark's SVG into pixels with the renderer the apps draw it with.
  */

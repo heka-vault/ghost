@@ -1,4 +1,0 @@
-language: "rust"
-layer: "library"
-stack: "backend"
-tags: ["rust"]

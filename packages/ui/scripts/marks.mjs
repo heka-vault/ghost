@@ -151,7 +151,7 @@ if (cmd === "desktop") {
     add(`mono-light-${px}`, M.monoSvg(px, M.INK), px);
     add(`mono-dark-${px}`, M.monoSvg(px, M.NIGHT), px);
   }
-  for (const s of ["rest", "listening", "reaching", "speaking", "waiting", "off"]) for (const px of [24, 32, 48]) add(`tray-${s}-${px}`, M.traySvg(px, s), px);
+  for (const s of ["rest", "listening", "writing"]) for (const px of [24, 32, 48]) add(`tray-${s}-${px}`, M.traySvg(px, s), px);
   const face = fontFace();
   for (const theme of ["dark", "light"]) {
     for (const h of [32, 64, 128]) {
@@ -169,7 +169,7 @@ if (cmd === "desktop") {
   const others = (px) => ["#2f6fdb", "#e0533b", "#3bb36b", "#8a5cf6"].map((c) => `<div style="width:${px}px;height:${px}px;border-radius:${px * 0.22}px;background:linear-gradient(160deg,${c},#111)"></div>`).join("");
   const img = (svg, px) => `<img width="${px}" height="${px}" src="data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}">`;
   const dock = (px, bg) => `<div style="display:flex;gap:${px * 0.25}px;padding:${px * 0.2}px;background:${bg};border-radius:${px * 0.3}px;width:max-content;align-items:center">${others(px)}${img(M.markSvg(px), px)}</div>`;
-  const tray = (bg, fg) => `<div style="display:flex;gap:14px;align-items:center;padding:4px 14px;height:24px;background:${bg};color:${fg};font:600 13px Inter, sans-serif;width:max-content">${["rest", "listening", "speaking", "waiting", "off"].map((s) => img(M.traySvg(32, s), 22)).join("")}<span>Thu 14:32</span></div>`;
+  const tray = (bg, fg) => `<div style="display:flex;gap:14px;align-items:center;padding:4px 14px;height:24px;background:${bg};color:${fg};font:600 13px Inter, sans-serif;width:max-content">${["rest", "listening", "writing"].map((s) => img(M.traySvg(32, s), 22)).join("")}<span>Thu 14:32</span></div>`;
   const tab = (bg, fg) => `<div style="display:flex;gap:8px;align-items:center;padding:8px 12px;background:${bg};color:${fg};font:13px Inter, sans-serif;width:220px;border-radius:8px 8px 0 0">${img(M.markSvg(16), 16)}<span>Ghost</span></div>`;
   const html =
     `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:24px;background:#777;display:grid;gap:18px;font:12px sans-serif;color:#fff">` +

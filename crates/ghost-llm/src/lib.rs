@@ -41,7 +41,6 @@
 //! non-2xx body is never logged whole: an error carries its first line, redacted.
 
 pub mod capabilities;
-pub mod check;
 pub mod claude_code;
 pub mod context;
 pub mod model;
@@ -58,7 +57,4 @@ pub use model::{
     REASONING_EFFORT, Usage, WARM_PLACEHOLDER, comes_back, prefill_supported, retry_after, shared,
     spoken_failure,
 };
-pub use tools::{
-    BRING_UP_TOOL, CHANGE_TOOL, HANG_UP_TOOL, HOLD_TOOL, OfferAll, Offered, Offering, Offers,
-    SWITCH_TOOL, SessionTools, ToolSchema, Tools, tool_name_ok,
-};
+pub use tools::{ToolSchema, Tools, tool_name_ok};

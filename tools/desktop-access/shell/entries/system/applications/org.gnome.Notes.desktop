@@ -1,6 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Notes
-Comment=GNOME Notes
-Exec=gnome-notes %f
-Icon=org.gnome.Notes

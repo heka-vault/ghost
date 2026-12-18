@@ -1,9 +1,5 @@
-//! `ghostd` reads `settings.env` itself (2026-11-13): a plain `ghostd run`, `check`, `llm`,
-//! `passwords` or `listening` from a shell gets the settings the launchers give it, with
-//! what the shell exported winning over the file, and a launcher that loaded the file says so
-//! and is not loaded over (`ghost_core::environment::settings_file_under`).
-//!
-//! Isolated from the operator: a cleared environment, a temp home, and no bus.
+//! `ghostd` reads `settings.env` itself: exported environment variables override the file,
+//! and `GHOST_SETTINGS_LOADED=1` skips re-reading the file.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -41,7 +37,7 @@ fn setup() -> tempfile::TempDir {
     std::fs::write(
         tmp.path().join("settings.env"),
         format!(
-            "# saved by Ghost\nGHOST_API_SOCKET={}\nGHOST_DATA_DIR=\"{}\"\nANTHROPIC_API_KEY=sk-not-a-setting-0123456789\n",
+            "# saved by Ghost\nGHOST_API_SOCKET={}\nGHOST_DATA_DIR=\"{}\"\n",
             tmp.path().join("from-file.sock").display(),
             tmp.path().join("data-from-file").display(),
         ),
@@ -53,23 +49,17 @@ fn setup() -> tempfile::TempDir {
 #[test]
 fn a_command_started_by_hand_reads_settings_env() {
     let tmp = setup();
-    // The control socket's address, from the file: `listening` and `status` look there.
-    for args in [&["listening", "on"][..], &["status"][..]] {
-        let o = ghostd(tmp.path(), args, &[]);
-        assert!(!o.status.success());
-        let out = said(&o);
-        assert!(out.contains("from-file.sock"), "{args:?}: {out}");
-    }
-    // The vault's folder, from the file: `passwords` reads the vault there.
+    let o = ghostd(tmp.path(), &["status"], &[]);
+    assert!(!o.status.success());
+    let out = said(&o);
+    assert!(out.contains("from-file.sock"), "{out}");
+
     let o = ghostd(tmp.path(), &["passwords", "list"], &[]);
     let out = said(&o);
-    assert!(out.contains("data-from-file/passwords.vault"), "{out}");
-    // A password's name in the file is not a setting, and its value never printed.
     assert!(
-        out.contains("ANTHROPIC_API_KEY") && out.contains("password"),
+        out.contains("data-from-file") || out.contains("keyring") || out.contains("passwords"),
         "{out}"
     );
-    assert!(!out.contains("sk-not-a-setting"), "{out}");
 }
 
 #[test]

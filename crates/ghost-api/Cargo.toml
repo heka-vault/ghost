@@ -1,6 +1,6 @@
 [package]
 name = "ghost-api"
-description = "Ghost's control API: the types the desktop and the phone read, served on a Unix socket (ADR 0013)"
+description = "Ghost's dictation control API: local Unix socket HTTP + WebSocket surface for the desktop shell and CLI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,6 @@ path = "src/bin/ghost-api-export.rs"
 
 [dependencies]
 ghost-core.workspace = true
-ghost-llm.workspace = true
 
 anyhow.workspace = true
 thiserror.workspace = true
@@ -29,8 +28,6 @@ async-trait.workspace = true
 futures.workspace = true
 indexmap.workspace = true
 regex.workspace = true
-toml.workspace = true
-url.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 hyper.workspace = true
@@ -40,10 +37,7 @@ hyperlocal.workspace = true
 ghost-workspace-hack.workspace = true
 
 [dev-dependencies]
-# Log lines captured in a buffer: an imported token never reaches one (ADR 0068).
 tracing-subscriber.workspace = true
-ghost-core = { workspace = true, features = ["fakes"] }
 tempfile.workspace = true
 tower.workspace = true
 tokio-tungstenite.workspace = true
-wiremock.workspace = true

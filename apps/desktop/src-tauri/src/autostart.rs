@@ -48,8 +48,17 @@ pub fn set(app: &AppHandle, on: bool) {
     apply(app);
 }
 
-/// The tray's item, kept so a change from Settings shows there too.
-pub struct LoginTray(pub tauri::menu::CheckMenuItem<tauri::Wry>);
+/// Plain-text tray label for the Start at login switch.
+pub fn login_label(on: bool) -> &'static str {
+    if on {
+        "Start at login: On"
+    } else {
+        "Start at login: Off"
+    }
+}
+
+/// The tray's item, kept so a change from Settings or the tray updates its label immediately.
+pub struct LoginTray(pub tauri::menu::MenuItem<tauri::Wry>);
 
 /// What Settings › General shows: whether this build registers a login item, and the choice.
 #[derive(serde::Serialize)]
@@ -72,7 +81,7 @@ pub fn login_set(app: AppHandle, on: bool) -> LoginView {
     use tauri::Manager;
     set(&app, on);
     if let Some(t) = app.try_state::<LoginTray>() {
-        let _ = t.0.set_checked(on);
+        let _ = t.0.set_text(login_label(on));
     }
     login_status()
 }

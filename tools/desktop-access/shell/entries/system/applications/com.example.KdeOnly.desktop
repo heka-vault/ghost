@@ -1,5 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=KDE Monitor
-OnlyShowIn=KDE;
-Exec=/usr/bin/kde-monitor

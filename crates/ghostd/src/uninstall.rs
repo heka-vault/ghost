@@ -17,9 +17,8 @@ use std::time::{Duration, Instant};
 
 use ghost_core::leftovers::{self, Category, Hands, Item, Look, Outcome, Places};
 use ghost_core::passwords::{Keyring, SecretServiceKeyring};
-use ghost_voice::config::VoiceSettings;
 
-use crate::config::GhostdSettings;
+use crate::config::Config;
 
 pub const USAGE: &str = "usage: ghostd uninstall [--dry-run | --all | --keep-data] [--yes]\n  \
      --dry-run    list what Ghost left on this computer, and remove nothing\n  \
@@ -29,61 +28,33 @@ pub const USAGE: &str = "usage: ghostd uninstall [--dry-run | --all | --keep-dat
      With no option, each kind is shown with its size and asked about in turn.";
 
 /// Where Ghost's folders are, from the settings the daemon would run with.
-pub fn places(
-    cfg: &GhostdSettings,
-    voice: &VoiceSettings,
-    env: &HashMap<String, String>,
-) -> Places {
+pub fn places(cfg: &Config, env: &HashMap<String, String>) -> Places {
     let home = PathBuf::from(env.get("HOME").cloned().unwrap_or_default());
     let env: BTreeMap<String, String> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut p = Places::standard(&home, &env);
     p.ghost_config = cfg.config_dir.clone();
     p.ghost_data = cfg.data_dir.clone();
-    p.ghost_cache = voice.cache_dir.clone();
+    p.ghost_cache = cfg.cache_dir.clone();
     let inside = |q: &Path| {
         [&p.ghost_config, &p.ghost_data, &p.ghost_cache]
             .iter()
             .any(|r| q.starts_with(r))
     };
     let mut elsewhere = Vec::new();
-    for q in [
-        Some(cfg.db_path.clone()),
-        Some(cfg.policy_path.clone()),
-        Some(cfg.settings_path.clone()),
-        Some(cfg.env_path.clone()),
-        Some(cfg.catalog_path.clone()),
-        Some(cfg.skills_dir.clone()),
-        cfg.latency_log.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !inside(&q) && !elsewhere.contains(&q) {
-            elsewhere.push(q);
+    for q in [&cfg.settings_path] {
+        if !inside(q) && !elsewhere.contains(q) {
+            elsewhere.push(q.clone());
         }
     }
     p.elsewhere = elsewhere;
-    let mut ports: Vec<u16> = cfg
-        .mcp_listen
-        .split(',')
-        .filter_map(|a| {
-            a.trim()
-                .rsplit_once(':')
-                .and_then(|(_, port)| port.parse().ok())
-        })
-        .collect();
-    if !ports.contains(&leftovers::DEFAULT_PORT) {
-        ports.push(leftovers::DEFAULT_PORT);
-    }
-    p.ports = ports;
     p
 }
 
 /// The places this process's environment gives.
 pub fn places_now() -> anyhow::Result<Places> {
     let env: HashMap<String, String> = std::env::vars().collect();
-    let (cfg, voice) = crate::daemon::settings_from(&env)?;
-    Ok(places(&cfg, &voice, &env))
+    let cfg = Config::from_map(&env);
+    Ok(places(&cfg, &env))
 }
 
 /// The keyring, asked without a prompt.
@@ -197,67 +168,6 @@ pub fn view(p: &Places, items: &[Item], finish: &Finish) -> ghost_api::uninstall
 
 // --- the echo canceller, kept to this version ----------------------------------------------
 
-/// At every start (#147): the echo canceller's unit rewritten to this version's form when it is
-/// Ghost's own, and its `installed` link pointed at this install, so the unit stops starting
-/// once Ghost is gone and keeps starting when an AppImage moved. Quiet; what it did is said in
-/// the returned lines for the log.
-pub fn keep_echo_canceller_current(p: &Places, hands: &dyn Hands) -> Vec<String> {
-    use ghost_api::echo_cancel::{
-        UnitRefresh, installed_target_now, keep_installed_link, refresh_unit,
-    };
-    let units = p.config_home.join("systemd/user");
-    let unit = units.join(leftovers::ECHO_UNIT);
-    let mut said = Vec::new();
-    let refreshed = match refresh_unit(&unit) {
-        Ok(UnitRefresh::Absent) => return said,
-        Ok(UnitRefresh::NotGhosts) => {
-            said.push(format!(
-                "{} is not Ghost's own; left as it is",
-                unit.display()
-            ));
-            false
-        }
-        Ok(UnitRefresh::Current) => false,
-        Ok(UnitRefresh::Rewritten) => {
-            said.push(format!("rewrote {} to this version's form", unit.display()));
-            let _ = hands.systemctl(&["daemon-reload"]);
-            true
-        }
-        Err(e) => {
-            said.push(format!("{}: {}", unit.display(), e.kind()));
-            false
-        }
-    };
-    let Some(target) = installed_target_now() else {
-        return said;
-    };
-    let moved = match keep_installed_link(&p.installed_link(), &target) {
-        Ok(changed) => changed,
-        Err(e) => {
-            said.push(format!("{}: {}", p.installed_link().display(), e.kind()));
-            false
-        }
-    };
-    if moved {
-        said.push(format!(
-            "{} -> {}",
-            p.installed_link().display(),
-            target.display()
-        ));
-    }
-    // Enabled, and its condition may have kept it from starting until now: start it.
-    let enabled = std::fs::symlink_metadata(
-        units
-            .join("default.target.wants")
-            .join(leftovers::ECHO_UNIT),
-    )
-    .is_ok();
-    if (moved || refreshed) && enabled {
-        let _ = hands.systemctl(&["start", leftovers::ECHO_UNIT]);
-    }
-    said
-}
-
 // --- the line that finishes it -------------------------------------------------------------
 
 /// How Ghost came to be on this computer, and the one line that takes the rest away.
@@ -277,7 +187,7 @@ pub fn finish(appimage: Option<&Path>, exe: Option<&Path>, package_listed: bool)
             kind: "appimage".into(),
             line: format!(
                 "rm {}",
-                ghost_core::other_tools::link::shell_words(&[a.display().to_string()])
+                ghost_core::other_tools::shell_words(&[a.display().to_string()])
             ),
         };
     }
@@ -505,7 +415,7 @@ pub fn human(bytes: u64) -> String {
 }
 
 fn shown(p: &Places, path: &Path) -> String {
-    ghost_core::other_tools::read::shown_path(&p.home, path)
+    ghost_core::other_tools::shown_path(&p.home, path)
 }
 
 /// What is there, by category: (category, size, items there).

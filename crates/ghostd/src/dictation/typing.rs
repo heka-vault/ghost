@@ -16,7 +16,7 @@ use super::cleanup::sanitize;
 pub enum Plan {
     /// Type it, made English: every character has a key.
     Type(Zeroizing<String>),
-    /// Nothing typable is left. Keep the original text as a draft.
+    /// Nothing typable is left. Fall back to the clipboard (or stop).
     NoKeys,
 }
 

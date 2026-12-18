@@ -32,8 +32,6 @@ import {
   trayIconFiles,
 } from "@ghost/ui";
 
-import { markStateOf } from "../src/app/mood";
-
 type P = [number, number];
 
 const REPO = join(__dirname, "..", "..", "..");
@@ -225,11 +223,12 @@ describe("the rules of the mark", () => {
     expect(svg).not.toMatch(/Q/); // the smile and the grin are quadratic arcs
   });
 
-  it("lights one arc in the state's colour, the whole ring speaking, and strikes Not listening", () => {
+  it("lights one arc in the state's colour, the whole ring speaking, and tints the 3 tray states", () => {
     expect(markSvg(128, { state: "listening" })).toContain("#4dffb8");
     expect(markSvg(128, { state: "waiting" })).toContain("#ffb547");
     expect(markSvg(32, { state: "off" })).toContain("#ff4d5e");
-    expect(traySvg(32, "off")).toContain("#ff4d5e");
+    expect(traySvg(32, "listening")).toContain("#4dffb8");
+    expect(traySvg(32, "writing")).toContain("#a98bff");
     expect(ARCS.speaking).toEqual([0, 0]);
   });
 
@@ -265,15 +264,6 @@ describe("the rules of the mark", () => {
 
   it("names every file the desktop ships", () => {
     expect(desktopIconFiles().map((f) => f.name)).toEqual(expect.arrayContaining(["32x32.png", "48x48.png", "128x128.png", "128x128@2x.png", "256x256.png", "icon.png"]));
-    expect(trayIconFiles().map((f) => f.name)).toEqual(["tray-rest.png", "tray-listening.png", "tray-reaching.png", "tray-speaking.png", "tray-waiting.png", "tray-off.png"]);
-  });
-
-  it("the rail's chip and the tray follow the phase, a yes and the switch", () => {
-    expect(markStateOf("passive", false)).toBe("idle");
-    expect(markStateOf("listening", false)).toBe("listening");
-    expect(markStateOf("thinking", false)).toBe("reaching");
-    expect(markStateOf("speaking", false)).toBe("speaking");
-    expect(markStateOf("listening", false, true)).toBe("waiting");
-    expect(markStateOf("passive", true, true)).toBe("off");
+    expect(trayIconFiles().map((f) => f.name)).toEqual(["tray-rest.png", "tray-listening.png", "tray-writing.png"]);
   });
 });

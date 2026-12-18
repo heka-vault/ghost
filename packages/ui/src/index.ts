@@ -1,26 +1,11 @@
-/** Shared pieces for the Ghost apps. Everything but ghost.tsx is plain TypeScript, safe for React Native, including the mascot (mascot.ts, wisp.ts). */
+/** Shared pieces for Ghost's dictation UI and floating bubble. */
 export { useGhost, GhostProvider } from "./ghost";
 export type { GhostState } from "./ghost";
-export { phaseLabel, autonomyLabel, permissionLabel, permissionOf } from "./labels";
-export { phaseOf, phaseText, agentName, lineName, relativeTime, formatTime, formatDateTime, errorText, quoted, statusLabel, statusTone, buildText, versionLine } from "./format";
+export { phaseOf, phaseText, relativeTime, formatTime, formatDateTime, errorText, buildText, versionLine } from "./format";
 export type { GhostPhase, Tone } from "./format";
-export { joinSpoken, noCaptions, captionTurn, captionPhase, captionHeard, withoutHeld } from "./turns";
-export type { Captions, Heard } from "./turns";
-export { createVoiceLevel } from "./voiceLevel";
-export type { VoiceLevel } from "./voiceLevel";
-export { createReachLive, REACH_KEPT } from "./reachLive";
-export type { ReachLive } from "./reachLive";
-export { createHearLive } from "./hearLive";
 export { createDictationLive } from "./dictationLive";
 export type { DictationLive } from "./dictationLive";
-export { createDevLive, decisionTone, decisionWords, liveRow, modelLine, rowOf, secs, shortModel, STAGES, TIMINGS_KEPT, timingTable } from "./devLive";
-export type { DevLive, StageKey, TimingRow } from "./devLive";
-export type { HearLevel, HearLive } from "./hearLive";
-export { splitSummary, neverHappened, didNotHappen, pastTense, shortTarget } from "./audit";
-export type { Summarized } from "./audit";
 export { GHOST_PATH, GHOST_PATH_SMALL, lineHue } from "./brand";
-export { AGENT_HUES, AGENT_SHAPES, HUE_NAMES, SHAPE_NAMES, SHAPES, lookOf, lookText, parseLook } from "./agentShapes";
-export type { AgentLook, AgentShape, ShapeDrawing } from "./agentShapes";
 export { createMotion, detailFor, stillPose, LOOK_AT_YOU } from "./mascot";
 export type { Attrs as MascotAttrs, Character, Ctx as MascotCtx, Detail as MascotDetail, El as MascotEl, Frame as MascotFrame, Look, Mood as MascotMood, Motion as MascotMotion, Scene as MascotScene } from "./mascot";
 export { WISP, wavePose, wispGlyph } from "./wisp";
@@ -28,7 +13,3 @@ export { EYES as WISP_EYES, HEM, MITTS_FROM, SMALL_EYES_UNDER, WISP_BOX, hemCurv
 export type { Cubic, Eye } from "./figure";
 export { ARCS, EYE_INK, INK, MARK_STATES, NIGHT, OFF_RED, adaptiveSvg, desktopIconFiles, figurePaths, ladder, markSvg, monoSvg, notificationSvg, notificationVector, offStrike, REACH_PLACES, reachCardSvg, trayIconFiles, traySvg, wordmarkSvg } from "./mark";
 export type { Ladder, MarkFile, MarkOptions, MarkState, ReachPlace, RingMode } from "./mark";
-export { addActivity, appOf, callsOf, mergeActivity, secondsBetween, youSpeaking } from "./activity";
-export type { Activity, ActivityKind, Call } from "./activity";
-export { CHARS_PER_VOICED_SEC, charsOfWords, createSaidWords, createVoicedClock, saidChars, splitSaid, wordEnds } from "./said";
-export type { SaidWords, Span } from "./said";

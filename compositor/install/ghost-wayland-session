@@ -1,3 +1,0 @@
-#!/bin/sh
-# GDM invokes this as the logged-in user.
-exec "${XDG_DATA_HOME:-$HOME/.local/share}/ghost-session/current/bin/ghost-session"

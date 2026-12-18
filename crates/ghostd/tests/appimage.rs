@@ -80,13 +80,6 @@ fn an_editors_appimage_is_never_taken_for_ghosts() {
         "{install}"
     );
     assert!(!home.join(".local/bin/ghostd").exists());
-
-    // A tool that starts commands is given this ghostd as its bridge, as outside any
-    // AppImage, and its token in a file: not the note about a mount that moves.
-    let added = editor(&["mcp", "add", "codex", "--command"]);
-    assert!(added.contains("mcp serve --client codex"), "{added}");
-    assert!(!added.contains("running from an AppImage"), "{added}");
-    assert!(!added.contains("T3-Code"), "{added}");
 }
 
 #[test]

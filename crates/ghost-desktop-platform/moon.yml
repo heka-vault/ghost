@@ -1,9 +1,0 @@
-language: "rust"
-layer: "library"
-stack: "backend"
-tags: ["rust"]
-
-dependsOn:
-  - "ghost-core"
-  - "ghost-desktop-core"
-  - "ghost-voice"

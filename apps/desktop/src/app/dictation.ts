@@ -12,7 +12,7 @@ import { useGhost } from "@ghost/ui";
 import { useEffect, useState } from "react";
 
 /** The scenes that say how a dictation ended. */
-export const ENDED: readonly DictationScene[] = ["typed", "draft", "clipboard", "nothing_heard", "stopped"];
+export const ENDED: readonly DictationScene[] = ["typed", "clipboard", "nothing_heard", "stopped"];
 
 export function isEnded(scene: DictationScene): boolean {
   return ENDED.includes(scene);
@@ -28,7 +28,6 @@ export function lingerMs(scene: DictationScene): number | null {
     case "typed":
     case "nothing_heard":
       return 1_000;
-    case "draft":
     case "clipboard":
     case "stopped":
       return 3_000;
@@ -51,20 +50,16 @@ export function toneOf(scene: DictationScene): DictationTone {
  * types, then how it ended (“Typed”, “On your clipboard”, “Nothing heard”, “Stopped”). Short
  * enough for the floating label; Ghost's own sentence goes under it (`dictationSentence`).
  */
-export function dictationTitle(v: Pick<DictationLiveView, "scene"> & Partial<Pick<DictationLiveView, "into">>): string {
+export function dictationTitle(v: Pick<DictationLiveView, "scene">): string {
   switch (v.scene) {
     case "starting":
       return "Getting ready";
     case "listening":
-      if (v.into === "ghost") return "Taking a note";
-      if (v.into === "cursor") return "Dictating to app";
       return "Listening";
     case "writing":
       return "Writing it down";
     case "typed":
       return "Typed";
-    case "draft":
-      return "Draft ready";
     case "clipboard":
       return "On your clipboard";
     case "nothing_heard":

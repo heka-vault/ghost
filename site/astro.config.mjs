@@ -1,8 +1,8 @@
-// heyghost.app: static, no server, no script, no analytics, nothing fetched from anyone else.
-// One page about Ghost Desktop (src/pages/index.astro), its plain-text companions (/llms.txt,
-// /agents.md) and the files in public/, which are copied as they are. public/oauth/client.json is
-// Ghost's OAuth client metadata document, published at https://heyghost.app/oauth/client.json:
-// connected apps depend on that address, so it never moves (site:verify checks it).
+// heyghost.app: static, no server, no script, no analytics, nothing fetched from third parties.
+// One page about Ghost (src/pages/index.astro), its plain-text companions (/llms.txt,
+// /agents.md), and the files in public/, which are copied as they are. public/oauth/client.json is
+// Ghost's OAuth client metadata document, published at https://heyghost.app/oauth/client.json
+// (site:verify checks that public/ ships unchanged).
 import sitemap from "@astrojs/sitemap";
 import { defineConfig } from "astro/config";
 

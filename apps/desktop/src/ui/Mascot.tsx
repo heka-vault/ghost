@@ -10,7 +10,11 @@
  */
 import { createElement, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { createMotion, detailFor, type MascotAttrs as Attrs, type MascotEl as El, type MascotFrame, stillPose, type VoiceLevel, WISP } from "@ghost/ui";
+import { createMotion, detailFor, type MascotAttrs as Attrs, type MascotEl as El, type MascotFrame, stillPose, WISP } from "@ghost/ui";
+
+export interface VoiceLevel {
+  get(): { level: number; at: number };
+}
 
 export interface MascotProps {
   /** Pixel size of the square. Under 24 draws the larger eyes; 32 and up adds the mitts. */

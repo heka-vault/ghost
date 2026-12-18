@@ -211,12 +211,6 @@ pub enum ToSurface {
     Settings {
         settings: Settings,
     },
-    /// The first run's wake beat is open (ADR 0059 as amended 2026-11-14): a session at this
-    /// desk comes forward even while the main window has the keyboard, so the newcomer sees
-    /// Ghost over their desktop the first time they call it. A share still decides.
-    FirstMeeting {
-        on: bool,
-    },
 }
 
 /// The surface to the shell, one JSON object per line on its stdout.
@@ -232,8 +226,6 @@ pub enum FromSurface {
     Share {
         show: bool,
     },
-    /// Ghost came forward over the desktop: the first run says the moment happened there.
-    Forward,
 }
 
 fn hidden_if_older() -> Sharing {
@@ -267,8 +259,6 @@ impl Status {
 struct Inner {
     status: Status,
     main_active: bool,
-    /// The first run's wake beat is open.
-    first_meeting: bool,
     /// The share now on, if any, and the operator's word for it.
     share: Share,
     /// The surface's stdin, while it runs.
@@ -306,7 +296,6 @@ impl Host {
                     helper: false,
                 },
                 main_active: false,
-                first_meeting: false,
                 share: Share::default(),
                 tx: None,
                 generation: 0,
@@ -369,32 +358,11 @@ impl Host {
         moved
     }
 
-    /// The share card's answer, or the tray's choice, for the share now on.
+    /// The share card's answer for the share now on.
     pub fn share_answer(&self, show: bool) {
         self.lock().share.answer(show);
         if self.reshare(std::time::Instant::now()) {
             self.changed();
-        }
-    }
-
-    /// The tray: show Ghost in this share if it is out of it, and the other way.
-    pub fn share_toggle(&self) {
-        let now = std::time::Instant::now();
-        {
-            let mut i = self.lock();
-            let choice = i.status.settings.while_shared;
-            i.share.toggle(choice, now);
-        }
-        if self.reshare(now) {
-            self.changed();
-        }
-    }
-
-    pub fn set_on(self: &Arc<Self>, on: bool) {
-        let mut s = self.status().settings;
-        s.on = on;
-        if let Err(e) = self.set(s) {
-            eprintln!("ghost: floating: {e}");
         }
     }
 
@@ -413,18 +381,6 @@ impl Host {
         } else if !on && (running || was_on) {
             self.stop();
         }
-    }
-
-    /// The first run's wake beat opened or closed.
-    pub fn first_meeting(&self, on: bool) {
-        {
-            let mut i = self.lock();
-            if i.first_meeting == on {
-                return;
-            }
-            i.first_meeting = on;
-        }
-        self.send(&ToSurface::FirstMeeting { on });
     }
 
     pub fn main_active(&self, active: bool) {
@@ -489,9 +445,6 @@ impl Host {
                     capture: i.status.capture,
                     sharing: i.status.sharing,
                 },
-                ToSurface::FirstMeeting {
-                    on: i.first_meeting,
-                },
             ];
             for m in first {
                 let _ = tx.send(serde_json::to_string(&m).unwrap_or_default());
@@ -527,9 +480,6 @@ impl Host {
                             .run_on_main_thread(move || crate::tray::show_window(&app));
                     }
                     Ok(FromSurface::Share { show }) => host.share_answer(show),
-                    Ok(FromSurface::Forward) => {
-                        let _ = host.app.emit("ghost://floating-forward", ());
-                    }
                     Err(_) => eprintln!("ghost: floating: {line}"),
                 }
             }
@@ -633,12 +583,6 @@ pub fn floating_set(
     settings: Settings,
 ) -> Result<Status, String> {
     host.inner().set(settings)
-}
-
-/// The first run's wake beat opened (`on`) or closed.
-#[tauri::command]
-pub fn floating_first_meeting(host: tauri::State<'_, Arc<Host>>, on: bool) {
-    host.first_meeting(on);
 }
 
 pub fn setup(app: &AppHandle) -> Arc<Host> {
@@ -802,7 +746,6 @@ mod tests {
             ToSurface::Settings {
                 settings: Settings::default(),
             },
-            ToSurface::FirstMeeting { on: true },
         ] {
             let line = serde_json::to_string(&m).unwrap();
             assert!(!line.contains('\n'));
@@ -810,8 +753,6 @@ mod tests {
         }
         let line = serde_json::to_string(&FromSurface::OpenApp).unwrap();
         assert_eq!(line, r#"{"t":"open_app"}"#);
-        let line = serde_json::to_string(&FromSurface::Forward).unwrap();
-        assert_eq!(line, r#"{"t":"forward"}"#);
         let line = serde_json::to_string(&FromSurface::Share { show: true }).unwrap();
         assert_eq!(line, r#"{"t":"share","show":true}"#);
         // A capture line from a shell before the share choice: hidden, as it always was.

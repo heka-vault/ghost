@@ -1,120 +1,32 @@
 ---
 /**
- * heyghost.app: Ghost Desktop, a voice-controlled desktop for Linux, in development.
- * One static page with no script. Every number on it comes from a file in docs/benchmarks/,
- * says how it was measured and links to that file. The status section separates what works in
- * test sessions from what is in progress and what is planned; keep it true when either changes.
+ * heyghost.app: Ghost — fast, 100% local dictation for Linux.
+ * One static page with zero client-side scripts, self-hosted fonts, no cookies, and no analytics.
+ * Every repository link and the agent setup prompt are verified at build time by `site:verify`.
  */
 import Base from "../layouts/Base.astro";
 import Wordmark from "../components/Wordmark.astro";
+import agentPrompt from "../agent-prompt.txt?raw";
 
 const REPO = "https://github.com/heka-vault/ghost";
+const RELEASES = `${REPO}/releases/latest`;
 const blob = (p: string) => `${REPO}/blob/main/${p}`;
-const bench = (name: string) => blob(`docs/benchmarks/2026-12-15-${name}.md`);
-const issue = (n: number) => `${REPO}/issues/${n}`;
 
-const title = "Ghost Desktop: run Linux by voice";
+const title = "Ghost — 100% local dictation for Linux";
 const description =
-  "Ghost Desktop is a voice-controlled desktop for Linux, in development. Pick it at the login screen and run your computer by talking. Speech is recognised on your machine. Open source.";
-
-const say: { title: string; id: string; lines: string[] }[] = [
-  {
-    title: "Windows",
-    id: "say-windows",
-    lines: [
-      "list windows",
-      "tile this to the left half",
-      "put these two side by side",
-      "move this over to my other monitor",
-      "bring the terminal forward",
-      "make this full screen",
-      "close that one",
-    ],
-  },
-  {
-    title: "Dictation",
-    id: "say-dictation",
-    lines: [
-      "write this down for me …",
-      "dictate this for me",
-      "change Tuesday to Thursday",
-      "read it back",
-      "Ghost, stop dictating",
-    ],
-  },
-  {
-    title: "Finding things on screen",
-    id: "say-finding",
-    lines: [
-      "read screen",
-      "show choices",
-      "two",
-      "click Save draft",
-      "what does that icon do",
-      "find all of the comments in the chat that mention ghost",
-    ],
-  },
-  {
-    title: "Drawing on the screen",
-    id: "say-drawing",
-    lines: [
-      "circle the unemployment number",
-      "draw an arrow from that to the chart",
-      "write the three claims he just made next to him",
-      "clear the drawings",
-    ],
-  },
-  {
-    title: "Opening things",
-    id: "say-opening",
-    lines: [
-      "open the calculator",
-      "open my downloads folder",
-      "open that link in a new tab",
-      "switch to workspace two",
-      "screenshot this window",
-    ],
-  },
-  {
-    title: "The browser",
-    id: "say-browser",
-    lines: ["read headings", "next heading", "click Files changed", "next tab", "go to the comment field"],
-  },
-  {
-    title: "The terminal",
-    id: "say-terminal",
-    lines: ["open terminal", "write this make test", "run it", "read text"],
-  },
-  {
-    title: "Coding agents in T3 Code",
-    id: "say-t3",
-    lines: [
-      "open T3",
-      "start a new thread in the Ghost project",
-      "write this down for me …",
-      "send it",
-      "switch to the thread about …",
-      "read the latest reply",
-    ],
-  },
-  {
-    title: "Any time",
-    id: "say-always",
-    lines: ["stop", "pause commands", "what did you just do", "do that again", "forget that"],
-  },
-];
+  "Hold or tap one key in any Linux app, speak naturally, and Ghost transcribes 100% locally with Silero VAD and Parakeet TDT 0.6B v3 and inserts text straight at your cursor. Open source, MIT.";
+const promptText = agentPrompt.trim();
 ---
 
 <Base title={title} description={description}>
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
     <div class="wrap">
-      <a class="home" href="/" aria-label="Ghost Desktop, home"><Wordmark id="top" /></a>
+      <a class="home" href="/" aria-label="Ghost, home"><Wordmark id="top" /></a>
       <nav aria-label="Sections">
         <ul>
           <li><a href="#how">How it works</a></li>
-          <li><a href="#say">What you can say</a></li>
-          <li><a href="#status">Status</a></li>
+          <li><a href="#features">Features</a></li>
           <li><a href="#install">Install</a></li>
           <li><a href="#privacy">Privacy</a></li>
           <li><a href={REPO}>Source</a></li>
@@ -126,83 +38,53 @@ const say: { title: string; id: string; lines: string[] }[] = [
   <main id="main">
     <section class="hero" aria-labelledby="title">
       <div class="wrap">
-        <p class="badge">In development · not released yet</p>
-        <h1 id="title">Ghost Desktop</h1>
+        <p class="badge">Linux · 100% local · Open source (MIT)</p>
+        <h1 id="title">Fast, 100% local dictation for Linux</h1>
         <p class="lead">
-          A voice-controlled desktop for Linux. Pick “Ghost Desktop” at the login screen and run your computer by talking: open
-          apps, arrange windows, dictate into any field, find things on the screen and have them circled, and work in the
-          browser, the terminal and your editor. No keyboard, no mouse.
+          Hold or tap one key in any Linux app, speak naturally, and Ghost transcribes locally on your machine using
+          Silero VAD and Parakeet TDT 0.6B v3 via ONNX Runtime — inserting clean text straight at your cursor.
         </p>
         <div class="actions">
-          <a class="button" href="#status">See what works today</a>
+          <a class="button" href="#install">Install Ghost</a>
+          <a class="button secondary" href={RELEASES}>Latest release</a>
           <a class="button secondary" href={REPO}>Source on GitHub</a>
         </div>
 
-        <figure>
-          <div class="film">
-            <video
-              controls
-              muted
-              playsinline
-              preload="none"
-              width="960"
-              height="540"
-              poster="/media/ghost-desktop-poster.webp"
-              aria-describedby="film-caption"
-            >
-              <source src="/media/ghost-desktop.webm" type="video/webm" />
-              <source src="/media/ghost-desktop.mp4" type="video/mp4" />
-              <track kind="captions" src="/media/ghost-desktop.en.vtt" srclang="en" label="English (describes what happens)" default />
-              <img
-                src="/media/ghost-desktop.webp"
-                width="1280"
-                height="720"
-                alt="The Ghost Desktop: a browser, a terminal and the Files app open side by side, with Ghost's numbers 1 to 3 drawn on three folders and an arrow pointing at a notes file."
-              />
-            </video>
+        <figure class="showcase">
+          <div class="stage" aria-label="Ghost floating dictation bubble anchored beside a focused Linux text editor">
+            <div class="stage__bar" aria-hidden="true">
+              <span class="stage__dots"><span></span><span></span><span></span></span>
+              <span class="stage__title">weekly-notes.md</span>
+              <span class="stage__pill">Style: Writing</span>
+            </div>
+            <div class="stage__body">
+              <p class="stage__line" aria-hidden="true">
+                <span class="stage__heading">## Friday sync</span>
+                Let’s check in this afternoon and ask Dana to bring the new onboarding numbers, then send the notes to
+                the whole team before Friday.<span class="stage__caret"></span>
+              </p>
+              <div class="stage__bubble">
+                <img
+                  src="/media/dictation-bubble.webp"
+                  width="464"
+                  height="154"
+                  decoding="async"
+                  alt="Ghost's floating click-through dictation bubble showing Wisp, a green Listening status, a live microphone level meter, and transcribed words in real time."
+                />
+              </div>
+            </div>
+            <div class="stage__states" aria-label="Dictation bubble states">
+              <span><i class="dot dot--listening" aria-hidden="true"></i>Listening</span>
+              <span><i class="dot dot--writing" aria-hidden="true"></i>Writing</span>
+              <span><i class="dot dot--done" aria-hidden="true"></i>Done</span>
+              <span class="stage__hint"><kbd>F9</kbd> hold or tap · <kbd>Esc</kbd> cancel</span>
+            </div>
           </div>
-          <figcaption id="film-caption">
-            The Ghost Desktop, 35 seconds, no sound. Recorded in a nested test session on 15 December 2026. A script moves
-            a virtual mouse to open and arrange the windows; there is no speech in this recording. At the end Ghost draws
-            numbers on three folders and an arrow to a file. <a href="/media/ghost-desktop.mp4">Download the video (MP4)</a>.
+          <figcaption>
+            Ghost’s click-through floating dictation bubble anchors near your caret without stealing keyboard focus —
+            showing live mic level, partial words, active app style, and delivery status.
           </figcaption>
-          <details>
-            <summary>What happens in the recording</summary>
-            <ol>
-              <li>The desktop starts with a panel: Apps, workspaces 1 to 4, the clock, network, volume and a lock.</li>
-              <li>A browser opens a sample travel guide. A text editor opens a notes file beside it, as two halves.</li>
-              <li>A terminal opens over both, is made larger, then dragged to the lower left corner where it snaps.</li>
-              <li>The Files app opens a folder of trip files. A notification says a route was saved.</li>
-              <li>Ghost draws the numbers 1, 2 and 3 on three folders and an arrow pointing at “Weekend notes.txt”.</li>
-              <li>The panel switches to an empty second workspace and back. The windows are where they were left.</li>
-            </ol>
-          </details>
         </figure>
-      </div>
-    </section>
-
-    <section aria-labelledby="what">
-      <div class="wrap narrow">
-        <h2 id="what">What it is</h2>
-        <p>
-          Ghost Desktop is a login session for Ubuntu. It looks like a normal desktop: windows that float and overlap, a
-          panel, an app launcher and notifications. The difference is that Ghost is built into it.
-        </p>
-        <p>
-          The desktop is drawn by a compositor based on <a href="https://swaywm.org">Sway</a>, with Ghost's own hooks added.
-          Through them Ghost sees every frame on every screen and moves the real pointer and presses real keys, the way a
-          person does. It does not depend on apps exposing an accessibility interface.
-        </p>
-        <p>
-          Your speech is recognised on your machine. Each decision, such as “was that meant for me” or “which button did
-          they mean”, is a short typed question to a fast decision engine, Jev, rather than a large language model. Stop is
-          handled on your machine and always works.
-        </p>
-        <p>
-          Ghost Desktop is Linux only and open source under the MIT licence. People will compare it with OpenAI's Skydive,
-          which runs on macOS. Ghost Desktop is the same idea for Linux, run by voice from start to finish.
-          <a href="#compare">How they differ</a>.
-        </p>
       </div>
     </section>
 
@@ -210,158 +92,88 @@ const say: { title: string; id: string; lines: string[] }[] = [
       <div class="wrap">
         <h2 id="how-title">How it works</h2>
         <p class="narrow">
-          One spoken request goes through six steps. The numbers below were measured in test sessions and replays with
-          generated screens. None was measured with a live microphone, and the steps are not yet joined into one loop on
-          Ghost Desktop.
+          One key, four local steps. Your microphone stays closed until you press your dictation key, and speech
+          recognition never leaves your machine.
         </p>
         <ol class="steps">
           <li>
-            <h3>Hear</h3>
-            <p>Parakeet, a speech recognition model, turns your words into text on your machine, while you are still speaking.</p>
-            <p class="measured">
-              Words became stable about <strong>0.8 s</strong> after each was spoken (median), with synthetic speech played
-              into the recogniser on the development workstation. <a href={bench("partial-words")}>Partial words benchmark</a>.
-            </p>
-          </li>
-          <li>
-            <h3>Decide</h3>
+            <h3>Hold or tap one key</h3>
             <p>
-              Jev answers short, closed questions: was this addressed to Ghost, is it a command or dictation, which target,
-              how risky. It never runs anything itself.
-            </p>
-            <p class="measured">
-              <strong>279 of 312</strong> judgments right and none wrongly accepted, with warm median times of
-              <strong>81 to 108 ms</strong> per question, on generated test screens. <a href={bench("desktop-jev")}>Jev benchmark</a>.
+              Bind a single global hotkey through XDG GlobalShortcuts (<code>F9</code> by default, or
+              <code>ghostd dictate toggle</code> on X11, Sway, and Hyprland). Hold while speaking or tap to toggle; your
+              mic stays closed at rest.
             </p>
           </li>
           <li>
-            <h3>See</h3>
+            <h3>Local transcription</h3>
             <p>
-              The compositor hands Ghost a clean copy of each frame. Ghost keeps a current map of the buttons, text and
-              cursor, and refuses to act on anything out of date.
-            </p>
-            <p class="measured">
-              <strong>0 stale</strong> answers in 6,876 replayed queries on generated frames.
-              <a href={bench("evidence-recorder")}>Screen map benchmark</a>.
+              PipeWire captures your microphone while Silero VAD detects pauses and Parakeet TDT 0.6B v3 transcribes
+              locally on your CPU via ONNX Runtime. Output audio mutes or pauses media while you speak.
             </p>
           </li>
           <li>
-            <h3>Act</h3>
-            <p>Ghost moves the pointer, clicks and types exact text, including accents and other scripts, inside the compositor.</p>
-            <p class="measured">
-              <strong>16.1 ms</strong> median from a change on screen to the pointer motion reaching a test app, and
-              <strong>0.17 ms</strong> median from Stop to released input, in a headless test session.
-              <a href={bench("ghost-seat")}>Compositor benchmark</a>.
-            </p>
-          </li>
-          <li>
-            <h3>Verify</h3>
-            <p>Ghost looks at a fresh frame and checks the change it expected. An uncertain action is never repeated.</p>
-            <p class="measured">
-              Jev's “did it work” question was right <strong>24 of 24</strong> times on generated screens. Timing on a real
-              screen is not measured yet. <a href={bench("desktop-jev")}>Jev benchmark</a>.
-            </p>
-          </li>
-          <li>
-            <h3>Remember</h3>
+            <h3>Instant refinement</h3>
             <p>
-              Ghost keeps a journal of what it did and what worked, names you give things, and steps you ask it to repeat.
-              “Forget that” works by voice.
+              Deterministic local cleanup removes control characters, fillers, and stutters, expands zero-latency voice
+              snippets, applies your personal dictionary, and optionally runs Per-App Tidy for <strong>Code</strong>,
+              <strong>Chat</strong>, or <strong>Writing</strong>.
             </p>
-            <p class="measured">The store and its tests exist. It is not yet fed by live actions.</p>
+          </li>
+          <li>
+            <h3>Direct cursor insertion</h3>
+            <p>
+              Inserts full UTF-8 text via the optional GNOME Shell helper (<code>CommitText</code>), falls back to
+              Wayland RemoteDesktop typing, or copies automatically to your clipboard — with searchable text-only
+              History.
+            </p>
           </li>
         </ol>
       </div>
     </section>
 
-    <section id="say" aria-labelledby="say-title">
+    <section id="features" aria-labelledby="features-title">
       <div class="wrap">
-        <h2 id="say-title">What you can say</h2>
+        <h2 id="features-title">Built for calm Linux flow</h2>
         <p class="narrow">
-          These phrases come from Ghost's test scenarios. Some already route in tests; others are what is being built. You
-          can keep talking without repeating “Hey Ghost” while desktop mode is on.
+          Inspired by Wispr Flow and Superwhisper, built from the ground up for Linux desktop ergonomics — quiet in your
+          system tray, fast at your cursor, and completely open source.
         </p>
-        <div class="say">
-          {
-            say.map((group) => (
-              <div>
-                <h3 id={group.id}>{group.title}</h3>
-                <ul aria-labelledby={group.id}>
-                  {group.lines.map((line) => (
-                    <li>
-                      <q>{line}</q>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))
-          }
+        <div class="cards">
+          <article class="card">
+            <h3>Floating click-through dictation bubble</h3>
+            <p>
+              Anchors beside your text caret without stealing keyboard focus. Shifts cleanly from
+              <span class="tone-listening">green (Listening)</span> with a live mic visualizer to
+              <span class="tone-writing">violet (Writing)</span> to <span class="tone-done">cyan (Done)</span>, shows
+              the active style pill, and lets you press <kbd>Esc</kbd> to cancel cleanly.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Minimal 3-tab companion &amp; plain-text tray</h3>
+            <p>
+              A focused Flow Companion window with <strong>History</strong>, <strong>Words &amp; Snippets</strong>, and
+              <strong>Settings</strong>, plus a 3-step Interactive Sandbox Onboarding. The system tray uses three live
+              icon states and explicit plain-text switches: <em>Start/Finish dictation</em>, <em>Cancel dictation</em>,
+              <em>Copy last dictation</em>, <em>Dictation bubble: On/Off</em>, and <em>Start at login: On/Off</em>.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Voice Snippets &amp; Personal Dictionary</h3>
+            <p>
+              Keep up to 200 deterministic voice snippets that expand spoken triggers into single- or multi-line text
+              with zero LLM latency, alongside a personal dictionary of up to 200 custom words, names, and spellings
+              with <em>sounds-like</em> hints.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Optional Per-App Style Buckets</h3>
+            <p>
+              Automatically match punctuation and cleanup level (<code>0</code> Raw to <code>100</code> Rewrite) to the
+              focused app — <strong>Code</strong>, <strong>Chat</strong>, or <strong>Writing</strong>, with per-app
+              overrides — using Claude Code or OpenRouter. Or leave Tidy off for 100% offline dictation.
+            </p>
+          </article>
         </div>
-      </div>
-    </section>
-
-    <section id="status" aria-labelledby="status-title">
-      <div class="wrap">
-        <h2 id="status-title">Status</h2>
-        <p class="narrow">
-          Ghost is being rebuilt as Ghost Desktop. The parts exist and are measured on their own in test sessions. A spoken
-          request does not yet travel the whole way from your voice to an action on Ghost Desktop, and there is no
-          installable package yet.
-        </p>
-        <div class="status">
-          <div class="done">
-            <h3><span class="sym" aria-hidden="true">✓</span>Works today, in test sessions</h3>
-            <ul>
-              <li>The compositor: patched Sway and wlroots with Ghost's private hooks, clean screen capture, real pointer and key input, exact text, drawing on screen, and recovery after a crash.</li>
-              <li>A floating desktop session with a panel, launcher and notifications, installed from source and chosen at the login screen.</li>
-              <li>The decision layer with Jev as the default engine.</li>
-              <li>The screen map, text recognition and icon descriptions.</li>
-              <li>Voice routing for windows, the browser, notes, reading, editing, terminal drafts and icons.</li>
-              <li>Dictation on the machine, in the current Ghost app on GNOME (<a href={blob("docs/dictation.md")}>dictation guide</a>).</li>
-            </ul>
-          </div>
-          <div class="doing">
-            <h3><span class="sym" aria-hidden="true">◐</span>In progress</h3>
-            <ul>
-              <li>One spoken request travelling the whole loop on Ghost Desktop: speech, partial words, Jev, the screen map and the compositor.</li>
-              <li>The proof of concept: working on Ghost itself in T3 Code by voice, from inside Ghost Desktop (<a href={issue(258)}>#258</a>).</li>
-              <li>The installable Debian package.</li>
-            </ul>
-          </div>
-          <div class="later">
-            <h3><span class="sym" aria-hidden="true">○</span>Planned</h3>
-            <ul>
-              <li>Using Ghost Desktop as the daily desktop on the development workstation.</li>
-              <li>
-                Ten scenarios taken from public Skydive demonstrations, passed by voice. Today's score is
-                <a href={bench("skydive-parity")}>2.9% on a simulated baseline</a>, not on a real desktop.
-              </li>
-              <li>Memory across sessions, fed by live actions.</li>
-              <li>A full day with zero keyboard and mouse events.</li>
-            </ul>
-          </div>
-        </div>
-        <p class="muted">
-          Not shown yet: any of this with a live microphone and real monitors, GPU load, and Jev on real screens instead of
-          generated ones. The plan and milestones are in the <a href={blob("docs/design/ghost-north-star.md")}>north star</a>.
-        </p>
-      </div>
-    </section>
-
-    <section aria-labelledby="req-title">
-      <div class="wrap narrow">
-        <h2 id="req-title">Requirements</h2>
-        <ul class="plain">
-          <li>Ubuntu 26.04 on a 64-bit Intel or AMD computer (amd64), with GDM as the login screen.</li>
-          <li>A microphone, and speakers or a headset. Ghost talks back.</li>
-          <li>About 2.9 GB of disk for the speech models, downloaded once.</li>
-          <li>A TypeSafe API key for Jev, the decision engine. Ghost keeps it in its own encrypted vault.</li>
-          <li>
-            No graphics card is needed. The measurements above were taken on an Intel Core i5-11600K with integrated
-            graphics (<a href={bench("desktop-access")}>workstation details</a>).
-          </li>
-        </ul>
-        <p>Ubuntu's own GNOME desktop stays installed. You choose between Ghost and Ubuntu at each login.</p>
       </div>
     </section>
 
@@ -370,23 +182,38 @@ const say: { title: string; id: string; lines: string[] }[] = [
         <h2 id="install-title">Install</h2>
         <div class="cols">
           <div>
-            <h3>The package <span class="muted">(coming, not released)</span></h3>
-            <p class="note">There is no Ghost Desktop release yet. These steps are how it will work once one exists.</p>
-            <pre><code>sudo apt install ./ghost-desktop_&lt;version&gt;_amd64.deb ./heka-ghost-desktop_&lt;version&gt;_amd64.deb</code></pre>
-            <p>Log out. At the login screen, select your account, open the gear menu, choose <strong>Ghost Desktop</strong> and sign in.</p>
+            <h3>Download a release</h3>
+            <p>
+              Ghost ships as a <code>.deb</code> package for Ubuntu 24.04, Ubuntu 26.04, and Debian 13, and as an
+              x86-64 AppImage for Arch, Fedora, and other Linux distributions.
+            </p>
+            <p>
+              <a class="button" href={RELEASES}>Download from GitHub Releases</a>
+            </p>
+            <pre><code>sudo apt install ./heka-ghost-desktop_&lt;version&gt;_amd64.deb</code></pre>
+            <p>
+              <strong>Optional GNOME Shell helper (GNOME 48–50):</strong> enables instant native UTF-8
+              <code>CommitText</code> insertion and exact caret anchoring on Wayland. From a checkout:
+            </p>
+            <pre><code>apps/desktop/gnome-shell/install.sh
+# log out and back in on Wayland, then:
+gnome-extensions enable ghost-desktop@heka.dev</code></pre>
+            <p class="muted">
+              Ghost downloads Parakeet TDT 0.6B v3 (~2.5 GB) once on first run. Remove everything cleanly any time with
+              <code>ghostd uninstall</code>.
+            </p>
           </div>
           <div>
-            <h3>From source today</h3>
-            <p>From a checkout of the repository on Ubuntu 26.04:</p>
-            <pre><code>make ghost-session-install GHOST_SESSION_ARGS=--dry-run
-make ghost-session-system
-make ghost-session-install
-make ghost-session-check</code></pre>
+            <h3>Or hand this to your coding agent</h3>
             <p>
-              The first command prints the commands that need root. The last starts the session headless and checks it.
-              Then log out, choose <strong>Ghost Desktop</strong> in the gear menu and sign in. To go back, choose
-              <strong>Ubuntu</strong>; <code>make ghost-session-uninstall</code> removes it.
-              <a href={blob("docs/ghost-desktop-session.md")}>Full instructions</a>.
+              Paste this into Claude Code, Codex, or Cursor. It reads
+              <a href="/agents.md"><code>https://heyghost.app/agents.md</code></a> — the same step-by-step guide kept
+              in the repository — verifies SHA-256 checksums, and asks before touching anything.
+            </p>
+            <pre class="prompt"><code>{promptText}</code></pre>
+            <p class="muted">
+              Read the full guide directly at <a href="/agents.md">/agents.md</a> or on GitHub in
+              <a href={blob("docs/agent-setup.md")}>docs/agent-setup.md</a>.
             </p>
           </div>
         </div>
@@ -395,77 +222,45 @@ make ghost-session-check</code></pre>
 
     <section id="privacy" aria-labelledby="privacy-title">
       <div class="wrap narrow">
-        <h2 id="privacy-title">Privacy</h2>
+        <h2 id="privacy-title">Privacy &amp; safety</h2>
         <ul class="plain">
           <li>
-            <strong>Before you say its name, nothing leaves your machine.</strong> Ghost listens for “Hey Ghost” with speech
-            models on your computer. What it hears without its name is thrown away, not stored.
-          </li>
-          <li><strong>Speech is recognised on your machine.</strong> Ghost does not send your audio anywhere.</li>
-          <li>
-            <strong>The decision engine sees only what a decision needs.</strong> After you address Ghost, the words of a
-            request and small crops of the screen go to Jev, through TypeSafe's API, to answer one question at a time.
-            A field that an app marks as a password or PIN is masked before Ghost reads the screen and is never sent.
-            For a field the app does not mark, Ghost goes by how it looks, and in our tests that missed about one
-            secret in ten, so treat an unmasked secret visible near what you ask about as something that may be sent.
+            <strong>Microphone closed at rest.</strong> There is no always-on wake word. PipeWire capture opens only
+            while you actively dictate and closes immediately when you stop or cancel.
           </li>
           <li>
-            <strong>Coding agents get what you tell them.</strong> Words you address to a thread in T3 Code go to that
-            thread, and from there to the model you set up in T3 Code.
+            <strong>100% local speech recognition.</strong> Silero VAD and Parakeet TDT 0.6B v3 run locally on your
+            machine via ONNX Runtime. Zero audio is ever saved to disk or transmitted anywhere.
           </li>
           <li>
-            <strong>Memory stays on your machine.</strong> What Ghost did, what worked and the names you gave things are kept
-            locally, never offered to other tools. Passwords and protected fields are never kept. “Forget that” and “forget
-            everything about …” work by voice.
+            <strong>Password and PIN fields are strictly refused.</strong> Ghost checks both AT-SPI2
+            (<code>PASSWORD_TEXT</code>) and GNOME Shell Clutter/IBus (<code>PASSWORD</code>, <code>PIN</code>,
+            <code>hidden-text</code>, <code>sensitive-data</code>) guards — protected fields are never typed into, never
+            copied to your clipboard, and never saved to History.
           </li>
           <li>
-            <strong>Passwords live in Ghost's vault</strong>, encrypted, with its key in your login keyring. They are never
-            shown, logged or sent to a model.
+            <strong>Text-only History you control.</strong> Past dictations are stored locally as <code>0600</code>
+            JSON with configurable retention (<strong>Off</strong>, <strong>7 days</strong>, <strong>30 days</strong>,
+            <strong>Forever</strong>). When History is Off, zero dictated words ever touch disk.
           </li>
           <li>
-            <strong>Error reports</strong> from released builds carry no words, audio or screen content, and you can turn
-            them off.
+            <strong>Encrypted vault &amp; clean uninstall.</strong> Optional OpenRouter keys and Wayland typing restore
+            tokens live in Ghost’s encrypted vault keyed in your desktop Secret Service keyring. Released builds send
+            scrubbed opt-out crash reports with zero words or audio, and <code>ghostd uninstall</code> removes Ghost
+            cleanly in one command.
           </li>
         </ul>
       </div>
     </section>
 
-    <section id="compare" aria-labelledby="compare-title">
-      <div class="wrap">
-        <h2 id="compare-title">How it compares</h2>
-        <p class="narrow">
-          OpenAI's Skydive, launched on 14 December 2026, lets a hosted model watch and work a Mac. Ghost Desktop has no
-          connection to OpenAI. The facts about Skydive come from OpenAI's own pages, collected in
-          <a href={blob("docs/research/skydive-for-linux.md")}>Ghost's Skydive research</a>.
-        </p>
-        <div class="table">
-          <table>
-            <caption>Ghost Desktop and Skydive</caption>
-            <thead>
-              <tr><th scope="col"></th><th scope="col">Ghost Desktop</th><th scope="col">Skydive</th></tr>
-            </thead>
-            <tbody>
-              <tr><th scope="row">Runs on</th><td>Linux only (Ubuntu 26.04)</td><td>macOS 26 and later; Windows announced</td></tr>
-              <tr><th scope="row">State</th><td>In development, not released</td><td>Released</td></tr>
-              <tr><th scope="row">How you steer it</th><td>Voice only</td><td>Voice or typing</td></tr>
-              <tr><th scope="row">Speech</th><td>Recognised on your machine</td><td>Streamed to OpenAI's hosted model</td></tr>
-              <tr><th scope="row">The screen</th><td>Read on your machine; small crops sent to Jev for one decision at a time</td><td>Continuous video of the desktop streamed to OpenAI's hosted model</td></tr>
-              <tr><th scope="row">Usage limits</th><td>None of its own; Jev is billed per call to your TypeSafe key</td><td>Drawn from a ChatGPT Pro or Business allowance</td></tr>
-              <tr><th scope="row">Source</th><td>Open source, MIT</td><td>Closed</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="links-title">
+    <section aria-labelledby="docs-title">
       <div class="wrap narrow">
-        <h2 id="links-title">Follow along</h2>
+        <h2 id="docs-title">Documentation</h2>
         <ul class="plain">
-          <li><a href={REPO}>The repository on GitHub</a>: the code, the design documents and the measurements.</li>
-          <li><a href={`${REPO}/issues`}>Issues</a>, including <a href={issue(216)}>the hands-free desktop epic</a> and <a href={issue(258)}>the proof-of-concept release</a>.</li>
-          <li><a href={blob("docs/design/ghost-north-star.md")}>The north star</a>: what is decided and the milestones.</li>
-          <li><a href={`${REPO}/tree/main/docs/benchmarks`}>Benchmarks</a>: every number on this page, with how it was measured.</li>
+          <li><a href={blob("README.md")}>README</a> — quick start, architecture overview, and building from source.</li>
+          <li><a href={blob("docs/dictation.md")}>Dictation guide</a> — hotkeys, GNOME Shell helper, delivery priority, Tidy, snippets, and privacy.</li>
+          <li><a href={blob("docs/architecture.md")}>Architecture</a> — Rust workspace crates, daemon lifecycle, and Tauri shell.</li>
+          <li><a href={blob("docs/agent-setup.md")}>Agent setup guide</a> — verifiable install steps served at <a href="/agents.md">/agents.md</a>.</li>
         </ul>
       </div>
     </section>
@@ -473,14 +268,16 @@ make ghost-session-check</code></pre>
 
   <footer>
     <div class="wrap">
-      <a class="home" href="/" aria-label="Ghost Desktop, home"><Wordmark use="top" /></a>
+      <a class="home" href="/" aria-label="Ghost, home"><Wordmark use="top" /></a>
       <p>
-        An independent, open source project under the <a href={blob("LICENSE")}>MIT licence</a>. Not affiliated with
-        OpenAI, TypeSafe or the Sway project. No cookies, no analytics, nothing loaded from anyone else.
+        An independent, open source project under the <a href={blob("LICENSE")}>MIT licence</a>. No cookies, no
+        analytics, no client-side scripts, nothing loaded from third parties.
       </p>
       <ul>
         <li><a href={REPO}>GitHub</a></li>
+        <li><a href={RELEASES}>Releases</a></li>
         <li><a href={`${REPO}/issues`}>Issues</a></li>
+        <li><a href="/agents.md">agents.md</a></li>
         <li><a href="/llms.txt">llms.txt</a></li>
       </ul>
     </div>

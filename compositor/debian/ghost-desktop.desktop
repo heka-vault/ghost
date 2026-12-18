@@ -1,7 +1,0 @@
-[Desktop Entry]
-Name=Ghost Desktop
-Comment=The Ghost voice desktop
-Exec=/usr/lib/ghost-desktop/bin/ghost-session
-TryExec=/usr/lib/ghost-desktop/bin/ghost-session
-Type=Application
-DesktopNames=Ghost

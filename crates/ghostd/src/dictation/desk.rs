@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::StreamExt;
 use ghost_api::dictation::{
-    DICTIONARY_MAX, DictationEscape, DictationInto, DictationKeyBody, DictationKeyPort,
-    DictationKeyState, DictationKeyView, DictationLiveView, DictationReason, DictationState,
-    DictationTerm, DictationTyping, SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
+    ClipboardMode, DICTIONARY_MAX, DictationEscape, DictationKeyBody, DictationKeyPort,
+    DictationKeyState, DictationKeyView, DictationLiveView, DictationReason, DictationSnippet,
+    DictationState, DictationTerm, DictationTyping, HistoryRetention, PerAppStyles,
+    SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
 };
 use ghost_core::connection::{CLAUDE_CODE, ModelConnection, Target};
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,8 @@ use crate::daemon::{Daemon, lock};
 /// The setting's key in the store.
 pub const SETTING: &str = "dictation_key";
 /// Typing's restore token in the vault.
-pub use ghost_desktop_platform::portal::TYPING_TOKEN;
+/// Typing's restore token in the vault.
+pub const TYPING_TOKEN: &str = "GHOST_DICTATION_TYPING";
 /// The one-time note that the key exists (it leads to Settings › Sound).
 pub const INTRO_KEY: &str = "dictation:key";
 pub const INTRO: &str = "You can dictate by holding a key: Ghost types what you say where your \
@@ -72,13 +74,19 @@ pub struct Choice {
     /// How much the tidy may change, 0 (pure dictation) to 100 (rewrite freely); None is
     /// [`review::DEFAULT_LEVEL`] (2026-12-01).
     pub tidy_level: Option<u8>,
-    /// Where the key's words go; None is where the cursor is.
-    pub into: Option<DictationInto>,
     /// The words Ghost should know, for the tidy ([`dictionary_ok`] keeps them in bounds).
     pub dictionary: Vec<DictationTerm>,
     /// Escape may stop a dictation: GNOME's dialog answered yes (true) or no (false); None is
     /// not asked yet.
     pub escape: Option<bool>,
+    /// Clipboard copy policy (`on_fallback`, `always`, `never`).
+    pub clipboard_mode: ClipboardMode,
+    /// Text-only history retention (`off`, `days7`, `days30`, `forever`).
+    pub history_retention: HistoryRetention,
+    /// Deterministic voice snippets.
+    pub snippets: Vec<DictationSnippet>,
+    /// Per-app tidy style buckets and overrides.
+    pub styles: PerAppStyles,
 }
 
 impl Default for Choice {
@@ -90,9 +98,12 @@ impl Default for Choice {
             tidy_model: None,
             tidy_alias: None,
             tidy_level: None,
-            into: None,
             dictionary: Vec::new(),
             escape: None,
+            clipboard_mode: ClipboardMode::default(),
+            history_retention: HistoryRetention::default(),
+            snippets: Vec::new(),
+            styles: PerAppStyles::default(),
         }
     }
 }
@@ -109,11 +120,6 @@ impl Choice {
         }
     }
 
-    /// Where the key's words go.
-    pub fn dictate_into(&self) -> DictationInto {
-        self.into.unwrap_or_default()
-    }
-
     /// The tidy level, 0 to 100.
     pub fn level(&self) -> u8 {
         self.tidy_level.unwrap_or(review::DEFAULT_LEVEL).min(100)
@@ -125,11 +131,20 @@ impl Choice {
         if let Some(l) = body.tidy_level {
             self.tidy_level = Some(l.min(100));
         }
-        if let Some(into) = body.into {
-            self.into = Some(into);
-        }
         if let Some(d) = &body.dictionary {
             self.dictionary = dictionary_ok(d);
+        }
+        if let Some(mode) = body.clipboard_mode {
+            self.clipboard_mode = mode;
+        }
+        if let Some(ret) = body.history_retention {
+            self.history_retention = ret;
+        }
+        if let Some(snips) = &body.snippets {
+            self.snippets = super::snippets::snippets_ok(snips);
+        }
+        if let Some(styles) = &body.styles {
+            self.styles = super::styles::styles_ok(styles);
         }
         if let Some(t) = body.tidy {
             if !t {
@@ -246,20 +261,21 @@ pub fn tidy_target(
     }
 }
 
-/// Ghost's own model for the tidy: the fast one when set, else the main one; None when the
-/// connection isn't set up.
-fn ghost_target(
-    voice: &ghost_voice::config::VoiceSettings,
-    env: &HashMap<String, String>,
-) -> Option<Target> {
-    if !voice.llm_problems(Some(env)).is_empty() {
+/// Ghost's own model for the tidy when configured via `GHOST_LLM_*` in `env`.
+fn ghost_target(env: &HashMap<String, String>) -> Option<Target> {
+    let conn = ModelConnection::from_env(env);
+    let target = conn.target(env);
+    if target.model.is_empty() {
         return None;
     }
-    Some(
-        voice
-            .llm_fast_target(Some(env))
-            .unwrap_or_else(|| voice.llm_target(Some(env))),
-    )
+    if target.provider == CLAUDE_CODE
+        || !target.api_key.is_empty()
+        || matches!(target.provider.as_str(), "ollama" | "lmstudio")
+    {
+        Some(target)
+    } else {
+        None
+    }
 }
 
 /// The password that turns the tidy to OpenRouter (ADR 0078): the same one OpenRouter's
@@ -365,12 +381,8 @@ impl KeyDesk {
         })
     }
 
-    fn items(&self) -> Option<ghost_core::waiting::Items> {
-        let d = self.d.upgrade()?;
-        d.late
-            .store
-            .get()
-            .map(|s| ghost_core::waiting::Items::new(s.clone()))
+    fn choice_path(&self) -> Option<PathBuf> {
+        Some(self.d.upgrade()?.cfg().dictation_choice_path())
     }
 
     /// Read the operator's choice and, when the key is on, bind it quietly. At the daemon's
@@ -378,8 +390,8 @@ impl KeyDesk {
     pub async fn start(self: &Arc<Self>) {
         SinkMute::recover();
         let mut choice = self
-            .items()
-            .and_then(|i| i.setting(SETTING).ok().flatten())
+            .choice_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<Choice>(&s).ok())
             .unwrap_or_default();
         // GNOME 50 lists no shortcuts on an unbound portal session, even
@@ -393,10 +405,32 @@ impl KeyDesk {
             choice.escape = Some(true);
         }
         let on = choice.on;
+        let retention = choice.history_retention;
         *lock(&self.choice) = choice;
+        if let Some(d) = self.d.upgrade() {
+            d.dictation_history().set_retention(retention);
+        }
         if on {
             let me = self.clone();
-            tokio::spawn(async move { me.enable(false).await });
+            tokio::spawn(async move {
+                for delay in [
+                    Duration::ZERO,
+                    Duration::from_secs(2),
+                    Duration::from_secs(5),
+                    Duration::from_secs(10),
+                ] {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    if !me.choice().on {
+                        return;
+                    }
+                    me.enable(false).await;
+                    if lock(&me.status).state != DictationKeyState::Failed {
+                        return;
+                    }
+                }
+            });
         }
     }
 
@@ -405,7 +439,6 @@ impl KeyDesk {
     }
 
     /// The one-time note: while the switch is off, on a desktop not known to lack the portal.
-    /// Dismissed on the waiting list like any note.
     pub fn intro_note(&self) -> Option<String> {
         let off = !self.choice().on;
         let possible = lock(&self.status).state != DictationKeyState::Unavailable;
@@ -414,9 +447,8 @@ impl KeyDesk {
 
     fn save(&self, choice: Choice) {
         *lock(&self.choice) = choice.clone();
-        if let Some(i) = self.items()
-            && let Ok(s) = serde_json::to_string(&choice)
-            && let Err(e) = i.set_setting(SETTING, &s)
+        if let Some(path) = self.choice_path()
+            && let Err(e) = super::history::write_0600_json(&path, &choice)
         {
             warn!("dictation key: the choice could not be kept ({e})");
         }
@@ -455,7 +487,7 @@ impl KeyDesk {
             if st.typing != DictationTyping::Refused && st.typing != DictationTyping::Unavailable {
                 st.typing = DictationTyping::Allowed;
             }
-        } else if asking && self.choice().dictate_into() == DictationInto::Cursor {
+        } else if asking {
             // Only a no at the dialog is a refusal; a dialog left unanswered, or a failure,
             // leaves it unasked, and GNOME asks again at the first typing.
             let _guard = self.typing_grant.lock().await;
@@ -747,9 +779,8 @@ impl KeyDesk {
     /// The provider the tidy's words go to, by the operator's choice; None when it is off or
     /// has nothing to go to.
     fn tidy_with(&self, choice: &Choice, env: &HashMap<String, String>) -> Option<String> {
-        let d = self.d.upgrade()?;
-        let voice = d.voice();
-        let target = tidy_target(choice, env, || ghost_target(&voice, env))?;
+        let _d = self.d.upgrade()?;
+        let target = tidy_target(choice, env, || ghost_target(env))?;
         Some(
             ghost_core::connection::provider(&target.provider)
                 .map(|p| p.title.to_string())
@@ -783,7 +814,7 @@ impl KeyDesk {
             }),
         };
         let subscription = on_claude_code
-            || ghost_core::subscriptions::which(ghost_core::other_tools::program::BINARY, &env)
+            || ghost_core::other_tools::which(ghost_core::other_tools::program::BINARY, &env)
                 .is_some();
         let tidy_with = self.tidy_with(&choice, &env);
         let escape = self.escape_state();
@@ -802,29 +833,44 @@ impl KeyDesk {
             openrouter,
             subscription,
             tidy_level: choice.level(),
-            into: choice.dictate_into(),
             dictionary: choice.dictionary.clone(),
             escape,
+            clipboard_mode: choice.clipboard_mode,
+            history_retention: choice.history_retention,
+            snippets: choice.snippets.clone(),
+            styles: choice.styles.clone(),
         }
     }
 
     pub async fn set(self: &Arc<Self>, body: DictationKeyBody) -> DictationKeyView {
         let mut choice = self.choice();
+        let prev_retention = choice.history_retention;
         choice.apply(&body);
         let turned = body.on.filter(|&on| on != choice.on);
         if let Some(on) = body.on {
             choice.on = on;
         }
+        let next_retention = choice.history_retention;
         self.save(choice);
-        match turned {
-            Some(true) => self.enable(true).await,
-            Some(false) => self.disable().await,
-            None => {}
+        if next_retention != prev_retention
+            && let Some(d) = self.d.upgrade()
+        {
+            d.dictation_history().set_retention(next_retention);
+        }
+        let needs_enable =
+            body.on == Some(true) && (turned == Some(true) || self.bound.lock().await.is_none());
+        if needs_enable {
+            self.enable(true).await;
+        } else if turned == Some(false) {
+            self.disable().await;
         }
         self.view()
     }
 
-    pub async fn change(&self) -> DictationKeyView {
+    pub async fn change(self: &Arc<Self>) -> DictationKeyView {
+        if self.choice().on && self.bound.lock().await.is_none() {
+            self.enable(true).await;
+        }
         let configured = {
             let b = self.bound.lock().await;
             match b.as_ref() {
@@ -1235,7 +1281,7 @@ impl ModelReviewer {
         let choice = self.desk.upgrade()?.choice();
         let d = self.d.upgrade()?;
         let env = d.env();
-        let target = tidy_target(&choice, &env, || ghost_target(&d.voice(), &env))?;
+        let target = tidy_target(&choice, &env, || ghost_target(&env))?;
         Some((target, env))
     }
 }
@@ -1289,7 +1335,7 @@ impl Live for DeskLive {
     fn available(&self) -> bool {
         self.0
             .upgrade()
-            .is_some_and(|d| d.state.has_dictation_composer())
+            .is_some_and(|d| d.state.has_dictation_live())
     }
 
     fn show(&self, view: DictationLiveView) {
@@ -1648,32 +1694,19 @@ mod tests {
                 tidy_model: None,
                 tidy_alias: None,
                 tidy_level: None,
-                into: None,
                 dictionary: Vec::new(),
                 escape: None,
+                clipboard_mode: ClipboardMode::OnFallback,
+                history_retention: HistoryRetention::Days7,
+                snippets: Vec::new(),
+                styles: PerAppStyles::default(),
             }
         );
         let old: Choice = serde_json::from_str("{}").unwrap();
         assert_eq!(old, Choice::default());
         let before: Choice = serde_json::from_str(r#"{"on":true,"tidy":false}"#).unwrap();
         assert_eq!(before.tidy_model, None);
-        // The words go where the cursor is until the operator chooses Ghost's window.
-
-        let mut c = Choice::default();
-        assert_eq!(c.dictate_into(), DictationInto::Cursor);
-        c.apply(&DictationKeyBody {
-            into: Some(DictationInto::Ghost),
-            ..DictationKeyBody::default()
-        });
-        assert_eq!(c.dictate_into(), DictationInto::Ghost);
-        // A change that doesn't name it keeps it, and an older choice reads as the cursor.
-        c.apply(&DictationKeyBody {
-            tidy_level: Some(50),
-            ..DictationKeyBody::default()
-        });
-        assert_eq!(c.dictate_into(), DictationInto::Ghost);
         let old: Choice = serde_json::from_str(r#"{"on":true,"tidy":true}"#).unwrap();
-        assert_eq!(old.dictate_into(), DictationInto::Cursor);
         assert!(old.dictionary.is_empty());
 
         // The tidy level is polished until set, and kept within 100.
@@ -1951,11 +1984,8 @@ mod tests {
         }
         let vault = Arc::new(ghost_core::passwords::Passwords::new(vault_path, ring));
         assert_eq!(vault.open(), !locked);
-        let d = Arc::try_unwrap(crate::daemon::tests::daemon(tmp))
-            .ok()
-            .expect("one daemon reference")
-            .with_passwords(vault.clone());
-        let d = Arc::new(d);
+        let d = crate::daemon::tests::daemon(tmp);
+        d.attach_passwords(vault.clone());
         let desk = d.dictation_key();
         (d, desk, vault)
     }
@@ -1984,7 +2014,6 @@ mod tests {
         assert_eq!(view.state, DictationKeyState::Off);
         assert_eq!(view.key, None);
         assert_eq!(view.escape, DictationEscape::Unknown);
-        assert_eq!(view.into, DictationInto::Cursor);
 
         // Once ready, asking again is a no-op and opens no second dialog.
         desk.ask_typing_with(|_| async {
@@ -2000,29 +2029,6 @@ mod tests {
         assert_eq!(view.state, DictationKeyState::Off);
         assert_eq!(view.typing, DictationTyping::Allowed);
         assert!(desk.typing_ready());
-
-        // Where the words go stays separate from the permission to type them.
-        let tmp = tempfile::tempdir().unwrap();
-        let (_d, desk, _vault) = desk_with_vault(tmp.path(), false);
-        let v = desk
-            .set(DictationKeyBody {
-                into: Some(DictationInto::Ghost),
-                ..DictationKeyBody::default()
-            })
-            .await;
-        assert_eq!(v.into, DictationInto::Ghost);
-        assert_eq!(v.typing, DictationTyping::Unknown);
-        assert!(!v.on);
-
-        let v = desk
-            .set(DictationKeyBody {
-                into: Some(DictationInto::Cursor),
-                ..DictationKeyBody::default()
-            })
-            .await;
-        assert_eq!(v.into, DictationInto::Cursor);
-        assert_eq!(v.typing, DictationTyping::Unknown);
-        assert!(!v.on);
     }
 
     #[tokio::test]

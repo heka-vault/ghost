@@ -5,9 +5,9 @@
  * helper. In a browser (the mock) `&floating=on|off|refused` (off by default),
  * `&bubble=on|off` (on by default), `&capture=yes` and `&while_shared=hide|show|ask` stand in.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import type { Sharing } from "../floating/scene";
+import type { Sharing } from "../floating/shell";
 import { inTauri } from "../transport";
 import { watchShell } from "../floating/watchShell";
 
@@ -88,34 +88,6 @@ function mockStatus(): FloatingStatus {
     ],
     helper: false,
   };
-}
-
-/** The first run's wake beat is open: the surface comes forward over the window (`floating_first_meeting`). */
-export async function setFirstMeeting(on: boolean): Promise<void> {
-  if (!inTauri) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("floating_first_meeting", { on }).catch(() => undefined);
-}
-
-/** Ghost came forward over the desktop (the surface told the shell): for the first run. */
-export function useFloatingForward(onForward: () => void): void {
-  const cb = useRef(onForward);
-  cb.current = onForward;
-  useEffect(() => {
-    if (!inTauri) return;
-    let live = true;
-    let stop: (() => void) | null = null;
-    void (async () => {
-      const { listen } = await import("@tauri-apps/api/event");
-      const un = await listen("ghost://floating-forward", () => cb.current());
-      if (live) stop = un;
-      else un();
-    })();
-    return () => {
-      live = false;
-      stop?.();
-    };
-  }, []);
 }
 
 export function useFloating(): { status: FloatingStatus | null; set: (s: FloatingSettings) => Promise<void>; error: string | null } {

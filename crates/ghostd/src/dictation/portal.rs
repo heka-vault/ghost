@@ -33,7 +33,8 @@ const SESSION: &str = "org.freedesktop.portal.Session";
 const REGISTRY: &str = "org.freedesktop.host.portal.Registry";
 
 /// The app id the portals know Ghost by: the installed `.desktop` file's name.
-pub use ghost_desktop_platform::portal::APP_ID;
+/// The app id the portals know Ghost by: the installed `.desktop` file's name.
+pub const APP_ID: &str = "heka-ghost-desktop";
 /// The one shortcut Ghost binds.
 pub const SHORTCUT: &str = "dictate";
 /// What GNOME's dialog and Settings › Keyboard call it.
@@ -126,13 +127,18 @@ pub struct Shortcuts {
 
 impl Portal {
     /// Connect and register Ghost's app id. A portal without the registry (older than 1.19)
-    /// is used as it is: it names the app by the process.
+    /// is used as it is: it names the app by the process. Transient D-Bus failures or timeouts
+    /// are returned so startup/retry can reconnect cleanly once the portal finishes starting.
     pub async fn connect() -> Result<Self, PortalError> {
         let conn = Connection::session()
             .await
             .map_err(|_| PortalError::Unavailable)?;
-        if Self::register(&conn, APP_ID).await.is_err() {
-            tracing::info!("dictation: the portal has no app registry; it names Ghost itself");
+        match Self::register(&conn, APP_ID).await {
+            Ok(()) => {}
+            Err(PortalError::Unavailable) => {
+                tracing::info!("dictation: the portal has no app registry; it names Ghost itself");
+            }
+            Err(e) => return Err(e),
         }
         Ok(Self {
             conn,
@@ -156,14 +162,18 @@ impl Portal {
 
     async fn register(conn: &Connection, app_id: &str) -> Result<(), PortalError> {
         let none: HashMap<&str, Value> = HashMap::new();
-        conn.call_method(
-            Some(DEST),
-            PATH,
-            Some(REGISTRY),
-            "Register",
-            &(app_id, none),
+        tokio::time::timeout(
+            QUIET_WAIT,
+            conn.call_method(
+                Some(DEST),
+                PATH,
+                Some(REGISTRY),
+                "Register",
+                &(app_id, none),
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| PortalError::Failed("timeout"))??;
         Ok(())
     }
 

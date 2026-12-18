@@ -1,9 +1,8 @@
 ---
 /**
- * Every page's head: the title, the description, the card a link unfurls into (a still of the
- * Ghost Desktop test session, `public/og-desktop.jpg`), the icons from the mark. Fonts are
- * self-hosted (fontsource); nothing on the site is fetched from anyone else, there are no
- * cookies, no analytics and no script.
+ * Every page's head: title, description, Open Graph card (`public/og.jpg`), and icons from the
+ * Ghost mark. Fonts are self-hosted via fontsource; nothing on the site is fetched from third
+ * parties, and there are no cookies, no analytics, and no client-side scripts.
  */
 import "@fontsource-variable/inter/opsz.css";
 import "@fontsource-variable/jetbrains-mono";
@@ -16,9 +15,9 @@ interface Props {
 }
 const { title, description } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
-const og = new URL("/og-desktop.jpg", Astro.site);
+const og = new URL("/og.jpg", Astro.site);
 const ogAlt =
-  "The Ghost Desktop in a test session: a browser, a terminal and the Files app, with Ghost's numbers 1 to 3 on three folders and an arrow pointing at a notes file.";
+  "Ghost: 100% local dictation for Linux. Hold one key, speak naturally, inserted at your cursor.";
 ---
 
 <!doctype html>
@@ -39,7 +38,7 @@ const ogAlt =
     <link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin />
 
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Ghost Desktop" />
+    <meta property="og:site_name" content="Ghost" />
     <meta property="og:url" content={canonical} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
