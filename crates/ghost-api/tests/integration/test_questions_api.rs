@@ -2,11 +2,9 @@
 //! in the operator's words or with a choice (route `desktop`), declined; a change waiting
 //! for a yes is the question Yes or No, and Yes is the same Confirm as ever. A temp store.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::{World, pend};
+use crate::common::{World, pend};
 use ghost_core::questions::{Ask, Questions};
 use ghost_core::waiting::{Items, WaitingList};
 use serde_json::{Value, json};

@@ -2,9 +2,7 @@
 //! session, and what one call returned, kept in memory for the live session's last
 //! calls, redacted and cut. A temp store.
 
-mod common;
-
-use common::World;
+use crate::common::World;
 use ghost_api::Phase;
 use ghost_core::store::ActivityRow;
 use serde_json::json;

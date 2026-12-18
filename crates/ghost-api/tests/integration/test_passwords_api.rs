@@ -1,12 +1,10 @@
 //! The Passwords page's routes (ADR 0036): names and metadata out, values only in. A fake
 //! keyring and temp files throughout.
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use common::{FakeApps, World, by};
+use crate::common::{FakeApps, World, by};
 use ghost_core::apps::AppSpec;
 use ghost_core::envfile::read_env;
 use serde_json::{Value, json};

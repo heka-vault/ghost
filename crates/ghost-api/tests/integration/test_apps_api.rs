@@ -1,12 +1,12 @@
 //! The apps routes (ADR 0034): what is connected and what each tool may do, the catalog,
 //! connecting and disconnecting, and the permissions. No network: connecting is stubbed.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 
+use crate::common::{FakeApps, World, by};
 use async_trait::async_trait;
-use common::{FakeApps, World, by};
 use ghost_core::apps::{AppSpec, ToolInfo, load_apps};
 use ghost_core::catalog::{Catalog, CatalogOptions, Fetch, FetchError};
 use ghost_core::levels::Autonomy;

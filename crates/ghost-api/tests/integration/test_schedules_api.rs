@@ -2,12 +2,10 @@
 //! pause, resume, remove, run now, and what a schedule's runs said. The runner is a fake
 //! that answers at once; no model is reached.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
+use crate::common::World;
 use async_trait::async_trait;
-use common::World;
 use ghost_core::schedules::jobs::AgentState;
 use ghost_core::schedules::{
     AgentRunner, Ended, Jobs, RunOutcome, RunRequest, Scheduler, SchedulerParts,

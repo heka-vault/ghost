@@ -2,13 +2,13 @@
 //! Password that goes live, the model list, Test connection and OpenRouter's sign-in. No
 //! key ever comes back out.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeModelNet, FakeSignIns, World, by};
+use crate::common::{FakeModelNet, FakeSignIns, World, by};
 use ghost_api::controller::ModelCheckRun;
 use ghost_core::connection::{ConnectionError, ModelOption};
 use ghost_core::passwords::{MemoryKeyring, Passwords};

@@ -1,9 +1,7 @@
 //! Agent routes (ADR 0014, ADR 0035): registry, edits through the gate, switch and compact
 //! delegated to the daemon, voices and samples, retire and rehire.
 
-mod common;
-
-use common::{World, strings};
+use crate::common::{World, strings};
 use ghost_api::Phase;
 use ghost_core::conversations::Role;
 use serde_json::{Value, json};

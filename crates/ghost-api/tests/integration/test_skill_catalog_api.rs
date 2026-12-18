@@ -1,13 +1,13 @@
 //! `/skill-catalog` (#35): search skills.sh, preview a skill from GitHub, install it
 //! through the gate, check for and preview an update. The network is a small fake.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use common::World;
+use crate::common::World;
 use ghost_core::skill_catalog::{Entry, SkillCatalog, blob_hash, folder_hash};
 use ghost_core::skills::{SOURCE, Skills, SkillsFrontMatter};
 use serde_json::json;

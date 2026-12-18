@@ -2,9 +2,9 @@
 //! offer on a waiting change, the click that writes one rule, and taking it back out.
 //! The world's policy.toml is in a temp folder; never the operator's.
 
-mod common;
+use crate::common;
 
-use common::{World, pend};
+use crate::common::{World, pend};
 use ghost_core::gate::Request as GateRequest;
 use ghost_core::policy::AutonomyPolicy;
 use serde_json::{Value, json};

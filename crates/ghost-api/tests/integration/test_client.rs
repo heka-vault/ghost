@@ -1,11 +1,9 @@
 //! `GhostClient` over the socket: what `ghostd status|wake|say|sleep` do, against the
 //! real server on a temporary socket.
 
-mod common;
-
 use std::time::Duration;
 
-use common::World;
+use crate::common::World;
 use ghost_api::{ClientError, GhostClient, Phase};
 use serde_json::json;
 

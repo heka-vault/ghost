@@ -3,10 +3,8 @@
 //! one client per connection, every tool call of a reply, and a reply cut off at the
 //! output cap. Nothing leaves the machine: a local server streams recorded replies.
 
-mod common;
-
-use common::anthropic::{events as reply, text as text_block, tool};
-use common::*;
+use crate::common::anthropic::{events as reply, text as text_block, tool};
+use crate::common::*;
 use ghost_core::connection::Protocol;
 use ghost_llm::{
     CUT_OFF_NOTE, Context, Event, FinishReason, LLM_MAX_TOKENS, LlmError, Message, Options,

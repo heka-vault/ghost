@@ -1,9 +1,7 @@
 //! What the desktop reads from Ghost's folder (ADR 0035): the rules, the outputs, the
 //! watches and webhooks, with no department in any of it.
 
-mod common;
-
-use common::World;
+use crate::common::World;
 use ghost_api::Controller;
 use serde_json::{Value, json};
 

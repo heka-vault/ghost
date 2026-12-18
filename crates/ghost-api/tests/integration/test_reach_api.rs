@@ -1,10 +1,10 @@
 //! How much Ghost read and did (ADR 0060): the calls' counts and sizes totalled over a
 //! stretch of time, the audit read by date, and a call's counts as an event.
 
-mod common;
+use crate::common;
 
+use crate::common::World;
 use chrono::{Duration, Utc};
-use common::World;
 use ghost_core::reach::ReachRow;
 
 fn row(session: &str, agent: &str, app: &str, read: bool, items: u64, bytes: u64) -> ReachRow {
