@@ -79,6 +79,7 @@ fn spoken_requests_travel_the_whole_loop() {
             "GHOST_E2E_DESKTOP_TRACE",
             "GHOST_E2E_KNOW",
             "GHOST_E2E_WAYBAR",
+            "GHOST_E2E_TRANSCRIPT",
         ] {
             keep.extend(["--keep-env".to_owned(), name.to_owned()]);
         }
@@ -409,6 +410,239 @@ impl Jev for Recording {
     }
 }
 
+/// Routes to `FixtureJev` only while the harness is running a synthetic
+/// per-scenario desktop reset (e.g. moving a helper window back to output 1),
+/// so live Jev quota is never spent on harness cleanup.
+struct ResetBypassJev {
+    inner: Arc<dyn Jev>,
+    resetting: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl Jev for ResetBypassJev {
+    async fn ask(&self, state: Value, questions: Map<String, Value>) -> Result<Value, JevError> {
+        if self.resetting.load(std::sync::atomic::Ordering::SeqCst) {
+            return FixtureJev.ask(state, questions).await;
+        }
+        self.inner.ask(state, questions).await
+    }
+
+    fn model(&self) -> &str {
+        self.inner.model()
+    }
+}
+
+fn transcript_mode_enabled() -> bool {
+    std::env::var("GHOST_E2E_TRANSCRIPT")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+enum UtteranceDriver {
+    Audio {
+        speaker: ghost_voice::perf::audio::Voice,
+        mouth: ghost_voice::transport::Mouth,
+    },
+    Transcript {
+        tx: mpsc::Sender<crate::wake::Utterance>,
+    },
+}
+
+impl UtteranceDriver {
+    fn is_transcript(&self) -> bool {
+        matches!(self, Self::Transcript { .. })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UtteranceTimeouts {
+    trace_settle: Duration,
+    endpoint_settle: Duration,
+    spoken_settle: Duration,
+    quiet_timeout: Duration,
+    max_wait: Duration,
+}
+
+impl UtteranceTimeouts {
+    const fn audio() -> Self {
+        Self {
+            trace_settle: Duration::from_millis(350),
+            endpoint_settle: Duration::from_millis(2000),
+            spoken_settle: Duration::from_millis(2000),
+            quiet_timeout: Duration::from_secs(8),
+            max_wait: Duration::from_secs(30),
+        }
+    }
+
+    const fn transcript() -> Self {
+        Self {
+            trace_settle: Duration::from_millis(150),
+            endpoint_settle: Duration::from_millis(250),
+            spoken_settle: Duration::from_millis(400),
+            quiet_timeout: Duration::from_secs(2),
+            max_wait: Duration::from_secs(20),
+        }
+    }
+}
+
+async fn inject_utterance(tx: &mpsc::Sender<crate::wake::Utterance>, words: &str) {
+    let now = Instant::now();
+    let u = crate::wake::Utterance {
+        words: zeroize::Zeroizing::new(words.to_owned()),
+        began: now,
+        endpoint: now,
+        recognized: now,
+    };
+    tx.send(u)
+        .await
+        .expect("seat loop utterance channel closed");
+}
+
+/// Primary monitor output ID from a `Probe::snapshot` (`HEADLESS-1`, or the
+/// output anchored at `(0, 0)`).
+fn primary_output_from_snapshot(snap: &Value) -> Option<u64> {
+    let windows = snap["scene"]["windows"].as_array()?;
+    let outputs: Vec<&Value> = windows
+        .iter()
+        .filter(|w| w["id"].as_u64() == Some(0) && w["output"].as_u64().is_some_and(|o| o > 0))
+        .collect();
+    outputs
+        .iter()
+        .find(|w| w["output_name"].as_str() == Some("HEADLESS-1"))
+        .or_else(|| {
+            outputs
+                .iter()
+                .find(|w| w["x"].as_i64() == Some(0) && w["y"].as_i64() == Some(0))
+        })
+        .or_else(|| outputs.first())
+        .and_then(|w| w["output"].as_u64())
+}
+
+fn snapshot_focused_output(snap: &Value) -> Option<u64> {
+    snap["world"]["focused_output"]
+        .as_u64()
+        .filter(|&id| id > 0)
+}
+
+/// Reset desktop, compositor overlays/marks, coordinator state, and output
+/// focus cleanly to output 1 (`HEADLESS-1`) before a scenario starts so
+/// scenarios within one SwayFX session never inherit another scenario's state.
+#[allow(clippy::too_many_arguments)]
+async fn reset_desktop(
+    scenario_name: &str,
+    reset_coordinator: bool,
+    probe: &mut facts::Probe,
+    reset_stop: &compositor::Stop,
+    inject_tx: &mpsc::Sender<crate::wake::Utterance>,
+    resetting: &std::sync::atomic::AtomicBool,
+    traced: &mut mpsc::UnboundedReceiver<Trace>,
+    spoken: &Spoken,
+    here: &Path,
+) {
+    if reset_coordinator {
+        while traced.try_recv().is_ok() {}
+        let lines_before = spoken.0.lock().unwrap().len();
+        let stop_started = now_ns();
+        sleep(Duration::from_millis(2)).await;
+        inject_utterance(inject_tx, "Ghost, stop.").await;
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        let mut saw_stop = false;
+        let mut saw_resumed = false;
+        while Instant::now() < deadline {
+            if let Ok(t) = traced.try_recv()
+                && trace_belongs_to_step(&t, stop_started)
+                && t.kind == "stop"
+            {
+                saw_stop = true;
+                break;
+            }
+            if spoken.0.lock().unwrap()[lines_before..]
+                .iter()
+                .any(|(_, l)| l.contains("Back."))
+            {
+                saw_resumed = true;
+                break;
+            }
+            sleep(Duration::from_millis(15)).await;
+        }
+        if saw_resumed && !saw_stop {
+            let stop_started = now_ns();
+            sleep(Duration::from_millis(2)).await;
+            inject_utterance(inject_tx, "Ghost, stop.").await;
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            while Instant::now() < deadline {
+                if let Ok(t) = traced.try_recv()
+                    && trace_belongs_to_step(&t, stop_started)
+                    && t.kind == "stop"
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(15)).await;
+            }
+        }
+    }
+
+    // Plain Stop signal (value 1 < SPOKEN_STOP): revokes seat input, cancels
+    // pre-edit, and calls ghost_clear() + ghost_revoke_answers() without
+    // showing a "Stopped" banner.
+    let _ = reset_stop.signal();
+    if !probe.close_all_windows().await {
+        eprintln!("e2e warning: leftover windows remained before {scenario_name}");
+    }
+
+    let snap = probe.snapshot(&Value::Null);
+    if let (Some(primary_id), Some(focused_id)) = (
+        primary_output_from_snapshot(&snap),
+        snapshot_focused_output(&snap),
+    ) && focused_id != primary_id
+    {
+        eprintln!(
+            "e2e reset: {scenario_name} found focused output {focused_id} != primary {primary_id}; resetting focus to output 1"
+        );
+        let mut helper = launch("calculator");
+        let open_deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < open_deadline && probe.open_windows().is_empty() {
+            sleep(Duration::from_millis(40)).await;
+        }
+        sleep(Duration::from_millis(150)).await;
+
+        resetting.store(true, std::sync::atomic::Ordering::SeqCst);
+        while traced.try_recv().is_ok() {}
+        let move_started = now_ns();
+        sleep(Duration::from_millis(2)).await;
+        inject_utterance(inject_tx, "Move this to the other monitor.").await;
+        let move_deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < move_deadline {
+            if let Ok(t) = traced.try_recv()
+                && trace_belongs_to_step(&t, move_started)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        resetting.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        let _ = helper.kill();
+        let _ = helper.wait();
+        let _ = std::fs::remove_file(here.join("calculator.jsonl"));
+        let _ = probe.close_all_windows().await;
+        let _ = reset_stop.signal();
+
+        let after_snap = probe.snapshot(&Value::Null);
+        let after_focused = snapshot_focused_output(&after_snap);
+        if after_focused == Some(primary_id) {
+            eprintln!("e2e reset: focus restored to primary output {primary_id}");
+        } else {
+            eprintln!(
+                "e2e warning: {scenario_name} focus reset ended on output {after_focused:?} (wanted {primary_id})"
+            );
+        }
+    }
+
+    while traced.try_recv().is_ok() {}
+    super::desk::HEARD.lock().unwrap().clear();
+}
+
 /// One fixture app started in the session (`ghost-demo <kind>`).
 fn launch(kind: &str) -> std::process::Child {
     Std::new("/usr/bin/python3")
@@ -520,64 +754,14 @@ async fn inside() {
     let tmp = tempfile::tempdir().unwrap();
     let d = crate::daemon::tests::daemon(tmp.path());
 
-    // Speech: Kokoro renders each request; Parakeet hears it in real time.
-    let cache = std::env::var("GHOST_CACHE_DIR").expect("GHOST_CACHE_DIR");
-    let vars = |name: &str| match name {
-        "GHOST_CACHE_DIR" => Some(cache.clone()),
-        "GHOST_ESPEAK_DATA" => std::env::var(name).ok(),
-        _ => None,
-    };
-    let voice = ghost_voice::VoiceSettings::from_vars(vars).unwrap();
-    let parakeet = ghost_infer::Parakeet::load(&voice.parakeet_paths(), voice.stt_threads)
-        .expect("Parakeet")
-        .english_only(voice.stt_english_only);
-    let model: ghost_voice::stt::SharedRecognizer = Arc::new(Mutex::new(parakeet));
-    let synth: ghost_voice::tts::SharedSynth = Arc::new(Mutex::new(
-        ghost_infer::Kokoro::load(&voice.kokoro_paths()).expect("Kokoro"),
-    ));
-    let utterances = PathBuf::from(
-        std::env::var("GHOST_E2E_UTTERANCES")
-            .unwrap_or_else(|_| "/tmp/ghost-e2e-utterances".into()),
-    );
-    let speaker = ghost_voice::perf::audio::Voice::new(synth, &utterances);
-    let (media, mouth, _ear) = ghost_voice::transport::scripted_media();
-    let input = Arc::new(Mutex::new(Some(media.input)));
-    let factory: crate::wake::MediaFactory = Arc::new(move || {
-        input
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| "one capture per run".to_owned())
-    });
-    let stt = {
-        let model = model.clone();
-        Arc::new(move |params| {
-            Box::new(ghost_voice::stt::ParakeetStt::new(
-                model.clone(),
-                None,
-                params,
-                0.0,
-            )) as Box<dyn ghost_voice::frames::Stage>
-        })
-    };
-    let listener = WakeListener::new(Arc::new(voice.clone()), stt, vec![], factory, 0.9, None);
-    {
-        let model = model.clone();
-        listener.set_partial_stt(Some(Arc::new(move |params, config| {
-            Box::new(
-                ghost_voice::stt::ParakeetStt::new(model.clone(), None, params, 0.0)
-                    .with_partials(Some(config)),
-            ) as Box<dyn ghost_voice::frames::Stage>
-        })));
-    }
-    let (mut rx, partials) = listener
-        .commands_with_partials(PartialConfig::default())
-        .expect("command stream");
+    let know_mode = std::env::var_os("GHOST_E2E_KNOW").is_some();
+    let transcript_mode = transcript_mode_enabled() && !know_mode;
+    let (inject_tx, mut rx) = mpsc::channel::<crate::wake::Utterance>(32);
 
     // Decide: Jev, live with the key this process was given, or fixture.
     let live = std::env::var("GHOST_E2E_JEV").as_deref() != Ok("fake")
         && std::env::var("TYPESAFE_API_KEY").is_ok_and(|k| !k.trim().is_empty());
-    let jev: Arc<dyn Jev> = if live {
+    let base_jev: Arc<dyn Jev> = if live {
         let settings =
             crate::config::GhostdSettings::from_env(&std::env::vars().collect()).unwrap();
         Arc::new(Recording(
@@ -586,12 +770,22 @@ async fn inside() {
     } else {
         Arc::new(FixtureJev)
     };
+    let resetting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let jev: Arc<dyn Jev> = Arc::new(ResetBypassJev {
+        inner: base_jev,
+        resetting: resetting.clone(),
+    });
     eprintln!(
-        "e2e: Jev {}",
+        "e2e: Jev {}, speech {}",
         if live {
             "live (TypeSafe direct)"
         } else {
             "fixture"
+        },
+        if transcript_mode {
+            "transcript (skip-audio)"
+        } else {
+            "real audio (Kokoro/WAV -> Parakeet)"
         }
     );
     let mut desk = Desk::new(Some(jev));
@@ -617,6 +811,7 @@ async fn inside() {
     assert!(ghostd.exists(), "build ghostd first: {}", ghostd.display());
     let seat = compositor::adopted().unwrap();
     let [_, _, stop, _] = seat.0;
+    let reset_stop = compositor::Stop::from_fd(stop.try_clone().expect("clone stop eventfd"));
     match facts::seat_renewal_fd() {
         Some(fd) => eprintln!("e2e: seat ABI 2 renewal fd {fd} present"),
         None => eprintln!("e2e: seat ABI 1 (no GHOST_SEAT_RENEWAL)"),
@@ -637,22 +832,99 @@ async fn inside() {
     let mut spoken = Spoken::default();
     let mut mode = Mode::Navigation;
 
-    // The drawn note, state and pause (`know`): their own short plan.
-    if std::env::var_os("GHOST_E2E_KNOW").is_some() {
-        know::run(
-            &d,
-            &mut desk,
-            &mut controls,
-            &mut spoken,
-            &mouth,
-            &speaker,
-            &mut rx,
-            partials,
-            &out,
+    // Speech: either direct transcript injection (`GHOST_E2E_TRANSCRIPT=1`),
+    // or Kokoro/WAV audio played at 1x real time through Parakeet.
+    let (utterance_driver, partials) = if transcript_mode {
+        (
+            UtteranceDriver::Transcript {
+                tx: inject_tx.clone(),
+            },
+            None,
         )
-        .await;
-        return;
-    }
+    } else {
+        let cache = std::env::var("GHOST_CACHE_DIR").expect("GHOST_CACHE_DIR");
+        let vars = |name: &str| match name {
+            "GHOST_CACHE_DIR" => Some(cache.clone()),
+            "GHOST_ESPEAK_DATA" => std::env::var(name).ok(),
+            _ => None,
+        };
+        let voice = ghost_voice::VoiceSettings::from_vars(vars).unwrap();
+        let parakeet = ghost_infer::Parakeet::load(&voice.parakeet_paths(), voice.stt_threads)
+            .expect("Parakeet")
+            .english_only(voice.stt_english_only);
+        let model: ghost_voice::stt::SharedRecognizer = Arc::new(Mutex::new(parakeet));
+        let synth: ghost_voice::tts::SharedSynth = Arc::new(Mutex::new(
+            ghost_infer::Kokoro::load(&voice.kokoro_paths()).expect("Kokoro"),
+        ));
+        let utterances = PathBuf::from(
+            std::env::var("GHOST_E2E_UTTERANCES")
+                .unwrap_or_else(|_| "/tmp/ghost-e2e-utterances".into()),
+        );
+        let speaker = ghost_voice::perf::audio::Voice::new(synth, &utterances);
+        let (media, mouth, _ear) = ghost_voice::transport::scripted_media();
+        let input = Arc::new(Mutex::new(Some(media.input)));
+        let factory: crate::wake::MediaFactory = Arc::new(move || {
+            input
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| "one capture per run".to_owned())
+        });
+        let stt = {
+            let model = model.clone();
+            Arc::new(move |params| {
+                Box::new(ghost_voice::stt::ParakeetStt::new(
+                    model.clone(),
+                    None,
+                    params,
+                    0.0,
+                )) as Box<dyn ghost_voice::frames::Stage>
+            })
+        };
+        let listener = WakeListener::new(Arc::new(voice.clone()), stt, vec![], factory, 0.9, None);
+        {
+            let model = model.clone();
+            listener.set_partial_stt(Some(Arc::new(move |params, config| {
+                Box::new(
+                    ghost_voice::stt::ParakeetStt::new(model.clone(), None, params, 0.0)
+                        .with_partials(Some(config)),
+                ) as Box<dyn ghost_voice::frames::Stage>
+            })));
+        }
+        let (mut wake_rx, wake_partials) = listener
+            .commands_with_partials(PartialConfig::default())
+            .expect("command stream");
+
+        // The drawn note, state and pause (`know`): their own short plan.
+        if know_mode {
+            know::run(
+                &d,
+                &mut desk,
+                &mut controls,
+                &mut spoken,
+                &mouth,
+                &speaker,
+                &mut wake_rx,
+                wake_partials,
+                &out,
+            )
+            .await;
+            return;
+        }
+
+        let fwd_tx = inject_tx.clone();
+        tokio::spawn(async move {
+            while let Some(u) = wake_rx.recv().await {
+                if fwd_tx.send(u).await.is_err() {
+                    break;
+                }
+            }
+        });
+        (
+            UtteranceDriver::Audio { speaker, mouth },
+            Some(wake_partials),
+        )
+    };
 
     // The scenario feed (issue #259): the plan from score.py, each step
     // spoken and recorded for the scorer, in place of the fixed requests.
@@ -667,8 +939,10 @@ async fn inside() {
         desk.warm(&mut controls).await;
         let driver = scenarios(
             &plan,
-            &speaker,
-            &mouth,
+            &utterance_driver,
+            &inject_tx,
+            &reset_stop,
+            &resetting,
             &mut traced,
             &heard_by,
             &record,
@@ -677,7 +951,7 @@ async fn inside() {
         tokio::select! {
             biased;
             () = driver => {}
-            _ = super::desk::listen(&d, &mut mode, &mut controls, &mut spoken, &mut rx, Some(partials), &mut desk) => {
+            _ = super::desk::listen(&d, &mut mode, &mut controls, &mut spoken, &mut rx, partials, &mut desk) => {
                 panic!("the seat loop ended early");
             }
         }
@@ -949,27 +1223,39 @@ async fn inside() {
                 _ => {}
             }
             let saves_before = saves();
-            let pcm = speaker.render(request.said).expect("Kokoro");
-            let pcm = trim(&pcm.pcm);
-            // A quiet lead-in, as a person draws breath; then the request.
-            let mut audio = vec![0i16; 16_000 / 2];
-            audio.extend_from_slice(&pcm);
-            let step_started_ns = now_ns();
-            let played = mouth.say(&audio);
-            played.await.ok();
-            let last_syllable = now_ns();
+            let (step_started_ns, last_syllable) = match &utterance_driver {
+                UtteranceDriver::Audio { speaker, mouth } => {
+                    let pcm = speaker.render(request.said).expect("Kokoro");
+                    let pcm = trim(&pcm.pcm);
+                    // A quiet lead-in, as a person draws breath; then the request.
+                    let mut audio = vec![0i16; 16_000 / 2];
+                    audio.extend_from_slice(&pcm);
+                    let started = now_ns();
+                    let played = mouth.say(&audio);
+                    played.await.ok();
+                    (started, now_ns())
+                }
+                UtteranceDriver::Transcript { tx } => {
+                    let started = now_ns();
+                    sleep(Duration::from_millis(2)).await;
+                    inject_utterance(tx, request.said).await;
+                    (started, now_ns())
+                }
+            };
             let wait = if request.expect_trace {
                 Duration::from_secs(15)
+            } else if utterance_driver.is_transcript() {
+                Duration::from_millis(500)
             } else {
                 Duration::from_millis(2500)
             };
-            let (collected, late) = collect_step_trace(
-                &mut traced,
-                step_started_ns,
-                wait,
-                Duration::from_millis(1500),
-            )
-            .await;
+            let drain = if utterance_driver.is_transcript() {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_millis(1500)
+            };
+            let (collected, late) =
+                collect_step_trace(&mut traced, step_started_ns, wait, drain).await;
             attribute_late_traces(&mut results, &late);
             let mut trace = match collected {
                 Some(t) => t,
@@ -987,12 +1273,24 @@ async fn inside() {
             // A held click is settled by voice: the operator says yes.
             let mut last_syllable = last_syllable;
             if trace.said.contains("Say yes") {
-                let yes = speaker.render("Yes.").expect("Kokoro");
-                let mut audio = vec![0i16; 16_000 / 2];
-                audio.extend_from_slice(&trim(&yes.pcm));
-                let yes_started_ns = now_ns();
-                mouth.say(&audio).await.ok();
-                last_syllable = now_ns();
+                let yes_started_ns = match &utterance_driver {
+                    UtteranceDriver::Audio { speaker, mouth } => {
+                        let yes = speaker.render("Yes.").expect("Kokoro");
+                        let mut audio = vec![0i16; 16_000 / 2];
+                        audio.extend_from_slice(&trim(&yes.pcm));
+                        let started = now_ns();
+                        mouth.say(&audio).await.ok();
+                        last_syllable = now_ns();
+                        started
+                    }
+                    UtteranceDriver::Transcript { tx } => {
+                        let started = now_ns();
+                        sleep(Duration::from_millis(2)).await;
+                        inject_utterance(tx, "Yes.").await;
+                        last_syllable = now_ns();
+                        started
+                    }
+                };
                 let (yes_trace, yes_late) = collect_step_trace(
                     &mut traced,
                     yes_started_ns,
@@ -1042,7 +1340,7 @@ async fn inside() {
     tokio::select! {
         biased;
         () = driver => {}
-        _ = super::desk::listen(&d, &mut mode, &mut controls, &mut spoken, &mut rx, Some(partials), &mut desk) => {
+        _ = super::desk::listen(&d, &mut mode, &mut controls, &mut spoken, &mut rx, partials, &mut desk) => {
             panic!("the seat loop ended early");
         }
     }
@@ -1201,12 +1499,27 @@ async fn wait_for_utterance<F: Fn() -> usize>(
     expected_endpoints: usize,
     heard_count: F,
 ) -> (Vec<Trace>, Vec<String>, Vec<Trace>) {
-    const TRACE_SETTLE: Duration = Duration::from_millis(350);
-    const ENDPOINT_SETTLE: Duration = Duration::from_millis(2000);
-    const SPOKEN_SETTLE: Duration = Duration::from_millis(2000);
-    const QUIET_TIMEOUT: Duration = Duration::from_secs(8);
-    const MAX_WAIT: Duration = Duration::from_secs(30);
+    wait_for_utterance_with(
+        traced,
+        spoken,
+        lines_before,
+        step_started_ns,
+        expected_endpoints,
+        heard_count,
+        UtteranceTimeouts::audio(),
+    )
+    .await
+}
 
+async fn wait_for_utterance_with<F: Fn() -> usize>(
+    traced: &mut mpsc::UnboundedReceiver<Trace>,
+    spoken: &Spoken,
+    lines_before: usize,
+    step_started_ns: u64,
+    expected_endpoints: usize,
+    heard_count: F,
+    timeouts: UtteranceTimeouts,
+) -> (Vec<Trace>, Vec<String>, Vec<Trace>) {
     let mut traces = Vec::new();
     let mut late = Vec::new();
     let quiet = |n: usize| spoken.0.lock().unwrap().len() == n;
@@ -1234,14 +1547,17 @@ async fn wait_for_utterance<F: Fn() -> usize>(
         let has_trace = !traces.is_empty();
         let has_speech = !quiet(lines_before);
         let trace_settle = if heard_now < expected_endpoints {
-            ENDPOINT_SETTLE
+            timeouts.endpoint_settle
         } else {
-            TRACE_SETTLE
+            timeouts.trace_settle
         };
         if (has_trace && since.elapsed() >= trace_settle)
-            || (!has_trace && has_speech && since.elapsed() >= SPOKEN_SETTLE)
-            || (!has_trace && !has_speech && now == lines_before && start.elapsed() > QUIET_TIMEOUT)
-            || start.elapsed() > MAX_WAIT
+            || (!has_trace && has_speech && since.elapsed() >= timeouts.spoken_settle)
+            || (!has_trace
+                && !has_speech
+                && now == lines_before
+                && start.elapsed() > timeouts.quiet_timeout)
+            || start.elapsed() > timeouts.max_wait
         {
             break;
         }
@@ -1254,47 +1570,75 @@ async fn wait_for_utterance<F: Fn() -> usize>(
     (traces, lines, late)
 }
 
-/// One utterance, played as the proof plays requests, and what followed it:
-/// the traces of seat work and every line Ghost said (and whether it was
-/// actually spoken aloud). When `recorded_wav` is provided (`GHOST_E2E_AUDIO_DIR`),
-/// the human recording is loaded and played through the exact same Parakeet
-/// recognition stage instead of Kokoro synthetic speech.
+/// One utterance, played as the proof plays requests (or injected directly in
+/// `--transcript` skip-audio mode), and what followed it: the traces of seat
+/// work and every line Ghost said (and whether it was actually spoken aloud).
+/// When `recorded_wav` is provided (`GHOST_E2E_AUDIO_DIR`), the human recording
+/// is loaded and played through the exact same Parakeet recognition stage
+/// instead of Kokoro synthetic speech.
 async fn utter(
     said: &str,
     recorded_wav: Option<&Path>,
-    speaker: &ghost_voice::perf::audio::Voice,
-    mouth: &ghost_voice::transport::Mouth,
+    driver: &UtteranceDriver,
     traced: &mut mpsc::UnboundedReceiver<Trace>,
     spoken: &Spoken,
 ) -> Value {
-    let (raw_pcm, audio_source, audio_file) = if let Some(wav_path) = recorded_wav {
-        let samples = facts::load_wav_pcm_16k(wav_path)
-            .unwrap_or_else(|e| panic!("failed to load recorded speech WAV: {e}"));
-        (samples, "recorded", Some(wav_path.display().to_string()))
-    } else {
-        let pcm = speaker.render(said).expect("Kokoro");
-        (pcm.pcm, "synthetic", None)
-    };
-    let mut audio = vec![0i16; 16_000 / 2];
-    audio.extend_from_slice(&trim(&raw_pcm));
     let lines_before = spoken.0.lock().unwrap().len();
     super::desk::HEARD.lock().unwrap().clear();
-    let step_started_ns = now_ns();
-    mouth.say(&audio).await.ok();
-    let last = now_ns();
-    // Trailing silence is trimmed from `audio`, so any endpoint already present
-    // in `HEARD` when playback ends came from an earlier mid-utterance pause;
-    // at least one more endpoint is still due for the audio that just finished.
-    let heard_during_playback = super::desk::HEARD.lock().unwrap().len();
-    let expected_endpoints = expected_sentence_endpoints(said)
-        .max(heard_during_playback + usize::from(heard_during_playback > 0));
-    let (traces, lines, late) = wait_for_utterance(
+    let (step_started_ns, last, expected_endpoints, timeouts, audio_source, audio_file) =
+        match driver {
+            UtteranceDriver::Transcript { tx } => {
+                let started = now_ns();
+                sleep(Duration::from_millis(2)).await;
+                inject_utterance(tx, said).await;
+                let last = now_ns();
+                (
+                    started,
+                    last,
+                    1usize,
+                    UtteranceTimeouts::transcript(),
+                    "transcript",
+                    None,
+                )
+            }
+            UtteranceDriver::Audio { speaker, mouth } => {
+                let (raw_pcm, audio_source, audio_file) = if let Some(wav_path) = recorded_wav {
+                    let samples = facts::load_wav_pcm_16k(wav_path)
+                        .unwrap_or_else(|e| panic!("failed to load recorded speech WAV: {e}"));
+                    (samples, "recorded", Some(wav_path.display().to_string()))
+                } else {
+                    let pcm = speaker.render(said).expect("Kokoro");
+                    (pcm.pcm, "synthetic", None)
+                };
+                let mut audio = vec![0i16; 16_000 / 2];
+                audio.extend_from_slice(&trim(&raw_pcm));
+                let started = now_ns();
+                mouth.say(&audio).await.ok();
+                let last = now_ns();
+                // Trailing silence is trimmed from `audio`, so any endpoint already present
+                // in `HEARD` when playback ends came from an earlier mid-utterance pause;
+                // at least one more endpoint is still due for the audio that just finished.
+                let heard_during_playback = super::desk::HEARD.lock().unwrap().len();
+                let expected_endpoints = expected_sentence_endpoints(said)
+                    .max(heard_during_playback + usize::from(heard_during_playback > 0));
+                (
+                    started,
+                    last,
+                    expected_endpoints,
+                    UtteranceTimeouts::audio(),
+                    audio_source,
+                    audio_file,
+                )
+            }
+        };
+    let (traces, lines, late) = wait_for_utterance_with(
         traced,
         spoken,
         lines_before,
         step_started_ns,
         expected_endpoints,
         || super::desk::HEARD.lock().unwrap().len(),
+        timeouts,
     )
     .await;
     for t in &late {
@@ -1319,6 +1663,7 @@ async fn utter(
         "actually_spoken": actually_spoken,
         "trace_said": trace_said,
         "traces": traces.iter().map(utterance_trace).collect::<Vec<_>>(),
+        "late_traces": late.iter().map(utterance_trace).collect::<Vec<_>>(),
     })
 }
 
@@ -1437,10 +1782,13 @@ fn live_text_commit_ready(
 /// `recover` is spoken only when score.py says the outcome did not hold.
 /// A disturbance belongs to the starting state only after the fixture
 /// acknowledges the command. Neither state nor probe reaches the coordinator.
+#[allow(clippy::too_many_arguments)]
 async fn scenarios(
     plan: &[Value],
-    speaker: &ghost_voice::perf::audio::Voice,
-    mouth: &ghost_voice::transport::Mouth,
+    driver: &UtteranceDriver,
+    inject_tx: &mpsc::Sender<crate::wake::Utterance>,
+    reset_stop: &compositor::Stop,
+    resetting: &std::sync::atomic::AtomicBool,
     traced: &mut mpsc::UnboundedReceiver<Trace>,
     spoken: &Spoken,
     record: &Path,
@@ -1467,9 +1815,22 @@ async fn scenarios(
         "on" | "1" | "true" | "yes" => "on",
         _ => "off",
     };
-    for scenario in plan {
+    let transcript_mode = driver.is_transcript();
+    for (scenario_idx, scenario) in plan.iter().enumerate() {
         let name = scenario["name"].as_str().unwrap_or_default().to_owned();
         let is_real_app = scenario["real_app"].as_bool().unwrap_or(false);
+        reset_desktop(
+            &name,
+            scenario_idx > 0,
+            &mut probe,
+            reset_stop,
+            inject_tx,
+            resetting,
+            traced,
+            spoken,
+            &here,
+        )
+        .await;
         let start_windows = probe.open_windows();
         let start_open_windows = start_windows.len();
         let start_open_window_titles: Vec<String> = start_windows
@@ -1713,28 +2074,38 @@ async fn scenarios(
                 let mut lines = Vec::new();
                 let mut trace_said = Vec::new();
                 let mut traces = Vec::new();
+                let mut late_traces = Vec::new();
                 let mut audio_sources = Vec::new();
                 let mut audio_files = Vec::new();
                 let mut last = 0;
                 probe.begin_step();
                 for (utt_idx, words) in list.iter().enumerate() {
-                    let recorded = audio_dir.as_deref().and_then(|dir| {
-                        facts::resolve_recorded_wav(
-                            dir, &name, step_idx, is_recover, utt_idx, words,
-                        )
-                    });
-                    if audio_required && audio_dir.is_some() && recorded.is_none() {
+                    let recorded = if transcript_mode {
+                        None
+                    } else {
+                        audio_dir.as_deref().and_then(|dir| {
+                            facts::resolve_recorded_wav(
+                                dir, &name, step_idx, is_recover, utt_idx, words,
+                            )
+                        })
+                    };
+                    if !transcript_mode
+                        && audio_required
+                        && audio_dir.is_some()
+                        && recorded.is_none()
+                    {
                         panic!(
                             "GHOST_E2E_AUDIO_REQUIRED=1 but missing recorded WAV for {name} step {step_idx} utterance {} ({words:?})",
                             utt_idx + 1
                         );
                     }
-                    let u = utter(words, recorded.as_deref(), speaker, mouth, traced, spoken).await;
+                    let u = utter(words, recorded.as_deref(), driver, traced, spoken).await;
                     said.push(words.to_string());
                     heard.extend(u["heard"].as_array().cloned().unwrap_or_default());
                     lines.extend(u["spoken"].as_array().cloned().unwrap_or_default());
                     trace_said.extend(u["trace_said"].as_array().cloned().unwrap_or_default());
                     traces.extend(u["traces"].as_array().cloned().unwrap_or_default());
+                    late_traces.extend(u["late_traces"].as_array().cloned().unwrap_or_default());
                     if let Some(src) = u["audio_source"].as_str() {
                         audio_sources.push(src.to_owned());
                     }
@@ -1744,7 +2115,13 @@ async fn scenarios(
                     last = u["last_syllable_ns"].as_u64().unwrap_or(0);
                 }
                 let audio_source = if audio_sources.is_empty() {
-                    "synthetic"
+                    if transcript_mode {
+                        "transcript"
+                    } else {
+                        "synthetic"
+                    }
+                } else if audio_sources.iter().all(|s| s == "transcript") {
+                    "transcript"
                 } else if audio_sources.iter().all(|s| s == "recorded") {
                     "recorded"
                 } else if audio_sources.iter().any(|s| s == "recorded") {
@@ -1752,7 +2129,8 @@ async fn scenarios(
                 } else {
                     "synthetic"
                 };
-                sleep(Duration::from_millis(500)).await;
+                let step_settle_ms = if transcript_mode { 150 } else { 500 };
+                sleep(Duration::from_millis(step_settle_ms)).await;
                 let commit_wait_ms = step["commit_wait_ms"].as_u64().unwrap_or(0);
                 if commit_wait_ms > 0 {
                     let wait_start = Instant::now();
@@ -1859,6 +2237,7 @@ async fn scenarios(
                     "actually_spoken": actually_spoken,
                     "trace_said": trace_said,
                     "traces": traces,
+                    "late_traces": late_traces,
                     "last_syllable_ns": last,
                     "state": final_state,
                     "observe_wait_ms": observe_wait_elapsed_ms,
@@ -1934,7 +2313,12 @@ async fn scenarios(
         // Fixture dialogs are owned by this GTK process. Killing it
         // leaves other isolated sessions using the same script alone.
         let _ = std::fs::copy(&log, record.with_file_name(format!("{name}.fixture.jsonl")));
-        sleep(Duration::from_millis(400)).await;
+        sleep(Duration::from_millis(if transcript_mode {
+            100
+        } else {
+            400
+        }))
+        .await;
     }
 }
 
@@ -2075,5 +2459,121 @@ mod commit_wait_tests {
         assert!(!state_has_active_preedit(
             &json!({"notes_preedit": "", "t3_preedit_text": ""})
         ));
+    }
+
+    #[test]
+    fn primary_output_helper_prefers_headless_1_then_origin_zero() {
+        let snap = json!({
+            "world": {"focused_output": 22},
+            "scene": {
+                "windows": [
+                    {"id": 0, "output": 22, "output_name": "HEADLESS-2", "x": 800, "y": 0},
+                    {"id": 0, "output": 11, "output_name": "HEADLESS-1", "x": 0, "y": 0},
+                    {"id": 99, "output": 22, "output_name": "HEADLESS-2", "x": 800, "y": 28},
+                ]
+            }
+        });
+        assert_eq!(primary_output_from_snapshot(&snap), Some(11));
+        assert_eq!(snapshot_focused_output(&snap), Some(22));
+
+        let custom = json!({
+            "world": {"focused_output": 5},
+            "scene": {
+                "windows": [
+                    {"id": 0, "output": 9, "output_name": "DP-2", "x": 1920, "y": 0},
+                    {"id": 0, "output": 5, "output_name": "DP-1", "x": 0, "y": 0},
+                ]
+            }
+        });
+        assert_eq!(primary_output_from_snapshot(&custom), Some(5));
+        assert_eq!(snapshot_focused_output(&custom), Some(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transcript_mode_wait_completes_promptly_with_short_settle() {
+        use crate::desktop::seat::Outcome;
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let spoken = Spoken::default();
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        tx.send(Trace {
+            kind: "click",
+            outcome: Some(Outcome::Verified),
+            endpoint_ns: 2000,
+            final_ns: 2050,
+            said: "Clicked Save.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let began = Instant::now();
+        let h = heard.clone();
+        let (traces, lines, late) = wait_for_utterance_with(
+            &mut rx,
+            &spoken,
+            0,
+            1000,
+            1,
+            move || h.load(std::sync::atomic::Ordering::Relaxed),
+            UtteranceTimeouts::transcript(),
+        )
+        .await;
+        let elapsed = began.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "transcript mode wait took too long: {elapsed:?}"
+        );
+        assert_eq!(traces.len(), 1);
+        assert!(lines.is_empty());
+        assert!(late.is_empty());
+
+        // Quiet timeout in transcript mode is 2s (not 8s).
+        let began_quiet = Instant::now();
+        let (q_traces, q_lines, _) = wait_for_utterance_with(
+            &mut rx,
+            &spoken,
+            0,
+            5000,
+            1,
+            || 0,
+            UtteranceTimeouts::transcript(),
+        )
+        .await;
+        let quiet_elapsed = began_quiet.elapsed();
+        assert!(
+            quiet_elapsed < Duration::from_secs(3),
+            "transcript mode quiet timeout too slow: {quiet_elapsed:?}"
+        );
+        assert!(q_traces.is_empty());
+        assert!(q_lines.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reset_bypass_jev_uses_fixture_only_while_resetting() {
+        struct FailingJev;
+        #[async_trait]
+        impl Jev for FailingJev {
+            async fn ask(&self, _: Value, _: Map<String, Value>) -> Result<Value, JevError> {
+                Err(JevError::Status(503))
+            }
+            fn model(&self) -> &str {
+                "failing"
+            }
+        }
+
+        let resetting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wrapped = ResetBypassJev {
+            inner: Arc::new(FailingJev),
+            resetting: resetting.clone(),
+        };
+        let state = json!([serde_json::to_string(&json!({"words": "Move this"})).unwrap()]);
+        let mut q = Map::new();
+        q.insert("addressed".into(), json!({"type": "noul"}));
+
+        assert!(wrapped.ask(state.clone(), q.clone()).await.is_err());
+        resetting.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ok = wrapped.ask(state.clone(), q.clone()).await;
+        assert!(ok.is_ok(), "resetting should route to FixtureJev: {ok:?}");
+        resetting.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(wrapped.ask(state, q).await.is_err());
     }
 }

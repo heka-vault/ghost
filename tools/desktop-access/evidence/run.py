@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SRC = HERE.parents[2] / "crates/ghostd/src/desktop/evidence"
+SRC = HERE.parents[2] / "crates/ghost-desktop-seat/src/evidence"
 MODULES = ["tiles", "shapes", "map", "replay"]
 
 

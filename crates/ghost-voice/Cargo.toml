@@ -43,6 +43,7 @@ hex.workspace = true
 indexmap.workspace = true
 # The replay harness: an isolated Ghost per run.
 tempfile.workspace = true
+ghost-workspace-hack.workspace = true
 
 [dev-dependencies]
 ghost-core = { workspace = true, features = ["fakes"] }

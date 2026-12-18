@@ -48,11 +48,15 @@ CRATES = (
     "ghost-api",
     "ghost-audio",
     "ghost-core",
+    "ghost-desktop-core",
+    "ghost-desktop-platform",
+    "ghost-desktop-seat",
     "ghost-infer",
     "ghost-llm",
     "ghost-reports",
     "ghost-rtc",
     "ghost-voice",
+    "ghost-workspace-hack",
     "ghostd",
 )
 SHELL = "heka-ghost-desktop"

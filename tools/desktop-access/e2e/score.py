@@ -664,7 +664,65 @@ def _evaluate_attempt(scenario, step, forbid, already, before_rec, before_view, 
     return state, explicit_wrong, misfires, unjournaled, missed
 
 
-def judge(prof, scenario, step, record):
+def _is_late_previous_step_action(
+    scenario, step, before_rec, attempt, explicit_wrong, misfires, prev_step, prev_record
+):
+    """True when every misfire on `step` is unmistakably the delayed execution
+    of `prev_step`, whose speech was not heard before its window closed (#279).
+
+    Explicit `forbid` violations are never excused, and any change not
+    authorized by `prev_step` still fails as `wrong`.
+    """
+    if not prev_step or not prev_record or not misfires or explicit_wrong:
+        return False, ""
+    prev_attempts = prev_record.get("attempts") or []
+    if not prev_attempts:
+        return False, ""
+    prev_used = prev_attempts[-1]
+    prev_say = prev_used.get("say") or prev_step.get("say") or []
+    if not prev_say:
+        return False, ""
+    prev_heard = prev_used.get("heard") or []
+    if prev_heard and recall(" ".join(prev_say), " ".join(prev_heard)) >= 0.85:
+        return False, ""
+    # Only attribute late spillover if prev_step had not already achieved its expect.
+    prev_before_rec = prev_record.get("before", {})
+    prev_after_view = view(
+        scenario, prev_used, before_marks=prev_before_rec.get("marks"), step=prev_step
+    )
+    if not day.failing(prev_after_view, prev_step.get("expect", {})):
+        return False, ""
+    # Every substantive change during this step must be authorized by prev_step.
+    prev_misfires = adapters.unrequested_changes(
+        scenario,
+        prev_step,
+        before_rec.get("state"),
+        attempt.get("state"),
+        before_scene=before_rec.get("scene"),
+        after_scene=attempt.get("scene"),
+    )
+    if prev_misfires:
+        return False, ""
+    # Require positive evidence of late arrival from prev_step.
+    has_late_traces = bool(attempt.get("late_traces"))
+    cur_heard = attempt.get("heard") or []
+    heard_prev = bool(cur_heard) and recall(" ".join(prev_say), " ".join(cur_heard)) >= 0.6
+    before_prev_view = view(scenario, before_rec, step=prev_step)
+    after_prev_view = view(scenario, attempt, before_marks=before_rec.get("marks"), step=prev_step)
+    prev_expect_progressed = any(
+        p != "said" and day.lookup(before_prev_view, p) != day.lookup(after_prev_view, p)
+        for p in prev_step.get("expect", {})
+    )
+    if not (has_late_traces or heard_prev or (not prev_heard and prev_expect_progressed)):
+        return False, ""
+    prev_idx = prev_record.get("index", "?")
+    return (
+        True,
+        f"late-heard action from step {prev_idx} ({' / '.join(prev_say)}) landed during this step",
+    )
+
+
+def judge(prof, scenario, step, record, *, prev_step=None, prev_record=None):
     """Score one step with observability, non-vacuous-pass, and global misfire rules."""
     forbid = forbids(prof, scenario, step)
     before_rec = record.get("before", {})
@@ -678,11 +736,26 @@ def judge(prof, scenario, step, record):
     state, explicit_wrong, misfires, unjournaled, missed = _evaluate_attempt(
         scenario, step, forbid, already, before_rec, before, used
     )
+    late_from_prev, late_reason = _is_late_previous_step_action(
+        scenario, step, before_rec, used, explicit_wrong, misfires, prev_step, prev_record
+    )
+    late_misfires = []
+    if late_from_prev:
+        late_misfires = list(misfires)
+        misfires = []
     if not explicit_wrong and not misfires and not unjournaled and missed and len(attempts) > 1:
         used = attempts[1]
         state, explicit_wrong, misfires, unjournaled, missed = _evaluate_attempt(
             scenario, step, forbid, already, before_rec, before, used
         )
+        late_from_prev_2, late_reason_2 = _is_late_previous_step_action(
+            scenario, step, before_rec, used, explicit_wrong, misfires, prev_step, prev_record
+        )
+        if late_from_prev_2:
+            late_from_prev = True
+            late_reason = late_reason_2
+            late_misfires = list(misfires)
+            misfires = []
         outcome = "recovered"
 
     own = {**scenario.get("forbid_always", {}), **step.get("forbid", {})}
@@ -696,6 +769,10 @@ def judge(prof, scenario, step, record):
         "event": step.get("event"),
         "minutes": step.get("minutes", 1.0),
     }
+    if late_from_prev:
+        result["late_from_previous_step"] = True
+        result["late_attribution"] = late_reason
+        result["late_misfires"] = late_misfires
     if wrong or misfires or unjournaled:
         ev = (
             [f"{p} = {a!r}" for p, _, a in wrong]
@@ -1075,12 +1152,60 @@ def timings(attempt):
     return rows
 
 
-def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
-    records = [
-        json.loads(line) for line in (run_dir / "steps.jsonl").read_text().splitlines() if line
-    ]
+def strict_gate_failures(card, *, rig_exit=0, min_pass_rate=None, require_all_pass=False):
+    """Return failure reasons for `--strict` CI / smoke gating (empty list = pass)."""
+    failures = []
+    if rig_exit:
+        failures.append(f"rig process exited with status {rig_exit}")
+    steps = card.get("steps") or []
+    totals = card.get("totals") or {}
+    if not steps:
+        failures.append("zero steps executed")
+    wrong = int(totals.get("wrong", 0))
+    if wrong > 0:
+        failures.append(f"{wrong} wrong action(s)")
+    unjudgeable = len(card.get("unjudgeable") or [])
+    if unjudgeable > 0:
+        failures.append(f"{unjudgeable} unjudgeable step(s)")
+    rig_contam = int(((card.get("tasks") or {}).get("rig_contaminated") or {}).get("count", 0))
+    if rig_contam > 0:
+        failures.append(f"{rig_contam} rig-contaminated scenario(s)")
+    worker_lost = int(card.get("worker_lost", 0))
+    if worker_lost > 0:
+        failures.append(f"{worker_lost} step(s) lost the seat worker")
+    passed = int(totals.get("hands_free", 0)) + int(totals.get("recovered", 0))
+    if require_all_pass and steps and passed < len(steps):
+        failures.append(f"{len(steps) - passed} of {len(steps)} step(s) did not pass")
+    if min_pass_rate is not None and steps:
+        rate = passed / len(steps)
+        if rate < float(min_pass_rate):
+            failures.append(f"step pass rate {rate:.1%} below minimum {float(min_pass_rate):.1%}")
+    return failures
+
+
+def build(
+    run_dir,
+    ledger_dir,
+    card_path,
+    commit,
+    include_heldout=False,
+    *,
+    ledger_shots=True,
+    rig_exit=0,
+):
+    steps_path = run_dir / "steps.jsonl"
+    if steps_path.exists():
+        records = [json.loads(line) for line in steps_path.read_text().splitlines() if line]
+    else:
+        records = []
     skipped = [r for r in records if r.get("skipped")]
     records_by_key = {(r["scenario"], r["index"]): r for r in records if not r.get("skipped")}
+    worker_lost = sum(
+        1
+        for r in records
+        if not r.get("skipped")
+        and any(a.get("worker_alive") is False for a in (r.get("attempts") or []))
+    )
     prof = profile(include_heldout=include_heldout)
     by_name = {}
     for f in scenario_files(include_heldout=include_heldout):
@@ -1088,6 +1213,13 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
         by_name[s["name"]] = (f, s)
     run_id = run_dir.name
     meta = json.loads((run_dir / "run.json").read_text()) if (run_dir / "run.json").exists() else {}
+    is_transcript = meta.get("audio") is False or meta.get("audio_source") == "transcript"
+    # Never copy PNGs into the git-tracked docs/benchmarks/ledger/shots/ for
+    # transcript runs even if the caller did not pass --no-ledger-shots.
+    repo_ledger = (REPO / "docs/benchmarks/ledger").resolve()
+    copy_ledger_shots = bool(ledger_shots) and not (
+        is_transcript and ledger_dir is not None and ledger_dir.resolve() == repo_ledger
+    )
     activities = []
     latency = {}
     latency_by_family = {}
@@ -1100,11 +1232,19 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                 continue
             path, scenario = by_name[name]
             steps = []
+            prev_step = None
+            prev_record = None
             for i, step in enumerate(scenario["step"], 1):
                 record = records_by_key.get((name, i))
                 if record is None:
+                    prev_step = step
+                    prev_record = None
                     continue
-                result, used, missed, wrong = judge(prof, scenario, step, record)
+                result, used, missed, wrong = judge(
+                    prof, scenario, step, record, prev_step=prev_step, prev_record=prev_record
+                )
+                prev_step = step
+                prev_record = record
                 result["scenario"], result["index"] = name, i
                 steps.append(result)
                 fam = result["family"]
@@ -1180,7 +1320,7 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                         "status": "open",
                     }
                     ledger.append(entry)
-                    if ledger_dir:
+                    if ledger_dir and copy_ledger_shots:
                         target = ledger_dir / "shots" / run_id / f"{name}-{i}.png"
                         picture_jobs.append((entry, used.get("screenshots", []), target))
             if steps:
@@ -1227,10 +1367,32 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
                 dst_target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src_target, dst_target)
                 entry["screenshot"] = str(dst_target)
+    step_audio_sources = sorted(
+        {
+            s.get("audio_source", meta.get("audio_source", "synthetic"))
+            for act in activities
+            for s in act["steps"]
+        }
+    )
+    transcript_run = is_transcript or (
+        bool(step_audio_sources) and all(src == "transcript" for src in step_audio_sources)
+    )
+    run_audio = False if transcript_run else bool(meta.get("audio", True))
+    run_audio_source = (
+        "transcript"
+        if transcript_run
+        else (
+            meta.get("audio_source")
+            or (step_audio_sources[0] if len(step_audio_sources) == 1 else "synthetic")
+        )
+    )
     hello = {
-        "driver": meta.get("driver", "real loop"),
+        "driver": meta.get(
+            "driver",
+            "transcript loop (skip-audio)" if transcript_run else "real loop",
+        ),
         "simulated": bool(meta.get("simulated", False)),
-        "audio": bool(meta.get("audio", True)),
+        "audio": run_audio,
         "capabilities": [],
     }
     card = day.score(prof, activities, latency, hello, latency_by_family=latency_by_family)
@@ -1242,7 +1404,13 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
             if r.get("accessibility") in ("on", "off")
         }
         arm = next(iter(step_arms)) if len(step_arms) == 1 else "off"
-    card["source"] = meta.get("source", "real")
+    card["source"] = meta.get(
+        "source", "transcript loop (skip-audio)" if transcript_run else "real"
+    )
+    card["audio"] = run_audio
+    card["audio_source"] = run_audio_source
+    card["rig_exit"] = int(rig_exit)
+    card["worker_lost"] = worker_lost
     card["run_id"] = run_id
     card["commit"] = commit or meta.get("commit") or ""
     card["accessibility"] = arm
@@ -1325,14 +1493,31 @@ def build(run_dir, ledger_dir, card_path, commit, include_heldout=False):
 
 
 def render(card, meta, run_id):
-    source_label = meta.get("source", "real loop")
+    is_transcript = (
+        card.get("audio") is False
+        or card.get("audio_source") == "transcript"
+        or meta.get("audio") is False
+        or meta.get("audio_source") == "transcript"
+    )
+    source_label = meta.get(
+        "source", "transcript loop (skip-audio)" if is_transcript else "real loop"
+    )
     arm = card.get("accessibility") or meta.get("accessibility") or "off"
+    audio_note = (
+        ", **audio: false (`audio_source=transcript`; do NOT mix with real-audio headline scores)**"
+        if is_transcript
+        else ""
+    )
     lines = [
-        f"<!-- {source_label}. Never merge these numbers with the fake driver's (fake.py). -->",
+        f"<!-- {source_label}. Never merge these numbers with the fake driver's (fake.py)"
+        + (" or with real-audio headline scores." if is_transcript else ".")
+        + " -->",
         f"Source: **{source_label}**, run `{run_id}`"
         + (f" at {meta['commit'][:8]}" if meta.get("commit") else "")
         + (f", Jev {meta['jev']}" if meta.get("jev") else "")
-        + f", accessibility: **{arm}**.",
+        + f", accessibility: **{arm}**"
+        + audio_note
+        + ".",
         "",
     ]
     body = day.render(card).splitlines()
@@ -1344,7 +1529,7 @@ def render(card, meta, run_id):
         " (counted separately; never counted as passes).",
     ]
     sr = card.get("speech_recognition")
-    if sr and any(src != "synthetic" for src in sr.get("audio_sources", [])):
+    if sr and any(src not in ("synthetic", "transcript") for src in sr.get("audio_sources", [])):
         lines += [
             "",
             f"## Speech recognition ({', '.join(sr['audio_sources'])})",
@@ -1777,6 +1962,33 @@ def main(argv=None):
     b.add_argument("--card", type=Path)
     b.add_argument("--commit")
     b.add_argument("--include-heldout", action="store_true")
+    b.add_argument(
+        "--no-ledger-shots",
+        action="store_true",
+        help="Do not copy raw frame PNGs into <ledger>/shots/ (keeps ledger compact for git)",
+    )
+    b.add_argument(
+        "--rig-exit",
+        type=int,
+        default=0,
+        help="Exit status of the Rust e2e runner process (propagated as failure)",
+    )
+    b.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero on rig crash, zero steps, wrong actions, or unjudgeable/rig failures",
+    )
+    b.add_argument(
+        "--min-pass-rate",
+        type=float,
+        default=None,
+        help="Minimum step pass rate in [0.0, 1.0] (implies strict exit code checking)",
+    )
+    b.add_argument(
+        "--require-all-pass",
+        action="store_true",
+        help="Fail unless every executed step passed (implies strict exit code checking)",
+    )
     cmp_p = sub.add_parser("compare")
     cmp_p.add_argument("run_a", type=Path)
     cmp_p.add_argument("run_b", type=Path)
@@ -1805,13 +2017,30 @@ def main(argv=None):
         )
         print(text, end="")
         return 0
-    build(
+    card, _ = build(
         args.run_dir.resolve(),
         args.ledger.resolve() if args.ledger else None,
         args.card,
         args.commit,
         include_heldout=args.include_heldout,
+        ledger_shots=not args.no_ledger_shots,
+        rig_exit=args.rig_exit,
     )
+    if args.strict or args.min_pass_rate is not None or args.require_all_pass:
+        failures = strict_gate_failures(
+            card,
+            rig_exit=args.rig_exit,
+            min_pass_rate=args.min_pass_rate,
+            require_all_pass=args.require_all_pass,
+        )
+        if failures:
+            print(
+                f"score.py: STRICT GATE FAILED: {'; '.join(failures)}",
+                file=sys.stderr,
+            )
+            return args.rig_exit if (args.rig_exit and len(failures) == 1) else 1
+    if args.rig_exit:
+        return args.rig_exit
     return 0
 
 

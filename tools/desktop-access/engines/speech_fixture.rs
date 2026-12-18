@@ -1,5 +1,5 @@
 //! Standalone rustc --test bridge. Only generated TSV from speech.py.
-#[path = "../../../crates/ghostd/src/desktop/anticipate.rs"]
+#[path = "../../../crates/ghost-desktop-core/src/anticipate.rs"]
 mod anticipate;
 use anticipate::*;
 use std::hint::black_box;

@@ -5,13 +5,13 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/pointer"
-for file in "$root"/crates/ghostd/src/desktop/pointer/*.rs; do
+for file in "$root"/crates/ghost-desktop-platform/src/pointer/*.rs; do
     sed -e '/^use serde::{Deserialize, Serialize};$/d' \
         -e 's/, Deserialize//g' -e 's/, Serialize//g' \
         -e '/^#\[derive(Deserialize)\]$/d' \
         "$file" > "$scratch/pointer/${file##*/}"
 done
-cp "$root/crates/ghostd/src/desktop/pointer.rs" "$scratch/pointer.rs"
+cp "$root/crates/ghost-desktop-platform/src/pointer.rs" "$scratch/pointer.rs"
 cat > "$scratch/lib.rs" <<'RS'
 pub mod pointer;
 mod portal {

@@ -31,10 +31,11 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 hyperlocal = "0.9"
-tokio-tungstenite = "0.26"
+tokio-tungstenite.workspace = true
 futures-util = "0.3"
 rustix = { workspace = true, features = ["process"] }
 zbus.workspace = true
+ghost-workspace-hack.workspace = true
 
 # The floating room's surface (ADR 0059): its window through GTK, and a few X11 reads.
 [target.'cfg(target_os = "linux")'.dependencies]

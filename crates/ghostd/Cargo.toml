@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 ghost-api.workspace = true
 ghost-core.workspace = true
+ghost-desktop-core.workspace = true
+ghost-desktop-platform.workspace = true
+ghost-desktop-seat.workspace = true
 ghost-llm.workspace = true
 # Error reports (ADR 0067): the panic hook, the typed failures, `ghostd reports`.
 ghost-reports.workspace = true
@@ -59,14 +62,14 @@ nix = { workspace = true, features = ["uio"] }
 # Worker-local desktop video on the granted portal remote (ADR 0082).
 pipewire.workspace = true
 zbus.workspace = true
-reis = { version = "0.7.1", features = ["tokio"] }
 unicode-normalization.workspace = true
 # termios: `ghostd passwords set` reads the value from the terminal without echo.
 # process: `run` stops when the shell that started it is gone (ADR 0038).
 # time: compare captured GNOME frames with monotonic Shell observation times.
 rustix = { workspace = true, features = ["termios", "process", "time"] }
 # Fresh, metadata-free crops for Jev's effect question (already in the lockfile).
-png = "0.18"
+png.workspace = true
+ghost-workspace-hack.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -77,3 +80,6 @@ hyper.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 ghost-core = { workspace = true, features = ["fakes"] }
+ghost-desktop-core = { workspace = true, features = ["test-helpers"] }
+ghost-desktop-platform = { workspace = true, features = ["test-helpers"] }
+ghost-desktop-seat = { workspace = true, features = ["test-helpers"] }

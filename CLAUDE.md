@@ -59,10 +59,12 @@ for placement, playback, interruptions and screen sharing.
   checks the private tray draft and scans for leaks. Keep it isolated in
   [its own test binary](crates/ghostd/tests/dictation.rs) because it
   captures logs for the whole process.
-- For a one-off Rust build, use a temporary `CARGO_TARGET_DIR` shared by
-  the checks for that task. Set `CARGO_INCREMENTAL=0` and
-  `CARGO_PROFILE_TEST_DEBUG=0` when debug symbols are unnecessary.
-  Remove that directory when the last check finishes, including on failure.
+- Active feature lanes should keep a persistent, incremental
+  `CARGO_TARGET_DIR` (with `RUSTC_WRAPPER=sccache` when installed) so
+  rebuilds reuse compiled crates across iterations. Reserve
+  `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_TEST_DEBUG=0`, and a disposable
+  temporary `CARGO_TARGET_DIR` for one-off checks; remove any disposable
+  target directory when the last check finishes, including on failure.
 - Before handing back, check `git status --short` and `git worktree list`.
   Remove your scratch files, logs, build outputs and temporary worktrees.
   Preserve operator work, unmerged commits, existing development caches,

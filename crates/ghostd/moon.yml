@@ -7,8 +7,22 @@ dependsOn:
   - "ghost-api"
   - "ghost-audio"
   - "ghost-core"
+  - "ghost-desktop-core"
+  - "ghost-desktop-platform"
+  - "ghost-desktop-seat"
   - "ghost-infer"
   - "ghost-llm"
   - "ghost-reports"
   - "ghost-rtc"
   - "ghost-voice"
+
+tasks:
+  test-tier15:
+    command: "cargo nextest run -p ghostd --lib -E 'test(desktop::coordinator::desk::tier15_tests)'"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true

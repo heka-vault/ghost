@@ -494,7 +494,11 @@ def wordings():
     """Count exact retained templates in coordinator code, excluding tests."""
     desktop = ROOT / "crates/ghostd/src/desktop"
     desk = desktop / "coordinator/desk"
-    paths = [desktop / "skills.rs", desk.with_suffix(".rs"), *desk.rglob("*.rs")]
+    paths = [
+        ROOT / "crates/ghost-desktop-core/src/skills.rs",
+        desk.with_suffix(".rs"),
+        *desk.rglob("*.rs"),
+    ]
     current = "\n".join(
         path.read_text().split("mod tests {")[0]
         for path in paths

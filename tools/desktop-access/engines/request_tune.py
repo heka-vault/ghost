@@ -10,7 +10,9 @@ import sys
 import time
 from pathlib import Path
 
-QUESTIONS = Path(__file__).resolve().parents[3] / "crates/ghostd/src/desktop/decide/questions.json"
+QUESTIONS = (
+    Path(__file__).resolve().parents[3] / "crates/ghost-desktop-seat/src/decide/questions.json"
+)
 
 
 def load_questions():

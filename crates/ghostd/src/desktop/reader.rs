@@ -10,9 +10,10 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use ghost_core::redact::redact_text;
-use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
+
+pub use ghost_desktop_seat::reader::Document;
 
 use super::atspi::Failure;
 use crate::daemon::Daemon;
@@ -20,111 +21,6 @@ use output::{Channels, Live, Output};
 use passage::{Chunk, Position};
 
 const HELP: &str = "Say where am I, what changed, read text, read screen, what changed on screen, read selection, read headings or read links. Say next or previous with line, sentence, paragraph or heading. Say spell that, repeat, slower, normal speed, pause reading or resume reading. Say visual only, audio only or both outputs. Orca handles automatic focus announcements.";
-
-/// Short-lived worker response. Never send this to the event bus or to chat.
-/// None means unknown, distinct from an empty string or a count of zero.
-#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Document {
-    pub(super) context: String,
-    pub(super) role: String,
-    pub(super) name: String,
-    pub(super) state: String,
-    pub(super) actions: String,
-    pub(super) masked: bool,
-    pub(super) value: Option<String>,
-    pub(super) text: Option<String>,
-    pub(super) caret: Option<usize>,
-    pub(super) selection: Option<String>,
-    pub(super) headings: Vec<String>,
-    pub(super) links: Option<i32>,
-}
-
-impl std::fmt::Debug for Document {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Document(..)")
-    }
-}
-
-impl Document {
-    // The daemon holds the vault redactor. Check *before* chunking or
-    // spelling, so splitting a word cannot defeat the redactor.
-    fn protect(&mut self) {
-        if self.masked {
-            *self = Self {
-                context: std::mem::take(&mut self.context),
-                role: "Protected field".into(),
-                masked: true,
-                ..Self::default()
-            };
-            return;
-        }
-        for part in [
-            &mut self.role,
-            &mut self.name,
-            &mut self.state,
-            &mut self.actions,
-        ]
-        .into_iter()
-        .chain(&mut self.value)
-        .chain(&mut self.selection)
-        .chain(&mut self.headings)
-        {
-            *part = redact_text(part);
-        }
-        if let Some(text) = &mut self.text {
-            let safe = redact_text(text);
-            if safe != *text {
-                self.caret = None;
-                self.selection = None;
-                *text = safe;
-            }
-        }
-    }
-
-    fn summary(&self) -> String {
-        if self.masked {
-            return "Protected field. Its contents are hidden.".into();
-        }
-        let mut parts = vec![self.name.clone(), self.role.clone(), self.state.clone()];
-        if let Some(value) = &self.value {
-            parts.push(format!("Value {value}"));
-        }
-        if !self.actions.is_empty() {
-            parts.push(format!("Available actions include {}", self.actions));
-        }
-        if let Some(n) = self.links {
-            parts.push(format!("Links, {n}"));
-        }
-        parts.retain(|p| !p.is_empty());
-        format!("Focus summary. {}.", parts.join(". "))
-    }
-
-    fn changes(&self, previous: Option<&Self>) -> String {
-        let Some(old) = previous else {
-            return format!("This is my first look. {}", self.summary());
-        };
-        if old.context != self.context {
-            return format!("Focus moved. {}", self.summary());
-        }
-        if old == self {
-            return "No change detected here.".into();
-        }
-        let mut changes = vec![];
-        if old.text != self.text {
-            changes.push("Text changed.");
-        }
-        if old.selection != self.selection || old.caret != self.caret {
-            changes.push("Selection or caret changed.");
-        }
-        if old.headings != self.headings {
-            changes.push("Headings changed.");
-        }
-        if old.summary() != self.summary() {
-            changes.push("Control changed.");
-        }
-        format!("{} {}", changes.join(" "), self.summary())
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
