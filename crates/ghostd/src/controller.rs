@@ -26,6 +26,22 @@ impl Controller for DaemonController {
         let mut applied = Vec::new();
         {
             let mut cfg = self.0.cfg_mut();
+            if let Some(v) = values.get("GHOST_INPUT_DEVICE") {
+                cfg.input_device = v
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                applied.push("GHOST_INPUT_DEVICE".into());
+            }
+            if let Some(v) = values.get("GHOST_OUTPUT_DEVICE") {
+                cfg.output_device = v
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                applied.push("GHOST_OUTPUT_DEVICE".into());
+            }
             if let Some(v) = values.get("GHOST_CHIME") {
                 cfg.chime = v.as_deref().map(parse_bool).unwrap_or(true);
                 applied.push("GHOST_CHIME".into());

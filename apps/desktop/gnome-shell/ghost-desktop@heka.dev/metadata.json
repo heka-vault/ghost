@@ -1,7 +1,7 @@
 {
   "uuid": "ghost-desktop@heka.dev",
-  "name": "Ghost's desktop helper",
-  "description": "Tells Ghost's floating room which monitor you are working on (the text cursor when available, the pointer and the focused window), whether that window is full screen, and the workspace. Also lets Ghost identify apps, open them, switch windows and arrange them and show temporary control numbers without reading titles or contents.",
+  "name": "Ghost's dictation helper",
+  "description": "Reports text cursor placement, focused app identity, and password/PIN field status for Ghost dictation, and commits dictated UTF-8 text natively through GNOME Shell's input method.",
   "shell-version": ["48", "49", "50"],
   "url": "https://github.com/heka-vault/ghost"
 }

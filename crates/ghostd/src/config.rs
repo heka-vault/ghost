@@ -159,6 +159,10 @@ impl Config {
         self.data_dir.join("dictation.json")
     }
 
+    pub fn dictation_history_path(&self) -> PathBuf {
+        self.data_dir.join(crate::dictation::history::HISTORY_FILE)
+    }
+
     pub fn listening_path(&self) -> PathBuf {
         self.data_dir.join(ghost_core::listening::FILE)
     }

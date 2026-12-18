@@ -292,25 +292,44 @@ impl Drafts {
     }
 }
 
-/// A message from `/events`: when it is a dictation's finished note, its words taken out
+/// A message from `/events`: when it is a dictation's finished note (`draft`), or a finished
+/// dictation flagged `copy_to_clipboard: true` (`typed`/`clipboard`), its words are taken out
 /// (`text: null`) and returned beside it. Anything else passes as it is. Previews (`starting`,
 /// `listening`, `writing`) and an end that was let go (`stopped`, `nothing_heard`) are never a
-/// note, whatever words they carry.
+/// note or clipboard payload, whatever words they carry.
+#[cfg(test)]
 pub fn take_note(payload: &str) -> (String, Option<String>) {
+    let (sanitized, note, _) = take_finished(payload);
+    (sanitized, note)
+}
+
+fn take_finished(payload: &str) -> (String, Option<String>, Option<String>) {
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return (payload.to_owned(), None);
+        return (payload.to_owned(), None, None);
     };
-    if v.get("type").and_then(|t| t.as_str()) != Some("dictation")
-        || v["dictation"]["scene"].as_str() != Some("draft")
-    {
-        return (payload.to_owned(), None);
+    if v.get("type").and_then(|t| t.as_str()) != Some("dictation") {
+        return (payload.to_owned(), None, None);
+    }
+    let scene = v["dictation"]["scene"].as_str().unwrap_or_default();
+    let copy = v["dictation"]["copy_to_clipboard"]
+        .as_bool()
+        .unwrap_or(false);
+    let is_draft = scene == "draft";
+    let is_finished_copy = copy && matches!(scene, "draft" | "typed" | "clipboard");
+    if !is_draft && !is_finished_copy {
+        return (payload.to_owned(), None, None);
     }
     let words = v["dictation"]["text"].take();
     let words = words
         .as_str()
         .filter(|w| !w.trim().is_empty())
         .map(str::to_owned);
-    (v.to_string(), words)
+    if is_finished_copy {
+        v["dictation"]["copy_to_clipboard"] = serde_json::Value::Bool(false);
+    }
+    let note = if is_draft { words.clone() } else { None };
+    let clipboard = if is_finished_copy { words } else { None };
+    (v.to_string(), note, clipboard)
 }
 
 /// One message from `/events`, as the shell takes it in.
@@ -320,19 +339,24 @@ pub struct Received {
     pub payload: String,
     /// The draft's changes, in order.
     pub changes: Vec<Changed>,
+    /// Finished dictation text to copy to the desktop clipboard on the main thread.
+    pub clipboard: Option<String>,
 }
 
 /// What the shell does with a message from `/events` before any window sees it: in the
 /// composer's process (`drafts` held) a finished note goes into the draft, once, and a
-/// dictation's scene says whether one is recording. No window, loaded or not, takes part.
+/// dictation's scene says whether one is recording. When `copy_to_clipboard` is set on a
+/// finished dictation, the text is returned in `Received::clipboard` so the shell copies it
+/// on the main thread. No window, loaded or not, takes part.
 pub fn receive(drafts: Option<&Drafts>, message: &str) -> Received {
     let Some(drafts) = drafts else {
         return Received {
             payload: message.to_owned(),
             changes: Vec::new(),
+            clipboard: None,
         };
     };
-    let (payload, note) = take_note(message);
+    let (payload, note, clipboard) = take_finished(message);
     let mut changes = Vec::new();
     if let Some(words) = note {
         changes.push(drafts.note(&words));
@@ -340,7 +364,11 @@ pub fn receive(drafts: Option<&Drafts>, message: &str) -> Received {
     if let Some(scene) = dictation_scene(&payload) {
         changes.extend(drafts.recording(dictating(&scene)));
     }
-    Received { payload, changes }
+    Received {
+        payload,
+        changes,
+        clipboard,
+    }
 }
 
 fn dictation_scene(payload: &str) -> Option<String> {
@@ -443,6 +471,34 @@ pub fn draft_copy(
         draft: drafts.snapshot(),
         refused,
     })
+}
+
+/// Copy arbitrary non-empty text (e.g., a History entry) from an editor window to the
+/// Wayland/XWayland clipboard on the main thread.
+#[tauri::command]
+pub fn clipboard_copy(window: WebviewWindow, text: String) -> Result<(), String> {
+    may_edit(&window)?;
+    if text.trim().is_empty() {
+        return Err("Nothing to copy.".into());
+    }
+    if text.len() > MAX_BYTES {
+        return Err("The text is too long to copy.".into());
+    }
+    if !set_clipboard(&text) {
+        return Err("There's no display to copy to.".into());
+    }
+    Ok(())
+}
+
+/// Write finished dictation text to the clipboard on the main thread (guarded against empty
+/// strings and oversized payloads).
+pub fn write_clipboard(text: &str) {
+    if text.trim().is_empty() || text.len() > MAX_BYTES {
+        return;
+    }
+    if !set_clipboard(text) {
+        eprintln!("ghost: dictation: no display to copy to");
+    }
 }
 
 /// The compact editor's window may use the bridge's events and the commands above.
@@ -798,6 +854,48 @@ mod tests {
     fn the_tray_opens_the_editor_to_ask_before_a_discard() {
         assert_eq!(editor_url(Open::Edit), "index.html?surface=draft");
         assert!(editor_url(Open::AskDiscard).contains("ask=discard"));
+    }
+
+    #[test]
+    fn copy_to_clipboard_flag_extracts_words_for_finished_scenes_only() {
+        let with_copy = |scene: &str, text: Option<&str>, copy: bool| {
+            serde_json::json!({ "type": "dictation", "dictation": {
+                "scene": scene, "key": true, "level": null, "text": text, "into": "cursor",
+                "seconds": 1.0, "limit_secs": 600.0, "sentence": null,
+                "copy_to_clipboard": copy,
+            }})
+            .to_string()
+        };
+
+        // Draft with copy_to_clipboard=true: populates Drafts AND returns clipboard text,
+        // stripping text + copy_to_clipboard from the forwarded payload.
+        let d = Drafts::default();
+        let r = receive(Some(&d), &with_copy("draft", Some("Paste me."), true));
+        assert_eq!(d.snapshot().text, "Paste me.");
+        assert_eq!(r.clipboard.as_deref(), Some("Paste me."));
+        assert!(!r.payload.contains("Paste me."));
+        let v: serde_json::Value = serde_json::from_str(&r.payload).unwrap();
+        assert_eq!(v["dictation"]["copy_to_clipboard"], false);
+
+        // Typed with copy_to_clipboard=true (ClipboardMode::Always): does NOT modify Drafts,
+        // returns clipboard text, and strips text from payload.
+        let d2 = Drafts::default();
+        let r = receive(Some(&d2), &with_copy("typed", Some("Typed text."), true));
+        assert_eq!(d2.snapshot().text, "");
+        assert_eq!(r.clipboard.as_deref(), Some("Typed text."));
+        assert!(!r.payload.contains("Typed text."));
+
+        // Stopped/listening/empty never copy to clipboard.
+        let d3 = Drafts::default();
+        for payload in [
+            with_copy("stopped", Some("Refused secret"), true),
+            with_copy("listening", Some("Partial words"), true),
+            with_copy("draft", Some("   "), true),
+            with_copy("draft", Some("No copy"), false),
+        ] {
+            let r = receive(Some(&d3), &payload);
+            assert!(r.clipboard.is_none(), "{payload}");
+        }
     }
 
     #[test]

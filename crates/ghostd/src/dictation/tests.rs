@@ -249,6 +249,9 @@ impl Host for Fake {
     fn timing(&self, record: serde_json::Value) {
         self.timed.lock().unwrap().push(record);
     }
+    fn dictate_into(&self) -> DictationInto {
+        DictationInto::Ghost
+    }
 }
 
 struct World {
@@ -390,8 +393,8 @@ async fn a_command_reads_once_cleans_up_and_lands_in_the_composer_as_a_draft() {
     assert_eq!(rec["last_read_ms"], r.read_ms.unwrap());
     assert_eq!(
         rec["tidy"],
-        serde_json::Value::Null,
-        "a command's text is not tidied"
+        serde_json::json!("none"),
+        "with NoReviewer, tidy reports none"
     );
     assert!(rec["mic_ms"].is_u64() && rec["open_ms"].is_u64() && rec["wait_ms"].is_u64());
     assert!(rec["deliver_ms"].is_u64());

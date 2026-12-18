@@ -28,6 +28,8 @@ use crate::controller::DaemonController;
 use crate::dictation::desk::{
     DeskLive, KeyDesk, KeyPort, ModelReviewer, PausePlayers, PortalEscape, PortalTyper, SinkMute,
 };
+use crate::dictation::history::{HistoryPort, HistoryStore};
+use crate::dictation::shell::{GnomeShellInput, ShellInput};
 use crate::dictation::stt::{MediaIn, SharedRecognizer};
 use crate::dictation::{DaemonHost, DesktopNotes, Dictation, DictationDesk, LIMIT, Parts};
 use crate::microphone::{self, SoundFacts};
@@ -64,6 +66,7 @@ pub struct DaemonPorts {
     pub players: Arc<dyn PlayersPort>,
     pub devices: Arc<dyn DevicesPort>,
     pub dictation_notes: Option<Arc<dyn crate::dictation::Notifier>>,
+    pub dictation_shell: Option<Arc<dyn ShellInput>>,
 }
 
 impl Default for DaemonPorts {
@@ -82,6 +85,7 @@ impl Default for DaemonPorts {
             players: Arc::new(MprisPlayers::default()),
             devices: Arc::new(PipeWireDevices),
             dictation_notes: None,
+            dictation_shell: None,
         }
     }
 }
@@ -205,6 +209,7 @@ pub struct Daemon {
     models_wake: Arc<Notify>,
     dictation: OnceLock<Arc<Dictation>>,
     dictation_key: OnceLock<Arc<KeyDesk>>,
+    dictation_history: OnceLock<Arc<HistoryStore>>,
     speech_models: OnceLock<Arc<SpeechModelsDesk>>,
     passwords: OnceLock<Arc<Passwords>>,
     reports: OnceLock<Arc<ghost_reports::Reporter>>,
@@ -246,6 +251,7 @@ impl Daemon {
             models_wake: Arc::new(Notify::new()),
             dictation: OnceLock::new(),
             dictation_key: OnceLock::new(),
+            dictation_history: OnceLock::new(),
             speech_models: OnceLock::new(),
             passwords: OnceLock::new(),
             reports: OnceLock::new(),
@@ -319,10 +325,21 @@ impl Daemon {
             .clone()
     }
 
+    pub fn dictation_history(self: &Arc<Self>) -> Arc<HistoryStore> {
+        self.dictation_history
+            .get_or_init(|| {
+                let path = self.cfg().dictation_history_path();
+                let retention = self.dictation_key().choice().history_retention;
+                HistoryStore::open(path, retention)
+            })
+            .clone()
+    }
+
     pub fn dictation(self: &Arc<Self>) -> Arc<Dictation> {
         self.dictation
             .get_or_init(|| {
                 let desk = self.dictation_key();
+                let history = self.dictation_history();
                 let d_weak: Weak<Daemon> = Arc::downgrade(self);
                 let muter = Arc::new(PausePlayers::new(
                     Arc::new(SinkMute::new()),
@@ -339,6 +356,11 @@ impl Daemon {
                     .dictation_notes
                     .clone()
                     .unwrap_or_else(|| Arc::new(DesktopNotes::default()));
+                let shell = self
+                    .ports
+                    .dictation_shell
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(GnomeShellInput::default()));
                 let parts = Parts {
                     typer: Arc::new(PortalTyper(Arc::downgrade(&desk))),
                     reviewer: Arc::new(ModelReviewer {
@@ -349,6 +371,8 @@ impl Daemon {
                     muter,
                     escape: Arc::new(PortalEscape::new(Arc::downgrade(&desk))),
                     focus: Arc::new(crate::dictation::focus::AtspiFocus::default()),
+                    shell,
+                    history,
                 };
                 Dictation::with_parts(host, notes, parts, LIMIT)
             })
@@ -397,8 +421,18 @@ impl Daemon {
         let cfg = self.cfg();
         let mut deps = Deps::minimal(self.state.clone(), Arc::new(DaemonController(self.clone())));
         deps.devices = Some(self.ports.devices.clone());
+        let desk = self.dictation_key();
+        let d_weak = Arc::downgrade(self);
         deps.dictation = Some(Arc::new(DictationDesk(self.dictation())));
-        deps.dictation_key = Some(Arc::new(KeyPort(self.dictation_key())));
+        deps.dictation_key = Some(Arc::new(KeyPort(desk.clone())));
+        deps.dictation_history = Some(Arc::new(HistoryPort {
+            store: self.dictation_history(),
+            reviewer: Arc::new(ModelReviewer {
+                d: d_weak,
+                desk: Arc::downgrade(&desk),
+            }),
+            desk: Arc::downgrade(&desk),
+        }));
         deps.speech_models = Some(self.speech_models());
         deps.passwords = self.passwords();
         deps.environ = Some(self.environ.clone());
@@ -553,6 +587,7 @@ pub mod tests {
         let ports = DaemonPorts {
             sound_facts: Arc::new(|| None),
             play: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
+            dictation_shell: Some(Arc::new(crate::dictation::shell::NoShellInput)),
             ..Default::default()
         };
         Daemon::with_parts(cfg, state, HashMap::new(), Inherited::default(), ports)

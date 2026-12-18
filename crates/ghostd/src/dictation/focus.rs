@@ -46,11 +46,29 @@ impl Target {
     }
 }
 
+/// Outcome of probing the focused AT-SPI2 node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FocusKind {
+    /// An editable, non-password text field was found in AT-SPI2.
+    Editable(Target),
+    /// A protected password field (`ATSPI_ROLE_PASSWORD_TEXT`) is focused.
+    Protected,
+    /// No editable AT-SPI2 node exposed (e.g. Electron, terminal, XWayland, no a11y bus).
+    None,
+}
+
 /// Asks which editable field has the keyboard now.
 #[async_trait]
 pub trait Focus: Send + Sync {
     /// The field, or None when there is none or it can't be told reliably.
     async fn editable(&self) -> Option<Target>;
+    /// Probe the focused node, distinguishing a protected password field from an absent tree.
+    async fn probe(&self) -> FocusKind {
+        match self.editable().await {
+            Some(t) => FocusKind::Editable(t),
+            None => FocusKind::None,
+        }
+    }
 }
 
 /// No focus information: every spoken dictation keeps a draft.
@@ -74,6 +92,11 @@ pub mod state {
     pub const SHOWING: u32 = 25;
     pub const MANAGES_DESCENDANTS: u32 = 31;
     pub const READ_ONLY: u32 = 43;
+}
+
+/// AT-SPI's role numbers (`AtspiRole`).
+pub mod role {
+    pub const PASSWORD_TEXT: u32 = 39;
 }
 
 /// The interface a field must implement to be typed into.
@@ -104,6 +127,9 @@ pub trait Tree: Send + Sync {
     async fn children(&self, node: &Node) -> Option<Vec<Node>>;
     async fn states(&self, node: &Node) -> Option<States>;
     async fn interfaces(&self, node: &Node) -> Option<Vec<String>>;
+    async fn role(&self, _node: &Node) -> Option<u32> {
+        None
+    }
 }
 
 /// How far a search may go before it gives up and says there is no target.
@@ -128,17 +154,18 @@ impl Default for Budget {
     }
 }
 
-/// The editable field that has the keyboard under `root` (the registry's desktop), or None:
-/// no window or more than one says it is active, nothing focused within the budget, or what is
-/// focused is not an editable, writable text field.
-pub async fn find_editable(tree: &dyn Tree, root: &Node, budget: Budget) -> Option<Target> {
+/// Probe the focused node under `root`, distinguishing an editable field, a protected
+/// password field (`ATSPI_ROLE_PASSWORD_TEXT`), and an absent/unexposed accessibility tree.
+pub async fn find_focus(tree: &dyn Tree, root: &Node, budget: Budget) -> FocusKind {
     let deadline = Instant::now() + budget.time;
     let out_of_time = || Instant::now() >= deadline;
-    let apps = tree.children(root).await?;
+    let Some(apps) = tree.children(root).await else {
+        return FocusKind::None;
+    };
     let mut active = None;
     for app in apps.iter().take(budget.apps) {
         if out_of_time() {
-            return None;
+            return FocusKind::None;
         }
         let Some(windows) = tree.children(app).await else {
             continue;
@@ -149,38 +176,49 @@ pub async fn find_editable(tree: &dyn Tree, root: &Node, budget: Budget) -> Opti
             };
             if s.has(state::ACTIVE) && !s.has(state::DEFUNCT) {
                 if active.is_some() {
-                    return None; // two windows say they are active: can't tell which
+                    return FocusKind::None; // two windows say they are active: can't tell which
                 }
                 active = Some(w.clone());
             }
         }
     }
-    let window = active?;
+    let Some(window) = active else {
+        return FocusKind::None;
+    };
     // Depth first through what is showing, the window's own children first.
     let mut stack = vec![window.clone()];
     let mut seen = 0usize;
     while let Some(node) = stack.pop() {
         seen += 1;
         if seen > budget.nodes || out_of_time() {
-            return None;
+            return FocusKind::None;
         }
         let s = if node == window {
             States::of(&[state::SHOWING])
         } else {
-            tree.states(&node).await?
+            let Some(st) = tree.states(&node).await else {
+                return FocusKind::None;
+            };
+            st
         };
         if s.has(state::DEFUNCT) {
             continue;
         }
         if s.has(state::FOCUSED) {
-            if !s.has(state::EDITABLE) || s.has(state::READ_ONLY) {
-                return None;
+            if tree.role(&node).await == Some(role::PASSWORD_TEXT) {
+                return FocusKind::Protected;
             }
-            let interfaces = tree.interfaces(&node).await?;
-            return interfaces
-                .iter()
-                .any(|i| i == EDITABLE_TEXT)
-                .then_some(Target(node));
+            if !s.has(state::EDITABLE) || s.has(state::READ_ONLY) {
+                return FocusKind::None;
+            }
+            let Some(interfaces) = tree.interfaces(&node).await else {
+                return FocusKind::None;
+            };
+            return if interfaces.iter().any(|i| i == EDITABLE_TEXT) {
+                FocusKind::Editable(Target(node))
+            } else {
+                FocusKind::None
+            };
         }
         // What isn't showing can't have the keyboard; a container that makes its children on
         // demand (a long list) is not walked.
@@ -191,7 +229,17 @@ pub async fn find_editable(tree: &dyn Tree, root: &Node, budget: Budget) -> Opti
             stack.extend(children.into_iter().take(budget.children).rev());
         }
     }
-    None
+    FocusKind::None
+}
+
+/// The editable field that has the keyboard under `root` (the registry's desktop), or None:
+/// no window or more than one says it is active, nothing focused within the budget, or what is
+/// focused is not an editable, writable text field.
+pub async fn find_editable(tree: &dyn Tree, root: &Node, budget: Budget) -> Option<Target> {
+    match find_focus(tree, root, budget).await {
+        FocusKind::Editable(t) => Some(t),
+        FocusKind::Protected | FocusKind::None => None,
+    }
 }
 
 // --- AT-SPI over D-Bus ---------------------------------------------------------------------
@@ -241,17 +289,24 @@ impl AtspiFocus {
 #[async_trait]
 impl Focus for AtspiFocus {
     async fn editable(&self) -> Option<Target> {
+        match self.probe().await {
+            FocusKind::Editable(t) => Some(t),
+            FocusKind::Protected | FocusKind::None => None,
+        }
+    }
+
+    async fn probe(&self) -> FocusKind {
         let Some(conn) = self.connection().await else {
             tracing::info!("dictation: no accessibility bus; no text field can be checked");
-            return None;
+            return FocusKind::None;
         };
         let tree = Atspi(conn);
         let root = Node {
             bus: REGISTRY.into(),
             path: ROOT.into(),
         };
-        let found = find_editable(&tree, &root, Budget::default()).await;
-        if found.is_none() {
+        let found = find_focus(&tree, &root, Budget::default()).await;
+        if found == FocusKind::None {
             tracing::info!("dictation: no editable text field could be told to have the keyboard");
         }
         found
@@ -305,6 +360,10 @@ impl Tree for Atspi {
     async fn interfaces(&self, node: &Node) -> Option<Vec<String>> {
         self.call(node, "GetInterfaces").await
     }
+
+    async fn role(&self, node: &Node) -> Option<u32> {
+        self.call(node, "GetRole").await
+    }
 }
 
 #[cfg(test)]
@@ -318,6 +377,7 @@ mod tests {
     struct Fake {
         kids: HashMap<String, Vec<String>>,
         states: HashMap<String, States>,
+        roles: HashMap<String, u32>,
         editable: Vec<String>,
         asked: std::sync::Mutex<usize>,
     }
@@ -345,6 +405,10 @@ mod tests {
             self.editable.push(path.into());
             self
         }
+        fn role(mut self, path: &str, r: u32) -> Self {
+            self.roles.insert(path.into(), r);
+            self
+        }
     }
 
     #[async_trait]
@@ -368,6 +432,9 @@ mod tests {
             } else {
                 vec!["org.a11y.atspi.Text".into()]
             })
+        }
+        async fn role(&self, node: &Node) -> Option<u32> {
+            self.roles.get(&node.path).copied()
         }
     }
 
@@ -448,6 +515,16 @@ mod tests {
         let after = find(&moved).await;
         assert!(after.is_some());
         assert_ne!(before, after);
+    }
+
+    #[tokio::test]
+    async fn password_role_is_detected_as_protected_even_when_editable() {
+        let f = desk().role("/1/field", role::PASSWORD_TEXT);
+        assert_eq!(
+            find_focus(&f, &n("root"), Budget::default()).await,
+            FocusKind::Protected
+        );
+        assert_eq!(find(&f).await, None);
     }
 
     #[test]

@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/audio/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List audio devices */
+        get: operations["audio_devices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Select audio input device */
+        put: operations["audio_input_set"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/devices": {
         parameters: {
             query?: never;
@@ -49,6 +83,58 @@ export interface paths {
         put?: never;
         /** Cancel dictating */
         post: operations["dictation_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dictation/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List dictation history */
+        get: operations["dictation_history_list"];
+        put?: never;
+        post?: never;
+        /** Clear all dictation history */
+        delete: operations["dictation_history_clear"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dictation/history/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete one dictation history entry */
+        delete: operations["dictation_history_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dictation/history/{id}/retidy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-tidy a dictation history entry */
+        post: operations["dictation_history_retidy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -124,6 +210,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dictation/snippets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List voice snippets */
+        get: operations["dictation_snippets_get"];
+        /** Update voice snippets */
+        put: operations["dictation_snippets_set"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dictation/start": {
         parameters: {
             query?: never;
@@ -152,6 +256,24 @@ export interface paths {
         put?: never;
         /** Stop dictating */
         post: operations["dictation_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dictation/styles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read per-app styles */
+        get: operations["dictation_styles_get"];
+        /** Update per-app styles */
+        put: operations["dictation_styles_set"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -403,6 +525,20 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Simple acknowledgment payload. */
+        Ack: {
+            ok: boolean;
+        };
+        /** @description Explicit per-app style bucket override. */
+        AppStyleOverride: {
+            app_id: string;
+            bucket: components["schemas"]["StyleBucket"];
+        };
+        /** @description Request to select the active microphone (`PUT /audio/input`). */
+        AudioInputBody: {
+            /** @description PipeWire source name, or `null`/empty to use the system default input. */
+            device?: string | null;
+        };
         /** @description Build provenance reported in `GET /status`. */
         Build: {
             commit?: string | null;
@@ -414,10 +550,20 @@ export interface components {
             kind: "dev" | "deploy" | "release";
             launcher?: ("make-dev" | "make-start") | null;
         };
+        /**
+         * @description When Ghost copies finished dictation text to the desktop clipboard.
+         * @enum {string}
+         */
+        ClipboardMode: "on_fallback" | "always" | "never";
         /** @description Active debug audio logging status (`GHOST_DEBUG_AUDIO`). */
         DebugAudioMark: {
             log_path: string;
         };
+        /**
+         * @description How a dictation was delivered.
+         * @enum {string}
+         */
+        DeliveryKind: "input_method" | "typed" | "clipboard" | "draft";
         /** @description One PipeWire audio device (`GET /devices`). */
         DeviceInfo: {
             description: string;
@@ -427,7 +573,7 @@ export interface components {
             is_default: boolean;
             name: string;
         };
-        /** @description Audio inputs and outputs (`GET /devices`). */
+        /** @description Audio inputs and outputs (`GET /devices`, `GET /audio/devices`). */
         DevicesView: {
             current_input: string | null;
             current_output: string | null;
@@ -457,13 +603,18 @@ export interface components {
         DictationInto: "cursor" | "ghost";
         /** @description A change to the dictation key's switches; absent fields stay as they are. */
         DictationKeyBody: {
+            clipboard_mode?: components["schemas"]["ClipboardMode"] | null;
             /**
              * @description The whole dictionary, replacing the one kept: at most 200 terms of 50 characters, five
              *     sounds-likes each; anything past that, empty or with a control character is left out.
              */
             dictionary?: components["schemas"]["DictationTerm"][] | null;
+            history_retention?: components["schemas"]["HistoryRetention"] | null;
             into?: components["schemas"]["DictationInto"] | null;
             on?: boolean | null;
+            /** @description Deterministic voice snippets, replacing the current list. */
+            snippets?: components["schemas"]["DictationSnippet"][] | null;
+            styles?: components["schemas"]["PerAppStyles"] | null;
             /**
              * @description The older switch: false is `tidy_source: off`; true turns an off tidy back on as it
              *     was before there was a choice.
@@ -488,10 +639,14 @@ export interface components {
         DictationKeyState: "off" | "binding" | "ready" | "unavailable" | "refused" | "failed";
         /** @description The dictation key in Settings › Sound. */
         DictationKeyView: {
+            /** @description Clipboard copy policy (`on_fallback`, `always`, `never`). */
+            clipboard_mode?: components["schemas"]["ClipboardMode"];
             /** @description The words Ghost should know, for the tidy. */
             dictionary?: components["schemas"]["DictationTerm"][];
             /** @description Whether Escape stops a dictation. */
             escape: components["schemas"]["DictationEscape"];
+            /** @description Text-only history retention (`off`, `days7`, `days30`, `forever`). */
+            history_retention?: components["schemas"]["HistoryRetention"];
             /** @description Where the key's words go: typed where the cursor is, or into Ghost's message box. */
             into?: components["schemas"]["DictationInto"];
             /** @description The desktop's own words for the key ("Press F9"), once bound. */
@@ -500,7 +655,11 @@ export interface components {
             on: boolean;
             /** @description `OPENROUTER_API_KEY` is set, so OpenRouter can tidy. The name, never a value. */
             openrouter?: boolean;
+            /** @description Deterministic voice snippets. */
+            snippets?: components["schemas"]["DictationSnippet"][];
             state: components["schemas"]["DictationKeyState"];
+            /** @description Per-app tidy style buckets and overrides. */
+            styles?: components["schemas"]["PerAppStyles"];
             /** @description Claude Code can tidy: it is Ghost's model, or it is on this computer. */
             subscription: boolean;
             /** @description The tidy is on: `tidy_source` is not `off`. */
@@ -533,6 +692,13 @@ export interface components {
             typing: components["schemas"]["DictationTyping"];
         };
         DictationLiveView: {
+            /** @description Detected focused application ID at dictation start (when Shell helper is reachable). */
+            app_id: string | null;
+            /**
+             * @description True when the desktop shell should copy this finished dictation's text to the clipboard.
+             *     Stripped for non-composer preview subscribers.
+             */
+            copy_to_clipboard?: boolean;
             /**
              * @description Where this dictation's words go: typed where the cursor is (`cursor`), or into the
              *     message box of Ghost's own window (`ghost`). The desktop draws
@@ -557,6 +723,7 @@ export interface components {
             seconds: number;
             /** @description Ghost's own sentence for how it ended (`DictationResult::sentence`), at the end. */
             sentence: string | null;
+            style_bucket: components["schemas"]["StyleBucket"] | null;
             /**
              * @description The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the
              *     `draft` scene, the final draft.
@@ -572,7 +739,7 @@ export interface components {
          * @description Why, when the outcome needs one.
          * @enum {string}
          */
-        DictationReason: "not_listening" | "busy" | "hearing_test" | "no_speech_model" | "no_microphone" | "microphone_failed" | "already_dictating" | "still_reading" | "not_dictating" | "limit" | "microphone_ended" | "operator" | "listening_turned_off" | "session_opened" | "stopping" | "no_display" | "no_desktop" | "clipboard_failed" | "too_long" | "failed" | "no_keys" | "typing_failed";
+        DictationReason: "not_listening" | "busy" | "hearing_test" | "no_speech_model" | "no_microphone" | "microphone_failed" | "already_dictating" | "still_reading" | "not_dictating" | "limit" | "microphone_ended" | "operator" | "listening_turned_off" | "session_opened" | "stopping" | "no_display" | "no_desktop" | "clipboard_failed" | "too_long" | "failed" | "no_keys" | "typing_failed" | "protected_field";
         /** @description What a dictation, or a request, ended with: kinds and numbers, never words. */
         DictationResult: {
             /** @description Characters written down after cleanup, typed or sent to the draft. */
@@ -609,6 +776,13 @@ export interface components {
          * @enum {string}
          */
         DictationScene: "starting" | "listening" | "writing" | "typed" | "draft" | "clipboard" | "nothing_heard" | "stopped";
+        /** @description A deterministic voice snippet trigger and expansion (zero LLM latency). */
+        DictationSnippet: {
+            enabled?: boolean;
+            expansion: string;
+            id?: string;
+            trigger: string;
+        };
         /**
          * @description Where a dictation is.
          * @enum {string}
@@ -646,6 +820,36 @@ export interface components {
             recording_secs: number | null;
             result: components["schemas"]["DictationResult"] | null;
             state: components["schemas"]["DictationState"];
+        };
+        /** @description One text-only dictation history entry (no audio is ever stored). */
+        HistoryEntry: {
+            app_id: string | null;
+            /** Format: date-time */
+            created_at: string;
+            delivered_via: components["schemas"]["DeliveryKind"];
+            id: string;
+            raw_text: string;
+            snippets_applied?: string[];
+            style_bucket: components["schemas"]["StyleBucket"];
+            text: string;
+            /** Format: int32 */
+            tidy_level: number;
+            tidy_source: components["schemas"]["TidySource"];
+        };
+        /**
+         * @description How long text-only dictation history is retained on disk (0600 JSON, never audio).
+         * @enum {string}
+         */
+        HistoryRetention: "off" | "days7" | "days30" | "forever";
+        /** @description `POST /dictation/history/{id}/retidy` request body. */
+        HistoryRetidyBody: {
+            /** Format: int32 */
+            level: number;
+        };
+        /** @description `GET /dictation/history` response. */
+        HistoryView: {
+            entries: components["schemas"]["HistoryEntry"][];
+            retention: components["schemas"]["HistoryRetention"];
         };
         /** @description The 422 body: a list of what was wrong. */
         HTTPValidationError: {
@@ -747,6 +951,28 @@ export interface components {
             passwords: components["schemas"]["PasswordInfo"][];
             vault: components["schemas"]["VaultView"];
         };
+        /** @description Per-app style buckets configuration (`GET /dictation/styles`, `PUT /dictation/styles`). */
+        PerAppStyles: {
+            /**
+             * Format: int32
+             * @default 45
+             */
+            chat_level: number;
+            /**
+             * Format: int32
+             * @default 15
+             */
+            code_level: number;
+            /** @default true */
+            enabled: boolean;
+            /** @default [] */
+            overrides: components["schemas"]["AppStyleOverride"][];
+            /**
+             * Format: int32
+             * @default 75
+             */
+            writing_level: number;
+        };
         /**
          * @description Daemon lifecycle phase.
          * @enum {string}
@@ -811,6 +1037,10 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** @description `GET /dictation/snippets` and `PUT /dictation/snippets` payload. */
+        SnippetsView: {
+            snippets?: components["schemas"]["DictationSnippet"][];
+        };
         /** @description One file this computer does not have yet. */
         SpeechModelFile: {
             /** Format: int64 */
@@ -873,6 +1103,11 @@ export interface components {
             type: string;
         };
         /**
+         * @description Automatic per-app style bucket controlling effective tidy level.
+         * @enum {string}
+         */
+        StyleBucket: "default" | "code" | "chat" | "writing";
+        /**
          * @description Where the dictation key's tidy sends the words (Settings › Sound › Dictation, "Tidy with").
          * @enum {string}
          */
@@ -921,8 +1156,13 @@ export interface components {
     headers: never;
     pathItems: never;
 }
+export type SchemaAck = components['schemas']['Ack'];
+export type SchemaAppStyleOverride = components['schemas']['AppStyleOverride'];
+export type SchemaAudioInputBody = components['schemas']['AudioInputBody'];
 export type SchemaBuild = components['schemas']['Build'];
+export type SchemaClipboardMode = components['schemas']['ClipboardMode'];
 export type SchemaDebugAudioMark = components['schemas']['DebugAudioMark'];
+export type SchemaDeliveryKind = components['schemas']['DeliveryKind'];
 export type SchemaDeviceInfo = components['schemas']['DeviceInfo'];
 export type SchemaDevicesView = components['schemas']['DevicesView'];
 export type SchemaDictationEscape = components['schemas']['DictationEscape'];
@@ -936,10 +1176,15 @@ export type SchemaDictationOutcome = components['schemas']['DictationOutcome'];
 export type SchemaDictationReason = components['schemas']['DictationReason'];
 export type SchemaDictationResult = components['schemas']['DictationResult'];
 export type SchemaDictationScene = components['schemas']['DictationScene'];
+export type SchemaDictationSnippet = components['schemas']['DictationSnippet'];
 export type SchemaDictationState = components['schemas']['DictationState'];
 export type SchemaDictationTerm = components['schemas']['DictationTerm'];
 export type SchemaDictationTyping = components['schemas']['DictationTyping'];
 export type SchemaDictationView = components['schemas']['DictationView'];
+export type SchemaHistoryEntry = components['schemas']['HistoryEntry'];
+export type SchemaHistoryRetention = components['schemas']['HistoryRetention'];
+export type SchemaHistoryRetidyBody = components['schemas']['HistoryRetidyBody'];
+export type SchemaHistoryView = components['schemas']['HistoryView'];
 export type SchemaHttpValidationError = components['schemas']['HTTPValidationError'];
 export type SchemaKeptReportView = components['schemas']['KeptReportView'];
 export type SchemaLeftoverCategoryView = components['schemas']['LeftoverCategoryView'];
@@ -952,6 +1197,7 @@ export type SchemaPasswordInfo = components['schemas']['PasswordInfo'];
 export type SchemaPasswordResult = components['schemas']['PasswordResult'];
 export type SchemaPasswordSet = components['schemas']['PasswordSet'];
 export type SchemaPasswordsView = components['schemas']['PasswordsView'];
+export type SchemaPerAppStyles = components['schemas']['PerAppStyles'];
 export type SchemaPhase = components['schemas']['Phase'];
 export type SchemaReportsChoice = components['schemas']['ReportsChoice'];
 export type SchemaReportsView = components['schemas']['ReportsView'];
@@ -960,12 +1206,14 @@ export type SchemaSecretState = components['schemas']['SecretState'];
 export type SchemaSettingsResult = components['schemas']['SettingsResult'];
 export type SchemaSettingsUpdate = components['schemas']['SettingsUpdate'];
 export type SchemaSettingsView = components['schemas']['SettingsView'];
+export type SchemaSnippetsView = components['schemas']['SnippetsView'];
 export type SchemaSpeechModelFile = components['schemas']['SpeechModelFile'];
 export type SchemaSpeechModelsFetch = components['schemas']['SpeechModelsFetch'];
 export type SchemaSpeechModelsFetchState = components['schemas']['SpeechModelsFetchState'];
 export type SchemaSpeechModelsView = components['schemas']['SpeechModelsView'];
 export type SchemaStatus = components['schemas']['Status'];
 export type SchemaStatusEvent = components['schemas']['StatusEvent'];
+export type SchemaStyleBucket = components['schemas']['StyleBucket'];
 export type SchemaTidySource = components['schemas']['TidySource'];
 export type SchemaUninstallView = components['schemas']['UninstallView'];
 export type SchemaValidationError = components['schemas']['ValidationError'];
@@ -974,6 +1222,59 @@ export type SchemaVaultUnlockView = components['schemas']['VaultUnlockView'];
 export type SchemaVaultView = components['schemas']['VaultView'];
 export type $defs = Record<string, never>;
 export interface operations {
+    audio_devices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DevicesView"];
+                };
+            };
+        };
+    };
+    audio_input_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AudioInputBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DevicesView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     devices_devices_get: {
         parameters: {
             query?: never;
@@ -1031,6 +1332,115 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DictationView"];
                 };
+            };
+        };
+    };
+    dictation_history_list: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of entries to return. */
+                limit?: number | null;
+                /** @description Case-insensitive substring filter over text, raw_text, and app_id. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryView"];
+                };
+            };
+        };
+    };
+    dictation_history_clear: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ack"];
+                };
+            };
+        };
+    };
+    dictation_history_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description History entry id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ack"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dictation_history_retidy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description History entry id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HistoryRetidyBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryEntry"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -1138,6 +1548,50 @@ export interface operations {
             };
         };
     };
+    dictation_snippets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetsView"];
+                };
+            };
+        };
+    };
+    dictation_snippets_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnippetsView"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetsView"];
+                };
+            };
+        };
+    };
     dictation_start: {
         parameters: {
             query?: never;
@@ -1174,6 +1628,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DictationView"];
+                };
+            };
+        };
+    };
+    dictation_styles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerAppStyles"];
+                };
+            };
+        };
+    };
+    dictation_styles_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PerAppStyles"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerAppStyles"];
                 };
             };
         };

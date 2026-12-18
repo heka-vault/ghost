@@ -170,6 +170,7 @@ pub fn run() {
             draft::draft_set,
             draft::draft_discard,
             draft::draft_copy,
+            draft::clipboard_copy,
             daemon_state,
             daemon_start,
             floating::floating_status,

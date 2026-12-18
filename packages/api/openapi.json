@@ -1,6 +1,47 @@
 {
   "components": {
     "schemas": {
+      "Ack": {
+        "description": "Simple acknowledgment payload.",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "AppStyleOverride": {
+        "description": "Explicit per-app style bucket override.",
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "bucket": {
+            "$ref": "#/components/schemas/StyleBucket"
+          }
+        },
+        "required": [
+          "app_id",
+          "bucket"
+        ],
+        "type": "object"
+      },
+      "AudioInputBody": {
+        "description": "Request to select the active microphone (`PUT /audio/input`).",
+        "properties": {
+          "device": {
+            "description": "PipeWire source name, or `null`/empty to use the system default input.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Build": {
         "description": "Build provenance reported in `GET /status`.",
         "properties": {
@@ -44,6 +85,15 @@
         ],
         "type": "object"
       },
+      "ClipboardMode": {
+        "description": "When Ghost copies finished dictation text to the desktop clipboard.",
+        "enum": [
+          "on_fallback",
+          "always",
+          "never"
+        ],
+        "type": "string"
+      },
       "DebugAudioMark": {
         "description": "Active debug audio logging status (`GHOST_DEBUG_AUDIO`).",
         "properties": {
@@ -55,6 +105,16 @@
           "log_path"
         ],
         "type": "object"
+      },
+      "DeliveryKind": {
+        "description": "How a dictation was delivered.",
+        "enum": [
+          "input_method",
+          "typed",
+          "clipboard",
+          "draft"
+        ],
+        "type": "string"
       },
       "DeviceInfo": {
         "description": "One PipeWire audio device (`GET /devices`).",
@@ -87,7 +147,7 @@
         "type": "object"
       },
       "DevicesView": {
-        "description": "Audio inputs and outputs (`GET /devices`).",
+        "description": "Audio inputs and outputs (`GET /devices`, `GET /audio/devices`).",
         "properties": {
           "current_input": {
             "type": [
@@ -158,6 +218,17 @@
       "DictationKeyBody": {
         "description": "A change to the dictation key's switches; absent fields stay as they are.",
         "properties": {
+          "clipboard_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClipboardMode",
+                "description": "Clipboard copy policy (`on_fallback`, `always`, `never`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "dictionary": {
             "description": "The whole dictionary, replacing the one kept: at most 200 terms of 50 characters, five\nsounds-likes each; anything past that, empty or with a control character is left out.",
             "items": {
@@ -166,6 +237,17 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "history_retention": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HistoryRetention",
+                "description": "History retention (`off`, `days7`, `days30`, `forever`)."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "into": {
@@ -183,6 +265,27 @@
             "type": [
               "boolean",
               "null"
+            ]
+          },
+          "snippets": {
+            "description": "Deterministic voice snippets, replacing the current list.",
+            "items": {
+              "$ref": "#/components/schemas/DictationSnippet"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "styles": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PerAppStyles",
+                "description": "Per-app tidy style buckets and overrides."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "tidy": {
@@ -238,6 +341,10 @@
       "DictationKeyView": {
         "description": "The dictation key in Settings › Sound.",
         "properties": {
+          "clipboard_mode": {
+            "$ref": "#/components/schemas/ClipboardMode",
+            "description": "Clipboard copy policy (`on_fallback`, `always`, `never`)."
+          },
           "dictionary": {
             "description": "The words Ghost should know, for the tidy.",
             "items": {
@@ -248,6 +355,10 @@
           "escape": {
             "$ref": "#/components/schemas/DictationEscape",
             "description": "Whether Escape stops a dictation."
+          },
+          "history_retention": {
+            "$ref": "#/components/schemas/HistoryRetention",
+            "description": "Text-only history retention (`off`, `days7`, `days30`, `forever`)."
           },
           "into": {
             "$ref": "#/components/schemas/DictationInto",
@@ -268,8 +379,19 @@
             "description": "`OPENROUTER_API_KEY` is set, so OpenRouter can tidy. The name, never a value.",
             "type": "boolean"
           },
+          "snippets": {
+            "description": "Deterministic voice snippets.",
+            "items": {
+              "$ref": "#/components/schemas/DictationSnippet"
+            },
+            "type": "array"
+          },
           "state": {
             "$ref": "#/components/schemas/DictationKeyState"
+          },
+          "styles": {
+            "$ref": "#/components/schemas/PerAppStyles",
+            "description": "Per-app tidy style buckets and overrides."
           },
           "subscription": {
             "description": "Claude Code can tidy: it is Ghost's model, or it is on this computer.",
@@ -325,6 +447,17 @@
       },
       "DictationLiveView": {
         "properties": {
+          "app_id": {
+            "description": "Detected focused application ID at dictation start (when Shell helper is reachable).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "copy_to_clipboard": {
+            "description": "True when the desktop shell should copy this finished dictation's text to the clipboard.\nStripped for non-composer preview subscribers.",
+            "type": "boolean"
+          },
           "into": {
             "$ref": "#/components/schemas/DictationInto",
             "description": "Where this dictation's words go: typed where the cursor is (`cursor`), or into the\nmessage box of Ghost's own window (`ghost`). The desktop draws\neither floating beside the work."
@@ -360,6 +493,17 @@
               "null"
             ]
           },
+          "style_bucket": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StyleBucket",
+                "description": "Resolved style bucket for the focused app, for the floating bubble pill."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "text": {
             "description": "The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the\n`draft` scene, the final draft.",
             "type": [
@@ -375,7 +519,9 @@
           "text",
           "seconds",
           "limit_secs",
-          "sentence"
+          "sentence",
+          "app_id",
+          "style_bucket"
         ],
         "type": "object"
       },
@@ -416,7 +562,8 @@
           "too_long",
           "failed",
           "no_keys",
-          "typing_failed"
+          "typing_failed",
+          "protected_field"
         ],
         "type": "string"
       },
@@ -502,6 +649,30 @@
           "stopped"
         ],
         "type": "string"
+      },
+      "DictationSnippet": {
+        "description": "A deterministic voice snippet trigger and expansion (zero LLM latency).",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "expansion": {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "trigger": {
+            "maxLength": 120,
+            "type": "string"
+          }
+        },
+        "required": [
+          "trigger",
+          "expansion"
+        ],
+        "type": "object"
       },
       "DictationState": {
         "description": "Where a dictation is.",
@@ -601,6 +772,106 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "HistoryEntry": {
+        "description": "One text-only dictation history entry (no audio is ever stored).",
+        "properties": {
+          "app_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delivered_via": {
+            "$ref": "#/components/schemas/DeliveryKind"
+          },
+          "id": {
+            "type": "string"
+          },
+          "raw_text": {
+            "type": "string"
+          },
+          "snippets_applied": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "style_bucket": {
+            "$ref": "#/components/schemas/StyleBucket"
+          },
+          "text": {
+            "type": "string"
+          },
+          "tidy_level": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tidy_source": {
+            "$ref": "#/components/schemas/TidySource"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "app_id",
+          "style_bucket",
+          "raw_text",
+          "text",
+          "tidy_level",
+          "tidy_source",
+          "delivered_via"
+        ],
+        "type": "object"
+      },
+      "HistoryRetention": {
+        "description": "How long text-only dictation history is retained on disk (0600 JSON, never audio).",
+        "enum": [
+          "off",
+          "days7",
+          "days30",
+          "forever"
+        ],
+        "type": "string"
+      },
+      "HistoryRetidyBody": {
+        "description": "`POST /dictation/history/{id}/retidy` request body.",
+        "properties": {
+          "level": {
+            "format": "int32",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "type": "object"
+      },
+      "HistoryView": {
+        "description": "`GET /dictation/history` response.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntry"
+            },
+            "type": "array"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/HistoryRetention"
+          }
+        },
+        "required": [
+          "retention",
+          "entries"
+        ],
         "type": "object"
       },
       "KeptReportView": {
@@ -904,6 +1175,44 @@
         ],
         "type": "object"
       },
+      "PerAppStyles": {
+        "description": "Per-app style buckets configuration (`GET /dictation/styles`, `PUT /dictation/styles`).",
+        "properties": {
+          "chat_level": {
+            "default": 45,
+            "format": "int32",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "code_level": {
+            "default": 15,
+            "format": "int32",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "overrides": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AppStyleOverride"
+            },
+            "type": "array"
+          },
+          "writing_level": {
+            "default": 75,
+            "format": "int32",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "Phase": {
         "description": "Daemon lifecycle phase.",
         "enum": [
@@ -1081,6 +1390,18 @@
           "values",
           "secrets"
         ],
+        "type": "object"
+      },
+      "SnippetsView": {
+        "description": "`GET /dictation/snippets` and `PUT /dictation/snippets` payload.",
+        "properties": {
+          "snippets": {
+            "items": {
+              "$ref": "#/components/schemas/DictationSnippet"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "SpeechModelFile": {
@@ -1270,6 +1591,16 @@
         ],
         "type": "object"
       },
+      "StyleBucket": {
+        "description": "Automatic per-app style bucket controlling effective tidy level.",
+        "enum": [
+          "default",
+          "code",
+          "chat",
+          "writing"
+        ],
+        "type": "string"
+      },
       "TidySource": {
         "description": "Where the dictation key's tidy sends the words (Settings › Sound › Dictation, \"Tidy with\").",
         "enum": [
@@ -1395,6 +1726,68 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/audio/devices": {
+      "get": {
+        "operationId": "audio_devices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List audio devices",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/audio/input": {
+      "put": {
+        "operationId": "audio_input_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AudioInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Select audio input device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
     "/devices": {
       "get": {
         "operationId": "devices_devices_get",
@@ -1453,6 +1846,153 @@
           }
         },
         "summary": "Cancel dictating",
+        "tags": [
+          "dictation"
+        ]
+      }
+    },
+    "/dictation/history": {
+      "delete": {
+        "operationId": "dictation_history_clear",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Clear all dictation history",
+        "tags": [
+          "dictation"
+        ]
+      },
+      "get": {
+        "operationId": "dictation_history_list",
+        "parameters": [
+          {
+            "description": "Case-insensitive substring filter over text, raw_text, and app_id.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Maximum number of entries to return.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List dictation history",
+        "tags": [
+          "dictation"
+        ]
+      }
+    },
+    "/dictation/history/{id}": {
+      "delete": {
+        "operationId": "dictation_history_delete",
+        "parameters": [
+          {
+            "description": "History entry id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        },
+        "summary": "Delete one dictation history entry",
+        "tags": [
+          "dictation"
+        ]
+      }
+    },
+    "/dictation/history/{id}/retidy": {
+      "post": {
+        "operationId": "dictation_history_retidy",
+        "parameters": [
+          {
+            "description": "History entry id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryRetidyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        },
+        "summary": "Re-tidy a dictation history entry",
         "tags": [
           "dictation"
         ]
@@ -1571,6 +2111,56 @@
         ]
       }
     },
+    "/dictation/snippets": {
+      "get": {
+        "operationId": "dictation_snippets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnippetsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List voice snippets",
+        "tags": [
+          "dictation"
+        ]
+      },
+      "put": {
+        "operationId": "dictation_snippets_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnippetsView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnippetsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Update voice snippets",
+        "tags": [
+          "dictation"
+        ]
+      }
+    },
     "/dictation/start": {
       "post": {
         "operationId": "dictation_start",
@@ -1608,6 +2198,56 @@
           }
         },
         "summary": "Stop dictating",
+        "tags": [
+          "dictation"
+        ]
+      }
+    },
+    "/dictation/styles": {
+      "get": {
+        "operationId": "dictation_styles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerAppStyles"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read per-app styles",
+        "tags": [
+          "dictation"
+        ]
+      },
+      "put": {
+        "operationId": "dictation_styles_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PerAppStyles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerAppStyles"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Update per-app styles",
         "tags": [
           "dictation"
         ]

@@ -12,14 +12,16 @@
 
 use async_trait::async_trait;
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::deps::SharedDeps;
 use crate::error::{ApiError, ApiResult};
+use crate::models::Ack;
 
 /// Where a dictation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -105,6 +107,8 @@ pub enum DictationReason {
     /// Typing into the window failed (no typing permission, or the desktop refused): it went
     /// to the message box instead.
     TypingFailed,
+    /// A protected password or PIN field is focused: nothing was typed, copied, or saved.
+    ProtectedField,
 }
 
 /// What a dictation, or a request, ended with: kinds and numbers, never words.
@@ -160,6 +164,13 @@ impl DictationResult {
         use DictationOutcome as O;
         use DictationReason as R;
         match (self.outcome, self.reason) {
+            (O::Draft, Some(R::TypingFailed | R::NoKeys)) if self.clipboard => {
+                "Ghost couldn't type it. Copied to your clipboard; press Ctrl+V.".into()
+            }
+            (O::Draft, Some(R::Limit)) if self.clipboard => {
+                "Stopped at the limit. Copied to your clipboard; press Ctrl+V.".into()
+            }
+            (O::Draft, _) if self.clipboard => "Copied to your clipboard; press Ctrl+V.".into(),
             (O::Draft, Some(R::TypingFailed | R::NoKeys)) => {
                 "Ghost couldn't type it. Open Ghost to edit or copy your draft.".into()
             }
@@ -238,6 +249,7 @@ fn refusal_sentence(r: DictationReason) -> &'static str {
         R::AlreadyDictating => "Already dictating. Stop it first.",
         R::StillReading => "Still writing the last one down. Try again in a moment.",
         R::NotDictating => "Not dictating.",
+        R::ProtectedField => "Protected password or PIN field focused. Nothing was inserted.",
         _ => "Dictation didn't start.",
     }
 }
@@ -315,6 +327,158 @@ pub const DICTIONARY_MAX: usize = 200;
 pub const TERM_MAX: usize = 50;
 pub const SOUNDS_LIKE_MAX: usize = 5;
 
+/// Bounds for deterministic voice snippets.
+pub const SNIPPETS_MAX: usize = 200;
+pub const SNIPPET_TRIGGER_MAX: usize = 120;
+pub const SNIPPET_EXPANSION_MAX: usize = 4_000;
+
+/// Bounds for per-app style overrides.
+pub const STYLE_OVERRIDES_MAX: usize = 200;
+
+/// When Ghost copies finished dictation text to the desktop clipboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardMode {
+    /// Automatically copy to clipboard when cursor typing could not run.
+    #[default]
+    OnFallback,
+    /// Always copy to clipboard after dictation finishes (including after typing).
+    Always,
+    /// Never auto-copy to clipboard; manual copy only from tray or History.
+    Never,
+}
+
+/// How long text-only dictation history is retained on disk (0600 JSON, never audio).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryRetention {
+    Off,
+    #[default]
+    Days7,
+    Days30,
+    Forever,
+}
+
+/// How a dictation was delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryKind {
+    InputMethod,
+    Typed,
+    Clipboard,
+    Draft,
+}
+
+/// Automatic per-app style bucket controlling effective tidy level.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StyleBucket {
+    #[default]
+    Default,
+    Code,
+    Chat,
+    Writing,
+}
+
+/// One text-only dictation history entry (no audio is ever stored).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    #[schema(required)]
+    pub app_id: Option<String>,
+    pub style_bucket: StyleBucket,
+    pub raw_text: String,
+    pub text: String,
+    pub tidy_level: u8,
+    pub tidy_source: TidySource,
+    #[serde(default)]
+    pub snippets_applied: Vec<String>,
+    pub delivered_via: DeliveryKind,
+}
+
+/// `GET /dictation/history` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HistoryView {
+    pub retention: HistoryRetention,
+    pub entries: Vec<HistoryEntry>,
+}
+
+/// `GET /dictation/history` query parameters.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+pub struct HistoryQuery {
+    /// Case-insensitive substring filter over text, raw_text, and app_id.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Maximum number of entries to return.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `POST /dictation/history/{id}/retidy` request body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HistoryRetidyBody {
+    #[schema(maximum = 100)]
+    pub level: u8,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A deterministic voice snippet trigger and expansion (zero LLM latency).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DictationSnippet {
+    #[serde(default)]
+    pub id: String,
+    #[schema(max_length = 120)]
+    pub trigger: String,
+    #[schema(max_length = 4000)]
+    pub expansion: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// `GET /dictation/snippets` and `PUT /dictation/snippets` payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SnippetsView {
+    #[serde(default)]
+    pub snippets: Vec<DictationSnippet>,
+}
+
+/// Explicit per-app style bucket override.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AppStyleOverride {
+    pub app_id: String,
+    pub bucket: StyleBucket,
+}
+
+/// Per-app style buckets configuration (`GET /dictation/styles`, `PUT /dictation/styles`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct PerAppStyles {
+    pub enabled: bool,
+    #[schema(maximum = 100)]
+    pub code_level: u8,
+    #[schema(maximum = 100)]
+    pub chat_level: u8,
+    #[schema(maximum = 100)]
+    pub writing_level: u8,
+    pub overrides: Vec<AppStyleOverride>,
+}
+
+impl Default for PerAppStyles {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            code_level: 15,
+            chat_level: 45,
+            writing_level: 75,
+            overrides: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DictationLiveView {
     pub scene: DictationScene,
@@ -339,6 +503,18 @@ pub struct DictationLiveView {
     /// Ghost's own sentence for how it ended (`DictationResult::sentence`), at the end.
     #[schema(required)]
     pub sentence: Option<String>,
+    /// True when the desktop shell should copy this finished dictation's text to the clipboard.
+    /// Stripped for non-composer preview subscribers.
+    #[serde(default)]
+    pub copy_to_clipboard: bool,
+    /// Detected focused application ID at dictation start (when Shell helper is reachable).
+    #[serde(default)]
+    #[schema(required)]
+    pub app_id: Option<String>,
+    /// Resolved style bucket for the focused app, for the floating bubble pill.
+    #[serde(default)]
+    #[schema(required)]
+    pub style_bucket: Option<StyleBucket>,
 }
 
 /// What the daemon does for dictation (`ghostd::dictation`).
@@ -470,6 +646,18 @@ pub struct DictationKeyView {
     #[serde(default)]
     #[schema(required)]
     pub escape: DictationEscape,
+    /// Clipboard copy policy (`on_fallback`, `always`, `never`).
+    #[serde(default)]
+    pub clipboard_mode: ClipboardMode,
+    /// Text-only history retention (`off`, `days7`, `days30`, `forever`).
+    #[serde(default)]
+    pub history_retention: HistoryRetention,
+    /// Deterministic voice snippets.
+    #[serde(default)]
+    pub snippets: Vec<DictationSnippet>,
+    /// Per-app tidy style buckets and overrides.
+    #[serde(default)]
+    pub styles: PerAppStyles,
 }
 
 fn tidy_level_default() -> u8 {
@@ -508,6 +696,18 @@ pub struct DictationKeyBody {
     /// sounds-likes each; anything past that, empty or with a control character is left out.
     #[serde(default)]
     pub dictionary: Option<Vec<DictationTerm>>,
+    /// Clipboard copy policy (`on_fallback`, `always`, `never`).
+    #[serde(default)]
+    pub clipboard_mode: Option<ClipboardMode>,
+    /// History retention (`off`, `days7`, `days30`, `forever`).
+    #[serde(default)]
+    pub history_retention: Option<HistoryRetention>,
+    /// Deterministic voice snippets, replacing the current list.
+    #[serde(default)]
+    pub snippets: Option<Vec<DictationSnippet>>,
+    /// Per-app tidy style buckets and overrides.
+    #[serde(default)]
+    pub styles: Option<PerAppStyles>,
 }
 
 /// What the daemon does for the dictation key (`ghostd::dictation::desk`).
@@ -523,6 +723,41 @@ pub trait DictationKeyPort: Send + Sync {
     /// Ask GNOME to let Ghost type into apps (keyboard-only RemoteDesktop grant), without
     /// enabling the dictation key or starting dictation.
     async fn typing(&self) -> DictationKeyView;
+    /// Read configured voice snippets.
+    fn snippets(&self) -> Vec<DictationSnippet> {
+        self.view().snippets
+    }
+    /// Replace configured voice snippets and return the normalized list.
+    async fn set_snippets(&self, snippets: Vec<DictationSnippet>) -> Vec<DictationSnippet> {
+        self.set(DictationKeyBody {
+            snippets: Some(snippets),
+            ..DictationKeyBody::default()
+        })
+        .await
+        .snippets
+    }
+    /// Read per-app style configuration.
+    fn styles(&self) -> PerAppStyles {
+        self.view().styles
+    }
+    /// Replace per-app style configuration and return the normalized value.
+    async fn set_styles(&self, styles: PerAppStyles) -> PerAppStyles {
+        self.set(DictationKeyBody {
+            styles: Some(styles),
+            ..DictationKeyBody::default()
+        })
+        .await
+        .styles
+    }
+}
+
+/// Text-only dictation history operations (`ghostd::dictation::history`).
+#[async_trait]
+pub trait DictationHistoryPort: Send + Sync {
+    fn list(&self, q: Option<&str>, limit: Option<usize>) -> HistoryView;
+    fn delete(&self, id: &str) -> bool;
+    fn clear(&self);
+    async fn retidy(&self, id: &str, level: u8) -> Result<HistoryEntry, ApiError>;
 }
 
 fn key_port(deps: &SharedDeps) -> ApiResult<&dyn DictationKeyPort> {
@@ -626,6 +861,115 @@ async fn dictation_cancel(State(deps): State<SharedDeps>) -> ApiResult<Json<Dict
     Ok(Json(port(&deps)?.cancel().await))
 }
 
+fn history_port(deps: &SharedDeps) -> ApiResult<&dyn DictationHistoryPort> {
+    deps.dictation_history
+        .as_deref()
+        .ok_or_else(|| ApiError::unavailable("dictation history is not available in this daemon"))
+}
+
+/// List saved text-only dictation history (optional search `?q=` and `?limit=`).
+#[utoipa::path(get, path = "/dictation/history", operation_id = "dictation_history_list",
+    tag = "dictation", summary = "List dictation history",
+    params(HistoryQuery),
+    responses((status = 200, description = "Successful Response", body = HistoryView)))]
+async fn dictation_history_list(
+    State(deps): State<SharedDeps>,
+    Query(query): Query<HistoryQuery>,
+) -> ApiResult<Json<HistoryView>> {
+    Ok(Json(
+        history_port(&deps)?.list(query.q.as_deref(), query.limit),
+    ))
+}
+
+/// Delete a single dictation history entry by id.
+#[utoipa::path(delete, path = "/dictation/history/{id}", operation_id = "dictation_history_delete",
+    tag = "dictation", summary = "Delete one dictation history entry",
+    params(("id" = String, Path, description = "History entry id")),
+    responses(
+        (status = 200, description = "Successful Response", body = Ack),
+        (status = 404, description = "Not Found"),
+    ))]
+async fn dictation_history_delete(
+    State(deps): State<SharedDeps>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Ack>> {
+    if history_port(&deps)?.delete(&id) {
+        Ok(Json(Ack { ok: true }))
+    } else {
+        Err(ApiError::not_found("history entry not found"))
+    }
+}
+
+/// Clear all dictation history entries.
+#[utoipa::path(delete, path = "/dictation/history", operation_id = "dictation_history_clear",
+    tag = "dictation", summary = "Clear all dictation history",
+    responses((status = 200, description = "Successful Response", body = Ack)))]
+async fn dictation_history_clear(State(deps): State<SharedDeps>) -> ApiResult<Json<Ack>> {
+    history_port(&deps)?.clear();
+    Ok(Json(Ack { ok: true }))
+}
+
+/// Re-run the tidy reviewer on an entry's raw text at a new level and persist the updated entry.
+#[utoipa::path(post, path = "/dictation/history/{id}/retidy", operation_id = "dictation_history_retidy",
+    tag = "dictation", summary = "Re-tidy a dictation history entry",
+    params(("id" = String, Path, description = "History entry id")),
+    request_body = HistoryRetidyBody,
+    responses(
+        (status = 200, description = "Successful Response", body = HistoryEntry),
+        (status = 404, description = "Not Found"),
+    ))]
+async fn dictation_history_retidy(
+    State(deps): State<SharedDeps>,
+    Path(id): Path<String>,
+    Json(body): Json<HistoryRetidyBody>,
+) -> ApiResult<Json<HistoryEntry>> {
+    let entry = history_port(&deps)?.retidy(&id, body.level).await?;
+    Ok(Json(entry))
+}
+
+/// List deterministic voice snippets.
+#[utoipa::path(get, path = "/dictation/snippets", operation_id = "dictation_snippets_get",
+    tag = "dictation", summary = "List voice snippets",
+    responses((status = 200, description = "Successful Response", body = SnippetsView)))]
+async fn dictation_snippets_get(State(deps): State<SharedDeps>) -> ApiResult<Json<SnippetsView>> {
+    Ok(Json(SnippetsView {
+        snippets: key_port(&deps)?.snippets(),
+    }))
+}
+
+/// Replace deterministic voice snippets.
+#[utoipa::path(put, path = "/dictation/snippets", operation_id = "dictation_snippets_set",
+    tag = "dictation", summary = "Update voice snippets",
+    request_body = SnippetsView,
+    responses((status = 200, description = "Successful Response", body = SnippetsView)))]
+async fn dictation_snippets_set(
+    State(deps): State<SharedDeps>,
+    Json(body): Json<SnippetsView>,
+) -> ApiResult<Json<SnippetsView>> {
+    let snippets = key_port(&deps)?.set_snippets(body.snippets).await;
+    Ok(Json(SnippetsView { snippets }))
+}
+
+/// Read per-app tidy style buckets and overrides.
+#[utoipa::path(get, path = "/dictation/styles", operation_id = "dictation_styles_get",
+    tag = "dictation", summary = "Read per-app styles",
+    responses((status = 200, description = "Successful Response", body = PerAppStyles)))]
+async fn dictation_styles_get(State(deps): State<SharedDeps>) -> ApiResult<Json<PerAppStyles>> {
+    Ok(Json(key_port(&deps)?.styles()))
+}
+
+/// Update per-app tidy style buckets and overrides.
+#[utoipa::path(put, path = "/dictation/styles", operation_id = "dictation_styles_set",
+    tag = "dictation", summary = "Update per-app styles",
+    request_body = PerAppStyles,
+    responses((status = 200, description = "Successful Response", body = PerAppStyles)))]
+async fn dictation_styles_set(
+    State(deps): State<SharedDeps>,
+    Json(body): Json<PerAppStyles>,
+) -> ApiResult<Json<PerAppStyles>> {
+    Ok(Json(key_port(&deps)?.set_styles(body).await))
+}
+
 pub fn router() -> OpenApiRouter<SharedDeps> {
     OpenApiRouter::new()
         .routes(routes!(dictation_get))
@@ -637,6 +981,11 @@ pub fn router() -> OpenApiRouter<SharedDeps> {
         .routes(routes!(dictation_key_change))
         .routes(routes!(dictation_key_escape))
         .routes(routes!(dictation_key_typing))
+        .routes(routes!(dictation_history_list, dictation_history_clear))
+        .routes(routes!(dictation_history_delete))
+        .routes(routes!(dictation_history_retidy))
+        .routes(routes!(dictation_snippets_get, dictation_snippets_set))
+        .routes(routes!(dictation_styles_get, dictation_styles_set))
 }
 
 #[cfg(test)]
@@ -653,7 +1002,7 @@ mod tests {
         DictationOutcome::Cancelled,
         DictationOutcome::Refused,
     ];
-    const REASONS: [DictationReason; 22] = [
+    const REASONS: [DictationReason; 23] = [
         DictationReason::NoDesktop,
         DictationReason::NotListening,
         DictationReason::Busy,
@@ -676,6 +1025,7 @@ mod tests {
         DictationReason::Failed,
         DictationReason::NoKeys,
         DictationReason::TypingFailed,
+        DictationReason::ProtectedField,
     ];
 
     fn kinds() -> Vec<String> {
@@ -857,6 +1207,10 @@ mod tests {
                     into: DictationInto::Cursor,
                     dictionary: Vec::new(),
                     escape: DictationEscape::Unknown,
+                    clipboard_mode: ClipboardMode::default(),
+                    history_retention: HistoryRetention::default(),
+                    snippets: Vec::new(),
+                    styles: PerAppStyles::default(),
                 }
             }
             async fn set(&self, _body: DictationKeyBody) -> DictationKeyView {
@@ -902,5 +1256,282 @@ mod tests {
         assert_eq!(view.state, DictationKeyState::Off);
         assert_eq!(view.key, None);
         assert_eq!(view.typing, DictationTyping::Allowed);
+    }
+
+    #[tokio::test]
+    async fn phase2_history_snippets_styles_and_audio_routes_dispatch() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+
+        use crate::controller::Unavailable;
+        use crate::deps::{Deps, DevicesPort};
+        use crate::models::DeviceInfo;
+        use crate::state::DaemonState;
+
+        struct FakeHistory(Mutex<Vec<HistoryEntry>>);
+
+        #[async_trait]
+        impl DictationHistoryPort for FakeHistory {
+            fn list(&self, q: Option<&str>, limit: Option<usize>) -> HistoryView {
+                let mut entries = self.0.lock().unwrap().clone();
+                if let Some(q) = q {
+                    let ql = q.to_lowercase();
+                    entries.retain(|e| e.text.to_lowercase().contains(&ql));
+                }
+                if let Some(l) = limit {
+                    entries.truncate(l);
+                }
+                HistoryView {
+                    retention: HistoryRetention::Days7,
+                    entries,
+                }
+            }
+            fn delete(&self, id: &str) -> bool {
+                let mut g = self.0.lock().unwrap();
+                let before = g.len();
+                g.retain(|e| e.id != id);
+                g.len() != before
+            }
+            fn clear(&self) {
+                self.0.lock().unwrap().clear();
+            }
+            async fn retidy(&self, id: &str, level: u8) -> Result<HistoryEntry, ApiError> {
+                let mut g = self.0.lock().unwrap();
+                let entry = g
+                    .iter_mut()
+                    .find(|e| e.id == id)
+                    .ok_or_else(|| ApiError::not_found("not found"))?;
+                entry.tidy_level = level;
+                entry.text = format!("Retidied({})", entry.raw_text);
+                Ok(entry.clone())
+            }
+        }
+
+        struct FakeKey {
+            snippets: Mutex<Vec<DictationSnippet>>,
+            styles: Mutex<PerAppStyles>,
+        }
+
+        #[async_trait]
+        impl DictationKeyPort for FakeKey {
+            fn view(&self) -> DictationKeyView {
+                DictationKeyView {
+                    on: false,
+                    state: DictationKeyState::Off,
+                    key: None,
+                    typing: DictationTyping::Unknown,
+                    tidy: true,
+                    tidy_with: None,
+                    tidy_source: TidySource::Subscription,
+                    tidy_model: String::new(),
+                    tidy_model_default: String::new(),
+                    openrouter: false,
+                    subscription: false,
+                    tidy_level: 80,
+                    into: DictationInto::Cursor,
+                    dictionary: Vec::new(),
+                    escape: DictationEscape::Unknown,
+                    clipboard_mode: ClipboardMode::OnFallback,
+                    history_retention: HistoryRetention::Days7,
+                    snippets: self.snippets.lock().unwrap().clone(),
+                    styles: self.styles.lock().unwrap().clone(),
+                }
+            }
+            async fn set(&self, body: DictationKeyBody) -> DictationKeyView {
+                if let Some(s) = body.snippets {
+                    *self.snippets.lock().unwrap() = s;
+                }
+                if let Some(st) = body.styles {
+                    *self.styles.lock().unwrap() = st;
+                }
+                self.view()
+            }
+            async fn change(&self) -> DictationKeyView {
+                self.view()
+            }
+            async fn escape(&self) -> DictationKeyView {
+                self.view()
+            }
+            async fn typing(&self) -> DictationKeyView {
+                self.view()
+            }
+        }
+
+        struct FakeDevices;
+        impl DevicesPort for FakeDevices {
+            fn list(&self) -> (Vec<DeviceInfo>, Vec<DeviceInfo>) {
+                (
+                    vec![DeviceInfo {
+                        id: 1,
+                        name: "alsa_input.usb-mic".into(),
+                        description: "USB Mic".into(),
+                        direction: "input".into(),
+                        is_default: true,
+                    }],
+                    Vec::new(),
+                )
+            }
+        }
+
+        let seed = HistoryEntry {
+            id: "h1".into(),
+            created_at: Utc::now(),
+            app_id: Some("code".into()),
+            style_bucket: StyleBucket::Code,
+            raw_text: "hello".into(),
+            text: "Hello.".into(),
+            tidy_level: 15,
+            tidy_source: TidySource::Subscription,
+            snippets_applied: Vec::new(),
+            delivered_via: DeliveryKind::InputMethod,
+        };
+        let state = Arc::new(DaemonState::new("test"));
+        let mut deps = Deps::minimal(state, Arc::new(Unavailable));
+        deps.dictation_history = Some(Arc::new(FakeHistory(Mutex::new(vec![seed]))));
+        deps.dictation_key = Some(Arc::new(FakeKey {
+            snippets: Mutex::new(Vec::new()),
+            styles: Mutex::new(PerAppStyles::default()),
+        }));
+        deps.devices = Some(Arc::new(FakeDevices));
+        let (app, _) = crate::app::create_app(Arc::new(deps));
+
+        // GET /dictation/history?q=hello
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dictation/history?q=hello&limit=5")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let hv: HistoryView = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(hv.entries.len(), 1);
+
+        // POST /dictation/history/h1/retidy
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/dictation/history/h1/retidy")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"level":75}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let retidied: HistoryEntry = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(retidied.tidy_level, 75);
+        assert_eq!(retidied.text, "Retidied(hello)");
+
+        // PUT + GET /dictation/snippets
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/dictation/snippets")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"snippets":[{"id":"1","trigger":"my email","expansion":"a@b.com","enabled":true}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let sv: SnippetsView = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sv.snippets.len(), 1);
+
+        // PUT + GET /dictation/styles
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/dictation/styles")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"enabled":true,"code_level":10,"chat_level":40,"writing_level":70,"overrides":[]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let st: PerAppStyles = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(st.code_level, 10);
+
+        // GET /audio/devices
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/audio/devices")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let dv: crate::models::DevicesView = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dv.inputs.len(), 1);
+
+        // DELETE /dictation/history/h1 + DELETE /dictation/history
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/dictation/history/h1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/dictation/history")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 }

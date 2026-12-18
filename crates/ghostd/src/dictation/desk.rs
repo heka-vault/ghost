@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::StreamExt;
 use ghost_api::dictation::{
-    DICTIONARY_MAX, DictationEscape, DictationInto, DictationKeyBody, DictationKeyPort,
-    DictationKeyState, DictationKeyView, DictationLiveView, DictationReason, DictationState,
-    DictationTerm, DictationTyping, SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
+    ClipboardMode, DICTIONARY_MAX, DictationEscape, DictationInto, DictationKeyBody,
+    DictationKeyPort, DictationKeyState, DictationKeyView, DictationLiveView, DictationReason,
+    DictationSnippet, DictationState, DictationTerm, DictationTyping, HistoryRetention,
+    PerAppStyles, SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
 };
 use ghost_core::connection::{CLAUDE_CODE, ModelConnection, Target};
 use serde::{Deserialize, Serialize};
@@ -80,6 +81,14 @@ pub struct Choice {
     /// Escape may stop a dictation: GNOME's dialog answered yes (true) or no (false); None is
     /// not asked yet.
     pub escape: Option<bool>,
+    /// Clipboard copy policy (`on_fallback`, `always`, `never`).
+    pub clipboard_mode: ClipboardMode,
+    /// Text-only history retention (`off`, `days7`, `days30`, `forever`).
+    pub history_retention: HistoryRetention,
+    /// Deterministic voice snippets.
+    pub snippets: Vec<DictationSnippet>,
+    /// Per-app tidy style buckets and overrides.
+    pub styles: PerAppStyles,
 }
 
 impl Default for Choice {
@@ -94,6 +103,10 @@ impl Default for Choice {
             into: None,
             dictionary: Vec::new(),
             escape: None,
+            clipboard_mode: ClipboardMode::default(),
+            history_retention: HistoryRetention::default(),
+            snippets: Vec::new(),
+            styles: PerAppStyles::default(),
         }
     }
 }
@@ -131,6 +144,18 @@ impl Choice {
         }
         if let Some(d) = &body.dictionary {
             self.dictionary = dictionary_ok(d);
+        }
+        if let Some(mode) = body.clipboard_mode {
+            self.clipboard_mode = mode;
+        }
+        if let Some(ret) = body.history_retention {
+            self.history_retention = ret;
+        }
+        if let Some(snips) = &body.snippets {
+            self.snippets = super::snippets::snippets_ok(snips);
+        }
+        if let Some(styles) = &body.styles {
+            self.styles = super::styles::styles_ok(styles);
         }
         if let Some(t) = body.tidy {
             if !t {
@@ -391,7 +416,11 @@ impl KeyDesk {
             choice.escape = Some(true);
         }
         let on = choice.on;
+        let retention = choice.history_retention;
         *lock(&self.choice) = choice;
+        if let Some(d) = self.d.upgrade() {
+            d.dictation_history().set_retention(retention);
+        }
         if on {
             let me = self.clone();
             tokio::spawn(async move { me.enable(false).await });
@@ -412,14 +441,9 @@ impl KeyDesk {
     fn save(&self, choice: Choice) {
         *lock(&self.choice) = choice.clone();
         if let Some(path) = self.choice_path()
-            && let Ok(s) = serde_json::to_string_pretty(&choice)
+            && let Err(e) = super::history::write_0600_json(&path, &choice)
         {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Err(e) = std::fs::write(&path, s) {
-                warn!("dictation key: the choice could not be kept ({e})");
-            }
+            warn!("dictation key: the choice could not be kept ({e})");
         }
     }
 
@@ -805,17 +829,28 @@ impl KeyDesk {
             into: choice.dictate_into(),
             dictionary: choice.dictionary.clone(),
             escape,
+            clipboard_mode: choice.clipboard_mode,
+            history_retention: choice.history_retention,
+            snippets: choice.snippets.clone(),
+            styles: choice.styles.clone(),
         }
     }
 
     pub async fn set(self: &Arc<Self>, body: DictationKeyBody) -> DictationKeyView {
         let mut choice = self.choice();
+        let prev_retention = choice.history_retention;
         choice.apply(&body);
         let turned = body.on.filter(|&on| on != choice.on);
         if let Some(on) = body.on {
             choice.on = on;
         }
+        let next_retention = choice.history_retention;
         self.save(choice);
+        if next_retention != prev_retention
+            && let Some(d) = self.d.upgrade()
+        {
+            d.dictation_history().set_retention(next_retention);
+        }
         match turned {
             Some(true) => self.enable(true).await,
             Some(false) => self.disable().await,
@@ -1651,6 +1686,10 @@ mod tests {
                 into: None,
                 dictionary: Vec::new(),
                 escape: None,
+                clipboard_mode: ClipboardMode::OnFallback,
+                history_retention: HistoryRetention::Days7,
+                snippets: Vec::new(),
+                styles: PerAppStyles::default(),
             }
         );
         let old: Choice = serde_json::from_str("{}").unwrap();

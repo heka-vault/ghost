@@ -237,8 +237,11 @@ impl DaemonState {
         let mut payload = serde_json::json!({ "type": "dictation", "dictation": view });
         let words = payload.to_string();
         if preview {
-            let event = if view.scene == crate::dictation::DictationScene::Draft {
+            let event = if view.scene == crate::dictation::DictationScene::Draft
+                || view.copy_to_clipboard
+            {
                 payload["dictation"]["text"] = serde_json::Value::Null;
+                payload["dictation"]["copy_to_clipboard"] = serde_json::Value::Bool(false);
                 payload.to_string()
             } else {
                 words.clone()

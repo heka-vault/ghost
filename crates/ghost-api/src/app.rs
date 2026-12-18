@@ -16,8 +16,8 @@ use utoipa_axum::routes;
 use crate::deps::{Deps, SharedDeps};
 use crate::error::{ApiError, ApiResult, Body, HTTPValidationError};
 use crate::models::{
-    DevicesView, ListeningRequest, ListeningView, SECRET_KEYS, SETTINGS_KEYS, SettingsResult,
-    SettingsUpdate, SettingsView, Status,
+    AudioInputBody, DevicesView, ListeningRequest, ListeningView, SECRET_KEYS, SETTINGS_KEYS,
+    SettingsResult, SettingsUpdate, SettingsView, Status,
 };
 use crate::passwords::secret_states;
 
@@ -79,11 +79,7 @@ async fn set_listening(
     }))
 }
 
-/// Available PipeWire audio inputs and outputs.
-#[utoipa::path(get, path = "/devices", operation_id = "devices_devices_get",
-    tag = "devices", summary = "Audio inputs and outputs",
-    responses((status = 200, description = "Successful Response", body = DevicesView)))]
-async fn devices(State(deps): State<SharedDeps>) -> Json<DevicesView> {
+fn devices_snapshot(deps: &Deps) -> DevicesView {
     let (inputs, outputs) = deps.devices.as_ref().map(|d| d.list()).unwrap_or_default();
     let env = deps.environ();
     let current_input = env
@@ -94,12 +90,56 @@ async fn devices(State(deps): State<SharedDeps>) -> Json<DevicesView> {
         .get("GHOST_OUTPUT_DEVICE")
         .filter(|s| !s.trim().is_empty())
         .cloned();
-    Json(DevicesView {
+    DevicesView {
         inputs,
         outputs,
         current_input,
         current_output,
-    })
+    }
+}
+
+/// Available PipeWire audio inputs and outputs.
+#[utoipa::path(get, path = "/devices", operation_id = "devices_devices_get",
+    tag = "devices", summary = "Audio inputs and outputs",
+    responses((status = 200, description = "Successful Response", body = DevicesView)))]
+async fn devices(State(deps): State<SharedDeps>) -> Json<DevicesView> {
+    Json(devices_snapshot(&deps))
+}
+
+/// Available PipeWire audio inputs and outputs (alias for Settings mic picker).
+#[utoipa::path(get, path = "/audio/devices", operation_id = "audio_devices_get",
+    tag = "devices", summary = "List audio devices",
+    responses((status = 200, description = "Successful Response", body = DevicesView)))]
+async fn audio_devices(State(deps): State<SharedDeps>) -> Json<DevicesView> {
+    Json(devices_snapshot(&deps))
+}
+
+/// Select the active microphone input device (persisted in `settings.env` and applied live).
+#[utoipa::path(put, path = "/audio/input", operation_id = "audio_input_set",
+    tag = "devices", summary = "Select audio input device",
+    request_body = AudioInputBody,
+    responses(
+        (status = 200, description = "Successful Response", body = DevicesView),
+        (status = 422, description = "Validation Error", body = HTTPValidationError),
+    ))]
+async fn audio_input_set(
+    State(deps): State<SharedDeps>,
+    Body(body): Body<AudioInputBody>,
+) -> ApiResult<Json<DevicesView>> {
+    let chosen = body
+        .device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut values = BTreeMap::new();
+    values.insert("GHOST_INPUT_DEVICE".to_string(), chosen);
+    if let Some(path) = &deps.settings_path {
+        ghost_core::envfile::update_env(path, &values, 0o600)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+    }
+    deps.controller.apply_settings(&values);
+    Ok(Json(devices_snapshot(&deps)))
 }
 
 /// Read editable settings from `settings.env`.
@@ -257,6 +297,8 @@ pub fn create_app(deps: SharedDeps) -> (axum::Router, utoipa::openapi::OpenApi) 
         .routes(routes!(status))
         .routes(routes!(get_listening, set_listening))
         .routes(routes!(devices))
+        .routes(routes!(audio_devices))
+        .routes(routes!(audio_input_set))
         .routes(routes!(get_settings, update_settings))
         .merge(crate::dictation::router())
         .merge(crate::speech_models::router())

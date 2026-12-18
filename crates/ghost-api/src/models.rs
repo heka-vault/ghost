@@ -137,7 +137,7 @@ pub struct DeviceInfo {
     pub is_default: bool,
 }
 
-/// Audio inputs and outputs (`GET /devices`).
+/// Audio inputs and outputs (`GET /devices`, `GET /audio/devices`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 pub struct DevicesView {
     pub inputs: Vec<DeviceInfo>,
@@ -148,6 +148,14 @@ pub struct DevicesView {
     #[serde(default)]
     #[schema(required)]
     pub current_output: Option<String>,
+}
+
+/// Request to select the active microphone (`PUT /audio/input`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+pub struct AudioInputBody {
+    /// PipeWire source name, or `null`/empty to use the system default input.
+    #[serde(default)]
+    pub device: Option<String>,
 }
 
 /// Secret environment keys Ghost recognizes for Tidy / OpenRouter.

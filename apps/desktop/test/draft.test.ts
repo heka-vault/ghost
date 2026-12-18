@@ -5,7 +5,7 @@ import { createDictationLive } from "@ghost/ui";
 
 import { type DraftBackend, createDraftStore, finishedNote, memoryDraft, outcomeSentence, rebase } from "../src/app/draftStore";
 
-const view = (o: Partial<DictationLiveView> = {}): DictationLiveView => ({ scene: "listening", key: true, level: null, text: null, into: "ghost", seconds: 1, limit_secs: 600, sentence: null, ...o });
+const view = (o: Partial<DictationLiveView> = {}): DictationLiveView => ({ scene: "listening", key: true, level: null, text: null, into: "ghost", seconds: 1, limit_secs: 600, sentence: null, app_id: null, style_bucket: null, ...o });
 
 /** Microtasks only, so it works under fake timers too. */
 const ticks = async (n = 10) => {

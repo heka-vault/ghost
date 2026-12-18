@@ -26,11 +26,15 @@
 pub mod cleanup;
 pub mod desk;
 pub mod focus;
+pub mod history;
 pub mod key;
 pub mod partial;
 pub mod portal;
 pub mod review;
+pub mod shell;
+pub mod snippets;
 pub mod stt;
+pub mod styles;
 pub mod typing;
 
 use std::sync::{Arc, Mutex, Weak};
@@ -39,8 +43,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ghost_api::Phase;
 use ghost_api::dictation::{
-    DictationInto, DictationLiveView, DictationOutcome, DictationPort, DictationReason,
-    DictationResult, DictationScene, DictationState, DictationView,
+    ClipboardMode, DeliveryKind, DictationInto, DictationLiveView, DictationOutcome, DictationPort,
+    DictationReason, DictationResult, DictationScene, DictationSnippet, DictationState,
+    DictationView, PerAppStyles, StyleBucket, TidySource,
 };
 use partial::{FinalTurn, PartialConfig, PartialSink, PartialWords, Snapshots};
 use stt::{MediaIn, SharedRecognizer, TRAILING_SECS, dithered};
@@ -227,8 +232,6 @@ pub(crate) struct VoiceStart {
 /// stays one of the API's kinds; this picks the live view's sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kept {
-    /// No editable field could be told to have the keyboard at the start.
-    NoTarget,
     /// Typing isn't allowed yet (GNOME would have to ask, and its dialog takes the keyboard).
     NotReady,
     /// The keyboard was somewhere else just before typing.
@@ -257,10 +260,6 @@ impl Kept {
     /// Ghost's own sentence for the live view, when the result's own isn't enough.
     fn sentence(self) -> Option<&'static str> {
         Some(match self {
-            Kept::NoTarget => {
-                "No text field had the keyboard, so nothing was typed. Open Ghost to edit or \
-                 copy your draft."
-            }
             Kept::NotReady => {
                 "Ghost isn't allowed to type yet, so nothing was typed. Open Ghost to edit or \
                  copy your draft."
@@ -321,6 +320,22 @@ pub trait Host: Send + Sync {
     /// Where the key's words go, by the operator's choice.
     fn dictate_into(&self) -> DictationInto {
         DictationInto::Cursor
+    }
+    /// Clipboard copy policy (`on_fallback`, `always`, `never`).
+    fn clipboard_mode(&self) -> ClipboardMode {
+        ClipboardMode::default()
+    }
+    /// Deterministic voice snippets applied after cleanup/tidy.
+    fn snippets(&self) -> Vec<DictationSnippet> {
+        Vec::new()
+    }
+    /// Per-app tidy style buckets and overrides.
+    fn styles(&self) -> PerAppStyles {
+        PerAppStyles::default()
+    }
+    /// Active tidy source metadata (recorded in History entries).
+    fn tidy_source(&self) -> TidySource {
+        TidySource::Off
     }
 }
 
@@ -454,6 +469,10 @@ pub struct Parts {
     pub escape: Arc<dyn Escape>,
     /// Which text field has the keyboard, for a dictation into a focused field.
     pub focus: Arc<dyn focus::Focus>,
+    /// Native GNOME Shell helper for UTF-8 commit, focused app identity, and PIN/password guards.
+    pub shell: Arc<dyn shell::ShellInput>,
+    /// Text-only dictation history sink.
+    pub history: Arc<dyn history::HistorySink>,
 }
 
 impl Default for Parts {
@@ -465,6 +484,8 @@ impl Default for Parts {
             muter: Arc::new(NoMute),
             escape: Arc::new(NoEscape),
             focus: Arc::new(focus::NoFocus),
+            shell: Arc::new(shell::NoShellInput),
+            history: Arc::new(history::NoHistory),
         }
     }
 }
@@ -606,10 +627,20 @@ struct Recording {
     /// What was recorded, sent by the recording task as it stops; dropped unread (and wiped)
     /// when the dictation is cancelled.
     captured: oneshot::Receiver<Captured>,
-    /// The operator's tidy level, read as the recording began (`review::band`).
+    /// The operator's effective tidy level, resolved from per-app styles as the recording began.
     level: u8,
-    /// A dictation into a field: the field that had the keyboard at the start.
+    /// A dictation into a field: the AT-SPI field that had the keyboard at the start (if exposed).
     target: Option<focus::Target>,
+    /// GNOME Shell dictation lease acquired at start, when the Shell helper is reachable.
+    shell_begin: Option<shell::ShellBegin>,
+    /// Detected focused application id at start.
+    app_id: Option<String>,
+    /// Resolved per-app style bucket at start.
+    style_bucket: StyleBucket,
+    /// True if a protected/password/PIN field was detected at start.
+    sensitive: bool,
+    /// True if this dictation originally targeted the cursor (before any fallback to Ghost).
+    intended_cursor: bool,
     /// Why it already knows it will keep a draft instead of typing.
     kept: Option<Kept>,
     /// The tidy's model, started as the recording began (`Reviewer::warm`); ended with the
@@ -642,7 +673,7 @@ impl Drop for Warming {
 enum Stage {
     Idle,
     Starting(Starting),
-    Recording(Recording),
+    Recording(Box<Recording>),
     Reading {
         generation: u64,
     },
@@ -667,9 +698,12 @@ struct Inner {
     generation: u64,
     /// Who started the current (or last) generation: what the end shows and says.
     origin: Origin,
-    /// Where the current (or last) generation's words go (the key's choice; a command's and
-    /// a note's are Ghost's box).
+    /// Where the current (or last) generation's words go.
     into: DictationInto,
+    /// Focused application id for the active dictation.
+    app_id: Option<String>,
+    /// Resolved per-app style bucket for the active dictation.
+    style_bucket: Option<StyleBucket>,
     phase: Stage,
     last: Option<DictationResult>,
 }
@@ -750,6 +784,8 @@ impl Dictation {
                 generation: 0,
                 origin: Origin::Command,
                 into: DictationInto::Ghost,
+                app_id: None,
+                style_bucket: None,
                 phase: Stage::Idle,
                 last: None,
             }),
@@ -810,7 +846,7 @@ impl Dictation {
 
     /// Decide `generation`'s result: remembered, sent to whoever waits, shown.
     fn decide(&self, generation: u64, r: DictationResult) {
-        self.complete(generation, r, None, None);
+        self.complete(generation, r, None, None, false);
     }
 
     fn complete(
@@ -819,6 +855,7 @@ impl Dictation {
         r: DictationResult,
         draft: Option<String>,
         say: Option<&'static str>,
+        copy_to_clipboard: bool,
     ) {
         self.parts.escape.disarm(generation);
         let origin = {
@@ -827,7 +864,7 @@ impl Dictation {
             inner.origin
         };
         self.done.send_replace(Some((generation, r)));
-        self.ended(origin, r, draft, say);
+        self.ended(origin, r, draft, say, copy_to_clipboard);
     }
 
     /// Show a notification for commands and errors. For a successful note the
@@ -838,9 +875,13 @@ impl Dictation {
         r: DictationResult,
         draft: Option<String>,
         say: Option<&'static str>,
+        copy_to_clipboard: bool,
     ) {
         use DictationOutcome as O;
-        let into = lock(&self.inner).into;
+        let (into, app_id, style_bucket) = {
+            let inner = lock(&self.inner);
+            (inner.into, inner.app_id.clone(), inner.style_bucket)
+        };
         let quiet = origin != Origin::Command
             && match r.outcome {
                 O::Typed | O::NothingHeard => true,
@@ -870,6 +911,9 @@ impl Dictation {
             seconds: r.seconds,
             limit_secs: self.limit.as_secs_f64(),
             sentence: Some(say.map_or_else(|| r.sentence(), str::to_owned)),
+            copy_to_clipboard,
+            app_id,
+            style_bucket,
         });
     }
 
@@ -882,7 +926,10 @@ impl Dictation {
         text: Option<String>,
         seconds: f64,
     ) {
-        let into = lock(&self.inner).into;
+        let (into, app_id, style_bucket) = {
+            let inner = lock(&self.inner);
+            (inner.into, inner.app_id.clone(), inner.style_bucket)
+        };
         self.parts.live.show(DictationLiveView {
             scene,
             key: origin == Origin::Key,
@@ -892,6 +939,9 @@ impl Dictation {
             seconds,
             limit_secs: self.limit.as_secs_f64(),
             sentence: None,
+            copy_to_clipboard: false,
+            app_id,
+            style_bucket,
         });
     }
 
@@ -919,7 +969,7 @@ impl Dictation {
     fn refuse(&self, origin: Origin, reason: DictationReason) -> DictationView {
         let r = DictationResult::refused(reason);
         info!("dictation: refused ({reason:?})");
-        self.ended(origin, r, None, None);
+        self.ended(origin, r, None, None, false);
         self.view_with(Some(r))
     }
 
@@ -985,23 +1035,27 @@ impl Dictation {
             }
             let cancel = CancellationToken::new();
             let into = match (origin, &note) {
-                (Origin::Key, _) => self.host.dictate_into(),
+                (Origin::Key | Origin::Command, _) => self.host.dictate_into(),
                 (Origin::Voice, Some(v)) if v.typed => DictationInto::Cursor,
                 (Origin::Voice, _) => DictationInto::Ghost,
-                // C5: a command's words are a private draft, never the clipboard.
-                (Origin::Command, _) => DictationInto::Ghost,
             };
-            // A command's or a spoken dictation's preview, and the draft it keeps, are the
-            // desktop's: without it nothing could be recovered.
-            if (into == DictationInto::Ghost || origin == Origin::Voice)
-                && !self.parts.live.available()
-            {
+            // A draft or voice note needs a connected desktop shell. A cursor-targeted
+            // command can run headless when either the GNOME Shell helper or RemoteDesktop
+            // typing is ready; otherwise it also needs the desktop shell for fallback draft.
+            let needs_desktop = into == DictationInto::Ghost
+                || origin == Origin::Voice
+                || (origin == Origin::Command
+                    && !self.parts.typer.ready()
+                    && !self.parts.shell.available().await);
+            if needs_desktop && !self.parts.live.available() {
                 return self.refuse(origin, DictationReason::NoDesktop);
             }
             let mut inner = lock(&self.inner);
             inner.generation += 1;
             inner.origin = origin;
             inner.into = into;
+            inner.app_id = None;
+            inner.style_bucket = None;
             inner.phase = Stage::Starting(Starting {
                 generation: inner.generation,
                 cancel: cancel.clone(),
@@ -1038,18 +1092,28 @@ impl Dictation {
         let t0 = Instant::now();
         let typed = into == DictationInto::Cursor;
         let (granted, first) = note.map(|v| (v.hold, v.first)).unzip();
-        // The field that has the keyboard, asked beside the microphone's open: identity only.
+        // Probe AT-SPI focus (for cursor delivery) and GNOME Shell helper in parallel with opening the mic.
         let focus = self.parts.focus.clone();
-        let (acquired, target) = tokio::join!(self.acquire(&cancel, t0, granted), async {
-            if typed {
+        let shell = self.parts.shell.clone();
+        let (acquired, focus_kind, shell_begin) = tokio::join!(
+            self.acquire(&cancel, t0, granted),
+            async {
+                if typed {
+                    tokio::select! {
+                        k = focus.probe() => k,
+                        _ = cancel.cancelled() => focus::FocusKind::None,
+                    }
+                } else {
+                    focus::FocusKind::None
+                }
+            },
+            async {
                 tokio::select! {
-                    t = focus.editable() => t,
+                    b = shell.begin() => b,
                     _ = cancel.cancelled() => None,
                 }
-            } else {
-                None
             }
-        });
+        );
         let _op = self.ops.lock().await;
         let current = matches!(&lock(&self.inner).phase,
             Stage::Starting(s) if s.generation == generation)
@@ -1057,20 +1121,63 @@ impl Dictation {
         let (opened, leased, open_ms) = match acquired {
             Ok(a) if current => a,
             Ok((o, _, _)) => {
+                if let Some(sb) = &shell_begin {
+                    let s = self.parts.shell.clone();
+                    let g = sb.generation;
+                    tokio::spawn(async move { s.cancel(g).await });
+                }
                 close_off(o);
                 settle.disarm();
                 return self.view_with(self.result_of(generation));
             }
             Err(why) => {
+                if let Some(sb) = &shell_begin {
+                    let s = self.parts.shell.clone();
+                    let g = sb.generation;
+                    tokio::spawn(async move { s.cancel(g).await });
+                }
                 settle.disarm();
                 return self.unstarted(generation, why);
             }
         };
         // Asked again just before recording: listening may have gone off meanwhile.
         if let Some(why) = self.host.still_allowed(origin) {
+            if let Some(sb) = &shell_begin {
+                let s = self.parts.shell.clone();
+                let g = sb.generation;
+                tokio::spawn(async move { s.cancel(g).await });
+            }
             close_off(opened);
             settle.disarm();
             return self.unstarted(generation, Unstarted::Refused(why));
+        }
+        let sensitive = matches!(focus_kind, focus::FocusKind::Protected)
+            || shell_begin.as_ref().is_some_and(|s| s.sensitive);
+        if sensitive && typed {
+            if let Some(sb) = &shell_begin {
+                let s = self.parts.shell.clone();
+                let g = sb.generation;
+                tokio::spawn(async move { s.cancel(g).await });
+            }
+            close_off(opened);
+            settle.disarm();
+            return self.unstarted(
+                generation,
+                Unstarted::Refused(DictationReason::ProtectedField),
+            );
+        }
+        let target = match focus_kind {
+            focus::FocusKind::Editable(t) => Some(t),
+            focus::FocusKind::Protected | focus::FocusKind::None => None,
+        };
+        let app_id = shell_begin.as_ref().and_then(|s| s.effective_app());
+        let styles = self.host.styles();
+        let global_level = self.parts.reviewer.level();
+        let (style_bucket, level) = styles::resolve(&styles, global_level, app_id.as_deref());
+        {
+            let mut inner = lock(&self.inner);
+            inner.app_id = app_id.clone();
+            inner.style_bucket = Some(style_bucket);
         }
         let first_frame_ms = t0.elapsed().as_millis() as u64;
         info!(
@@ -1088,21 +1195,23 @@ impl Dictation {
             Some(chime) => self.parts.muter.chime_then_mute(chime),
             None => self.parts.muter.mute(),
         }
-        let level = self.parts.reviewer.level();
-        // The tidy's model starts now, beside the speaking (from the key, with a level that
-        // asks one).
-        let warm = (origin == Origin::Key && review::system(level).is_some())
-            .then(|| Warming::start(self.parts.reviewer.clone(), level));
+        // The tidy's model starts now, beside the speaking (with a level that asks one).
+        let warm = (matches!(origin, Origin::Key | Origin::Command)
+            && review::system(level).is_some())
+        .then(|| Warming::start(self.parts.reviewer.clone(), level));
         let first = first
             .map(|words| cleanup::dictated(&words, review::keeps_fillers(level)))
             .unwrap_or_default();
         let preview = (!first.is_empty()).then(|| first.to_string());
-        // A field dictation that can't be typed is a draft from the start, and says so.
+        // A field dictation can use Native GNOME Shell CommitText OR RemoteDesktop typing
+        // (even when AT-SPI exposes no node, e.g., Electron/terminals). Only mark NotReady
+        // when neither delivery path is available.
+        let can_shell_commit = shell_begin
+            .as_ref()
+            .is_some_and(|s| s.has_text_input && !s.sensitive);
         let kept = if !typed {
             None
-        } else if target.is_none() {
-            Some(Kept::NoTarget)
-        } else if !self.parts.typer.ready() {
+        } else if !can_shell_commit && !self.parts.typer.ready() {
             Some(Kept::NotReady)
         } else {
             None
@@ -1126,7 +1235,7 @@ impl Dictation {
             },
             captured_tx,
         ));
-        lock(&self.inner).phase = Stage::Recording(Recording {
+        lock(&self.inner).phase = Stage::Recording(Box::new(Recording {
             first,
             generation,
             origin,
@@ -1139,8 +1248,13 @@ impl Dictation {
             level,
             warm,
             target,
+            shell_begin,
+            app_id,
+            style_bucket,
+            sensitive,
+            intended_cursor: typed,
             kept,
-        });
+        }));
         settle.disarm();
         if origin == Origin::Command {
             self.notes.show(Note::Recording); // the key's scene says it
@@ -1246,7 +1360,7 @@ impl Dictation {
             Unchanged,
             CancelStart,
             Wait(u64),
-            Read(Recording),
+            Read(Box<Recording>),
         }
         let mut done = self.done.subscribe();
         let next = {
@@ -1401,22 +1515,32 @@ impl Dictation {
         if !tail.is_empty() && !(origin == Origin::Voice && note_done(&tail)) {
             parts.push(tail);
         }
-        let text = joined(&parts);
+        let raw_text = joined(&parts);
         drop(parts);
         if read_failed {
-            drop(text);
+            drop(raw_text);
             settle.disarm();
             self.failed(generation);
             return self.view_with(self.result_of(generation));
         }
-        // From the key, the model's tidy, by the operator's switch: still in Reading, so a
-        // cancel meanwhile drops it all.
-        let (text, tidy) = if origin == Origin::Key && !text.is_empty() {
-            let began = Instant::now();
-            let (text, how) = self.tidy(text, level, warm).await;
-            (text, Some((how, began.elapsed())))
+        let raw_for_history = raw_text.to_string();
+        // The model's tidy, by the operator's switch: still in Reading, so a cancel meanwhile
+        // drops it all.
+        let (tidied_text, tidy) =
+            if matches!(origin, Origin::Key | Origin::Command) && !raw_text.is_empty() {
+                let began = Instant::now();
+                let (text, how) = self.tidy(raw_text, level, warm).await;
+                (text, Some((how, began.elapsed())))
+            } else {
+                (raw_text, None)
+            };
+        // Deterministic voice snippets (zero LLM latency; preserves multi-line expansions).
+        let (text, snippets_applied) = if tidied_text.is_empty() {
+            (tidied_text, Vec::new())
         } else {
-            (text, None)
+            let (expanded, applied) = snippets::apply_snippets(&tidied_text, &self.host.snippets());
+            drop(tidied_text);
+            (Zeroizing::new(expanded), applied)
         };
         // The commit: only while this dictation is still the one being read. `ops` is not
         // held while the text is typed or the draft handed over; the stage says Writing
@@ -1427,6 +1551,10 @@ impl Dictation {
             if !matches!(inner.phase, Stage::Reading { generation: g } if g == generation) {
                 drop(inner);
                 drop(text); // wiped; a cancelled read does nothing
+                if let Some(sb) = rec.shell_begin.take() {
+                    let s = self.parts.shell.clone();
+                    tokio::spawn(async move { s.cancel(sb.generation).await });
+                }
                 settle.disarm();
                 return self.view_with(self.result_of(generation));
             }
@@ -1437,32 +1565,62 @@ impl Dictation {
         let mut deliver = None;
         let mut draft = None;
         let mut say = None;
+        let mut copy_to_clipboard = false;
         if !text.is_empty() {
             result.chars = text.chars().count();
             let began = Instant::now();
             let field = Typing {
                 target: rec.target.take(),
-                kept: rec.kept.or(match captured.end {
+                shell_begin: rec.shell_begin.take(),
+                app_id: rec.app_id.clone(),
+                sensitive: rec.sensitive,
+                intended_cursor: rec.intended_cursor,
+                kept: match captured.end {
                     End::Limit => Some(Kept::Limit),
                     End::MicrophoneEnded => Some(Kept::MicrophoneEnded),
-                    End::Stopped => None,
-                }),
+                    End::Stopped => rec.kept,
+                },
             };
-            let (outcome, why, words, sentence) = self.deliver(origin, text, field).await;
-            draft = words;
-            say = sentence;
+            let delivered = self.deliver(origin, text.clone(), field).await;
+            draft = delivered.draft;
+            say = delivered.say;
+            copy_to_clipboard = delivered.copy_to_clipboard;
+            let delivered_via = delivered.via;
             deliver = Some(began.elapsed());
-            result.outcome = outcome;
-            if why.is_some() {
-                result.reason = why;
+            result.outcome = delivered.outcome;
+            result.clipboard = copy_to_clipboard;
+            if delivered.reason.is_some() {
+                result.reason = delivered.reason;
+            }
+            // Record non-sensitive, non-refused dictations into text-only History.
+            if let Some(via) = delivered_via
+                && !rec.sensitive
+                && delivered.outcome != DictationOutcome::Refused
+            {
+                let tidy_source = if level == 0 || tidy.is_none() {
+                    TidySource::Off
+                } else {
+                    self.host.tidy_source()
+                };
+                self.parts.history.record(history::NewEntry {
+                    app_id: rec.app_id.clone(),
+                    style_bucket: rec.style_bucket,
+                    raw_text: raw_for_history,
+                    text: text.to_string(),
+                    tidy_level: level,
+                    tidy_source,
+                    snippets_applied,
+                    delivered_via: via,
+                });
             }
             // A draft is ready to edit or copy.
-            if outcome == DictationOutcome::Draft
+            if delivered.outcome == DictationOutcome::Draft
                 && let Some(chime) = self.host.done_chime()
             {
                 self.parts.muter.chime(chime);
             }
         }
+        drop(text);
         info!(
             "dictation: {:?}{}; {:.1} s recorded, the rest read in {} ms after {} ms in the \
              queue, {} characters{}{}",
@@ -1492,7 +1650,7 @@ impl Dictation {
             }
         }
         settle.disarm();
-        self.complete(generation, result, draft, say);
+        self.complete(generation, result, draft, say, copy_to_clipboard);
         drop(_op);
         let ms = |d: Duration| d.as_millis() as u64;
         self.host.timing(serde_json::json!({
@@ -1567,85 +1725,221 @@ impl Dictation {
         }
     }
 
-    /// Type it where that was asked for; otherwise, and whenever typing fails, keep the
-    /// original Unicode text as a draft in the message box. A command is never typed.
-    async fn deliver(
-        &self,
-        origin: Origin,
-        text: Zeroizing<String>,
-        field: Typing,
-    ) -> (
-        DictationOutcome,
-        Option<DictationReason>,
-        Option<String>,
-        Option<&'static str>,
-    ) {
+    /// Deliver finished text according to priority:
+    /// 0. Protected/password/PIN guard (AT-SPI password role OR GNOME Shell sensitive flag):
+    ///    strictly refuse insertion, never copy to clipboard, never record in history.
+    /// 1. Primary (when `into == Cursor`): Native GNOME Shell UTF-8 `CommitText`.
+    /// 2. Secondary (when `into == Cursor`): `RemoteDesktop` portal typing (works even when
+    ///    AT-SPI returned `None`, e.g. Electron/terminals, as long as focused app didn't change).
+    /// 3. Fallback (or `into == Ghost`): desktop draft + clipboard according to `clipboard_mode`.
+    async fn deliver(&self, _origin: Origin, text: Zeroizing<String>, field: Typing) -> Delivered {
+        let clipboard_mode = self.host.clipboard_mode();
+
+        // Always re-verify protected/password/PIN state before any delivery or clipboard copy.
+        let shell_sensitive = if field.shell_begin.is_some() {
+            self.parts
+                .shell
+                .current_app()
+                .await
+                .is_some_and(|w| w.is_sensitive())
+        } else {
+            false
+        };
+        if field.sensitive || shell_sensitive {
+            if let Some(sb) = &field.shell_begin {
+                self.parts.shell.cancel(sb.generation).await;
+            }
+            info!("dictation: protected password/PIN field focused; refusing delivery");
+            return Delivered {
+                outcome: DictationOutcome::Refused,
+                reason: Some(DictationReason::ProtectedField),
+                draft: None,
+                say: None,
+                copy_to_clipboard: false,
+                via: None,
+            };
+        }
+
         let mut why = None;
         let mut say = None;
-        let for_field = matches!(origin, Origin::Voice | Origin::Key);
-        if for_field && lock(&self.inner).into == DictationInto::Cursor {
-            match self.type_field(&text, field).await {
-                Ok(()) => return (DictationOutcome::Typed, None, None, None),
-                Err(k) => {
+        let cursor_mode = field.intended_cursor && lock(&self.inner).into == DictationInto::Cursor;
+        if cursor_mode {
+            match self.type_field(&text, &field).await {
+                Ok(via) => {
+                    let copy = clipboard_mode == ClipboardMode::Always;
+                    return Delivered {
+                        outcome: DictationOutcome::Typed,
+                        reason: None,
+                        draft: copy.then(|| text.to_string()),
+                        say: None,
+                        copy_to_clipboard: copy,
+                        via: Some(via),
+                    };
+                }
+                Err(TypeError::Protected) => {
+                    info!("dictation: field became protected before typing; refusing delivery");
+                    return Delivered {
+                        outcome: DictationOutcome::Refused,
+                        reason: Some(DictationReason::ProtectedField),
+                        draft: None,
+                        say: None,
+                        copy_to_clipboard: false,
+                        via: None,
+                    };
+                }
+                Err(TypeError::Fallback(k)) => {
                     info!("dictation: field dictation keeps a draft ({k:?})");
                     why = Some(k.reason());
                     say = k.sentence();
                     lock(&self.inner).into = DictationInto::Ghost;
                 }
             }
-        } else if let Some(k) = field.kept.filter(|_| for_field) {
+        } else if let Some(k) = field.kept.filter(|_| field.intended_cursor) {
             // Kept as a draft from the start: the same reason and sentence at the end.
-            if matches!(k, Kept::NoTarget | Kept::NotReady) {
+            if matches!(k, Kept::NotReady | Kept::Limit | Kept::MicrophoneEnded) {
                 why = Some(k.reason());
                 say = k.sentence();
             }
         }
+
         if !self.parts.live.available() {
-            return (
-                DictationOutcome::Refused,
-                Some(DictationReason::NoDesktop),
-                None,
-                None,
-            );
+            return Delivered {
+                outcome: DictationOutcome::Refused,
+                reason: Some(DictationReason::NoDesktop),
+                draft: None,
+                say: None,
+                copy_to_clipboard: false,
+                via: None,
+            };
         }
-        (DictationOutcome::Draft, why, Some(text.to_string()), say)
+
+        let copy = match clipboard_mode {
+            ClipboardMode::Always => true,
+            ClipboardMode::OnFallback => field.intended_cursor,
+            ClipboardMode::Never => false,
+        };
+        let via = if copy {
+            DeliveryKind::Clipboard
+        } else {
+            DeliveryKind::Draft
+        };
+        Delivered {
+            outcome: DictationOutcome::Draft,
+            reason: why,
+            draft: Some(text.to_string()),
+            say,
+            copy_to_clipboard: copy,
+            via: Some(via),
+        }
     }
 
-    /// One typing into a focused field: only into the field that had the keyboard when it
-    /// began, checked again just before the keys and once after them; never sent twice. Every
-    /// way it can't is a draft (`Kept`).
-    async fn type_field(&self, text: &str, field: Typing) -> Result<(), Kept> {
+    /// Try Primary (Native GNOME Shell UTF-8 `CommitText`), then Secondary (`RemoteDesktop`
+    /// portal typing). Never sends twice; respects protected-field and focus-movement guards.
+    async fn type_field(&self, text: &str, field: &Typing) -> Result<DeliveryKind, TypeError> {
         if let Some(k) = field.kept {
-            return Err(k);
+            return Err(TypeError::Fallback(k));
         }
-        let target = field.target.ok_or(Kept::NoTarget)?;
-        let typing::Plan::Type(keys) = typing::plan(text) else {
-            return Err(Kept::NoKeys);
-        };
+
+        // 1. Primary: Native GNOME Shell UTF-8 commit (no ASCII stripping, no clipboard clobber).
+        if let Some(sb) = &field.shell_begin
+            && sb.has_text_input
+            && !sb.sensitive
+        {
+            if self.parts.focus.probe().await == focus::FocusKind::Protected {
+                self.parts.shell.cancel(sb.generation).await;
+                return Err(TypeError::Protected);
+            }
+            if self.parts.shell.commit(sb.generation, text).await {
+                return Ok(DeliveryKind::InputMethod);
+            }
+            // Commit returned false: check whether focus moved to a sensitive field or another app.
+            if let Some(now) = self.parts.shell.current_app().await {
+                if now.is_sensitive() {
+                    return Err(TypeError::Protected);
+                }
+                if sb.effective_app().is_some() && now.effective_app() != sb.effective_app() {
+                    return Err(TypeError::Fallback(Kept::Moved));
+                }
+            }
+        }
+
+        // 2. Secondary: RemoteDesktop portal typing.
         if !self.parts.typer.ready() {
-            return Err(Kept::NotReady);
+            return Err(TypeError::Fallback(Kept::NotReady));
         }
+        let typing::Plan::Type(keys) = typing::plan(text) else {
+            return Err(TypeError::Fallback(Kept::NoKeys));
+        };
+
+        let protected_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let still_there = {
             let focus = self.parts.focus.clone();
-            let target = target.clone();
+            let shell = self.parts.shell.clone();
+            let target = field.target.clone();
+            let start_app = field.app_id.clone();
+            let protected_seen = protected_seen.clone();
             move || {
                 let focus = focus.clone();
+                let shell = shell.clone();
                 let target = target.clone();
-                Box::pin(async move { focus.editable().await.as_ref() == Some(&target) })
-                    as futures::future::BoxFuture<'static, bool>
+                let start_app = start_app.clone();
+                let protected_seen = protected_seen.clone();
+                Box::pin(async move {
+                    match focus.probe().await {
+                        focus::FocusKind::Protected => {
+                            protected_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                            return false;
+                        }
+                        focus::FocusKind::Editable(now) => {
+                            if let Some(expected) = &target {
+                                return &now == expected;
+                            }
+                        }
+                        focus::FocusKind::None => {
+                            // If we had an AT-SPI target at start and it disappeared, focus moved.
+                            if target.is_some() {
+                                return false;
+                            }
+                        }
+                    }
+                    // No AT-SPI target was exposed at start (e.g. Electron, terminal): verify
+                    // Shell sensitivity and focused app_id didn't change when Shell is available.
+                    if let Some(now) = shell.current_app().await {
+                        if now.is_sensitive() {
+                            protected_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                            return false;
+                        }
+                        if let Some(expected) = &start_app
+                            && now.effective_app().as_deref() != Some(expected.as_str())
+                        {
+                            return false;
+                        }
+                    }
+                    true
+                }) as futures::future::BoxFuture<'static, bool>
             }
         };
+
         match self.parts.typer.type_once(&keys, &still_there).await {
             TypeOnce::Typed => {}
-            TypeOnce::Moved => return Err(Kept::Moved),
-            TypeOnce::Failed { partial: true } => return Err(Kept::Partial),
-            TypeOnce::Failed { partial: false } => return Err(Kept::Failed),
+            TypeOnce::Moved => {
+                if protected_seen.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(TypeError::Protected);
+                }
+                return Err(TypeError::Fallback(Kept::Moved));
+            }
+            TypeOnce::Failed { partial: true } => {
+                return Err(TypeError::Fallback(Kept::Partial));
+            }
+            TypeOnce::Failed { partial: false } => {
+                return Err(TypeError::Fallback(Kept::Failed));
+            }
         }
         // Somewhere else now: some keys may have gone there.
         if !still_there().await {
-            return Err(Kept::Partial);
+            return Err(TypeError::Fallback(Kept::Partial));
         }
-        Ok(())
+        Ok(DeliveryKind::Typed)
     }
 
     /// Drop the dictation, starting, recording or being read: nothing is kept. Returns at
@@ -1692,12 +1986,22 @@ impl Dictation {
                 }
                 stage => {
                     let generation = stage.generation().unwrap_or(0);
-                    match stage {
-                        Stage::Starting(s) => s.cancel.cancel(),
-                        Stage::Recording(r) => r.stop.cancel(), // its samples are dropped unread
-                        _ => {}
-                    }
+                    let shell_gen = match stage {
+                        Stage::Starting(s) => {
+                            s.cancel.cancel();
+                            None
+                        }
+                        Stage::Recording(r) => {
+                            r.stop.cancel(); // its samples are dropped unread
+                            r.shell_begin.map(|sb| sb.generation)
+                        }
+                        _ => None,
+                    };
                     drop(inner);
+                    if let Some(g) = shell_gen {
+                        let s = self.parts.shell.clone();
+                        tokio::spawn(async move { s.cancel(g).await });
+                    }
                     let r = DictationResult::cancelled(why);
                     info!("dictation: cancelled ({why:?})");
                     self.decide(generation, r);
@@ -1735,7 +2039,25 @@ impl Dictation {
 /// What a dictation into a focused field takes to its typing.
 struct Typing {
     target: Option<focus::Target>,
+    shell_begin: Option<shell::ShellBegin>,
+    app_id: Option<String>,
+    sensitive: bool,
+    intended_cursor: bool,
     kept: Option<Kept>,
+}
+
+enum TypeError {
+    Protected,
+    Fallback(Kept),
+}
+
+struct Delivered {
+    outcome: DictationOutcome,
+    reason: Option<DictationReason>,
+    draft: Option<String>,
+    say: Option<&'static str>,
+    copy_to_clipboard: bool,
+    via: Option<DeliveryKind>,
 }
 
 /// What a recording runs with.
@@ -2414,6 +2736,34 @@ impl Host for DaemonHost {
             .unwrap_or_default()
     }
 
+    fn clipboard_mode(&self) -> ClipboardMode {
+        self.d
+            .upgrade()
+            .map(|d| d.dictation_key().choice().clipboard_mode)
+            .unwrap_or_default()
+    }
+
+    fn snippets(&self) -> Vec<DictationSnippet> {
+        self.d
+            .upgrade()
+            .map(|d| d.dictation_key().choice().snippets)
+            .unwrap_or_default()
+    }
+
+    fn styles(&self) -> PerAppStyles {
+        self.d
+            .upgrade()
+            .map(|d| d.dictation_key().choice().styles)
+            .unwrap_or_default()
+    }
+
+    fn tidy_source(&self) -> TidySource {
+        self.d
+            .upgrade()
+            .map(|d| d.dictation_key().view().tidy_source)
+            .unwrap_or(TidySource::Off)
+    }
+
     fn pauses(&self) -> Option<Box<dyn Pauses>> {
         let d = self.d.upgrade()?;
         let models = d.models()?;
@@ -2452,5 +2802,7 @@ impl Pauses for SileroPauses {
 mod barrier_tests;
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod phase2_tests;
 #[cfg(test)]
 mod tests;

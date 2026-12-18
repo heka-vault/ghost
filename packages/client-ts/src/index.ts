@@ -18,6 +18,7 @@ export type ListeningView = Schemas["ListeningView"];
 export type ListeningRequest = Schemas["ListeningRequest"];
 export type DeviceInfo = Schemas["DeviceInfo"];
 export type DevicesView = Schemas["DevicesView"];
+export type AudioInputBody = Schemas["AudioInputBody"];
 export type SecretState = Schemas["SecretState"];
 export type SettingsView = Schemas["SettingsView"];
 export type SettingsUpdate = Schemas["SettingsUpdate"];
@@ -53,6 +54,17 @@ export type DictationKeyState = Schemas["DictationKeyState"];
 export type DictationTyping = Schemas["DictationTyping"];
 export type DictationEscape = Schemas["DictationEscape"];
 export type TidySource = Schemas["TidySource"];
+export type ClipboardMode = Schemas["ClipboardMode"];
+export type HistoryRetention = Schemas["HistoryRetention"];
+export type DeliveryKind = Schemas["DeliveryKind"];
+export type StyleBucket = Schemas["StyleBucket"];
+export type HistoryEntry = Schemas["HistoryEntry"];
+export type HistoryView = Schemas["HistoryView"];
+export type HistoryRetidyBody = Schemas["HistoryRetidyBody"];
+export type DictationSnippet = Schemas["DictationSnippet"];
+export type SnippetsView = Schemas["SnippetsView"];
+export type AppStyleOverride = Schemas["AppStyleOverride"];
+export type PerAppStyles = Schemas["PerAppStyles"];
 
 /** Payloads streamed on the `/events` WebSocket. */
 export type GhostEvent =
@@ -109,6 +121,12 @@ export class GhostClient {
   devices() {
     return unwrap(this.api.GET("/devices"));
   }
+  audioDevices() {
+    return unwrap(this.api.GET("/audio/devices"));
+  }
+  setAudioInput(device: string | null) {
+    return unwrap(this.api.PUT("/audio/input", { body: { device } }));
+  }
   settings() {
     return unwrap(this.api.GET("/settings"));
   }
@@ -146,6 +164,41 @@ export class GhostClient {
   }
   allowDictationTyping() {
     return unwrap(this.api.POST("/dictation/key/typing"));
+  }
+  dictationHistory(params?: { q?: string; limit?: number }) {
+    return unwrap(
+      this.api.GET("/dictation/history", {
+        params: params ? { query: params } : undefined,
+      }),
+    );
+  }
+  deleteDictationHistoryEntry(id: string) {
+    return unwrap(
+      this.api.DELETE("/dictation/history/{id}", { params: { path: { id } } }),
+    );
+  }
+  clearDictationHistory() {
+    return unwrap(this.api.DELETE("/dictation/history"));
+  }
+  retidyDictationHistory(id: string, level: number) {
+    return unwrap(
+      this.api.POST("/dictation/history/{id}/retidy", {
+        params: { path: { id } },
+        body: { level },
+      }),
+    );
+  }
+  dictationSnippets() {
+    return unwrap(this.api.GET("/dictation/snippets"));
+  }
+  setDictationSnippets(snippets: DictationSnippet[]) {
+    return unwrap(this.api.PUT("/dictation/snippets", { body: { snippets } }));
+  }
+  dictationStyles() {
+    return unwrap(this.api.GET("/dictation/styles"));
+  }
+  setDictationStyles(styles: PerAppStyles) {
+    return unwrap(this.api.PUT("/dictation/styles", { body: styles }));
   }
 
   // --- speech models -----------------------------------------------------------

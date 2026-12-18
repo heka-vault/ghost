@@ -60,6 +60,8 @@ describe("dictation live helpers", () => {
       key: true,
       seconds: 1.0,
       limit_secs: 600,
+      app_id: null,
+      style_bucket: null,
     });
     expect(store.get()?.text).toBe("hello there");
     expect(store.level().level).toBe(0.6);
@@ -72,6 +74,8 @@ describe("dictation live helpers", () => {
       key: true,
       seconds: 1.2,
       limit_secs: 600,
+      app_id: null,
+      style_bucket: null,
     });
     expect(store.get()?.text).toBeNull();
     store.reset();

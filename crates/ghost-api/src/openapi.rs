@@ -63,6 +63,13 @@ pub fn finish(mut api: OpenApi) -> OpenApi {
             crate::dictation::DictationLiveView::schema(),
         ),
         ("DictationScene", crate::dictation::DictationScene::schema()),
+        ("StyleBucket", crate::dictation::StyleBucket::schema()),
+        ("ClipboardMode", crate::dictation::ClipboardMode::schema()),
+        (
+            "HistoryRetention",
+            crate::dictation::HistoryRetention::schema(),
+        ),
+        ("DeliveryKind", crate::dictation::DeliveryKind::schema()),
     ] {
         components.schemas.entry(name.to_string()).or_insert(schema);
     }

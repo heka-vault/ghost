@@ -189,6 +189,7 @@ async fn dictated_words_reach_only_the_composer() {
         play: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
         dictation_media: Some(Arc::new(|| Ok(Box::new(Marked) as Box<dyn MediaIn>))),
         dictation_notes: Some(shown.clone()),
+        dictation_shell: Some(Arc::new(ghostd::dictation::shell::NoShellInput)),
         load_models: Arc::new(move |_| {
             let stt: SharedRecognizer = Arc::new(Mutex::new(ReadsTheMark {
                 mode: m.clone(),
@@ -239,6 +240,15 @@ async fn dictated_words_reach_only_the_composer() {
         assert!(Instant::now() < deadline, "the daemon never got ready");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+
+    // Disable disk history so this zero-leak test proves no words hit disk when retention=off.
+    daemon
+        .dictation_key()
+        .set(ghost_api::dictation::DictationKeyBody {
+            history_retention: Some(ghost_api::dictation::HistoryRetention::Off),
+            ..Default::default()
+        })
+        .await;
 
     let mut bus = daemon.state.bus.tap();
     let events = Arc::new(Mutex::new(Vec::<String>::new()));

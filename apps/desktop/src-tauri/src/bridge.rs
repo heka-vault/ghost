@@ -92,6 +92,11 @@ pub fn spawn_events(app: &AppHandle, running: &EventsRunning) {
                                 for c in r.changes {
                                     crate::draft::tell(&app, c);
                                 }
+                                if let Some(text) = r.clipboard {
+                                    let _ = app.run_on_main_thread(move || {
+                                        crate::draft::write_clipboard(&text);
+                                    });
+                                }
                                 let _ = app.emit("ghost://event", &r.payload);
                                 update_tray(&app, &r.payload);
                             })
