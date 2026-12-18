@@ -25,7 +25,7 @@ use ghost_infer::wake::{ADDRESS_MODEL_GLOB, DEFAULT_MODEL_NAME, WakeMatch, match
 use ghost_infer::{VadAnalyzer, VadParams, VadState};
 use ghost_voice::VoiceSettings;
 use ghost_voice::debug;
-use ghost_voice::frames::{Direction, Frame, Out, Stage};
+use ghost_voice::frames::{Audio, Direction, Frame, Out, Stage};
 pub use ghost_voice::partial::{PartialConfig, PartialWords};
 use ghost_voice::pipeline::Pipeline;
 use ghost_voice::transport::MediaIn;
@@ -300,6 +300,9 @@ struct PassiveInput {
     media: Option<Box<dyn MediaIn>>,
     token: CancellationToken,
     task: Option<JoinHandle<()>>,
+    /// Heard after the wake's own words, before this capture opened: played
+    /// first, so the first words in desktop mode are not lost (`Handover`).
+    replay: Vec<Audio>,
 }
 
 #[async_trait]
@@ -314,7 +317,14 @@ impl Stage for PassiveInput {
         };
         let out = out.clone();
         let token = self.token.clone();
+        let replay = std::mem::take(&mut self.replay);
         self.task = Some(tokio::spawn(async move {
+            for frame in replay {
+                if token.is_cancelled() {
+                    break;
+                }
+                out.push(Frame::AudioIn(frame)).await;
+            }
             loop {
                 let frame = tokio::select! {
                     biased;
@@ -353,6 +363,53 @@ impl Stage for PassiveInput {
             t.abort();
             let _ = t.await;
         }
+    }
+}
+
+/// What the wake's pipeline heard after the wake's own words: the audio since
+/// the speech detector last heard speech end, at most `HANDOVER_MOST` frames,
+/// in memory only. When the wake was the entry to desktop mode it is handed to
+/// the desktop's first capture, which plays it before the live microphone, so
+/// words said while the wake was read and the capture changed are heard (ADR
+/// 0082 as amended: every word in Ghost Desktop is for Ghost). Otherwise it is
+/// dropped when the wake's pipeline stops. Never written anywhere.
+#[derive(Default)]
+struct Handover {
+    recording: Option<std::collections::VecDeque<Audio>>,
+    taken: Option<(tokio::time::Instant, Vec<Audio>)>,
+}
+
+/// Five seconds of 20 ms frames.
+const HANDOVER_MOST: usize = 250;
+/// A hand-over older than this is never played.
+const HANDOVER_FOR: Duration = Duration::from_secs(3);
+
+/// Records the audio after each end of speech into the hand-over.
+struct Tail(Arc<Mutex<Handover>>);
+
+#[async_trait]
+impl Stage for Tail {
+    fn name(&self) -> &'static str {
+        "tail"
+    }
+
+    async fn process(&mut self, frame: Frame, direction: Direction, out: &Out) {
+        if direction == Direction::Down {
+            let mut h = lock(&self.0);
+            match &frame {
+                Frame::VadStopped { .. } => h.recording = Some(Default::default()),
+                Frame::AudioIn(a) => {
+                    if let Some(r) = h.recording.as_mut() {
+                        if r.len() == HANDOVER_MOST {
+                            r.pop_front();
+                        }
+                        r.push_back(a.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.forward(frame, direction).await;
     }
 }
 
@@ -651,6 +708,10 @@ pub struct WakeListener {
     /// Set by `reopen`: the pipeline that ends next was stopped on purpose; rebuild it at
     /// once (a fresh capture) rather than after a failure's backoff.
     reopening: AtomicBool,
+    /// Audio after the wake's words, for desktop mode's first capture.
+    handover: Arc<Mutex<Handover>>,
+    #[cfg(test)]
+    handover_off: AtomicBool,
 }
 
 impl WakeListener {
@@ -689,6 +750,9 @@ impl WakeListener {
             backoff: BACKOFF,
             stop_wait: STOP_WAIT,
             reopening: AtomicBool::new(false),
+            handover: Default::default(),
+            #[cfg(test)]
+            handover_off: AtomicBool::new(false),
         }
     }
 
@@ -816,14 +880,31 @@ impl WakeListener {
         };
         let media = (self.media_factory)()?;
         let token = CancellationToken::new();
+        // Only desktop mode's first capture plays what the wake's pipeline
+        // heard after the wake; every other build forgets it.
+        let replay = {
+            let mut h = lock(&self.handover);
+            h.recording = None;
+            let taken = h.taken.take();
+            match (&listen, taken) {
+                (ListenFor::Commands(..), Some((at, frames))) if at.elapsed() < HANDOVER_FOR => {
+                    frames
+                }
+                _ => Vec::new(),
+            }
+        };
         let mut stages: Vec<Box<dyn Stage>> = vec![
             Box::new(PassiveInput {
                 media: Some(media),
                 token: token.clone(),
                 task: None,
+                replay,
             }),
             Box::new(VadStage::new((self.vad_factory)(vad_params), vad_params)),
         ];
+        if matches!(listen, ListenFor::Wake(_)) {
+            stages.push(Box::new(Tail(self.handover.clone())));
+        }
         match (&self.detector, listen) {
             (_, ListenFor::Commands(tx, partials)) => {
                 let partial_stt = lock(&self.partial_stt).clone();
@@ -935,6 +1016,7 @@ impl WakeListener {
             };
             self.stop().await;
             if let Some(m) = matched {
+                self.hand_over(&m);
                 return m;
             }
             if self.reopening.swap(false, Ordering::SeqCst) {
@@ -951,6 +1033,26 @@ impl WakeListener {
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(BACKOFF_MAX);
         }
+    }
+
+    /// Keep what was heard after the wake's words only when the wake enters
+    /// desktop mode (`Coordinator::enter` decides the same words); else drop it.
+    fn hand_over(&self, m: &WakeMatch) {
+        let mut h = lock(&self.handover);
+        let recording = h.recording.take();
+        #[cfg(test)]
+        if self.handover_off.load(Ordering::SeqCst) {
+            return;
+        }
+        if crate::desktop::coordinator::desktop_entry(&m.remainder).is_some() {
+            h.taken = recording.map(|r| (tokio::time::Instant::now(), r.into()));
+        }
+    }
+
+    /// Without the hand-over, as before it existed: for measuring what it changes.
+    #[cfg(test)]
+    pub(crate) fn without_handover(&self) {
+        self.handover_off.store(true, Ordering::SeqCst);
     }
 
     /// Cancel the running pipeline and wait for its stages, so the microphone is free.
@@ -1186,6 +1288,10 @@ pub fn detector_phrases() -> Vec<String> {
 }
 
 #[cfg(test)]
+#[path = "wake_handover_tests.rs"]
+mod handover_tests;
+
+#[cfg(test)]
 mod tests {
     //! `packages/voice/tests/test_wake.py` (the listener lifecycle) and
     //! `test_wakeword.py` (the detector pipeline), by name.
@@ -1261,7 +1367,7 @@ mod tests {
         let built = l.build(Arc::new(|_| Box::pin(async {}))).unwrap();
         assert_eq!(
             built.stage_names,
-            vec!["audio_in", "vad", "stt", "wake_match"]
+            vec!["audio_in", "vad", "tail", "stt", "wake_match"]
         );
         let waiting = {
             let l = l.clone();
@@ -1341,6 +1447,7 @@ mod tests {
             media: Some(Box::new(Dropped(closed.clone()))),
             token: CancellationToken::new(),
             task: None,
+            replay: Vec::new(),
         };
         let (out, _rx) = Out::capture();
         input.started(&out).await;
