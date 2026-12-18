@@ -8,12 +8,18 @@ fn session(started: DateTime<Utc>) -> SessionId {
     s
 }
 
+/// This test process's session key: every `session(..)` here shares it.
+fn key() -> String {
+    session(Utc::now()).key()
+}
+
 fn on(root: &Path) {
     write_switch(
         root,
         &Switch {
             on_at: Utc::now(),
             max_mb: DEFAULT_MAX_MB,
+            session: Some(key()),
         },
     )
     .unwrap();
@@ -67,21 +73,47 @@ fn the_switch_is_private_and_a_new_session_starts_with_it_off() {
     on(&root);
     assert_eq!(mode(&root), 0o700);
     assert_eq!(mode(&root.join(SWITCH)), 0o600);
-    // A session that began before the switch keeps it (a daemon restart).
+    // The session the switch names keeps it (a daemon restart), whatever the
+    // clocks say: here its start is stamped an hour after the switch.
     let mut t = Trial::new(
         root.clone(),
-        session(Utc::now() - chrono::Duration::hours(1)),
+        session(Utc::now() + chrono::Duration::hours(1)),
     );
     assert_eq!(t.poll(), Change::TurnedOn);
     assert_eq!(mode(&t.session_dir()), 0o700);
     assert_eq!(mode(&t.session_dir().join(FRAMES)), 0o700);
-    // A session that began after it: the switch was an ended session's.
-    let later = Trial::new(
-        root.clone(),
-        session(Utc::now() + chrono::Duration::hours(1)),
-    );
+    // Another session (another process, another boot) removes it, whatever
+    // the clocks say: here its start is stamped an hour before the switch.
+    for other in [
+        SessionId {
+            pid: 1,
+            ..session(Utc::now() - chrono::Duration::hours(1))
+        },
+        SessionId {
+            boot: "another-boot".into(),
+            ..session(Utc::now() - chrono::Duration::hours(1))
+        },
+    ] {
+        on(&root);
+        let later = Trial::new(root.clone(), other.clone());
+        assert!(read_switch(&root).is_none(), "{other:?}");
+        assert!(!later.active());
+    }
+    // A switch turned on with no session running names none: off next time.
+    write_switch(
+        &root,
+        &Switch {
+            on_at: Utc::now(),
+            max_mb: DEFAULT_MAX_MB,
+            session: None,
+        },
+    )
+    .unwrap();
+    let mut mine = Trial::new(root.clone(), session(Utc::now()));
     assert!(read_switch(&root).is_none());
-    assert!(!later.active());
+    assert_eq!(mine.poll(), Change::Same);
+    assert!(!SessionId::alive("another-boot:1:1"));
+    assert!(SessionId::alive(&key()));
 }
 
 #[test]
@@ -215,6 +247,7 @@ fn the_cap_drops_the_oldest_requests_and_their_frames_first() {
         &Switch {
             on_at: Utc::now(),
             max_mb: 1,
+            session: Some(key()),
         },
     )
     .unwrap();
@@ -226,7 +259,7 @@ fn the_cap_drops_the_oldest_requests_and_their_frames_first() {
     let frames = t.session_dir().join(FRAMES);
     for i in 0..4u64 {
         std::fs::write(
-            frames.join(format!("after-click-1-{}.png", i * 10 + 5)),
+            frames.join(format!("after-click-1-{}.{PENDING}", i * 10 + 5)),
             vec![0u8; 300_000],
         )
         .unwrap();
@@ -311,7 +344,7 @@ fn the_command_turns_it_on_off_shows_and_clears() {
     let run = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = cli::run(&args, &root, true, &mut out, &mut err);
+        let code = cli::run(&args, &root, Some(key()), &mut out, &mut err);
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -709,6 +742,8 @@ fn the_trace_is_reached_by_no_tool_route_or_client() {
         "ghostd/src/desktop/worker/desk.rs",
         // `seat::Request::TraceMoment`, the trace's question to the worker.
         "ghostd/src/desktop/seat.rs",
+        // The lab check of the trace through the real seat worker.
+        "ghostd/src/desktop/seat/trace_lab.rs",
         // The lab rig (a test build only): GHOST_E2E_DESKTOP_TRACE.
         "ghostd/src/desktop/coordinator/e2e.rs",
         // The uninstall list names the folder (`ghostd uninstall`).
@@ -897,4 +932,257 @@ fn the_workers_trace_hooks_are_in_place() {
     assert!(sent.contains("desk.after_reply()"), "{sent}");
     let moment = between("worker", worker, "Request::TraceMoment => {", "}\n");
     assert!(moment.contains("fields_now"));
+}
+
+/// A trace started for this test's session, on.
+fn started(root: &Path) -> Trial {
+    on(root);
+    let mut t = Trial::new(root.to_path_buf(), session(Utc::now()));
+    assert_eq!(t.poll(), Change::TurnedOn);
+    t
+}
+
+#[test]
+fn the_pointer_names_one_folder_inside_the_trace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    private_dir(&root).unwrap();
+    for (dir, followed) in [
+        ("2026-12-17T100000Z-1", true),
+        ("../ghost-session", false),
+        ("/tmp/elsewhere", false),
+        ("a/b", false),
+        ("", false),
+        (".", false),
+        ("..", false),
+    ] {
+        let current = Current {
+            dir: dir.into(),
+            session: key(),
+        };
+        private_file(
+            &root.join(CURRENT),
+            serde_json::to_string(&current).unwrap().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(read_current(&root).is_some(), followed, "{dir:?}");
+    }
+}
+
+#[test]
+fn no_file_of_the_trace_is_read_or_written_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside.txt");
+    std::fs::write(&outside, b"keep me").unwrap();
+    // The records file is a link out of the trace: nothing is appended there.
+    let root = tmp.path().join("trace");
+    let mut t = started(&root);
+    symlink(&outside, t.session_dir().join(RECORDS)).unwrap();
+    t.write(draft("not through the link", 1, 2));
+    t.sync();
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep me");
+    // A file written over a link replaces the link, never its target.
+    let link = root.join("over.json");
+    symlink(&outside, &link).unwrap();
+    private_file(&link, b"new").unwrap();
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep me");
+    assert!(
+        !std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // A switch that is a link is not read.
+    let real = tmp.path().join("switch.json");
+    std::fs::write(&real, std::fs::read(root.join(SWITCH)).unwrap()).unwrap();
+    std::fs::remove_file(root.join(SWITCH)).unwrap();
+    symlink(&real, root.join(SWITCH)).unwrap();
+    assert!(read_switch(&root).is_none());
+    // A trace folder that is a link is not started.
+    let elsewhere = tmp.path().join("elsewhere");
+    private_dir(&elsewhere).unwrap();
+    let linked = tmp.path().join("linked");
+    symlink(&elsewhere, &linked).unwrap();
+    on(&elsewhere);
+    let mut t = Trial::new(linked.clone(), session(Utc::now()));
+    assert_eq!(t.poll(), Change::Same);
+    assert!(!elsewhere.join(CURRENT).exists());
+}
+
+#[test]
+fn cleared_and_turned_on_again_starts_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let mut t = started(&root);
+    t.write(draft("before the clear", 1, 2));
+    t.sync();
+    // Between two polls: cleared, then on again.
+    clear(&root).unwrap();
+    on(&root);
+    assert_eq!(t.poll(), Change::Restarted);
+    assert!(t.flag_last().is_none(), "nothing from before the clear");
+    assert_eq!(t.write(draft("after the clear", 3, 4)), Some(1));
+    t.sync();
+    let kept = show::records(&t.session_dir());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["heard"]["words"], "after the clear");
+}
+
+#[test]
+fn a_line_cut_short_does_not_spoil_the_next_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let mut t = started(&root);
+    std::fs::write(t.session_dir().join(RECORDS), b"{\"id\": 9, \"heard").unwrap();
+    t.write(draft("whole", 1, 2));
+    t.sync();
+    let kept = show::records(&t.session_dir());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["heard"]["words"], "whole");
+}
+
+#[test]
+fn pruning_keeps_the_newest_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    write_switch(
+        &root,
+        &Switch {
+            on_at: Utc::now(),
+            max_mb: 1,
+            session: Some(key()),
+        },
+    )
+    .unwrap();
+    let mut t = Trial::new(root.clone(), session(Utc::now()));
+    t.poll();
+    let frames = t.session_dir().join(FRAMES);
+    // One request whose own pictures weigh more than the whole bound.
+    std::fs::write(
+        frames.join(format!("after-click-1-15.{PENDING}")),
+        vec![0u8; 1_500_000],
+    )
+    .unwrap();
+    t.write(draft("heavy", 10, 20));
+    t.sync();
+    let kept = show::records(&t.session_dir());
+    assert_eq!(kept.len(), 1, "the newest record stays");
+    assert_eq!(kept[0]["heard"]["words"], "heavy");
+}
+
+#[test]
+fn a_full_queue_drops_and_says_how_many() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut t = Trial {
+        root,
+        session: session(Utc::now()),
+        on: Some(Switch {
+            on_at: Utc::now(),
+            max_mb: DEFAULT_MAX_MB,
+            session: Some(key()),
+        }),
+        writer: Some(tx),
+        next_id: 1,
+        last: None,
+        dropped: 0,
+    };
+    assert_eq!(t.write(draft("one", 1, 2)), Some(1));
+    assert_eq!(t.write(draft("two", 3, 4)), None, "the queue is full");
+    assert_eq!(t.write(draft("three", 5, 6)), None);
+    let Ok(Job::Record(first)) = rx.try_recv() else {
+        panic!("the first record")
+    };
+    assert_eq!(first.heard.words, "one");
+    assert_eq!(t.write(draft("four", 7, 8)), Some(2));
+    let Ok(Job::Record(next)) = rx.try_recv() else {
+        panic!("the next record")
+    };
+    assert_eq!(
+        (next.heard.words.as_str(), next.dropped_before),
+        ("four", 2)
+    );
+}
+
+#[test]
+fn a_relative_home_names_no_folder() {
+    let got = root_from(|k| (k == "HOME").then(|| "relative/home".to_owned()));
+    assert_eq!(got, None);
+}
+
+/// What the trace's file work costs, per call (run by hand:
+/// `cargo nextest run -p ghostd --run-ignored only -E 'test(/measure_the_trace/)' --no-capture`).
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_the_trace_on_a_request_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trace");
+    let time = |name: &str, n: u32, mut f: Box<dyn FnMut()>| {
+        let start = std::time::Instant::now();
+        for _ in 0..n {
+            f();
+        }
+        println!(
+            "{name}: {:.1} us",
+            start.elapsed().as_nanos() as f64 / f64::from(n) / 1000.0
+        );
+    };
+    // Off: what the worker's once-a-second lookup and the tick do.
+    let r = root.clone();
+    time(
+        "off: frames folder lookup (one stat)",
+        10_000,
+        Box::new(move || {
+            assert!(frames_dir(&r).is_none());
+        }),
+    );
+    let mut t = Trial::new(root.clone(), session(Utc::now()));
+    time(
+        "off: poll (the 2 s tick)",
+        10_000,
+        Box::new(move || {
+            assert_eq!(t.poll(), Change::Same);
+        }),
+    );
+    // On.
+    let mut t = started(&root);
+    let r = root.clone();
+    time(
+        "on: frames folder lookup",
+        10_000,
+        Box::new(move || {
+            assert!(frames_dir(&r).is_some());
+        }),
+    );
+    let r = root.clone();
+    time(
+        "on: read the switch",
+        10_000,
+        Box::new(move || {
+            assert!(read_switch(&r).is_some());
+        }),
+    );
+    let frames = t.session_dir().join(FRAMES);
+    let mut i = 0u64;
+    time(
+        "on: write a marker",
+        2_000,
+        Box::new(move || {
+            i += 1;
+            private_file(
+                &frames.join(format!("after-click-0-{i}.{WITHHELD}")),
+                b"why",
+            )
+            .unwrap();
+        }),
+    );
+    time(
+        "on: hand a record to the writer",
+        2_000,
+        Box::new(move || {
+            t.write(draft("measured", 1, 2));
+        }),
+    );
 }

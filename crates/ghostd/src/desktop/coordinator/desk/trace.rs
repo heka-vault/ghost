@@ -99,7 +99,11 @@ impl Recorder {
     /// Ghost's own session: follow the operator's switch.
     pub(crate) fn start() -> Self {
         match (trial::root(), trial::SessionId::detect()) {
-            (Some(root), Some(session)) => Self::with(Trial::new(root, session)),
+            (Some(root), Some(session)) => {
+                let trial = Trial::new(root, session);
+                trial.announce();
+                Self::with(trial)
+            }
             _ => Self::default(),
         }
     }
@@ -153,7 +157,7 @@ impl Recorder {
                 inner.early.clear();
                 *traces = inner.forward.take();
             }
-            Change::Same => {}
+            Change::Same | Change::Restarted => {}
         }
         change
     }
@@ -419,16 +423,17 @@ impl Recorder {
         self.lock().abandoned = true;
     }
 
+    /// Discards the open record when desktop mode is left: the words that
+    /// left it are not a request, and the one before stays the last.
+    pub(super) fn closing(&self) -> Closing {
+        Closing(self.clone())
+    }
+
     /// The words were not a request (a dictation piece, live text, paused).
     pub(super) fn discard(&self) {
         let mut inner = self.lock();
         inner.draft = None;
         inner.drain();
-    }
-
-    /// Leaving desktop mode ([`Self::leave`]) when this is dropped.
-    pub(super) fn closing(&self) -> Closing {
-        Closing(self.clone())
     }
 
     /// Desktop mode is left: the open record is not a request, and held
@@ -1049,18 +1054,18 @@ mod tests {
         crate::daemon::lock(&d.cfg).desktop_read_answers_aloud = true;
         let mut bus = d.state.bus.tap();
         let root = tmp.path().join("state").join(trial::DIR);
+        let id = trial::SessionId::of(std::process::id()).unwrap();
         if on {
             trial::write_switch(
                 &root,
                 &trial::Switch {
                     on_at: chrono::Utc::now(),
                     max_mb: trial::DEFAULT_MAX_MB,
+                    session: Some(id.key()),
                 },
             )
             .unwrap();
         }
-        let mut id = trial::SessionId::of(std::process::id()).unwrap();
-        id.started = chrono::Utc::now() - chrono::Duration::minutes(1);
         let trial = Trial::new(root.clone(), id);
         let frames = trial.session_dir().join(trial::FRAMES);
         let logged = lines.0.lock().unwrap().len();
@@ -1462,5 +1467,108 @@ mod tests {
         };
         let ready = traced.ready(std::time::Duration::from_secs(1)).await;
         assert_eq!(ready.map(|d| d.serial), Some(42));
+    }
+
+    /// Leaving desktop mode keeps nothing half-said: on coming back, "that
+    /// was wrong" marks the last real request, not the words that left.
+    #[tokio::test(start_paused = true)]
+    async fn leaving_desktop_mode_keeps_no_half_said_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
+        let root = tmp.path().join("state").join(trial::DIR);
+        let id = trial::SessionId::of(std::process::id()).unwrap();
+        trial::write_switch(
+            &root,
+            &trial::Switch {
+                on_at: chrono::Utc::now(),
+                max_mb: trial::DEFAULT_MAX_MB,
+                session: Some(id.key()),
+            },
+        )
+        .unwrap();
+        let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+        desk.warmed = true;
+        desk.trial = Recorder::with(Trial::new(root.clone(), id));
+        let rec = desk.trial.clone();
+        for said in [["Type one."], ["Ghost, that was wrong."]] {
+            let mut seat = Seat::default();
+            seat.label = "Review".into();
+            let (tx, mut rx) = mpsc::channel(1);
+            let mut mode = Mode::Navigation;
+            let mut voice = Voice::default();
+            let script = async move {
+                for words in said.into_iter().chain(["Exit desktop mode."]) {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    tx.send(heard(words)).await.unwrap();
+                }
+            };
+            tokio::join!(
+                listen(
+                    &d, &mut mode, &mut seat, &mut voice, &mut rx, None, &mut desk
+                ),
+                script
+            );
+        }
+        rec.sync();
+        let dir = trial::show::sessions(&root).pop().unwrap();
+        let records: Vec<(String, bool)> = trial::show::records(&dir)
+            .iter()
+            .map(|r| {
+                (
+                    r["heard"]["words"].as_str().unwrap().to_owned(),
+                    r["flagged"] == true,
+                )
+            })
+            .collect();
+        assert_eq!(records, [("Type one.".to_string(), true)]);
+    }
+
+    /// A trace already on when desktop mode starts keeps the very first
+    /// request, even one heard before the switch's first tick.
+    #[tokio::test(start_paused = true)]
+    async fn a_trace_already_on_keeps_the_first_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = crate::daemon::tests::daemon(&tmp.path().join("ghost"));
+        let root = tmp.path().join("state").join(trial::DIR);
+        let id = trial::SessionId::of(std::process::id()).unwrap();
+        trial::write_switch(
+            &root,
+            &trial::Switch {
+                on_at: chrono::Utc::now(),
+                max_mb: trial::DEFAULT_MAX_MB,
+                session: Some(id.key()),
+            },
+        )
+        .unwrap();
+        let mut desk = Desk::new(Some(Arc::new(Judge(Some(("ordinary", 0.99))))));
+        desk.warmed = true;
+        desk.trial = Recorder::with(Trial::new(root.clone(), id));
+        let rec = desk.trial.clone();
+        let mut seat = Seat::default();
+        seat.label = "Review".into();
+        let (tx, mut rx) = mpsc::channel(4);
+        // Heard before desktop mode's loop has looked at anything.
+        tx.send(heard("Type one.")).await.unwrap();
+        let mut mode = Mode::Navigation;
+        let mut voice = Voice::default();
+        let script = async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tx.send(heard("Exit desktop mode.")).await.unwrap();
+        };
+        tokio::join!(
+            listen(
+                &d, &mut mode, &mut seat, &mut voice, &mut rx, None, &mut desk
+            ),
+            script
+        );
+        rec.sync();
+        let dir = trial::show::sessions(&root)
+            .pop()
+            .expect("a session folder");
+        let heard: Vec<String> = trial::show::records(&dir)
+            .iter()
+            .map(|r| r["heard"]["words"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(heard, ["Type one."]);
     }
 }

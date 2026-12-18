@@ -65,7 +65,11 @@ pub fn root_from(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let state = var("XDG_STATE_HOME")
         .filter(|s| Path::new(s).is_absolute())
         .map(PathBuf::from)
-        .or_else(|| var("HOME").map(|h| Path::new(&h).join(".local/state")))?;
+        .or_else(|| {
+            var("HOME")
+                .filter(|h| Path::new(h).is_absolute())
+                .map(|h| Path::new(&h).join(".local/state"))
+        })?;
     Some(state.join(DIR))
 }
 
@@ -78,44 +82,121 @@ pub fn root() -> Option<PathBuf> {
 pub struct Switch {
     pub on_at: DateTime<Utc>,
     pub max_mb: u64,
+    /// The Ghost Desktop session it was turned on in ([`SessionId::key`]),
+    /// none when no session was running. Another session removes it.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
-/// A folder of the trace: 0700, made if missing.
+fn nofollow() -> i32 {
+    rustix::fs::OFlags::NOFOLLOW.bits() as i32
+}
+
+/// A real folder, not a link to one.
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// A folder of the trace: 0700, made if missing. A link where a folder
+/// should be is refused, never followed.
 pub(crate) fn private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)?;
+    if !real_dir(path) {
+        return Err(std::io::Error::other(
+            "a link where the trace keeps a folder",
+        ));
+    }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
 }
 
-/// Write `bytes` to `path`, 0600, atomically.
+/// Write `bytes` to `path`, 0600, atomically: a new temporary file (never an
+/// existing one, never through a link) renamed over the name, which replaces
+/// a link or a wider file rather than writing through it. On failure nothing
+/// is left behind.
 pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    {
+    let _ = std::fs::remove_file(&tmp);
+    let written = (|| {
         let mut f = std::fs::OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .mode(0o600)
+            .custom_flags(nofollow())
             .open(&tmp)?;
         f.write_all(bytes)?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path)
+    written
 }
 
-fn append(path: &Path, line: &str) -> std::io::Result<()> {
+/// Read a file of the trace, never through a link.
+fn read_private(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
     let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nofollow())
+        .open(path)
+        .ok()?;
+    let mut out = Vec::new();
+    f.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+/// One line at the end of `path`, never through a link, the file kept 0600.
+/// A line cut short before (a crash, a full disk) is ended first, so the
+/// next record starts on its own line; a write that fails is rolled back.
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(nofollow())
+        .open(path)?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let len = f.metadata()?.len();
+    let mut buf = Vec::with_capacity(line.len() + 2);
+    if len > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::Start(len - 1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            buf.push(b'\n');
+        }
+    }
+    buf.extend_from_slice(line.as_bytes());
+    buf.push(b'\n');
+    if let Err(e) = f.write_all(&buf) {
+        let _ = f.set_len(len);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// The trace's own lock: one writer at a time, across daemons of one session.
+fn locked<T>(root: &Path, work: impl FnOnce() -> T) -> T {
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(path)?;
-    f.write_all(line.as_bytes())?;
-    f.write_all(b"\n")
+        .custom_flags(nofollow())
+        .open(root.join(".lock"));
+    let _held = file
+        .as_ref()
+        .ok()
+        .map(|f| rustix::fs::flock(f, rustix::fs::FlockOperation::LockExclusive));
+    work()
 }
 
 pub fn read_switch(root: &Path) -> Option<Switch> {
-    serde_json::from_slice(&std::fs::read(root.join(SWITCH)).ok()?).ok()
+    serde_json::from_slice(&read_private(&root.join(SWITCH))?).ok()
 }
 
 pub fn write_switch(root: &Path, switch: &Switch) -> std::io::Result<()> {
@@ -134,12 +215,25 @@ pub fn remove_switch(root: &Path) {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Current {
     pub dir: String,
-    pub pid: u32,
-    pub start_ticks: u64,
+    /// The session's key ([`SessionId::key`]).
+    #[serde(default)]
+    pub session: String,
 }
 
+/// One plain name: no separator, not `.` or `..`, not empty.
+fn one_component(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(n)), None) if n == std::ffi::OsStr::new(name)
+    )
+}
+
+/// The running session's pointer, only when it names one folder inside the
+/// trace (a `current` that leads elsewhere is not followed).
 pub fn read_current(root: &Path) -> Option<Current> {
-    serde_json::from_slice(&std::fs::read(root.join(CURRENT)).ok()?).ok()
+    let c: Current = serde_json::from_slice(&read_private(&root.join(CURRENT))?).ok()?;
+    one_component(&c.dir).then_some(c)
 }
 
 /// Where the seat worker keeps frames now: the session's `frames/` while the
@@ -150,7 +244,7 @@ pub fn frames_dir(root: &Path) -> Option<PathBuf> {
     }
     let current = read_current(root)?;
     let dir = root.join(current.dir).join(FRAMES);
-    dir.is_dir().then_some(dir)
+    real_dir(&dir).then_some(dir)
 }
 
 /// text-input-v3 content purposes and hints the trace treats as protected.
@@ -221,6 +315,9 @@ pub fn still_on(frames: &Path) -> bool {
 /// `GHOST_PARENT_PID` with `GHOST_LAUNCHER=session`), else this daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionId {
+    /// This boot's id (`/proc/sys/kernel/random/boot_id`): a process number
+    /// and start time mean nothing across a reboot.
+    pub boot: String,
     pub pid: u32,
     pub start_ticks: u64,
     pub started: DateTime<Utc>,
@@ -241,25 +338,64 @@ impl SessionId {
         // USER_HZ is 100 on every architecture Ghost ships for.
         let started = DateTime::from_timestamp(boot_time()? + (start_ticks / 100) as i64, 0)?;
         Some(Self {
+            boot: boot_id()?,
             pid,
             start_ticks,
             started,
         })
     }
 
-    pub fn dir_name(&self) -> String {
-        format!(
-            "{}-{}",
-            self.started
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%dT%H%M%S"),
-            self.pid
-        )
+    /// Names the session exactly: this boot, the process and its start.
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.boot, self.pid, self.start_ticks)
     }
 
-    pub fn alive(pid: u32, start_ticks: u64) -> bool {
-        proc_start_ticks(pid) == Some(start_ticks)
+    /// Universal time, so folders sort in the order sessions began.
+    pub fn dir_name(&self) -> String {
+        format!("{}-{}", self.started.format("%Y-%m-%dT%H%M%SZ"), self.pid)
     }
+
+    /// The session a key names is running now (same boot, same process).
+    pub fn alive(key: &str) -> bool {
+        let mut parts = key.splitn(3, ':');
+        let (Some(boot), Some(pid), Some(ticks)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        boot_id().as_deref() == Some(boot)
+            && pid
+                .parse()
+                .ok()
+                .zip(ticks.parse().ok())
+                .is_some_and(|(pid, ticks)| proc_start_ticks(pid) == Some(ticks))
+    }
+}
+
+fn boot_id() -> Option<String> {
+    Some(
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()?
+            .trim()
+            .to_owned(),
+    )
+}
+
+/// The running Ghost Desktop session, as its daemon announces it in the
+/// runtime folder (`$XDG_RUNTIME_DIR/ghost/desktop-session`, gone at logout),
+/// so `ghostd desktop-trace on` can name the session the switch is for.
+pub fn session_note() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Path::new(&runtime)
+        .is_absolute()
+        .then(|| Path::new(&runtime).join("ghost/desktop-session"))
+}
+
+/// The key of the session running now, if its note names a live one.
+pub fn running_session() -> Option<String> {
+    let note = session_note()?;
+    let key = String::from_utf8(read_private(&note)?).ok()?;
+    let key = key.trim();
+    SessionId::alive(key).then(|| key.to_owned())
 }
 
 fn proc_start_ticks(pid: u32) -> Option<u64> {
@@ -312,6 +448,13 @@ pub struct Draft {
     /// The person said it was wrong before the record was written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flagged: bool,
+    /// Records dropped before this one because the writer had fallen behind.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dropped_before: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -392,10 +535,16 @@ pub struct Trial {
     root: PathBuf,
     session: SessionId,
     on: Option<Switch>,
-    writer: Option<mpsc::Sender<Job>>,
+    writer: Option<mpsc::SyncSender<Job>>,
     next_id: u64,
     last: Option<u64>,
+    /// Records the full queue turned away since the last one written.
+    dropped: u64,
 }
+
+/// How many records may wait for the writer; past this a record is dropped
+/// (and the next one says how many were) rather than held in memory.
+pub const QUEUE: usize = 256;
 
 /// What [`Trial::poll`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,18 +552,22 @@ pub enum Change {
     Same,
     TurnedOn,
     TurnedOff,
+    /// Still on, but its folder was cleared: started again, numbering anew.
+    Restarted,
 }
 
 impl Trial {
     /// At the session's start. A switch from before this session began is
     /// an ended session's: removed, so every session starts with it off.
     pub fn new(root: PathBuf, session: SessionId) -> Self {
-        if let Some(s) = read_switch(&root)
-            && s.on_at < session.started
-        {
+        // The switch names the session it was turned on in: one that names
+        // another (or none) is an ended session's, whatever the clocks say.
+        if read_switch(&root).is_some_and(|s| s.session.as_deref() != Some(&session.key())) {
             remove_switch(&root);
         }
-        if read_current(&root).is_some_and(|c| !SessionId::alive(c.pid, c.start_ticks)) {
+        if read_current(&root)
+            .is_some_and(|c| c.session != session.key() && !SessionId::alive(&c.session))
+        {
             let _ = std::fs::remove_file(root.join(CURRENT));
         }
         Self {
@@ -424,6 +577,18 @@ impl Trial {
             writer: None,
             next_id: 1,
             last: None,
+            dropped: 0,
+        }
+    }
+
+    /// Say which session is running, for `ghostd desktop-trace on`: a note
+    /// in the runtime folder, which logging out clears.
+    pub fn announce(&self) {
+        if let Some(note) = session_note()
+            && let Some(dir) = note.parent()
+            && private_dir(dir).is_ok()
+        {
+            let _ = private_file(&note, self.session.key().as_bytes());
         }
     }
 
@@ -442,6 +607,9 @@ impl Trial {
         } else {
             None
         };
+        // A switch turned on for another session is not this one's.
+        let key = self.session.key();
+        let switch = switch.filter(|s| s.session.as_deref() == Some(key.as_str()));
         match (self.on.is_some(), switch) {
             (false, Some(s)) => {
                 if self.start().is_err() {
@@ -457,13 +625,30 @@ impl Trial {
             }
             (true, Some(s)) => {
                 self.on = Some(s);
+                // Cleared and turned on again between two looks: start over.
+                if !self.intact() {
+                    if self.start().is_err() {
+                        self.on = None;
+                        return Change::TurnedOff;
+                    }
+                    return Change::Restarted;
+                }
                 Change::Same
             }
             (false, None) => Change::Same,
         }
     }
 
+    /// The pointer still names this session's folder, and the folder is there.
+    fn intact(&self) -> bool {
+        read_current(&self.root).is_some_and(|c| c.dir == self.session.dir_name())
+            && real_dir(&self.session_dir().join(FRAMES))
+    }
+
     fn start(&mut self) -> std::io::Result<()> {
+        if std::fs::symlink_metadata(&self.root).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(std::io::Error::other("the trace folder is a link"));
+        }
         let dir = self.session_dir();
         private_dir(&dir.join(FRAMES))?;
         // Pictures left pending by an earlier run never get their record.
@@ -472,12 +657,13 @@ impl Trial {
             &self.root.join(CURRENT),
             serde_json::to_string(&Current {
                 dir: self.session.dir_name(),
-                pid: self.session.pid,
-                start_ticks: self.session.start_ticks,
+                session: self.session.key(),
             })
             .unwrap_or_default()
             .as_bytes(),
         )?;
+        // Nothing before this start can be flagged any more.
+        self.last = None;
         // Continue the numbering of a restarted daemon in the same session.
         self.next_id = show::records(&dir)
             .iter()
@@ -485,7 +671,7 @@ impl Trial {
             .max()
             .map_or(1, |m| m + 1);
         if self.writer.is_none() {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(QUEUE);
             let root = self.root.clone();
             std::thread::Builder::new()
                 .name("desktop-trace".into())
@@ -501,11 +687,20 @@ impl Trial {
         self.on.as_ref()?;
         let writer = self.writer.as_ref()?;
         draft.id = self.next_id;
-        self.next_id += 1;
+        draft.dropped_before = self.dropped;
         let id = draft.id;
-        writer.send(Job::Record(Box::new(draft))).ok()?;
-        self.last = Some(id);
-        Some(id)
+        match writer.try_send(Job::Record(Box::new(draft))) {
+            Ok(()) => {
+                self.next_id += 1;
+                self.dropped = 0;
+                self.last = Some(id);
+                Some(id)
+            }
+            Err(_) => {
+                self.dropped += 1;
+                None
+            }
+        }
     }
 
     /// Mark the previous request wrong. None with nothing recorded yet.
@@ -514,7 +709,7 @@ impl Trial {
         let id = self.last?;
         self.writer
             .as_ref()?
-            .send(Job::Flag(id, self.session.dir_name()))
+            .try_send(Job::Flag(id, self.session.dir_name()))
             .ok()?;
         Some(id)
     }
@@ -540,8 +735,14 @@ struct Placed {
     pictures: bool,
 }
 
+/// The writer counts what it adds and walks the whole trace only this often,
+/// or when the count says it may be over its bound.
+const RESCAN_EVERY: u32 = 64;
+
 fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
     let mut placed: VecDeque<Placed> = VecDeque::new();
+    let mut size: Option<u64> = None;
+    let mut since_scan = 0u32;
     loop {
         // While the trace is off the writer only waits: no polling.
         let on = root.join(SWITCH).exists();
@@ -580,8 +781,9 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
                 }
                 let (record, withheld) = finish(&dir, *draft);
                 let line = serde_json::to_string(&record).unwrap_or_default();
-                let appended =
-                    private_dir(&dir).is_ok() && append(&dir.join(RECORDS), &line).is_ok();
+                let appended = locked(&root, || {
+                    private_dir(&dir).is_ok() && append(&dir.join(RECORDS), &line).is_ok()
+                });
                 placed.push_back(Placed {
                     start,
                     end,
@@ -591,27 +793,41 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
                 while placed.len() > 32 {
                     placed.pop_front();
                 }
-                settle(&frames, &placed);
+                let published = settle(&frames, &placed);
                 if let Some(switch) = read_switch(&root) {
-                    prune(
-                        &root,
-                        &current.dir,
-                        switch.max_mb.saturating_mul(1024 * 1024),
-                    );
+                    let max = switch.max_mb.saturating_mul(1024 * 1024);
+                    locked(&root, || {
+                        since_scan += 1;
+                        let mut total = match size {
+                            Some(n) if since_scan < RESCAN_EVERY => {
+                                n + line.len() as u64 + 1 + published
+                            }
+                            _ => {
+                                since_scan = 0;
+                                size_of(&root)
+                            }
+                        };
+                        if total > max {
+                            total = prune(&root, &current.dir, max, size_of(&root));
+                            since_scan = 0;
+                        }
+                        size = Some(total);
+                    });
                 }
             }
             Some(Job::Flag(id, session)) => {
-                let dir = root.join(session);
+                let dir = root.join(&session);
                 let line = json!({"flag": id, "at": Utc::now().to_rfc3339()}).to_string();
-                if read_switch(&root).is_some() && dir.is_dir() {
-                    let _ = append(&dir.join(RECORDS), &line);
+                if read_switch(&root).is_some() && one_component(&session) && real_dir(&dir) {
+                    locked(&root, || append(&dir.join(RECORDS), &line).ok());
                 }
             }
             Some(Job::Sync(done)) => {
                 if read_switch(&root).is_some()
                     && let Some(current) = read_current(&root)
                 {
-                    settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    let published = settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    size = size.map(|n| n + published);
                 }
                 let _ = done.send(());
             }
@@ -619,7 +835,8 @@ fn writer(root: PathBuf, rx: mpsc::Receiver<Job>) {
                 if read_switch(&root).is_some()
                     && let Some(current) = read_current(&root)
                 {
-                    settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    let published = settle(&root.join(&current.dir).join(FRAMES), &placed);
+                    size = size.map(|n| n + published);
                 }
             }
         }
@@ -658,7 +875,9 @@ pub fn sweep_pending(frames: &Path) {
 /// that belongs to no written request and is older than the newest one's end
 /// is an orphan (a discarded piece, a look no request used) and is deleted.
 /// A picture of a request still open stays pending.
-fn settle(frames: &Path, placed: &VecDeque<Placed>) {
+/// Returns the bytes it published, for the writer's running size.
+fn settle(frames: &Path, placed: &VecDeque<Placed>) -> u64 {
+    let mut published = 0;
     let newest = placed.back().map(|p| p.end);
     let pending_ext = format!(".{PENDING}");
     for e in std::fs::read_dir(frames).into_iter().flatten().flatten() {
@@ -675,11 +894,15 @@ fn settle(frames: &Path, placed: &VecDeque<Placed>) {
             let _ = std::fs::remove_file(e.path());
         } else if pending && !owners.is_empty() {
             let png = e.path().with_extension("png");
-            let _ = std::fs::rename(e.path(), png);
+            let len = e.metadata().map_or(0, |m| m.len());
+            if std::fs::rename(e.path(), png).is_ok() {
+                published += len;
+            }
         } else if pending && newest.is_some_and(|end| frame_ns(&name).is_some_and(|ns| ns <= end)) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+    published
 }
 
 /// The record as written, and whether it is withheld: when a protected field
@@ -793,30 +1016,33 @@ fn size_of(path: &Path) -> u64 {
     }
 }
 
-/// Keep the trace under `max` bytes: earlier sessions go first, then the
-/// running session's oldest requests with every frame up to their end.
-fn prune(root: &Path, current: &str, max: u64) {
-    let mut total = size_of(root);
+/// Keep the trace under `max` bytes, starting from `total`; returns what is
+/// left. Earlier sessions go first, then the running session's oldest
+/// requests with every picture up to their end, then pictures no record
+/// owns. The newest record always stays. Nothing outside the trace is
+/// touched: a link is removed as a link, never followed.
+fn prune(root: &Path, current: &str, max: u64, mut total: u64) -> u64 {
     if total <= max {
-        return;
+        return total;
     }
     let mut sessions: Vec<PathBuf> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n != current))
+        .filter(|p| real_dir(p) && p.file_name().is_some_and(|n| n != current))
         .collect();
     sessions.sort();
     for s in sessions {
-        if total <= max {
-            return;
-        }
         total = total.saturating_sub(size_of(&s));
         let _ = std::fs::remove_dir_all(&s);
+        if total <= max {
+            return total;
+        }
     }
     let dir = root.join(current);
-    let lines: Vec<String> = std::fs::read_to_string(dir.join(RECORDS))
+    let lines: Vec<String> = read_private(&dir.join(RECORDS))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -830,27 +1056,41 @@ fn prune(root: &Path, current: &str, max: u64) {
             (end, l)
         })
         .collect();
+    let frames = dir.join(FRAMES);
+    let drop_frames = |up_to: u64, total: &mut u64| {
+        for e in std::fs::read_dir(&frames).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if frame_ns(&name).is_some_and(|ns| ns <= up_to) {
+                *total = total.saturating_sub(e.metadata().map_or(0, |m| m.len()));
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    };
     let mut cut = 0;
-    while total > max && !kept.is_empty() {
+    let before = kept.len();
+    // The newest record stays, whatever its pictures weigh.
+    while total > max && kept.len() > 1 {
         let (end, line) = kept.pop_front().unwrap_or_default();
         total = total.saturating_sub(line.len() as u64 + 1);
         if let Some(end) = end {
             cut = cut.max(end);
-            for e in std::fs::read_dir(dir.join(FRAMES))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if frame_ns(&name).is_some_and(|ns| ns <= cut) {
-                    total = total.saturating_sub(e.metadata().map_or(0, |m| m.len()));
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
+            drop_frames(cut, &mut total);
         }
     }
-    let body: String = kept.into_iter().map(|(_, l)| l + "\n").collect();
-    let _ = private_file(&dir.join(RECORDS), body.as_bytes());
+    // Still over: pictures older than the newest record that no record owns.
+    if total > max
+        && let Some(start) = kept
+            .back()
+            .and_then(|(_, l)| serde_json::from_str::<Value>(l).ok())
+            .and_then(|v| v.get("start_ns")?.as_u64())
+    {
+        drop_frames(start.saturating_sub(EARLY_LOOK_NS), &mut total);
+    }
+    if kept.len() != before {
+        let body: String = kept.into_iter().map(|(_, l)| l + "\n").collect();
+        let _ = private_file(&dir.join(RECORDS), body.as_bytes());
+    }
+    total
 }
 
 /// Remove the whole trace: every session, the switch and the pointer.

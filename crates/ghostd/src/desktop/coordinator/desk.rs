@@ -1515,6 +1515,10 @@ pub(super) async fn listen(
         State::Starting
     });
     desk.warm(controls).await;
+    // A trace already on is followed from the first word, not the first tick.
+    if rec.enabled() {
+        follow(desk, controls).await;
+    }
     // The first request needs the desktop model (focus, a text field). In
     // Ghost's session the seat worker starts now, not on that request.
     let _ = controls.ready(READY).await;
@@ -1663,12 +1667,10 @@ pub(super) async fn listen(
             eprintln!("e2e heard: {:?}", heard.words.as_str());
             HEARD.lock().unwrap().push(heard.words.to_string());
         }
-        if rec.enabled() {
-            follow(desk, controls).await;
-            // Nothing heard while commands are paused is kept: that is hold.
-            if *mode == Mode::Navigation {
-                rec.begin(&heard, controls.world().as_deref());
-            }
+        // Nothing heard while commands are paused is kept: that is hold.
+        // The switch itself is followed by the tick above, off this path.
+        if rec.enabled() && *mode == Mode::Navigation {
+            rec.begin(&heard, controls.world().as_deref());
         }
         // Intercept even command-shaped sentences before the router,
         // confirmation classifier, clause gatherer or a remote question.
@@ -2468,16 +2470,17 @@ mod tests {
     ) -> impl FnOnce() -> Vec<Value> + use<> {
         use crate::desktop::trial::{self, Trial};
         let root = home.join("state").join(trial::DIR);
+        let mut id = trial::SessionId::of(std::process::id()).unwrap();
+        id.started = chrono::Utc::now() - chrono::Duration::minutes(1);
         trial::write_switch(
             &root,
             &trial::Switch {
                 on_at: chrono::Utc::now(),
                 max_mb: trial::DEFAULT_MAX_MB,
+                session: Some(id.key()),
             },
         )
         .unwrap();
-        let mut id = trial::SessionId::of(std::process::id()).unwrap();
-        id.started = chrono::Utc::now() - chrono::Duration::minutes(1);
         desk.trial = trace::Recorder::with(Trial::new(root.clone(), id));
         let rec = desk.trial.clone();
         move || {

@@ -66,6 +66,10 @@ mod proof_lab;
 mod world_lab;
 
 #[cfg(test)]
+#[path = "../seat/trace_lab.rs"]
+mod trace_lab;
+
+#[cfg(test)]
 #[path = "../structure/lab.rs"]
 mod structure_lab;
 
@@ -2836,10 +2840,29 @@ fn same_export(a: Option<Stamp>, b: Option<Stamp>) -> bool {
 }
 
 /// The trial trace's frames folder while the operator's switch is on
-/// (`desktop::trial`); off, one failed `stat`.
+/// (`desktop::trial`). Looked up at most once a second, so a look or an
+/// action does no file work for it while the trace is off.
 fn trial_frames() -> Option<std::path::PathBuf> {
+    trial_frames_at(false)
+}
+
+fn trial_frames_at(fresh: bool) -> Option<std::path::PathBuf> {
+    type Cached = (Option<std::time::Instant>, Option<std::path::PathBuf>);
     static ROOT: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    crate::desktop::trial::frames_dir(ROOT.get_or_init(crate::desktop::trial::root).as_deref()?)
+    static CACHE: Mutex<Cached> = Mutex::new((None, None));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !fresh
+        && let (Some(at), dir) = &*cache
+        && at.elapsed() < std::time::Duration::from_secs(1)
+    {
+        return dir.clone();
+    }
+    let dir = ROOT
+        .get_or_init(crate::desktop::trial::root)
+        .as_deref()
+        .and_then(crate::desktop::trial::frames_dir);
+    *cache = (Some(std::time::Instant::now()), dir.clone());
+    dir
 }
 
 /// One frame for the trace's encoder: where it goes and what to paint over.
@@ -2951,7 +2974,16 @@ pub(crate) fn trial_hook_for_test(
 
 fn trial_marker(dir: &std::path::Path, name: &str, kind: &str, why: &str) {
     use crate::desktop::trial;
-    if trial::private_file(&dir.join(format!("{name}.{kind}")), why.as_bytes()).is_err() {
+    let write = |dir: &std::path::Path| {
+        trial::private_file(&dir.join(format!("{name}.{kind}")), why.as_bytes())
+    };
+    if write(dir).is_ok() {
+        return;
+    }
+    // The folder may have moved on (cleared and started again): once more,
+    // looked up now; otherwise the trace turns itself off.
+    let again = trial_frames_at(true).filter(|d| d != dir);
+    if !again.as_deref().is_some_and(|d| write(d).is_ok()) {
         trial::fail_closed(dir);
     }
 }

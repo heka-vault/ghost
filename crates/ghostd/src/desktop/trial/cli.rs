@@ -8,21 +8,9 @@ use std::path::Path;
 use chrono::Utc;
 
 use super::show::{self, Filter};
-use super::{
-    DEFAULT_MAX_MB, SessionId, Switch, clear, read_current, read_switch, remove_switch,
-    write_switch,
-};
+use super::{DEFAULT_MAX_MB, SessionId, Switch, clear, read_switch, remove_switch, write_switch};
 
 pub const USAGE: &str = "usage: ghostd desktop-trace on [--max-mb N] | off | status | clear | show [--last N] [--flagged] [--failed] [--json]";
-
-/// A Ghost Desktop session is running: its supervisor's control socket.
-fn session_running() -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| {
-        std::fs::metadata(Path::new(&d).join("ghost-session-control.sock"))
-            .is_ok_and(|m| m.file_type().is_socket())
-    })
-}
 
 /// `ghostd desktop-trace`, with the folder from the environment. Its own
 /// messages only: never a word the trace keeps.
@@ -38,13 +26,14 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 pub fn cli(args: &[String], root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    run(args, root, session_running(), out, err)
+    run(args, root, super::running_session(), out, err)
 }
 
 pub(super) fn run(
     args: &[String],
     root: &Path,
-    running: bool,
+    // The Ghost Desktop session running now, as its daemon announced it.
+    session: Option<String>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -65,9 +54,11 @@ pub(super) fn run(
                     }
                 }
             }
+            let running = session.is_some();
             let switch = Switch {
                 on_at: Utc::now(),
                 max_mb,
+                session,
             };
             if let Err(e) = write_switch(root, &switch) {
                 let _ = writeln!(err, "could not write {}: {e}", root.display());
@@ -98,8 +89,7 @@ pub(super) fn run(
         Some("status") => {
             match read_switch(root) {
                 Some(s) => {
-                    let live =
-                        read_current(root).is_some_and(|c| SessionId::alive(c.pid, c.start_ticks));
+                    let live = s.session.as_deref().is_some_and(SessionId::alive);
                     let _ = writeln!(
                         out,
                         "on since {} (at most {} MB){}",
@@ -109,8 +99,6 @@ pub(super) fn run(
                         s.max_mb,
                         if live {
                             ", recording this session"
-                        } else if running {
-                            "; it starts recording at the next request"
                         } else {
                             "; no Ghost Desktop session is running, and a new one starts with it off"
                         }
