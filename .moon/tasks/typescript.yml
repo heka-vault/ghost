@@ -1,0 +1,9 @@
+# Shared inputs inherited by all `language: "typescript"` projects.
+# Every task runs via the system `pnpm` / `node` toolchain on PATH (no proto).
+inheritedBy:
+  language: "typescript"
+
+implicitInputs:
+  - "/package.json"
+  - "/pnpm-lock.yaml"
+  - "/pnpm-workspace.yaml"

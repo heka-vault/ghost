@@ -34,3 +34,5 @@ apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 # The bundle's staged inputs (scripts/sidecars.sh, scripts/onnxruntime.sh stage)
 apps/desktop/src-tauri/resources/
+# Moon local graph/hash cache
+.moon/cache/

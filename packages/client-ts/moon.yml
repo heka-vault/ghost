@@ -1,0 +1,65 @@
+language: "typescript"
+layer: "library"
+stack: "frontend"
+tags: ["typescript", "api"]
+
+dependsOn:
+  - "api"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "package.json"
+    - "tsconfig.json"
+  tests:
+    - "test/**/*"
+
+tasks:
+  gen:
+    command: "pnpm gen"
+    toolchains: "system"
+    inputs:
+      - "/packages/api/openapi.json"
+      - "package.json"
+    options:
+      cache: false
+      runInCI: false
+
+  lint:
+    script: "pnpm --filter @ghost/client-ts gen && git diff --exit-code -- packages/client-ts/src/schema.d.ts"
+    toolchains: "system"
+    inputs:
+      - "/packages/api/openapi.json"
+      - "src/schema.d.ts"
+      - "package.json"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  typecheck:
+    command: "pnpm typecheck"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: true
+
+  test:
+    command: "pnpm test"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: true
+
+  check:
+    command: "noop"
+    toolchains: "system"
+    deps:
+      - "lint"
+      - "typecheck"
+      - "test"
+    options:
+      cache: false

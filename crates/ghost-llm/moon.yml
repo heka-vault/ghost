@@ -1,0 +1,7 @@
+language: "rust"
+layer: "library"
+stack: "backend"
+tags: ["rust"]
+
+dependsOn:
+  - "ghost-core"

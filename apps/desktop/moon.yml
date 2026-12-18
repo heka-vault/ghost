@@ -1,0 +1,70 @@
+language: "typescript"
+layer: "application"
+stack: "frontend"
+tags: ["typescript"]
+
+dependsOn:
+  - "client-ts"
+  - "ui"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "public/**/*"
+    - "index.html"
+    - "floating.html"
+    - "package.json"
+    - "tsconfig.json"
+    - "vite.config.ts"
+    - "vitest.config.ts"
+    - "!src-tauri/**/*"
+    - "!dist/**/*"
+  tests:
+    - "test/**/*"
+  workspaceDeps:
+    - "/packages/client-ts/src/**/*"
+    - "/packages/client-ts/package.json"
+    - "/packages/ui/src/**/*"
+    - "/packages/ui/package.json"
+
+tasks:
+  typecheck:
+    command: "pnpm typecheck"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+      - "@group(workspaceDeps)"
+    options:
+      cache: true
+
+  test:
+    command: "pnpm test"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+      - "@group(workspaceDeps)"
+    options:
+      cache: true
+
+  build:
+    command: "pnpm build"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(workspaceDeps)"
+    outputs:
+      - "dist"
+    options:
+      cache: true
+
+  check:
+    command: "noop"
+    toolchains: "system"
+    deps:
+      - "typecheck"
+      - "test"
+      - "build"
+    options:
+      cache: false

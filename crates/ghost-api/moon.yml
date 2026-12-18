@@ -1,0 +1,19 @@
+language: "rust"
+layer: "library"
+stack: "backend"
+tags: ["rust", "api"]
+
+dependsOn:
+  - "ghost-core"
+  - "ghost-llm"
+
+tasks:
+  openapi-check:
+    script: "cargo run -q -p ghost-api --bin ghost-api-export --locked | diff -u packages/api/openapi.json -"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "/packages/api/openapi.json"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true

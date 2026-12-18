@@ -1,0 +1,71 @@
+# Shared task definitions inherited by all `language: "rust"` projects.
+# Every task runs via the system `cargo` toolchain from the workspace root and
+# disables Moon's output cache so it never double-caches Cargo's shared `target/`.
+inheritedBy:
+  language: "rust"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "Cargo.toml"
+    - "*.rs"
+  tests:
+    - "tests/**/*"
+    - "benches/**/*"
+    - "examples/**/*"
+
+implicitInputs:
+  - "/Cargo.toml"
+  - "/Cargo.lock"
+  - "/.cargo/config.toml"
+  - "/rust-toolchain.toml"
+
+tasks:
+  fmt:
+    command: "cargo fmt -p $project -- --check"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  lint:
+    command: "cargo clippy -p $project --locked --all-targets -- -D warnings"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  test:
+    command: "cargo nextest run -p $project --locked"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  build:
+    command: "cargo build -p $project --locked"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  check:
+    command: "noop"
+    toolchains: "system"
+    deps:
+      - "fmt"
+      - "lint"
+      - "test"
+    options:
+      cache: false

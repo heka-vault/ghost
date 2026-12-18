@@ -1,0 +1,49 @@
+language: "rust"
+layer: "application"
+stack: "backend"
+tags: ["rust", "tauri"]
+
+dependsOn:
+  - "ghost-api"
+  - "ghost-reports"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "Cargo.toml"
+    - "*.rs"
+    - "tauri*.conf.json"
+    - "capabilities/**/*"
+    - "icons/**/*"
+    - "prerm"
+
+tasks:
+  # tauri::generate_context! requires apps/desktop/dist to exist during check/clippy/test.
+  lint:
+    script: "mkdir -p apps/desktop/dist && cargo clippy -p heka-ghost-desktop --locked --all-targets -- -D warnings"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  test:
+    script: "mkdir -p apps/desktop/dist && cargo nextest run -p heka-ghost-desktop --locked"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(tests)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  build:
+    script: "mkdir -p apps/desktop/dist && cargo build -p heka-ghost-desktop --locked"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true

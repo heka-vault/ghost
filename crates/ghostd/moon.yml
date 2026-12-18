@@ -1,0 +1,14 @@
+language: "rust"
+layer: "application"
+stack: "backend"
+tags: ["rust"]
+
+dependsOn:
+  - "ghost-api"
+  - "ghost-audio"
+  - "ghost-core"
+  - "ghost-infer"
+  - "ghost-llm"
+  - "ghost-reports"
+  - "ghost-rtc"
+  - "ghost-voice"

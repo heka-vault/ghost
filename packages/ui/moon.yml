@@ -1,0 +1,32 @@
+language: "typescript"
+layer: "library"
+stack: "frontend"
+tags: ["typescript"]
+
+dependsOn:
+  - "client-ts"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "package.json"
+    - "tsconfig.json"
+
+tasks:
+  typecheck:
+    command: "pnpm typecheck"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "/packages/client-ts/src/**/*"
+      - "/packages/client-ts/package.json"
+    options:
+      cache: true
+
+  check:
+    command: "noop"
+    toolchains: "system"
+    deps:
+      - "typecheck"
+    options:
+      cache: false
