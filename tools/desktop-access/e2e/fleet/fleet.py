@@ -40,6 +40,90 @@ HELDOUT = "tools/desktop-access/day/scenarios/heldout"
 PASSING = ("hands_free", "recovered")
 # How long a host's 1-minute load average still reflects a shard of ours.
 OWN_LOAD_SECONDS = 150
+# Non-overlapping hyperthread split measured on a 6c/12t workstation (#279):
+# physical cores 0-3 (logical 0-3,6-9) for builds, physical cores 4-5 (logical 4,5,10,11) for rig.
+WORKSTATION_BUILD_CPUS = "0-3,6-9"
+WORKSTATION_RIG_CPUS = "4,5,10,11"
+
+
+def parse_cpuset(spec: str) -> set[int]:
+    """Parse a Linux cpuset string like '0-3,6-9' or '4,5,10,11' into CPU indices."""
+    cpus: set[int] = set()
+    for part in spec.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            lo_s, hi_s = token.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if hi < lo:
+                raise ValueError(f"invalid cpuset range {token!r}")
+            cpus.update(range(lo, hi + 1))
+        else:
+            cpus.add(int(token))
+    return cpus
+
+
+def read_sibling_topology(cpu_root: Path = Path("/sys/devices/system/cpu")) -> dict[int, set[int]]:
+    """Map each logical CPU to all logical CPUs sharing its physical core."""
+    topo: dict[int, set[int]] = {}
+    if not cpu_root.is_dir():
+        return topo
+    for entry in sorted(cpu_root.glob("cpu[0-9]*")):
+        suffix = entry.name[3:]
+        if not suffix.isdigit():
+            continue
+        cpu = int(suffix)
+        sib_file = entry / "topology/thread_siblings_list"
+        if sib_file.is_file():
+            try:
+                topo[cpu] = parse_cpuset(sib_file.read_text().strip())
+            except (OSError, ValueError):
+                topo[cpu] = {cpu}
+        else:
+            topo[cpu] = {cpu}
+    return topo
+
+
+def physical_core_overlap(
+    build_cpus: str,
+    rig_cpus: str,
+    topology: dict[int, set[int]] | None = None,
+) -> list[tuple[int, int]]:
+    """Return sorted (build_cpu, rig_cpu) pairs sharing a physical core or logical CPU."""
+    if not build_cpus.strip() or not rig_cpus.strip():
+        return []
+    b_set = parse_cpuset(build_cpus)
+    r_set = parse_cpuset(rig_cpus)
+    topo = read_sibling_topology() if topology is None else topology
+    overlaps: set[tuple[int, int]] = set()
+    for b in b_set:
+        siblings = topo.get(b, {b})
+        for r in r_set:
+            if r == b or r in siblings:
+                overlaps.add((b, r))
+    return sorted(overlaps)
+
+
+def workstation_isolation_warnings(
+    cfg: Config, topology: dict[int, set[int]] | None = None
+) -> list[str]:
+    """Warn if local host rig cpuset shares physical cores (HT siblings) with build_cpus."""
+    warnings: list[str] = []
+    if not cfg.build_cpus:
+        return warnings
+    for h in cfg.hosts:
+        if not h.local or not h.cpuset:
+            continue
+        overlaps = physical_core_overlap(cfg.build_cpus, h.cpuset, topology=topology)
+        if overlaps:
+            pairs = ", ".join(f"{b}<->{r}" for b, r in overlaps[:6])
+            warnings.append(
+                f"host {h.name!r} cpuset={h.cpuset!r} shares physical core(s) with "
+                f"build_cpus={cfg.build_cpus!r} ({pairs}); for a 6c/12t workstation use "
+                f"build_cpus={WORKSTATION_BUILD_CPUS!r} and cpuset={WORKSTATION_RIG_CPUS!r}"
+            )
+    return warnings
 
 
 # --- configuration ---------------------------------------------------------
@@ -224,6 +308,8 @@ def busy_reason(host: Host, load: float, process: str) -> str:
 
 
 def cmd_hosts(cfg: Config, _args):
+    for w in workstation_isolation_warnings(cfg):
+        print(f"fleet warning: {w}", file=sys.stderr)
     for h in cfg.hosts:
         p = probe(h, cfg.image)
         if not p.ok:
@@ -776,6 +862,8 @@ def fetch_key() -> str:
 
 
 def cmd_run(cfg: Config, args):
+    for w in workstation_isolation_warnings(cfg):
+        log(f"warning: {w}")
     commit = git("rev-parse", "HEAD", cwd=cfg.scratch / "src")
     meta = json.loads((payload_dir(cfg, commit) / "meta.json").read_text())
     meta = dict(meta, fx=prefix_name(meta, args.base))

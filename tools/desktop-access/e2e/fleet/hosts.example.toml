@@ -7,17 +7,21 @@ scratch = "/tmp/ghost-fleet-runs"
 # The Cargo target directory for ghostd and the e2e test binary.
 target = "/tmp/ghost-fleet-target"
 # Cores for this machine's builds and speech rendering (taskset -c).
-build_cpus = "0-7"
+# On a 6c/12t hyperthreaded CPU (where logical CPUs i and i+6 share physical core i),
+# physical cores 0-3 (logical 0-3,6-9) stay isolated from the rig's physical cores 4-5
+# (logical 4,5,10,11). Never use 0-7 vs 8-11: those share physical cores 2-5.
+build_cpus = "0-3,6-9"
 # The host that builds the images and the compositor prefix.
 build_host = "builder"
 image = "ghost-rig-base:dev"
 build_image = "ghost-rig-build:dev"
 
 # This machine. No ssh: the container runs here, under the rig's lock and
-# on the cores native runs use, so its timings compare with native ones.
+# on isolated physical cores 4-5 (both hyperthreads: 4,5,10,11), so concurrent
+# builds on 0-3,6-9 never contend with timed rig runs.
 [[host]]
 name = "workstation"
-cpuset = "8-11"
+cpuset = "4,5,10,11"
 lock = "/tmp/ghost-cycle4.lock"
 max_load = 100.0
 timing = true
