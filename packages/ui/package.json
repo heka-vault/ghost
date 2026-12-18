@@ -1,6 +1,6 @@
 {
   "name": "@ghost/ui",
-  "version": "2026.12.8",
+  "version": "2026.12.9",
   "private": true,
   "description": "React components for Ghost",
   "type": "module",
