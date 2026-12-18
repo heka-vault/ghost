@@ -3,7 +3,10 @@
 //! wrapper chose (`intra_op_num_threads`, `inter_op_num_threads = 1`). The environment
 //! loads the runtime's library from where `runtime` resolves it (1.24.4, the oracle's).
 
-use std::{path::Path, sync::OnceLock};
+use std::{
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 use ort::{
     environment::Environment,
@@ -13,12 +16,15 @@ use ort::{
 
 use crate::{InferError, Result, runtime};
 
-/// The process's ONNX Runtime environment, created on first use. `ort` allows one per
-/// process, so every model shares it. The library is resolved once here, before the first
-/// session (`runtime::resolve_for_process`), and its path logged.
+/// The process's ONNX Runtime environment, created on first success. `ort` allows one per
+/// process, so every model shares it. The library is resolved on every try until one loads
+/// (`runtime::resolve_for_process`), and its path logged: a daemon that started before
+/// `scripts/onnxruntime.sh` fetched the library picks it up on its next try instead of
+/// failing until restarted (#194). A failed try leaves `ort` free to load later: its library
+/// and environment are only kept once they succeed.
 pub fn environment() -> Result<&'static Environment> {
-    static ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
-    ENV.get_or_init(|| {
+    static ENV: UntilOk<Environment> = UntilOk::new();
+    ENV.get_or_try_init(|| {
         let library = runtime::resolve_for_process().map_err(|e| e.to_string())?;
         tracing::info!("onnxruntime: {}", library.display());
         ort::init_from(&library)
@@ -27,10 +33,41 @@ pub fn environment() -> Result<&'static Environment> {
             .build()
             .map_err(|e| e.to_string())
     })
-    .as_ref()
     // The runtime's own failure (its library missing or refused), whichever model asked: a
     // report names it as ONNX Runtime's (#168), not the model's.
     .map_err(|e| InferError::Runtime(format!("onnxruntime environment: {e}")))
+}
+
+/// A value kept once its init succeeds. A failed init is not kept, so the next call runs
+/// it again; one init runs at a time.
+pub(crate) struct UntilOk<T> {
+    value: OnceLock<T>,
+    init: Mutex<()>,
+}
+
+impl<T> UntilOk<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            value: OnceLock::new(),
+            init: Mutex::new(()),
+        }
+    }
+
+    /// The kept value, or `init`'s: kept when it is `Ok`, returned as is when it is not.
+    pub(crate) fn get_or_try_init<E>(
+        &self,
+        init: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<&T, E> {
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        let _one_at_a_time = self.init.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        let value = init()?;
+        Ok(self.value.get_or_init(|| value))
+    }
 }
 
 /// `onnxruntime.SessionOptions` as the Python wrappers set them.
@@ -131,4 +168,43 @@ pub(crate) fn output_i64(outputs: &SessionOutputs<'_>, name: &str) -> Result<Vec
         .ok_or_else(|| InferError::Model(format!("the model has no output {name:?}")))?;
     let (_, data) = value.try_extract_tensor::<i64>()?;
     Ok(data.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::runtime::tests::{env, layout, put};
+
+    #[test]
+    fn a_library_fetched_after_a_failed_try_loads_on_the_next_try() {
+        // #194: the daemon starts before `scripts/onnxruntime.sh` has fetched the library.
+        let l = layout();
+        let tries = Cell::new(0);
+        let cell = UntilOk::new();
+        let probe = || {
+            tries.set(tries.get() + 1);
+            runtime::resolve(env(&[]), Some(&l.exe), Some(&l.home))
+        };
+
+        let err = cell.get_or_try_init(probe).unwrap_err();
+        assert!(err.to_string().contains("scripts/onnxruntime.sh"), "{err}");
+        assert!(cell.get_or_try_init(probe).is_err(), "still missing");
+
+        let fetched = put(
+            &l.home_cache
+                .join("onnxruntime")
+                .join(runtime::VERSION)
+                .join("lib"),
+            runtime::LIBRARY,
+        );
+        assert_eq!(cell.get_or_try_init(probe).unwrap(), &fetched);
+        assert_eq!(tries.get(), 3);
+
+        // Kept once loaded: no further probe, even if the file goes away.
+        std::fs::remove_file(&fetched).unwrap();
+        assert_eq!(cell.get_or_try_init(probe).unwrap(), &fetched);
+        assert_eq!(tries.get(), 3);
+    }
 }

@@ -13,7 +13,8 @@
 //!    from the checkout.
 //!
 //! Otherwise an error that names the script and the variable. `session::environment()`
-//! resolves once per process, before the first session, and logs the path it chose.
+//! resolves before the first session and logs the path it chose; a try that finds nothing
+//! is not kept, so a library fetched while the daemon runs loads on its next try (#194).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
