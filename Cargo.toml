@@ -27,7 +27,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-chrono = { version = "0.4", features = ["serde", "clock"] }
+time = { version = "0.3", features = ["parsing", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }
 subtle = "2"
@@ -57,7 +57,7 @@ pipewire = { version = "0.10", features = ["v1_0_0"] }
 libspa = "0.10"
 rtrb = "0.4"
 hound = "3.5"
-utoipa = { version = "6", features = ["axum_extras", "chrono"] }
+utoipa = { version = "6", features = ["axum_extras", "time"] }
 utoipa-axum = "0.3"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

@@ -22,7 +22,6 @@ serde_json.workspace = true
 serde_path_to_error.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-chrono.workspace = true
 zeroize.workspace = true
 async-trait.workspace = true
 futures.workspace = true

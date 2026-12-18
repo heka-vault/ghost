@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Utc};
+use ghost_core::time::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -201,10 +201,12 @@ pub struct PasswordInfo {
     pub in_vault: bool,
     pub in_env: bool,
     pub used_by: Vec<String>,
+    #[serde(default, with = "ghost_core::time::rfc3339::option")]
     #[schema(required)]
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<OffsetDateTime>,
+    #[serde(default, with = "ghost_core::time::rfc3339::option")]
     #[schema(required)]
-    pub last_used: Option<DateTime<Utc>>,
+    pub last_used: Option<OffsetDateTime>,
     #[serde(default)]
     pub inherited: bool,
 }
@@ -247,7 +249,8 @@ pub enum Event {
     Log {
         level: String,
         message: String,
-        at: DateTime<Utc>,
+        #[serde(with = "ghost_core::time::rfc3339")]
+        at: OffsetDateTime,
     },
     Dictation {
         dictation: crate::dictation::DictationLiveView,
