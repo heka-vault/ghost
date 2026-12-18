@@ -50,6 +50,7 @@ CRATES = (
     "ghost-core",
     "ghost-desktop-core",
     "ghost-desktop-platform",
+    "ghost-desktop-seat",
     "ghost-infer",
     "ghost-llm",
     "ghost-reports",

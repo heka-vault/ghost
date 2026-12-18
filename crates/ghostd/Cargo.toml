@@ -16,6 +16,7 @@ ghost-api.workspace = true
 ghost-core.workspace = true
 ghost-desktop-core.workspace = true
 ghost-desktop-platform.workspace = true
+ghost-desktop-seat.workspace = true
 ghost-llm.workspace = true
 # Error reports (ADR 0067): the panic hook, the typed failures, `ghostd reports`.
 ghost-reports.workspace = true
@@ -67,7 +68,7 @@ unicode-normalization.workspace = true
 # time: compare captured GNOME frames with monotonic Shell observation times.
 rustix = { workspace = true, features = ["termios", "process", "time"] }
 # Fresh, metadata-free crops for Jev's effect question (already in the lockfile).
-png = "0.18"
+png.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -80,3 +81,4 @@ tower.workspace = true
 ghost-core = { workspace = true, features = ["fakes"] }
 ghost-desktop-core = { workspace = true, features = ["test-helpers"] }
 ghost-desktop-platform = { workspace = true, features = ["test-helpers"] }
+ghost-desktop-seat = { workspace = true, features = ["test-helpers"] }

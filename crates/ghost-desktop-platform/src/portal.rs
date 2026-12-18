@@ -6,6 +6,11 @@ use std::future::Future;
 use serde::{Deserialize, Serialize};
 use zbus::zvariant::OwnedObjectPath;
 
+/// The app id the portals know Ghost by: the installed `.desktop` file's name.
+pub const APP_ID: &str = "heka-ghost-desktop";
+/// Typing's restore token in the vault.
+pub const TYPING_TOKEN: &str = "GHOST_DICTATION_TYPING";
+
 /// Grants from Start. Screen additionally requires a usable PipeWire remote.
 /// A pointer grant alone does not establish an absolute coordinate mapping.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

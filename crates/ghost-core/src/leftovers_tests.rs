@@ -393,6 +393,7 @@ fn every_folder_ghost_names_in_its_source_is_in_the_inventory() {
         "crates/ghost-audio/src",
         "crates/ghost-desktop-core/src",
         "crates/ghost-desktop-platform/src",
+        "crates/ghost-desktop-seat/src",
         "crates/ghost-infer/src",
         "crates/ghost-llm/src",
         "crates/ghost-reports/src",

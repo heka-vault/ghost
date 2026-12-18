@@ -16,6 +16,7 @@ ghost-api = { path = "crates/ghost-api" }
 ghost-core = { path = "crates/ghost-core" }
 ghost-desktop-core = { path = "crates/ghost-desktop-core" }
 ghost-desktop-platform = { path = "crates/ghost-desktop-platform" }
+ghost-desktop-seat = { path = "crates/ghost-desktop-seat" }
 ghost-infer = { path = "crates/ghost-infer" }
 ghost-llm = { path = "crates/ghost-llm" }
 ghost-audio = { path = "crates/ghost-audio" }
@@ -79,6 +80,7 @@ tower = { version = "0.5", features = ["util"] }
 # The audio engine (crates/ghost-audio): PipeWire through the project's own binding, a
 # realtime-safe ring between its thread and tokio, WAV assets.
 pipewire = { version = "0.10", features = ["v1_0_0"] } # bindings for PipeWire 1.0 and up: the workstation runs 1.6, the CI runner 1.0.5
+png = "0.18"
 libspa = "0.10"
 rtrb = "0.4"
 hound = "3.5"

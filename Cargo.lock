@@ -2305,6 +2305,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -2325,6 +2326,38 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "ghost-desktop-seat"
+version = "2026.12.7"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "ghost-api",
+ "ghost-core",
+ "ghost-desktop-core",
+ "ghost-desktop-platform",
+ "ghost-voice",
+ "nix",
+ "pipewire",
+ "png",
+ "regex",
+ "reqwest 0.13.5",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2467,6 +2500,7 @@ dependencies = [
  "ghost-core",
  "ghost-desktop-core",
  "ghost-desktop-platform",
+ "ghost-desktop-seat",
  "ghost-infer",
  "ghost-llm",
  "ghost-reports",
