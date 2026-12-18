@@ -19,7 +19,33 @@ compositor/build /tmp/ghost-e2e-prefix --lab        # once
 tools/desktop-access/e2e/run.sh /tmp/ghost-e2e-prefix --release             # offline
 tools/desktop-access/e2e/run.sh /tmp/ghost-e2e-prefix --release --live      # live Jev
 tools/desktop-access/e2e/run.sh /tmp/ghost-e2e-prefix --release --clicks 3  # shorter
+tools/desktop-access/e2e/run.sh /tmp/ghost-e2e-prefix --release --smoke --transcript  # fast 5-scenario smoke gate
+tools/desktop-access/e2e/run.sh /tmp/ghost-e2e-prefix --dev-opt --smoke --transcript  # faster local build when dev-opt exists
 ```
+
+- **Fast smoke gate (`--smoke`)**: runs a representative 5-scenario subset
+  (`real-01-calculator`, `ns-a2-move-other-monitor`, `accept-07-checkout-cart`,
+  `writing-01-name`, `trap-01-intent-adversarial`), defaults to a scratch ledger
+  inside `$GHOST_E2E_OUT`, and enables `--strict` (exits non-zero on rig crash,
+  zero executed steps, any wrong action, or any unjudgeable / rig failure).
+- **Transcript fast mode (`--transcript` / `GHOST_E2E_TRANSCRIPT=1`)**: injects
+  each step's utterance text directly into the real Rust coordinator's seat loop
+  (skipping Kokoro synthesis, 1× real-time playback, and Parakeet ASR) while
+  still exercising the real coordinator (`Desk`), Jev (fixture or live), real
+  SwayFX compositor, real GTK4/Electron/installed apps, and real Tesseract OCR.
+  Runs are explicitly marked `"audio": false, "audio_source": "transcript"` in
+  `run.json` and `scorecard.md` and default to a scratch ledger under
+  `$GHOST_E2E_OUT/<run>/ledger` so they are never mixed with real-audio headline
+  scores.
+- **Fast local profile (`--dev-opt`)**: passes `--profile dev-opt` when
+  `[profile.dev-opt]` is defined in `Cargo.toml`, falling back cleanly to
+  `--release` otherwise.
+- **Workstation core isolation (6c/12t hyperthreaded CPU)**: pin concurrent
+  Cargo builds to physical cores 0–3 (`taskset -c 0-3,6-9`) and timed rig runs
+  to physical cores 4–5 (`taskset -c 4,5,10,11`) so hyperthreads never share a
+  physical core (do not split `0-7` vs `8-11`, which share physical cores 2–5).
+  See [`fleet/hosts.example.toml`](fleet/hosts.example.toml) and
+  `fleet.py hosts` (which warns on hyperthread overlap).
 
 - **Offline** (the default): a fixture Jev answers every closed question as a
   confident Jev would, after 90 ms. Nothing leaves the machine.
@@ -130,12 +156,17 @@ checks (`day.py`'s `failing` and `holding`) and writes:
   It never reads or mixes the fake driver's numbers.
 - **the failure ledger**, appended to
   [docs/benchmarks/ledger/skydive-real.jsonl](../../../docs/benchmarks/ledger/skydive-real.jsonl)
-  and [skydive-real.md](../../../docs/benchmarks/ledger/skydive-real.md),
-  never rewritten: one entry per failing step with the scenario and its
-  Skydive demonstration, the request, what was heard, what Ghost said and
-  did, what should have happened, the evidence, the stage that failed
-  first, the timings, every fixture field the step changed, and a picture
-  of the plain views at that moment under `ledger/shots/<run>/`.
+  and [skydive-real.md](../../../docs/benchmarks/ledger/skydive-real.md) only for
+  full real-audio runs (named scenarios, `--smoke`, and `--transcript` write to
+  a scratch ledger under `$GHOST_E2E_OUT/<run>/ledger`), never rewritten: one
+  entry per failing step with the scenario and its Skydive demonstration, the
+  request, what was heard, what Ghost said and did, what should have happened,
+  the evidence, the stage that failed first, the timings, and every fixture
+  field the step changed. Raw frame PNGs stay in `$GHOST_E2E_OUT/<run>/frames/`
+  rather than git (`--no-ledger-shots` is the default in `run.sh`; pass
+  `--ledger-shots` if you explicitly want failure contact sheets copied into a
+  local scratch ledger). See
+  [docs/benchmarks/ledger/README.md](../../../docs/benchmarks/ledger/README.md).
 
 The stage is the first that failed: **hearing** (the recognizer's words
 cover under 85 % of the request's), **Jev** (heard, but not understood as a
