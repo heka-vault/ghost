@@ -316,6 +316,36 @@ impl Frame {
     }
 }
 
+impl ghost_desktop_platform::perception::FrameSource for Frame {
+    fn crop(&self) -> ghost_desktop_platform::perception::Rect {
+        self.crop()
+    }
+
+    fn transform(&self) -> u32 {
+        self.transform()
+    }
+
+    fn pixels(&self) -> &[u8] {
+        self.pixels()
+    }
+
+    fn format(&self) -> VideoFormat {
+        self.format()
+    }
+
+    fn scale_milli(&self) -> Option<u32> {
+        self.stamp().map(|s| s.scale_milli)
+    }
+
+    fn protected(&self) -> &[ghost_desktop_platform::perception::Rect] {
+        self.protected()
+    }
+
+    fn changed_since(&self, previous: &Self) -> Option<ghost_desktop_platform::perception::Rect> {
+        self.changed_since(previous)
+    }
+}
+
 #[derive(Default)]
 struct State {
     closed: bool,

@@ -10,11 +10,51 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pipewire::spa::param::video::VideoFormat;
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
-use super::capture::Frame;
+/// Minimal captured-frame view required by OCR perception and incremental indexing.
+pub trait FrameSource: Send + Sync + 'static {
+    fn crop(&self) -> Rect;
+    fn transform(&self) -> u32;
+    fn pixels(&self) -> &[u8];
+    fn format(&self) -> VideoFormat;
+    fn scale_milli(&self) -> Option<u32>;
+    fn protected(&self) -> &[Rect];
+    fn changed_since(&self, previous: &Self) -> Option<Rect>;
+}
+
+impl<F: FrameSource> FrameSource for Arc<F> {
+    fn crop(&self) -> Rect {
+        (**self).crop()
+    }
+
+    fn transform(&self) -> u32 {
+        (**self).transform()
+    }
+
+    fn pixels(&self) -> &[u8] {
+        (**self).pixels()
+    }
+
+    fn format(&self) -> VideoFormat {
+        (**self).format()
+    }
+
+    fn scale_milli(&self) -> Option<u32> {
+        (**self).scale_milli()
+    }
+
+    fn protected(&self) -> &[Rect] {
+        (**self).protected()
+    }
+
+    fn changed_since(&self, previous: &Self) -> Option<Rect> {
+        (**self).changed_since(previous)
+    }
+}
 
 // A single OCR job across monitors. The worker coalesces incoming frames.
 static ENGINE: Semaphore = Semaphore::const_new(1);
@@ -54,7 +94,7 @@ impl Line {
 /// Read one strip of a frame, such as the row of a focused text field.
 /// Same engine, the same single job and the same bounds as [Index::update].
 /// The lines are guesses: never infer absence or identity from them.
-pub async fn strip(frame: Arc<Frame>, rect: Rect) -> Option<Vec<Line>> {
+pub async fn strip<F: FrameSource>(frame: Arc<F>, rect: Rect) -> Option<Vec<Line>> {
     let scale = scale_for(&frame);
     strip_at(frame, rect, scale).await
 }
@@ -76,7 +116,7 @@ pub async fn warm() {
 }
 
 /// [strip] with an explicit enlargement, for measuring it.
-pub async fn strip_at(frame: Arc<Frame>, rect: Rect, scale: u32) -> Option<Vec<Line>> {
+pub async fn strip_at<F: FrameSource>(frame: Arc<F>, rect: Rect, scale: u32) -> Option<Vec<Line>> {
     let [_, _, width, height] = frame.crop();
     let [x, y, w, h] = rect;
     if frame.transform() != 0
@@ -125,8 +165,8 @@ const GAP: u32 = 12;
 /// is stacked on one page with paper between, read in one run, and every
 /// word is mapped back to the crop it came from. A word that does not lie
 /// inside one crop is dropped. Returns each crop's lines in frame pixels.
-pub async fn controls(
-    frame: Arc<Frame>,
+pub async fn controls<F: FrameSource>(
+    frame: Arc<F>,
     rects: Vec<Rect>,
     hidden: Vec<Rect>,
 ) -> Option<Vec<(Rect, Vec<Line>)>> {
@@ -247,12 +287,12 @@ fn clip([a, b, c, d]: Rect, [x, y, w, h]: Rect) -> Rect {
     ]
 }
 
-pub fn scale_for(frame: &Frame) -> u32 {
+pub fn scale_for<F: FrameSource>(frame: &F) -> u32 {
     if std::env::var("GHOST_OCR_SCALE").is_ok_and(|v| v == "1") {
         return 1;
     }
-    match frame.stamp() {
-        Some(s) if s.scale_milli > 0 && s.scale_milli < 1500 => 2,
+    match frame.scale_milli() {
+        Some(scale_milli) if scale_milli > 0 && scale_milli < 1500 => 2,
         _ => 1,
     }
 }
@@ -260,7 +300,7 @@ pub fn scale_for(frame: &Frame) -> u32 {
 /// Protected rectangles inside `crop`: what the compositor reported with
 /// this frame (a protected input, a password manager) and rows of bullets
 /// found in its pixels. Never read by OCR.
-pub fn masks(frame: &Frame, crop: Rect) -> Vec<Rect> {
+pub fn masks<F: FrameSource>(frame: &F, crop: Rect) -> Vec<Rect> {
     let mut masks: Vec<Rect> = frame
         .protected()
         .iter()
@@ -271,12 +311,11 @@ pub fn masks(frame: &Frame, crop: Rect) -> Vec<Rect> {
     masks
 }
 
-#[derive(Clone, Default)]
-pub struct Index {
+pub struct Index<F> {
     scope: Option<Rect>,
     // The Arc is the source and epoch of every line, including reused lines
     // whose pixels were checked against this exact frame by changed_since.
-    frame: Option<Arc<Frame>>,
+    frame: Option<Arc<F>>,
     lines: Vec<Line>,
     changes: Option<String>,
     /// Field areas of protected labels found by OCR, whose words were
@@ -284,16 +323,40 @@ pub struct Index {
     protected: Vec<Rect>,
 }
 
-impl Index {
+impl<F> Clone for Index<F> {
+    fn clone(&self) -> Self {
+        Self {
+            scope: self.scope,
+            frame: self.frame.clone(),
+            lines: self.lines.clone(),
+            changes: self.changes.clone(),
+            protected: self.protected.clone(),
+        }
+    }
+}
+
+impl<F> Default for Index<F> {
+    fn default() -> Self {
+        Self {
+            scope: None,
+            frame: None,
+            lines: Vec::new(),
+            changes: None,
+            protected: Vec::new(),
+        }
+    }
+}
+
+impl<F: FrameSource> Index<F> {
     /// Error or cancellation clears the index. Successful OCR with no
     /// confident lines still establishes a baseline for pixel comparison.
-    pub async fn update(&mut self, frame: Arc<Frame>) -> Option<()> {
+    pub async fn update(&mut self, frame: Arc<F>) -> Option<()> {
         let [_, _, width, height] = frame.crop();
         self.update_area(frame, [0, 0, width, height]).await
     }
 
     /// OCR of the requested window, with unchanged reads reused in that scope.
-    pub async fn update_area(&mut self, frame: Arc<Frame>, scope: Rect) -> Option<()> {
+    pub async fn update_area(&mut self, frame: Arc<F>, scope: Rect) -> Option<()> {
         if self.scope != Some(scope) {
             *self = Self {
                 scope: Some(scope),
@@ -362,25 +425,27 @@ impl Index {
         *self = next;
         Some(())
     }
+}
 
+impl<F> Index<F> {
     /// Tesseract coverage may be partial. Never infer absence or a control's
     /// identity from a missing or unique reading.
-    pub fn lines(&self, current: &Arc<Frame>) -> Option<&[Line]> {
+    pub fn lines(&self, current: &Arc<F>) -> Option<&[Line]> {
         Arc::ptr_eq(self.frame.as_ref()?, current).then_some(self.lines.as_slice())
     }
 
     /// Field areas of protected labels read on `current`.
-    pub fn protected(&self, current: &Arc<Frame>) -> Option<&[Rect]> {
+    pub fn protected(&self, current: &Arc<F>) -> Option<&[Rect]> {
         Arc::ptr_eq(self.frame.as_ref()?, current).then_some(self.protected.as_slice())
     }
 
-    pub fn summary(&self, current: &Arc<Frame>) -> Option<String> {
+    pub fn summary(&self, current: &Arc<F>) -> Option<String> {
         summary(self.lines(current)?.iter())
     }
 
     /// Only current readings that appeared or changed position since the last
     /// distinct image. Never speak removed text or compare across scenes.
-    pub fn changes(&self, current: &Arc<Frame>) -> Option<String> {
+    pub fn changes(&self, current: &Arc<F>) -> Option<String> {
         self.lines(current)?;
         self.changes.clone()
     }

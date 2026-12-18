@@ -26,7 +26,7 @@ fn read(crop: Rect, labels: &[(u32, u32, &str)]) -> Vec<Line> {
 
 #[test]
 fn a_small_edit_rereads_the_whole_line_without_replacing_margin_text() {
-    let mut index = Index::default();
+    let mut index = Index::<()>::default();
     let first = read(
         SCREEN,
         &[(220, 100, "Save draft"), (370, 100, "Save draft")],
@@ -58,7 +58,7 @@ fn a_small_edit_rereads_the_whole_line_without_replacing_margin_text() {
 
 #[test]
 fn a_move_changes_position_and_erasure_never_repeats_the_old_label() {
-    let mut index = Index {
+    let mut index = Index::<()> {
         lines: read(SCREEN, &[(20, 20, "Next")]),
         ..Index::default()
     };
@@ -78,7 +78,7 @@ fn a_move_changes_position_and_erasure_never_repeats_the_old_label() {
 fn new_text_truncated_at_an_internal_edge_requires_a_fresh_baseline() {
     let region = Region::new(SCREEN, [200, 100, 10, 10], &[]);
     let fresh = read(region.crop, &[(0, 56, "A very long label")]);
-    assert!(Index::default().replace(region, fresh).is_none());
+    assert!(Index::<()>::default().replace(region, fresh).is_none());
 }
 
 #[test]

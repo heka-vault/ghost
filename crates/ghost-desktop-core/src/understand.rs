@@ -5,15 +5,15 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 /// Each unique span is judged once, even when several partitions use it.
-pub(super) struct Proposal<'a> {
-    #[cfg(test)]
+pub struct Proposal<'a> {
+    #[cfg(any(test, feature = "test-helpers"))]
     pub words: &'a str,
     pub partitions: Vec<Vec<&'a str>>,
     pub choices: Vec<(&'a str, Vec<Candidate>)>,
     pub limits: Vec<&'static str>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 impl<'a> Proposal<'a> {
     pub fn needs_partition(&self) -> bool {
         self.partitions.len() > 1 || self.choices.len() > 1
@@ -53,7 +53,7 @@ static BREAK: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
-pub(super) fn literal(s: &str) -> bool {
+pub fn literal(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     let plain = ["please ", "could you ", "can you "]
         .iter()
@@ -133,12 +133,12 @@ fn split(mut words: &str) -> Vec<&str> {
     out
 }
 
-pub(super) fn compound(words: &str) -> bool {
+pub fn compound(words: &str) -> bool {
     !literal(words) && BREAK.is_match(words)
 }
 
 /// Keep explicitly stated restrictions even when no full procedure matches.
-pub(super) fn limits(words: &str) -> Vec<&'static str> {
+pub fn limits(words: &str) -> Vec<&'static str> {
     split(words).into_iter().filter_map(limit).collect()
 }
 
@@ -166,7 +166,7 @@ fn limit(words: &str) -> Option<&'static str> {
 
 /// A destination may arrive after a long pause. An incomplete opening
 /// must never fall through to a named button on the current window.
-pub(super) fn needs_destination(words: &str) -> bool {
+pub fn needs_destination(words: &str) -> bool {
     static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:(?:please|could you|can you) )?(?:open|start|create|make) (?:a |another |the )?(?:new |clean |fresh )?draft(?:[., …!?]+in)?[., …!?]*$").unwrap()
     });
@@ -176,7 +176,7 @@ pub(super) fn needs_destination(words: &str) -> bool {
 /// A scheduling request can span several speech endpoints. Keep the
 /// spoken duration as data until both times are available. A timeout
 /// can only request clarification, never create an event.
-pub(super) fn pending_duration(words: &str) -> Option<&str> {
+pub fn pending_duration(words: &str) -> Option<&str> {
     static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
         r"(?i)^(?:(?:please|could you|can you) )?(?:set up|schedule) (?:a )?([0-9]{1,3})[- ]minute (?:call|meeting)(?:[., ]+put the same link in the reply and invite)?[., …!?]*$"
@@ -187,7 +187,7 @@ pub(super) fn pending_duration(words: &str) -> Option<&str> {
 
 /// Only an explicit preposition can finish the earlier request. A new
 /// command, Stop, or another incomplete answer never inherits its verb.
-pub(super) fn complete_draft(words: &str) -> Option<String> {
+pub fn complete_draft(words: &str) -> Option<String> {
     static DESTINATION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^in [\w-]+[.!?]*$").unwrap());
     let words = words.trim();
@@ -196,7 +196,7 @@ pub(super) fn complete_draft(words: &str) -> Option<String> {
         .then(|| format!("Open a draft {words}"))
 }
 
-pub(super) fn propose(words: &str) -> Option<Proposal<'_>> {
+pub fn propose(words: &str) -> Option<Proposal<'_>> {
     if words.len() > 512 {
         return None;
     }
@@ -252,7 +252,7 @@ pub(super) fn propose(words: &str) -> Option<Proposal<'_>> {
         return None;
     }
     Some(Proposal {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-helpers"))]
         words,
         partitions,
         choices,
@@ -260,7 +260,7 @@ pub(super) fn propose(words: &str) -> Option<Proposal<'_>> {
     })
 }
 
-pub(super) fn forbidden(label: &str, limits: &[&str]) -> bool {
+pub fn forbidden(label: &str, limits: &[&str]) -> bool {
     let lower = label.to_lowercase();
     let tokens = lower
         .split(|c: char| !c.is_alphanumeric())
@@ -293,7 +293,7 @@ pub(super) fn forbidden(label: &str, limits: &[&str]) -> bool {
     })
 }
 
-pub(super) fn unquote(s: &str) -> &str {
+pub fn unquote(s: &str) -> &str {
     for (start, end) in [('\'', '\''), ('"', '"'), ('‘', '’'), ('“', '”')] {
         if let Some(text) = s.strip_prefix(start).and_then(|x| x.strip_suffix(end)) {
             return text;

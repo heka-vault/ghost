@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use super::decision::normalize;
 use super::perception::Rect;
-use super::targets::Choice;
+use ghost_desktop_core::decision::normalize;
+use ghost_desktop_core::targets::Choice;
 
 #[cfg(test)]
 mod tests;
@@ -169,7 +169,7 @@ impl Map {
             .then_some(self.controls[first].number)
     }
 
-    pub(super) fn mark_damage(&mut self, boxes: &[Rect], dirty: Rect) {
+    pub fn mark_damage(&mut self, boxes: &[Rect], dirty: Rect) {
         for (control, &rect) in self.controls.iter_mut().zip(boxes) {
             control.intersects_damage = intersects(rect, dirty);
         }
@@ -177,7 +177,7 @@ impl Map {
 
     /// A line touching two controls, crossing a boundary, or sharing a
     /// control with a second line is never a unique printed name.
-    pub(super) fn attach(&mut self, boxes: &[Rect], bounds: Rect, label: Label) {
+    pub fn attach(&mut self, boxes: &[Rect], bounds: Rect, label: Label) {
         if label.observed != self.stamp || boxes.len() != self.controls.len() {
             return;
         }

@@ -14,6 +14,8 @@ rust-version = "1.98"
 [workspace.dependencies]
 ghost-api = { path = "crates/ghost-api" }
 ghost-core = { path = "crates/ghost-core" }
+ghost-desktop-core = { path = "crates/ghost-desktop-core" }
+ghost-desktop-platform = { path = "crates/ghost-desktop-platform" }
 ghost-infer = { path = "crates/ghost-infer" }
 ghost-llm = { path = "crates/ghost-llm" }
 ghost-audio = { path = "crates/ghost-audio" }
@@ -67,6 +69,7 @@ rustix = { version = "1", features = ["fs"] }
 secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
 # Pausing the music for a session: MPRIS over the session bus (crates/ghostd/src/players.rs).
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+reis = { version = "0.7.1", features = ["tokio"] }
 schemars = "1"
 rand = "0.9"
 # The phone listener's networks (ADR 0020): which interface holds an address, from getifaddrs.

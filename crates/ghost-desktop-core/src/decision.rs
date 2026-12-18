@@ -3,11 +3,11 @@
 //! Keep the entire View for stable aliases and validation across refreshes.
 use super::targets::Choice;
 
-pub(super) const ACTIVATE: [&str; 3] = ["click", "press", "activate"];
+pub const ACTIVATE: [&str; 3] = ["click", "press", "activate"];
 
 // Keep digits and non-English words. Dropping either can convert a longer
 // utterance into a command, or lose a choice transcribed as a digit.
-pub(super) fn normalize(text: &str) -> String {
+pub fn normalize(text: &str) -> String {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -30,7 +30,7 @@ fn matches<'a>(choices: &'a [Choice], name: &'a str) -> impl Iterator<Item = &'a
 
 /// Zero matches means abstain, one permits a ticket, and several become
 /// a numbered offer. A second match arriving before dispatch revokes it.
-pub(super) struct Selection {
+pub struct Selection {
     name: String,
     pub choices: Vec<Choice>,
 }
@@ -52,7 +52,7 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::targets::{Candidate, Context, View};
+    use crate::targets::{Candidate, Context, View};
 
     fn item(n: usize, name: &str) -> Candidate {
         Candidate {

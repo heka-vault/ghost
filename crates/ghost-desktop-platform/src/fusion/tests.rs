@@ -1,5 +1,5 @@
 use super::*;
-use crate::desktop::{decision::Selection, targets::Candidate};
+use ghost_desktop_core::{decision::Selection, targets::Candidate};
 
 const NOW: Stamp = Stamp {
     epoch: 7,

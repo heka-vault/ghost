@@ -53,8 +53,8 @@ pub(super) struct Native {
     closed: bool,
 }
 
-pub(super) async fn connect(
-    session: portal::Session,
+pub(super) async fn connect<S: portal::SessionHandle>(
+    session: S,
     stop: CancellationToken,
 ) -> Result<EisInput, Failure> {
     let remote = session.remote_desktop().ok_or(Failure::Unavailable)?;
@@ -76,7 +76,7 @@ pub(super) async fn connect(
     let fd = tokio::select! {
         biased;
         _ = stop.cancelled() => return Err(Failure::Unavailable),
-        _ = session.ended() => return Err(Failure::Unavailable),
+        _ = session.wait_ended() => return Err(Failure::Unavailable),
         result = tokio::time::timeout(OPEN, open) => result.map_err(|_| Failure::Unavailable)?
             .map_err(|_| Failure::Unavailable)?,
     };
@@ -90,11 +90,11 @@ pub(super) async fn connect(
     .await
 }
 
-pub(super) async fn launch(
+pub(super) async fn launch<S: portal::SessionHandle>(
     socket: UnixStream,
     grant: portal::Capabilities,
     sources: Vec<portal::Source>,
-    session: Option<portal::Session>,
+    session: Option<S>,
     stop: CancellationToken,
 ) -> Result<EisInput, Failure> {
     // reis' tracing includes raw keycodes, which can disclose typed text.
@@ -138,11 +138,11 @@ pub(super) async fn launch(
     })
 }
 
-async fn run(
+async fn run<S: portal::SessionHandle>(
     socket: UnixStream,
     grant: portal::Capabilities,
     sources: Vec<portal::Source>,
-    session: Option<portal::Session>,
+    session: Option<S>,
     stop: CancellationToken,
     terminated: CancellationToken,
     ready: oneshot::Sender<Arc<Mutex<Native>>>,
@@ -150,7 +150,7 @@ async fn run(
     let ended = async {
         match session.as_ref() {
             Some(session) => {
-                session.ended().await;
+                session.wait_ended().await;
             }
             None => std::future::pending::<()>().await,
         }

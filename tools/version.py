@@ -48,6 +48,8 @@ CRATES = (
     "ghost-api",
     "ghost-audio",
     "ghost-core",
+    "ghost-desktop-core",
+    "ghost-desktop-platform",
     "ghost-infer",
     "ghost-llm",
     "ghost-reports",

@@ -42,7 +42,7 @@ pub struct Place {
 #[derive(Debug, Deserialize)]
 pub struct Snapshot {
     version: u32,
-    pub(super) revision: String,
+    pub revision: String,
     pub session: String,
     pub focus_generation: u64,
     pub workspace_generation: u64,

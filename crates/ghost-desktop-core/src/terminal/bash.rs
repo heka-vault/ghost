@@ -12,7 +12,7 @@ use std::{
 };
 
 /// The worker supplies this at launch to the enrolled Bash only.
-pub const BASH_RC: &str = include_str!("../../../../../tools/desktop-access/terminal/bashrc");
+pub const BASH_RC: &str = include_str!("../../../../tools/desktop-access/terminal/bashrc");
 
 const WAIT: Duration = Duration::from_millis(250);
 const EDIT_KEY: &[u8] = b"\x18\x07";

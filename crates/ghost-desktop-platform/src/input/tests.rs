@@ -16,7 +16,7 @@ use zbus::{
     zvariant::{OwnedFd, OwnedObjectPath, OwnedValue, Value},
 };
 
-const KEYMAP: &[u8] = include_bytes!("../../../../../tools/desktop-access/input/keymap.xkb");
+const KEYMAP: &[u8] = include_bytes!("../../../../tools/desktop-access/input/keymap.xkb");
 const STAGE: pointer::Rect = pointer::Rect([-800, 0, 800, 600]);
 
 fn source(mapping: &str, stage: pointer::Rect) -> portal::Source {
@@ -198,7 +198,7 @@ async fn fake_eis_maps_monitor_and_releases_on_stop_worker_loss_pause_and_timeou
         let (observed, mut events) = tokio::sync::mpsc::unbounded_channel();
         let peer = tokio::spawn(fake_peer(peer, commands, observed));
         let lost = CancellationToken::new();
-        let input = native::launch(
+        let input = native::launch::<NoSession>(
             client,
             portal::Capabilities {
                 pointer: true,
@@ -437,7 +437,7 @@ async fn native_mutter() {
     let options = HashMap::from([("device-types", Value::from(3u32))]);
     let fd: OwnedFd = remote.call("ConnectToEIS", &(options,)).await.unwrap();
     let stage = pointer::Rect([0, 0, 800, 600]);
-    let input = native::launch(
+    let input = native::launch::<NoSession>(
         UnixStream::from(std::os::fd::OwnedFd::from(fd)),
         grant,
         vec![source(id, stage)],

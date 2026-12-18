@@ -59,8 +59,8 @@ impl fmt::Debug for EisInput {
 impl EisInput {
     /// Consumes this portal generation, including on handshake failure.
     /// Cancel the token on Stop, command cancellation, or worker loss.
-    pub async fn connect(
-        session: portal::Session,
+    pub async fn connect<S: portal::SessionHandle>(
+        session: S,
         stop: CancellationToken,
     ) -> Result<Self, Failure> {
         native::connect(session, stop).await
@@ -68,14 +68,14 @@ impl EisInput {
 
     /// A connection from an EIS socket the caller already holds, for the
     /// disposable native checks that use Mutter's RemoteDesktop directly.
-    #[cfg(test)]
-    pub(super) async fn from_socket(
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub async fn from_socket(
         socket: std::os::unix::net::UnixStream,
         grant: portal::Capabilities,
         sources: Vec<portal::Source>,
         stop: CancellationToken,
     ) -> Result<Self, Failure> {
-        native::launch(socket, grant, sources, None, stop).await
+        native::launch::<NoSession>(socket, grant, sources, None, stop).await
     }
 
     /// Install one adapter in the pointer owner. The guard must read fresh,
@@ -201,6 +201,28 @@ impl EisInput {
 impl Drop for EisInput {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+struct NoSession;
+
+#[cfg(any(test, feature = "test-helpers"))]
+impl portal::SessionHandle for NoSession {
+    fn remote_desktop(&self) -> Option<portal::RemoteDesktop> {
+        None
+    }
+
+    fn capabilities(&self) -> portal::Capabilities {
+        portal::Capabilities::default()
+    }
+
+    fn sources(&self) -> Vec<portal::Source> {
+        Vec::new()
+    }
+
+    async fn wait_ended(&self) {
+        std::future::pending::<()>().await;
     }
 }
 

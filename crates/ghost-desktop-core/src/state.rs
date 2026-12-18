@@ -109,8 +109,8 @@ pub struct Mark {
     path: Option<PathBuf>,
     last: Mutex<Option<State>>,
     /// Every state shown, in order, for tests of the loop that sets it.
-    #[cfg(test)]
-    pub(crate) shown: Mutex<Vec<State>>,
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub shown: Mutex<Vec<State>>,
 }
 
 impl Mark {
@@ -123,7 +123,7 @@ impl Mark {
         Self {
             path,
             last: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-helpers"))]
             shown: Mutex::default(),
         }
     }
@@ -139,7 +139,7 @@ impl Mark {
         if *last == Some(state) {
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-helpers"))]
         self.shown.lock().unwrap().push(state);
         let Some(path) = &self.path else {
             *last = Some(state);

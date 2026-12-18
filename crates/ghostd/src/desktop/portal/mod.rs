@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Type, Value};
+use zbus::zvariant::{OwnedValue, Type, Value};
 use zeroize::Zeroize;
 
 const VAULT_KEY: &str = "GHOST_DESKTOP_PORTAL";
@@ -98,36 +98,7 @@ impl Start {
     }
 }
 
-/// Grants from Start. Screen additionally requires a usable PipeWire remote.
-/// A pointer grant alone does not establish an absolute coordinate mapping.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Capabilities {
-    pub keyboard: bool,
-    pub pointer: bool,
-    pub screen: bool,
-    pub sources: usize,
-}
-
-/// Worker-local v5 stream metadata. Positions and sizes are logical, not
-/// pixels. Neither node IDs nor mappings are valid across sessions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Source {
-    pub node: u32,
-    pub source_type: Option<u32>,
-    pub id: Option<String>,
-    pub mapping_id: Option<String>,
-    pub position: Option<(i32, i32)>,
-    pub size: Option<(i32, i32)>,
-}
-
-/// Use this same connection and unique destination for ConnectToEIS. Never
-/// mix EIS and Notify on a session. Discard on loss of the owning Session.
-#[derive(Clone)]
-pub struct RemoteDesktop {
-    pub connection: zbus::Connection,
-    pub destination: String,
-    pub handle: OwnedObjectPath,
-}
+pub use ghost_desktop_platform::portal::{Capabilities, RemoteDesktop, Source};
 
 struct Grant {
     capabilities: Capabilities,
@@ -181,6 +152,24 @@ impl Session {
                 return Failure::ServiceLost;
             }
         }
+    }
+}
+
+impl ghost_desktop_platform::portal::SessionHandle for Session {
+    fn remote_desktop(&self) -> Option<RemoteDesktop> {
+        self.remote_desktop()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.capabilities()
+    }
+
+    fn sources(&self) -> Vec<Source> {
+        self.sources()
+    }
+
+    async fn wait_ended(&self) {
+        let _ = self.ended().await;
     }
 }
 
