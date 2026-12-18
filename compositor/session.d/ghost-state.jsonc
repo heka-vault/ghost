@@ -1,0 +1,13 @@
+// Ghost's drawn state (crates/ghostd/src/desktop/state.rs): one small mark,
+// top centre of every output, on the overlay layer so a full-screen window
+// does not hide it. It reserves no space and passes every click through.
+{
+  "name": "ghost-state",
+  "layer": "overlay", "position": "top", "exclusive": false, "passthrough": true,
+  "height": 30, "margin-top": 6, "spacing": 0,
+  "modules-left": [], "modules-center": ["custom/ghost"], "modules-right": [],
+  "custom/ghost": {
+    "exec": "\"${GHOST_DESKTOP_GHOSTD:-ghostd}\" desktop-state",
+    "return-type": "json", "restart-interval": 2, "escape": true, "tooltip": false
+  }
+}

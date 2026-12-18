@@ -1,0 +1,11 @@
+/* Ghost's drawn state. Transparent bar; only the mark is painted. */
+* { font-family: Ubuntu, sans-serif; font-size: 15px; font-weight: 600; min-height: 0; }
+window#waybar { background: transparent; }
+#custom-ghost { padding: 0 14px; border-radius: 15px; color: #1e1f29; background: #8be9fd; }
+#custom-ghost.listening { background: #50fa7b; }
+#custom-ghost.hearing { background: #8be9fd; }
+#custom-ghost.working, #custom-ghost.starting { background: #bd93f9; }
+#custom-ghost.writing { background: #ffb86c; }
+#custom-ghost.paused { background: #f1fa8c; }
+#custom-ghost.mic-off, #custom-ghost.no-mic, #custom-ghost.stopped { background: #ff5555; color: #f8f8f2; }
+#custom-ghost.away { background: #6272a4; color: #f8f8f2; }

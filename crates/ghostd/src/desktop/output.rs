@@ -112,7 +112,8 @@ pub(super) async fn finish(
                     return true;
                 };
                 match route(&incoming.words, None) {
-                    Action::Stop(_) => {
+                    // The pause cuts an answer short as Stop does.
+                    Action::Stop(_) | Action::Pause => {
                         deferred.clear();
                         deferred.push_back(incoming);
                         return false;

@@ -12,6 +12,7 @@ mod adapter;
 mod apps;
 mod feedback;
 use crate::desktop::output::Kind;
+use crate::desktop::state::State;
 mod calendar;
 mod control;
 mod dictation;
@@ -21,6 +22,9 @@ mod intent;
 mod meeting;
 mod snapshot;
 pub(super) mod trace;
+mod unheard;
+/// How the trial trace's reader tells a drawn "did not understand" apart.
+const UNHEARD_WHY: &str = crate::desktop::trial::show::DID_NOT_UNDERSTAND;
 use crate::desktop::output as answers;
 use crate::desktop::world;
 #[cfg(test)]
@@ -40,6 +44,8 @@ mod recovery_tests;
 mod replay;
 mod resume;
 mod review;
+#[cfg(test)]
+mod silence_tests;
 mod windows;
 mod work;
 use super::understand;
@@ -142,6 +148,8 @@ pub(crate) struct Desk {
     pub(crate) traces: Option<mpsc::UnboundedSender<Trace>>,
     /// The operator's trial trace (`desktop::trial`); inert unless it is on.
     pub(crate) trial: trace::Recorder,
+    /// The drawn state (`desktop::state`); inert outside Ghost's own session.
+    pub(crate) state: Arc<crate::desktop::state::Mark>,
     turn: u64,
     step: u64,
     epoch: u64,
@@ -194,6 +202,7 @@ impl Desk {
             jev,
             traces: None,
             trial: trace::Recorder::default(),
+            state: Arc::new(crate::desktop::state::Mark::default()),
             turn: 0,
             step: 0,
             epoch: 1,
@@ -273,6 +282,25 @@ impl Desk {
                 Kind::Receipt
             },
         )
+    }
+
+    /// The pause: the work Ghost holds is dropped as Stop drops it; an unsent
+    /// draft stays as it is (ADR 0082 as amended 2026-12-17). Nothing is in
+    /// flight at the seat here (the loop takes one request at a time; a pause
+    /// during an action goes through Stop itself), so the compositor's Stop,
+    /// which would also wipe the pause's own receipt, is not signalled.
+    fn paused(&mut self) -> Reply {
+        self.epoch += 1;
+        self.pending = None;
+        self.search = None;
+        self.app_choice = None;
+        self.controls_choice = None;
+        self.draft_until = None;
+        self.naming = None;
+        self.durations = None;
+        self.meeting = None;
+        self.early = Early::default();
+        Reply::classified(PAUSED, Kind::Receipt)
     }
 
     fn context(&self, revision: u64) -> Context {
@@ -1405,6 +1433,41 @@ const READY: Duration = Duration::from_secs(5);
 #[cfg(test)]
 pub(super) static HEARD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+pub(super) const PAUSED: &str =
+    "Paused. I'll listen only for \u{201c}Ghost, I\u{2019}m back\u{201d}.";
+pub(super) const RESUMED: &str = "I'm back. Listening.";
+pub(super) const MIC_OFF: &str = "Microphone off. I can't hear you until it is turned back on. To pause instead, say \u{201c}stop listening\u{201d}.";
+
+/// What the drawn state says while the loop waits for the next words.
+fn idle(mode: &Mode, writing: bool) -> State {
+    match mode {
+        Mode::Paused => State::Paused,
+        _ if writing => State::Writing,
+        _ => State::Listening,
+    }
+}
+
+/// The loop owns the microphone only while it runs: on any way out the mark
+/// stops saying Listening, and the pause's hold on debug lines is let go.
+struct Leaving<'a> {
+    mark: Arc<crate::desktop::state::Mark>,
+    d: &'a Daemon,
+    lost: bool,
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        ghost_voice::debug::withhold(false);
+        self.mark.set(if self.d.mic.is_off() {
+            State::MicOff
+        } else if self.lost {
+            State::NoMic
+        } else {
+            State::Away
+        });
+    }
+}
+
 /// The listen loop on Ghost's own session. Partial words and onsets
 /// prepare; the final words decide; Stop cuts across everything.
 pub(super) async fn listen(
@@ -1432,6 +1495,25 @@ pub(super) async fn listen(
     };
     let mut switch = tokio::time::interval(Duration::from_secs(2));
     switch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The microphone can be turned off from elsewhere (the tray, a command):
+    // look once a second so the mark never says Listening on a closed mic.
+    let mut mic = tokio::time::interval(Duration::from_secs(1));
+    mic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mark = desk.state.clone();
+    let mut leaving = Leaving {
+        mark: mark.clone(),
+        d,
+        lost: false,
+    };
+    // Only speech that began after Ghost came back from a pause is eligible.
+    let mut resumed_at: Option<Instant> = None;
+    ghost_voice::debug::withhold(*mode == Mode::Paused);
+    // Words said while Ghost gets ready are held, not lost: not Listening yet.
+    mark.set(if *mode == Mode::Paused {
+        State::Paused
+    } else {
+        State::Starting
+    });
     desk.warm(controls).await;
     // A trace already on is followed from the first word, not the first tick.
     if rec.enabled() {
@@ -1452,7 +1534,14 @@ pub(super) async fn listen(
     desk.draft = None;
     desk.before_edit.clear();
     desk.early = Early::default();
+    // Speech has begun and its words are not final yet.
+    let mut hearing = false;
     loop {
+        let writing = recording.is_some() || desk.passage.is_some();
+        mark.set(match idle(mode, writing) {
+            State::Listening if hearing => State::Hearing,
+            state => state,
+        });
         let mut heard = tokio::select! {
             biased;
             u = async {
@@ -1460,7 +1549,15 @@ pub(super) async fn listen(
                     Some(next)=>Some(next),
                     None=>rx.recv().await,
                 }
-            } => u?,
+            } => match u {
+                Some(u) => u,
+                None => {
+                    // The capture stream ended under the loop: the
+                    // microphone is lost, not listening.
+                    leaving.lost = true;
+                    return None;
+                }
+            },
             changed = async {
                 match partials.as_mut() {
                     Some(w) => w.changed().await,
@@ -1474,6 +1571,14 @@ pub(super) async fn listen(
                 let newest = partials.as_mut().and_then(|w| w.borrow_and_update().clone());
                 if *mode != Mode::Navigation {
                     continue;
+                }
+                if newest.as_ref().is_some_and(|p| !p.is_final) {
+                    hearing = true;
+                    mark.set(if recording.is_some() || desk.passage.is_some() {
+                        State::Writing
+                    } else {
+                        State::Hearing
+                    });
                 }
                 if let Some(p) = newest
                     && !p.is_final
@@ -1494,6 +1599,12 @@ pub(super) async fn listen(
                 follow(desk, controls).await;
                 continue;
             }
+            _ = mic.tick() => {
+                if d.mic.is_off() || d.stop.is_cancelled() {
+                    return None;
+                }
+                continue;
+            }
             _ = tokio::time::sleep(Duration::from_millis(100)), if desk.passage.is_some() => {
                 if let Some((when, reply)) = desk.retire_moved_passage(controls).await {
                     moved_at = Some(when);
@@ -1505,6 +1616,8 @@ pub(super) async fn listen(
                 continue;
             }
         };
+        // The segment is final: speech no longer in progress.
+        hearing = false;
         // A late final from the interrupted passage remains content even
         // if it sounds like a command. Always let the local stop through.
         if moved_at.is_some_and(|when| heard.began <= when) && !hear::immediate(&heard.words) {
@@ -1512,6 +1625,41 @@ pub(super) async fn listen(
         }
         if d.mic.is_off() || d.stop.is_cancelled() {
             return None;
+        }
+        // The pause (ADR 0082 as amended 2026-12-17): the microphone is on
+        // only to hear the person come back. Decided here, on this machine;
+        // nothing heard is shown, sent, traced, logged or kept, and the
+        // resume utterance itself is dropped with the rest.
+        if *mode == Mode::Paused {
+            let mut back = crate::desktop::hold::resumes(&heard.words);
+            // A bare name is deliberate only when silence follows it: the
+            // recogniser splits "Ghost, read me the letter" at the comma.
+            if back && crate::desktop::hold::bare_name(&heard.words) {
+                back = deliberate(rx, &mut partials).await;
+            }
+            drop(heard);
+            if back {
+                *mode = Mode::Navigation;
+                ghost_voice::debug::withhold(false);
+                mark.set(State::Listening);
+                resumed_at = Some(Instant::now());
+                let playback = d.stop.child_token();
+                let _cancel_on_drop = playback.clone().drop_guard();
+                let delivery = answers.deliver(
+                    Reply::classified(RESUMED, Kind::Receipt),
+                    answers::Turn::Reply,
+                    controls,
+                    output,
+                    d,
+                    &playback,
+                );
+                answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
+            }
+            continue;
+        }
+        // Speech that began before Ghost came back belongs to the pause.
+        if resumed_at.is_some_and(|at| heard.began < at) {
+            continue;
         }
         #[cfg(test)]
         if std::env::var_os("GHOST_E2E_OUT").is_some() {
@@ -1584,6 +1732,11 @@ pub(super) async fn listen(
         } else {
             None
         };
+        mark.set(if literal.is_some() {
+            State::Writing
+        } else {
+            State::Working
+        });
         let control = if literal.is_none() && literal_end.is_none() {
             answers::command(&super::normalize(&strip_address(&heard.words)))
         } else {
@@ -1691,18 +1844,32 @@ pub(super) async fn listen(
             }
             Action::Exit => return None,
             Action::Off => {
-                controls.cancel();
+                // Between requests nothing is in flight at the seat, and the
+                // compositor's Stop would wipe the note drawn below.
                 if d.mic.off(None).is_ok() {
+                    // Said where the person looks, not only by the mark: with
+                    // the microphone off nothing they say reaches Ghost.
+                    mark.set(State::MicOff);
+                    let playback = d.stop.child_token();
+                    let _cancel_on_drop = playback.clone().drop_guard();
+                    let delivery = answers.deliver(
+                        Reply::classified(MIC_OFF, Kind::Note),
+                        answers::Turn::Reply,
+                        controls,
+                        output,
+                        d,
+                        &playback,
+                    );
+                    answers::finish(delivery, rx, &mut deferred, Some(&playback)).await;
                     return None;
                 }
                 Reply::classified("I couldn't turn off the microphone.", Kind::Note)
             }
             Action::Pause => {
                 *mode = Mode::Paused;
-                Reply::classified(
-                    "Commands paused. Say resume commands to continue.",
-                    Kind::Receipt,
-                )
+                ghost_voice::debug::withhold(true);
+                mark.set(State::Paused);
+                desk.paused()
             }
             Action::Resume => {
                 *mode = Mode::Navigation;
@@ -1736,7 +1903,17 @@ pub(super) async fn listen(
                     if reply.line == super::HELP
                         && !matches!(route(&heard.words, None), Action::Help)
                     {
-                        Reply::classified("", Kind::VisibleSuccess)
+                        // Help would answer a different question: say what
+                        // was heard instead of ending in silence.
+                        rec.why(UNHEARD_WHY);
+                        Reply::classified(
+                            unheard::note(
+                                &heard.words,
+                                unheard::Unheard::Unknown,
+                                controls.world(),
+                            ),
+                            Kind::Note,
+                        )
                     } else {
                         reply
                     }
@@ -1771,7 +1948,7 @@ pub(super) async fn listen(
                                         deferred.push_back(u);
                                         break Err(None);
                                     }
-                                    if !matches!(route(&u.words,None),Action::Stop(_)) {
+                                    if !matches!(route(&u.words,None),Action::Stop(_)|Action::Pause) {
                                         deferred.push_back(u);
                                         continue;
                                     }
@@ -1781,7 +1958,7 @@ pub(super) async fn listen(
                                     if std::env::var_os("GHOST_E2E_OUT").is_some() {
                                         HEARD.lock().unwrap().push(u.words.to_string());
                                     }
-                                    if matches!(route(&u.words,None),Action::Stop(_)){break Err(Some(u));}
+                                    if matches!(route(&u.words,None),Action::Stop(_)|Action::Pause){break Err(Some(u));}
                                 }
                                 r=&mut work=>break Ok(r),
                             }
@@ -1805,9 +1982,17 @@ pub(super) async fn listen(
                         Err(Some(stop)) => {
                             stopped = Some(true);
                             deferred.clear();
-                            let reply = desk.stopped(controls, &stop, true);
+                            let mut reply = desk.stopped(controls, &stop, true);
                             if let Some(b) = d.late.voice_bridge.get() {
                                 b.silence();
+                            }
+                            if matches!(route(&stop.words, None), Action::Pause) {
+                                // Paused in the middle of the work: cancelled
+                                // as Stop cancels it, then on hold.
+                                *mode = Mode::Paused;
+                                ghost_voice::debug::withhold(true);
+                                mark.set(State::Paused);
+                                reply.line = format!("{} {PAUSED}", reply.line);
                             }
                             reply
                         }
@@ -1844,6 +2029,43 @@ async fn follow(desk: &mut Desk, controls: &mut dyn Controls) {
                 lifetime_ms: 3000,
             }))
             .await;
+    }
+}
+
+/// While paused, after a bare name: is it followed by silence? Speech that
+/// starts within [`hold::BARE_QUIET`] means the name began a sentence, so
+/// Ghost stays paused and that speech is dropped with the name, whole.
+async fn deliberate(
+    rx: &mut mpsc::Receiver<Utterance>,
+    partials: &mut Option<PartialWatch>,
+) -> bool {
+    use crate::desktop::hold::BARE_QUIET;
+    let onset = async {
+        match partials.as_mut() {
+            // New speech, not the closing event of the name's own segment.
+            Some(w) => loop {
+                if w.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
+                if w.borrow_and_update().as_ref().is_some_and(|p| !p.is_final) {
+                    return;
+                }
+            },
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep(BARE_QUIET) => true,
+        _ = onset => {
+            // The rest of the sentence: wait for its words and drop them.
+            let _ = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+            false
+        }
+        next = rx.recv() => {
+            drop(next);
+            false
+        }
     }
 }
 
@@ -2046,6 +2268,8 @@ mod tests {
         hang: bool,
         pub(super) looks: usize,
         pub(super) presses: Arc<Mutex<Vec<(u64, u64)>>>,
+        /// Every answer drawn, as its kind and words.
+        pub(super) drawn: Vec<(world::DrawnKind, String)>,
     }
 
     #[async_trait]
@@ -2117,6 +2341,9 @@ mod tests {
             }
             if matches!(request, Request::Desktop) {
                 return Some(SeatReply::Desktop(None));
+            }
+            if let Request::Answer(answers::Drawing::Show { kind, text, .. }) = &request {
+                self.drawn.push((*kind, text.clone()));
             }
             if matches!(request, Request::Answer(_)) {
                 return Some(SeatReply::Done(Done::refused(Outcome::Verified)));
@@ -2233,6 +2460,42 @@ mod tests {
                 _ => SeatReply::Done(Done::refused(Outcome::Unavailable)),
             })
         }
+    }
+
+    /// Turn the trial trace on for `desk` under `home`; the closure reads the
+    /// records back once the session is over.
+    pub(super) fn record_requests(
+        desk: &mut Desk,
+        home: &std::path::Path,
+    ) -> impl FnOnce() -> Vec<Value> + use<> {
+        use crate::desktop::trial::{self, Trial};
+        let root = home.join("state").join(trial::DIR);
+        let mut id = trial::SessionId::of(std::process::id()).unwrap();
+        id.started = chrono::Utc::now() - chrono::Duration::minutes(1);
+        trial::write_switch(
+            &root,
+            &trial::Switch {
+                on_at: chrono::Utc::now(),
+                max_mb: trial::DEFAULT_MAX_MB,
+                session: Some(id.key()),
+            },
+        )
+        .unwrap();
+        desk.trial = trace::Recorder::with(Trial::new(root.clone(), id));
+        let rec = desk.trial.clone();
+        move || {
+            rec.sync();
+            trial::show::sessions(&root)
+                .pop()
+                .map(|dir| trial::show::records(&dir))
+                .unwrap_or_default()
+        }
+    }
+
+    /// The trial trace's verdict on a record: its stage and kind.
+    pub(super) fn verdict(record: &Value) -> (&'static str, &'static str) {
+        let v = crate::desktop::trial::show::verdict(record);
+        (v.stage, v.kind)
     }
 
     pub(super) fn heard(words: &str) -> Utterance {

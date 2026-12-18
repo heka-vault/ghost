@@ -11,6 +11,7 @@
 //! No microphone, speaker, accessibility bus or operator session is used.
 
 mod facts;
+mod know;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Std;
@@ -76,6 +77,8 @@ fn spoken_requests_travel_the_whole_loop() {
             "GALLIUM_DRIVER",
             "TYPESAFE_API_KEY",
             "GHOST_E2E_DESKTOP_TRACE",
+            "GHOST_E2E_KNOW",
+            "GHOST_E2E_WAYBAR",
         ] {
             keep.extend(["--keep-env".to_owned(), name.to_owned()]);
         }
@@ -633,6 +636,23 @@ async fn inside() {
     };
     let mut spoken = Spoken::default();
     let mut mode = Mode::Navigation;
+
+    // The drawn note, state and pause (`know`): their own short plan.
+    if std::env::var_os("GHOST_E2E_KNOW").is_some() {
+        know::run(
+            &d,
+            &mut desk,
+            &mut controls,
+            &mut spoken,
+            &mouth,
+            &speaker,
+            &mut rx,
+            partials,
+            &out,
+        )
+        .await;
+        return;
+    }
 
     // The scenario feed (issue #259): the plan from score.py, each step
     // spoken and recorded for the scorer, in place of the fixed requests.
