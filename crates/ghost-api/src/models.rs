@@ -1,6 +1,6 @@
 //! Wire models for Ghost's dictation control API.
 //!
-//! Kept lean and dictation-focused: status, listening switch, audio devices, settings,
+//! Kept lean and dictation-focused: status, audio devices, settings,
 //! password vault metadata (write-only), and the `/events` stream (`status`, `log`,
 //! `dictation`).
 
@@ -74,14 +74,6 @@ pub struct Build {
     pub launcher: Option<Launcher>,
 }
 
-/// Listening disabled state (ADR 0057).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct NotListening {
-    #[serde(default)]
-    #[schema(required)]
-    pub until: Option<DateTime<Utc>>,
-}
-
 /// Active debug audio logging status (`GHOST_DEBUG_AUDIO`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DebugAudioMark {
@@ -99,26 +91,7 @@ pub struct Status {
     pub uptime_secs: f64,
     #[serde(default)]
     #[schema(required)]
-    pub not_listening: Option<NotListening>,
-    #[serde(default)]
-    #[schema(required)]
     pub debug_audio: Option<DebugAudioMark>,
-}
-
-/// Request to toggle command-triggered listening (`PUT /listening`).
-#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
-pub struct ListeningRequest {
-    pub listening: bool,
-    #[serde(default)]
-    pub minutes: Option<u32>,
-}
-
-/// Current listening state (`GET /listening`, `PUT /listening`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ListeningView {
-    pub listening: bool,
-    #[schema(required)]
-    pub until: Option<DateTime<Utc>>,
 }
 
 /// Simple acknowledgment payload.

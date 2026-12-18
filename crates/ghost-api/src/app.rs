@@ -3,9 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
+use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, State};
-use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::get;
 use serde_json::{Value, json};
@@ -16,8 +15,8 @@ use utoipa_axum::routes;
 use crate::deps::{Deps, SharedDeps};
 use crate::error::{ApiError, ApiResult, Body, HTTPValidationError};
 use crate::models::{
-    AudioInputBody, DevicesView, ListeningRequest, ListeningView, SECRET_KEYS, SETTINGS_KEYS,
-    SettingsResult, SettingsUpdate, SettingsView, Status,
+    AudioInputBody, DevicesView, SECRET_KEYS, SETTINGS_KEYS, SettingsResult, SettingsUpdate,
+    SettingsView, Status,
 };
 use crate::passwords::secret_states;
 
@@ -42,41 +41,6 @@ async fn health() -> Json<Value> {
     responses((status = 200, description = "Successful Response", body = Status)))]
 async fn status(State(deps): State<SharedDeps>) -> Json<Status> {
     Json(status_snapshot(&deps))
-}
-
-/// Current listening state.
-#[utoipa::path(get, path = "/listening", operation_id = "get_listening_listening_get",
-    tag = "listening", summary = "Whether Ghost is listening",
-    responses((status = 200, description = "Successful Response", body = ListeningView)))]
-async fn get_listening(State(deps): State<SharedDeps>) -> Json<ListeningView> {
-    let nl = deps.state.not_listening();
-    Json(ListeningView {
-        listening: nl.is_none(),
-        until: nl.and_then(|n| n.until),
-    })
-}
-
-/// Toggle listening (command-triggered dictation).
-#[utoipa::path(put, path = "/listening", operation_id = "set_listening_listening_put",
-    tag = "listening", summary = "Turn listening on or off",
-    request_body = ListeningRequest,
-    responses(
-        (status = 200, description = "Successful Response", body = ListeningView),
-        (status = 422, description = "Validation Error", body = HTTPValidationError),
-    ))]
-async fn set_listening(
-    State(deps): State<SharedDeps>,
-    Body(body): Body<ListeningRequest>,
-) -> ApiResult<Json<ListeningView>> {
-    let nl = deps
-        .controller
-        .set_listening(body.listening, body.minutes)
-        .await
-        .map_err(ApiError::unavailable)?;
-    Ok(Json(ListeningView {
-        listening: nl.is_none(),
-        until: nl.and_then(|n| n.until),
-    }))
 }
 
 fn devices_snapshot(deps: &Deps) -> DevicesView {
@@ -214,39 +178,13 @@ async fn update_settings(
     }))
 }
 
-/// Header marking the desktop shell's composer WebSocket connection (`X-Ghost-Composer: 1`).
-pub const COMPOSER_HEADER: &str = "x-ghost-composer";
-
-struct ComposerFlag(bool);
-
-impl<S: Send + Sync> FromRequestParts<S> for ComposerFlag {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let is_composer = parts
-            .headers
-            .get(COMPOSER_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
-        Ok(Self(is_composer))
-    }
+async fn events_ws(State(deps): State<SharedDeps>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| serve_events(socket, deps))
 }
 
-async fn events_ws(
-    State(deps): State<SharedDeps>,
-    ComposerFlag(is_composer): ComposerFlag,
-    ws: WebSocketUpgrade,
-) -> Response {
-    ws.on_upgrade(move |socket| serve_events(socket, deps, is_composer))
-}
-
-async fn serve_events(mut socket: WebSocket, deps: SharedDeps, is_composer: bool) {
+async fn serve_events(mut socket: WebSocket, deps: SharedDeps) {
     let mut bus_rx = deps.state.bus.subscribe();
-    let mut dict_rx = if is_composer {
-        deps.state.dictation_composer()
-    } else {
-        deps.state.dictation_live()
-    };
+    let mut dict_rx = deps.state.dictation_live();
 
     // Initial status snapshot on connect.
     if let Ok(initial) = serde_json::to_string(&crate::models::Event::Status {
@@ -295,7 +233,6 @@ pub fn create_app(deps: SharedDeps) -> (axum::Router, utoipa::openapi::OpenApi) 
     let (router, api) = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(status))
-        .routes(routes!(get_listening, set_listening))
         .routes(routes!(devices))
         .routes(routes!(audio_devices))
         .routes(routes!(audio_input_set))

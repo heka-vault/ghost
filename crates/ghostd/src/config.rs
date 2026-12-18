@@ -163,10 +163,6 @@ impl Config {
         self.data_dir.join(crate::dictation::history::HISTORY_FILE)
     }
 
-    pub fn listening_path(&self) -> PathBuf {
-        self.data_dir.join(ghost_core::listening::FILE)
-    }
-
     pub fn debug_audio_log(&self) -> PathBuf {
         self.data_dir.join("debug-audio.log")
     }

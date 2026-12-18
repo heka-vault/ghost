@@ -43,8 +43,8 @@ function deliveryMeta(kind: DeliveryKind): { label: string; tone: "ok" | "accent
       return { label: "Typed", tone: "accent" };
     case "clipboard":
       return { label: "Clipboard", tone: "warn" };
-    case "draft":
-      return { label: "Draft", tone: "neutral" };
+    case "failed":
+      return { label: "Not inserted", tone: "neutral" };
   }
 }
 

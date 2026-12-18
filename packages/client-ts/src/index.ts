@@ -12,10 +12,7 @@ export type Schemas = components["schemas"];
 export type Status = Schemas["Status"];
 export type Build = Schemas["Build"];
 export type Phase = Schemas["Phase"];
-export type NotListening = Schemas["NotListening"];
 export type DebugAudioMark = Schemas["DebugAudioMark"];
-export type ListeningView = Schemas["ListeningView"];
-export type ListeningRequest = Schemas["ListeningRequest"];
 export type DeviceInfo = Schemas["DeviceInfo"];
 export type DevicesView = Schemas["DevicesView"];
 export type AudioInputBody = Schemas["AudioInputBody"];
@@ -46,7 +43,6 @@ export type DictationOutcome = Schemas["DictationOutcome"];
 export type DictationReason = Schemas["DictationReason"];
 export type DictationLiveView = Schemas["DictationLiveView"];
 export type DictationScene = Schemas["DictationScene"];
-export type DictationInto = Schemas["DictationInto"];
 export type DictationTerm = Schemas["DictationTerm"];
 export type DictationKeyView = Schemas["DictationKeyView"];
 export type DictationKeyBody = Schemas["DictationKeyBody"];
@@ -99,22 +95,12 @@ export class GhostClient {
     this.events = transport.events;
   }
 
-  // --- status & listening ------------------------------------------------------
+  // --- status ------------------------------------------------------------------
   health() {
     return unwrap(this.api.GET("/health"));
   }
   status() {
     return unwrap(this.api.GET("/status"));
-  }
-  listening() {
-    return unwrap(this.api.GET("/listening"));
-  }
-  setListening(listening: boolean, minutes?: number | null) {
-    return unwrap(
-      this.api.PUT("/listening", {
-        body: { listening, ...(minutes != null ? { minutes } : {}) },
-      }),
-    );
   }
 
   // --- audio devices & settings ------------------------------------------------

@@ -15,11 +15,9 @@ import { bubblePosition } from "../src/floating/bubble";
 describe("dictation live helpers", () => {
   it("maps scenes to titles, tones, and linger durations", () => {
     expect(dictationTitle({ scene: "starting" })).toBe("Getting ready");
-    expect(dictationTitle({ scene: "listening", into: "cursor" })).toBe("Dictating to app");
-    expect(dictationTitle({ scene: "listening", into: "ghost" })).toBe("Taking a note");
+    expect(dictationTitle({ scene: "listening" })).toBe("Listening");
     expect(dictationTitle({ scene: "writing" })).toBe("Writing it down");
     expect(dictationTitle({ scene: "typed" })).toBe("Typed");
-    expect(dictationTitle({ scene: "draft" })).toBe("Draft ready");
     expect(dictationTitle({ scene: "clipboard" })).toBe("On your clipboard");
 
     expect(toneOf("listening")).toBe("listening");
@@ -30,7 +28,7 @@ describe("dictation live helpers", () => {
     expect(isEnded("typed")).toBe(true);
     expect(lingerMs("listening")).toBeNull();
     expect(lingerMs("typed")).toBe(1_000);
-    expect(lingerMs("draft")).toBe(3_000);
+    expect(lingerMs("clipboard")).toBe(3_000);
   });
 
   it("shows sentences only when they add information beyond the title", () => {

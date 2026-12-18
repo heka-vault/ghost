@@ -34,7 +34,7 @@ endef
 .PHONY: help licences prereqs setup sync env passwords \
         dev daemon desktop desktop-web reload start stop restart \
         dictate status check restore-volumes \
-        lint fmt test deny typecheck contract web ci api-schema version release screenshots marks \
+        lint fmt test deny typecheck contract web ci api-schema version release marks \
         nightly-install nightly-remove nightly-status \
         deploy deploy-rollback deploy-status trial-ghostd trial-ghostd-rollback service-on service-off service-logs service-install \
         bundle sidecars onnxruntime models
@@ -90,9 +90,6 @@ desktop: ## run the desktop app only (Tauri window, hot reload) against the acti
 
 desktop-web: ## run the UI in a browser at http://localhost:1420
 	@pnpm dev:desktop
-
-screenshots: ## capture UI screenshots from the mock UI
-	@scripts/screenshots.sh $(SHOTS)
 
 marks: ## regenerate desktop icons, tray icons, favicons and site marks from packages/ui/src/mark.ts
 	@node packages/ui/scripts/marks.mjs desktop

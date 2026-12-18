@@ -9,7 +9,7 @@
 //! active and, inside it, the focused object says it is editable, not read-only, and
 //! implements `EditableText`. An app that exposes nothing (Chromium and Electron unless
 //! accessibility is on, many terminals, some XWayland apps) has no target, and the dictation
-//! keeps a draft instead of typing. A field the same as at the start is the same bus name and
+//! falls back to the clipboard instead of typing. A field the same as at the start is the same bus name and
 //! the same object path: an app may in principle reuse a path, and focus may move in the few
 //! milliseconds between the check and the keys, so this narrows the wrong-window case; it is
 //! no guarantee.
@@ -71,7 +71,7 @@ pub trait Focus: Send + Sync {
     }
 }
 
-/// No focus information: every spoken dictation keeps a draft.
+/// No focus information: spoken dictation falls back to the clipboard.
 pub struct NoFocus;
 
 #[async_trait]

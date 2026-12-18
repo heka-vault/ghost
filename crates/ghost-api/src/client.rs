@@ -180,16 +180,6 @@ impl GhostClient {
         self.expect_ok(Method::GET, "/status", None).await
     }
 
-    /// Close or open Ghost's microphone (ADR 0057); `minutes` with `false` only.
-    pub async fn set_listening(
-        &self,
-        listening: bool,
-        minutes: Option<u32>,
-    ) -> Result<Value, ClientError> {
-        let body = serde_json::json!({"listening": listening, "minutes": minutes});
-        self.expect_ok(Method::PUT, "/listening", Some(&body)).await
-    }
-
     // passwords (ADR 0036): a value goes in; nothing here reads one back
 
     pub async fn passwords(&self) -> Result<Value, ClientError> {

@@ -135,7 +135,7 @@ export function Onboarding({
   useEffect(() => {
     const scene = dict.view?.scene;
     if (!scene) return;
-    if (scene === "typed" || scene === "clipboard" || scene === "draft") {
+    if (scene === "typed" || scene === "clipboard") {
       setDictatedCheck(true);
     }
     if (scene === "stopped") {

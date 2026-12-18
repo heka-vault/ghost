@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ghost_api::Controller;
-use ghost_api::models::NotListening;
 
 use crate::config::parse_bool;
 use crate::daemon::Daemon;
@@ -14,14 +13,6 @@ pub struct DaemonController(pub Arc<Daemon>);
 
 #[async_trait]
 impl Controller for DaemonController {
-    async fn set_listening(
-        &self,
-        listening: bool,
-        minutes: Option<u32>,
-    ) -> Result<Option<NotListening>, String> {
-        self.0.set_listening(listening, minutes).await
-    }
-
     fn apply_settings(&self, values: &BTreeMap<String, Option<String>>) -> Vec<String> {
         let mut applied = Vec::new();
         {

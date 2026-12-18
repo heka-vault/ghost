@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use ghost_api::controller::Controller;
 use ghost_api::deps::{Deps, DevicesPort, SharedDeps};
-use ghost_api::models::{DeviceInfo, NotListening};
+use ghost_api::models::DeviceInfo;
 use ghost_api::state::DaemonState;
 use ghost_core::passwords::{MemoryKeyring, Passwords, SharedEnviron};
 use serde_json::Value;
@@ -19,31 +19,10 @@ use tower::ServiceExt;
 #[derive(Default)]
 pub struct FakeController {
     pub calls: Mutex<Vec<Value>>,
-    pub listening: Mutex<Option<NotListening>>,
 }
 
 #[async_trait]
 impl Controller for FakeController {
-    async fn set_listening(
-        &self,
-        listening: bool,
-        minutes: Option<u32>,
-    ) -> Result<Option<NotListening>, String> {
-        let next = if listening {
-            None
-        } else {
-            let until =
-                minutes.map(|m| chrono::Utc::now() + chrono::Duration::minutes(i64::from(m)));
-            Some(NotListening { until })
-        };
-        *self.listening.lock().unwrap() = next.clone();
-        self.calls
-            .lock()
-            .unwrap()
-            .push(serde_json::json!(["set_listening", listening, minutes]));
-        Ok(next)
-    }
-
     fn apply_settings(&self, values: &BTreeMap<String, Option<String>>) -> Vec<String> {
         self.calls
             .lock()

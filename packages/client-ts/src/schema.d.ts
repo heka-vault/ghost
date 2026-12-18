@@ -314,24 +314,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/listening": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Whether Ghost is listening */
-        get: operations["get_listening_listening_get"];
-        /** Turn listening on or off */
-        put: operations["set_listening_listening_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/passwords": {
         parameters: {
             query?: never;
@@ -563,7 +545,7 @@ export interface components {
          * @description How a dictation was delivered.
          * @enum {string}
          */
-        DeliveryKind: "input_method" | "typed" | "clipboard" | "draft";
+        DeliveryKind: "input_method" | "typed" | "clipboard" | "failed";
         /** @description One PipeWire audio device (`GET /devices`). */
         DeviceInfo: {
             description: string;
@@ -591,16 +573,6 @@ export interface components {
             /** @default dictation */
             type: string;
         };
-        /**
-         * @description The live view of a dictation, for the operator's own desktop only: the one view of
-         *     dictation that carries the words, shown as they are read and never kept. It travels on
-         *     its own channel, merged into the `/events` WebSocket the desktop opens, never on the event
-         *     bus, so the phone, an outside client and the daemon's own taps never see it. About fifteen
-         *     a second while recording (the level), and one at each change.
-         *     Where a dictation from the key puts its words (ADR 0077 as amended 2026-12-01).
-         * @enum {string}
-         */
-        DictationInto: "cursor" | "ghost";
         /** @description A change to the dictation key's switches; absent fields stay as they are. */
         DictationKeyBody: {
             clipboard_mode?: components["schemas"]["ClipboardMode"] | null;
@@ -610,7 +582,6 @@ export interface components {
              */
             dictionary?: components["schemas"]["DictationTerm"][] | null;
             history_retention?: components["schemas"]["HistoryRetention"] | null;
-            into?: components["schemas"]["DictationInto"] | null;
             on?: boolean | null;
             /** @description Deterministic voice snippets, replacing the current list. */
             snippets?: components["schemas"]["DictationSnippet"][] | null;
@@ -647,8 +618,6 @@ export interface components {
             escape: components["schemas"]["DictationEscape"];
             /** @description Text-only history retention (`off`, `days7`, `days30`, `forever`). */
             history_retention?: components["schemas"]["HistoryRetention"];
-            /** @description Where the key's words go: typed where the cursor is, or into Ghost's message box. */
-            into?: components["schemas"]["DictationInto"];
             /** @description The desktop's own words for the key ("Press F9"), once bound. */
             key: string | null;
             /** @description The operator's switch, "Hold a key to dictate". */
@@ -694,17 +663,8 @@ export interface components {
         DictationLiveView: {
             /** @description Detected focused application ID at dictation start (when Shell helper is reachable). */
             app_id: string | null;
-            /**
-             * @description True when the desktop shell should copy this finished dictation's text to the clipboard.
-             *     Stripped for non-composer preview subscribers.
-             */
+            /** @description True when the desktop shell should copy this finished dictation's text to the clipboard. */
             copy_to_clipboard?: boolean;
-            /**
-             * @description Where this dictation's words go: typed where the cursor is (`cursor`), or into the
-             *     message box of Ghost's own window (`ghost`). The desktop draws
-             *     either floating beside the work.
-             */
-            into?: components["schemas"]["DictationInto"];
             /** @description True for a recording started with the dictation key. False for voice or a command. */
             key: boolean;
             /**
@@ -725,8 +685,8 @@ export interface components {
             sentence: string | null;
             style_bucket: components["schemas"]["StyleBucket"] | null;
             /**
-             * @description The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the
-             *     `draft` scene, the final draft.
+             * @description The words so far, as each piece is read; on a finished `typed` or `clipboard` scene,
+             *     the final text (for auto-clipboard and `Copy last dictation`).
              */
             text: string | null;
         };
@@ -734,17 +694,17 @@ export interface components {
          * @description How a dictation, or a request about one, ended.
          * @enum {string}
          */
-        DictationOutcome: "typed" | "draft" | "on_clipboard" | "nothing_heard" | "not_on_clipboard" | "cancelled" | "refused";
+        DictationOutcome: "typed" | "on_clipboard" | "nothing_heard" | "not_on_clipboard" | "cancelled" | "refused";
         /**
          * @description Why, when the outcome needs one.
          * @enum {string}
          */
-        DictationReason: "not_listening" | "busy" | "hearing_test" | "no_speech_model" | "no_microphone" | "microphone_failed" | "already_dictating" | "still_reading" | "not_dictating" | "limit" | "microphone_ended" | "operator" | "listening_turned_off" | "session_opened" | "stopping" | "no_display" | "no_desktop" | "clipboard_failed" | "too_long" | "failed" | "no_keys" | "typing_failed" | "protected_field";
+        DictationReason: "busy" | "hearing_test" | "no_speech_model" | "no_microphone" | "microphone_failed" | "already_dictating" | "still_reading" | "not_dictating" | "limit" | "microphone_ended" | "operator" | "session_opened" | "stopping" | "no_display" | "clipboard_failed" | "too_long" | "failed" | "no_keys" | "typing_failed" | "protected_field";
         /** @description What a dictation, or a request, ended with: kinds and numbers, never words. */
         DictationResult: {
-            /** @description Characters written down after cleanup, typed or sent to the draft. */
+            /** @description Characters written down after cleanup. */
             chars: number;
-            /** @description Always false for new recordings. Kept for compatibility with older daemons. */
+            /** @description True when the finished dictation was copied to the clipboard. */
             clipboard?: boolean;
             /**
              * Format: int64
@@ -771,11 +731,11 @@ export interface components {
             seconds: number;
         };
         /**
-         * @description Where a dictation is, for the scene the operator watches (ADR 0077 as amended
-         *     2026-11-25). Finer than [`DictationState`]: it also says how it ended.
+         * @description Where a dictation is, for the scene the operator watches. Finer than [`DictationState`]:
+         *     it also says how it ended.
          * @enum {string}
          */
-        DictationScene: "starting" | "listening" | "writing" | "typed" | "draft" | "clipboard" | "nothing_heard" | "stopped";
+        DictationScene: "starting" | "listening" | "writing" | "typed" | "clipboard" | "nothing_heard" | "stopped";
         /** @description A deterministic voice snippet trigger and expansion (zero LLM latency). */
         DictationSnippet: {
             enabled?: boolean;
@@ -898,18 +858,6 @@ export interface components {
             /** @description What it is, in the person's words. */
             what: string;
         };
-        /** @description Request to toggle command-triggered listening (`PUT /listening`). */
-        ListeningRequest: {
-            listening: boolean;
-            /** Format: int32 */
-            minutes?: number | null;
-        };
-        /** @description Current listening state (`GET /listening`, `PUT /listening`). */
-        ListeningView: {
-            listening: boolean;
-            /** Format: date-time */
-            until: string | null;
-        };
         LogEvent: {
             /** Format: date-time */
             at: string;
@@ -917,11 +865,6 @@ export interface components {
             message: string;
             /** @default log */
             type: string;
-        };
-        /** @description Listening disabled state (ADR 0057). */
-        NotListening: {
-            /** Format: date-time */
-            until: string | null;
         };
         /** @description Metadata for one password (never its value). */
         PasswordInfo: {
@@ -1091,7 +1034,6 @@ export interface components {
             build?: components["schemas"]["Build"];
             debug_audio: components["schemas"]["DebugAudioMark"] | null;
             models_ready: boolean;
-            not_listening: components["schemas"]["NotListening"] | null;
             phase: components["schemas"]["Phase"];
             /** Format: double */
             uptime_secs: number;
@@ -1167,7 +1109,6 @@ export type SchemaDeviceInfo = components['schemas']['DeviceInfo'];
 export type SchemaDevicesView = components['schemas']['DevicesView'];
 export type SchemaDictationEscape = components['schemas']['DictationEscape'];
 export type SchemaDictationEvent = components['schemas']['DictationEvent'];
-export type SchemaDictationInto = components['schemas']['DictationInto'];
 export type SchemaDictationKeyBody = components['schemas']['DictationKeyBody'];
 export type SchemaDictationKeyState = components['schemas']['DictationKeyState'];
 export type SchemaDictationKeyView = components['schemas']['DictationKeyView'];
@@ -1189,10 +1130,7 @@ export type SchemaHttpValidationError = components['schemas']['HTTPValidationErr
 export type SchemaKeptReportView = components['schemas']['KeptReportView'];
 export type SchemaLeftoverCategoryView = components['schemas']['LeftoverCategoryView'];
 export type SchemaLeftoverItemView = components['schemas']['LeftoverItemView'];
-export type SchemaListeningRequest = components['schemas']['ListeningRequest'];
-export type SchemaListeningView = components['schemas']['ListeningView'];
 export type SchemaLogEvent = components['schemas']['LogEvent'];
-export type SchemaNotListening = components['schemas']['NotListening'];
 export type SchemaPasswordInfo = components['schemas']['PasswordInfo'];
 export type SchemaPasswordResult = components['schemas']['PasswordResult'];
 export type SchemaPasswordSet = components['schemas']['PasswordSet'];
@@ -1712,59 +1650,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-        };
-    };
-    get_listening_listening_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ListeningView"];
-                };
-            };
-        };
-    };
-    set_listening_listening_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ListeningRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ListeningView"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -31,8 +31,6 @@ export interface ShellWord {
   sharing: Sharing;
   placement: FloatingPlacement;
   captions: FloatingCaptions;
-  /** The first run's wake beat is open: come forward even while the main window is in use. */
-  firstMeeting: boolean;
 }
 
 export interface Sound {
@@ -86,11 +84,6 @@ export function answerShare(show: boolean): void {
   void invoke("floating_share", { show });
 }
 
-/** Ghost came forward: the shell tells the first run, which says where the moment happened. */
-export function forwarded(): void {
-  void invoke("floating_forward");
-}
-
 /** "Open in Ghost": the shell brings the main window to this workspace and to the front. */
 export function openApp(): void {
   void invoke("floating_open_app");
@@ -129,7 +122,6 @@ export function useShellWord(): ShellWord {
       sharing: sharingOf(capture, sh === "hidden" || sh === "shown" || sh === "asking" ? sh : null),
       placement: pl === "centre" || pl === "corner" ? pl : "beside",
       captions: cap === "muted" || cap === "always" ? cap : "off",
-      firstMeeting: p.get("first") === "1",
     };
   });
   useEffect(() => {
@@ -139,7 +131,6 @@ export function useShellWord(): ShellWord {
       main_active: boolean;
       capture: Capture | null;
       sharing: Sharing;
-      first_meeting: boolean;
     };
     return watchShell<Snapshot>("floating://shell", "floating_shell", (s) => {
       // The shell sends preferences and then the initial sharing decision.
@@ -153,7 +144,6 @@ export function useShellWord(): ShellWord {
         sharing: sharingOf(s.capture, s.sharing),
         placement: s.settings.placement,
         captions: s.settings.captions,
-        firstMeeting: s.first_meeting,
       });
     });
   }, []);

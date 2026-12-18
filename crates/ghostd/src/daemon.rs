@@ -7,16 +7,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use ghost_api::deps::{Deps, DevicesPort};
-use ghost_api::models::{DebugAudioMark, DeviceInfo, NotListening, Phase};
+use ghost_api::models::{DebugAudioMark, DeviceInfo, Phase};
 use ghost_api::reports::{ReportTestView, ReportsPort, ReportsView};
 use ghost_api::state::DaemonState;
 use ghost_api::uninstall::UninstallPort;
 use ghost_core::connection::{CLAUDE_CODE, Target};
 use ghost_core::environment::{Inherited, SharedInherited};
-use ghost_core::listening::{Listening, Mic};
 use ghost_core::passwords::{Passwords, SharedEnviron};
 use ghost_infer::Parakeet;
 use tokio::sync::Notify;
@@ -191,19 +189,10 @@ pub fn claude_code_for(
     Some(ghost_llm::claude_code::ClaudeCode::new(settings))
 }
 
-/// Convert [`Listening`] into the API's `Option<NotListening>`.
-pub fn not_listening_view(l: Listening, now: DateTime<Utc>) -> Option<NotListening> {
-    match l.at(now) {
-        Listening::On => None,
-        Listening::Off { until } => Some(NotListening { until }),
-    }
-}
-
 /// The dictation daemon.
 pub struct Daemon {
     cfg: RwLock<Config>,
     pub state: Arc<DaemonState>,
-    pub mic: Arc<Mic>,
     pub captures: Arc<ghost_audio::live::Registry>,
     models: Mutex<Option<Arc<DictationModels>>>,
     models_wake: Arc<Notify>,
@@ -245,7 +234,6 @@ impl Daemon {
         Arc::new(Self {
             cfg: RwLock::new(cfg),
             state,
-            mic: Arc::new(Mic::new()),
             captures: ghost_audio::live::Registry::new(),
             models: Mutex::new(None),
             models_wake: Arc::new(Notify::new()),
@@ -397,25 +385,6 @@ impl Daemon {
         plan.session
     }
 
-    pub async fn set_listening(
-        self: &Arc<Self>,
-        listening: bool,
-        minutes: Option<u32>,
-    ) -> Result<Option<NotListening>, String> {
-        let next = if listening {
-            self.mic.on().map_err(|e| e.to_string())?
-        } else {
-            self.mic.off(minutes).map_err(|e| e.to_string())?
-        };
-        let view = not_listening_view(next, Utc::now());
-        self.state.set_not_listening(view.clone());
-        if !listening && let Some(dict) = self.dictation.get() {
-            dict.cancel(ghost_api::dictation::DictationReason::ListeningTurnedOff)
-                .await;
-        }
-        Ok(view)
-    }
-
     /// Build the Axum `Deps` wired to this daemon.
     pub fn api_deps(self: &Arc<Self>) -> Arc<Deps> {
         let cfg = self.cfg();
@@ -455,12 +424,6 @@ impl Daemon {
         std::fs::create_dir_all(&cfg.config_dir)?;
         std::fs::create_dir_all(&cfg.data_dir)?;
         std::fs::create_dir_all(&cfg.cache_dir)?;
-
-        // Restore listening switch from disk.
-        if let Ok(state) = self.mic.attach(cfg.listening_path()) {
-            self.state
-                .set_not_listening(not_listening_view(state, Utc::now()));
-        }
 
         // Debug audio flag.
         if cfg.debug_audio {

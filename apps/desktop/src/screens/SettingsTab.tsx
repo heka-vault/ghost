@@ -1,6 +1,6 @@
 /**
  * Settings tab:
- *   - Dictation & Delivery (key, typing, escape, into, clipboard policy, floating bubble)
+ *   - Dictation & Delivery (key, typing, escape, clipboard policy, floating bubble)
  *   - Microphone (device picker + live audio level meter while listening)
  *   - Tidy & Per-App Styles (provider off/subscription/openrouter, OpenRouter write-only vault key,
  *     default level slider, per-app style buckets + app_id overrides)
@@ -10,7 +10,6 @@
 import type {
   ClipboardMode,
   DevicesView,
-  DictationInto,
   DictationKeyBody,
   DictationKeyView,
   HistoryRetention,
@@ -470,27 +469,6 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
               >
                 Allow Escape
               </Button>
-            </div>
-          </div>
-
-          <div className="settings-row">
-            <div className="settings-row__info">
-              <div className="settings-row__title">Dictate into</div>
-              <p className="settings-row__help">
-                Type directly at your active cursor or collect notes into Ghost’s private draft box.
-              </p>
-            </div>
-            <div className="settings-row__control">
-              <SegmentedControl<DictationInto>
-                aria-label="Dictate into"
-                size="sm"
-                value={keyView?.into ?? "cursor"}
-                options={[
-                  { value: "cursor", label: "Focused app" },
-                  { value: "ghost", label: "Ghost draft" },
-                ]}
-                onChange={(into) => void updateKey({ into })}
-              />
             </div>
           </div>
 

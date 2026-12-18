@@ -24,10 +24,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::StreamExt;
 use ghost_api::dictation::{
-    ClipboardMode, DICTIONARY_MAX, DictationEscape, DictationInto, DictationKeyBody,
-    DictationKeyPort, DictationKeyState, DictationKeyView, DictationLiveView, DictationReason,
-    DictationSnippet, DictationState, DictationTerm, DictationTyping, HistoryRetention,
-    PerAppStyles, SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
+    ClipboardMode, DICTIONARY_MAX, DictationEscape, DictationKeyBody, DictationKeyPort,
+    DictationKeyState, DictationKeyView, DictationLiveView, DictationReason, DictationSnippet,
+    DictationState, DictationTerm, DictationTyping, HistoryRetention, PerAppStyles,
+    SOUNDS_LIKE_MAX, TERM_MAX, TidySource,
 };
 use ghost_core::connection::{CLAUDE_CODE, ModelConnection, Target};
 use serde::{Deserialize, Serialize};
@@ -74,8 +74,6 @@ pub struct Choice {
     /// How much the tidy may change, 0 (pure dictation) to 100 (rewrite freely); None is
     /// [`review::DEFAULT_LEVEL`] (2026-12-01).
     pub tidy_level: Option<u8>,
-    /// Where the key's words go; None is where the cursor is.
-    pub into: Option<DictationInto>,
     /// The words Ghost should know, for the tidy ([`dictionary_ok`] keeps them in bounds).
     pub dictionary: Vec<DictationTerm>,
     /// Escape may stop a dictation: GNOME's dialog answered yes (true) or no (false); None is
@@ -100,7 +98,6 @@ impl Default for Choice {
             tidy_model: None,
             tidy_alias: None,
             tidy_level: None,
-            into: None,
             dictionary: Vec::new(),
             escape: None,
             clipboard_mode: ClipboardMode::default(),
@@ -123,11 +120,6 @@ impl Choice {
         }
     }
 
-    /// Where the key's words go.
-    pub fn dictate_into(&self) -> DictationInto {
-        self.into.unwrap_or_default()
-    }
-
     /// The tidy level, 0 to 100.
     pub fn level(&self) -> u8 {
         self.tidy_level.unwrap_or(review::DEFAULT_LEVEL).min(100)
@@ -138,9 +130,6 @@ impl Choice {
     pub fn apply(&mut self, body: &DictationKeyBody) {
         if let Some(l) = body.tidy_level {
             self.tidy_level = Some(l.min(100));
-        }
-        if let Some(into) = body.into {
-            self.into = Some(into);
         }
         if let Some(d) = &body.dictionary {
             self.dictionary = dictionary_ok(d);
@@ -498,7 +487,7 @@ impl KeyDesk {
             if st.typing != DictationTyping::Refused && st.typing != DictationTyping::Unavailable {
                 st.typing = DictationTyping::Allowed;
             }
-        } else if asking && self.choice().dictate_into() == DictationInto::Cursor {
+        } else if asking {
             // Only a no at the dialog is a refusal; a dialog left unanswered, or a failure,
             // leaves it unasked, and GNOME asks again at the first typing.
             let _guard = self.typing_grant.lock().await;
@@ -844,7 +833,6 @@ impl KeyDesk {
             openrouter,
             subscription,
             tidy_level: choice.level(),
-            into: choice.dictate_into(),
             dictionary: choice.dictionary.clone(),
             escape,
             clipboard_mode: choice.clipboard_mode,
@@ -1347,7 +1335,7 @@ impl Live for DeskLive {
     fn available(&self) -> bool {
         self.0
             .upgrade()
-            .is_some_and(|d| d.state.has_dictation_composer())
+            .is_some_and(|d| d.state.has_dictation_live())
     }
 
     fn show(&self, view: DictationLiveView) {
@@ -1706,7 +1694,6 @@ mod tests {
                 tidy_model: None,
                 tidy_alias: None,
                 tidy_level: None,
-                into: None,
                 dictionary: Vec::new(),
                 escape: None,
                 clipboard_mode: ClipboardMode::OnFallback,
@@ -1719,23 +1706,7 @@ mod tests {
         assert_eq!(old, Choice::default());
         let before: Choice = serde_json::from_str(r#"{"on":true,"tidy":false}"#).unwrap();
         assert_eq!(before.tidy_model, None);
-        // The words go where the cursor is until the operator chooses Ghost's window.
-
-        let mut c = Choice::default();
-        assert_eq!(c.dictate_into(), DictationInto::Cursor);
-        c.apply(&DictationKeyBody {
-            into: Some(DictationInto::Ghost),
-            ..DictationKeyBody::default()
-        });
-        assert_eq!(c.dictate_into(), DictationInto::Ghost);
-        // A change that doesn't name it keeps it, and an older choice reads as the cursor.
-        c.apply(&DictationKeyBody {
-            tidy_level: Some(50),
-            ..DictationKeyBody::default()
-        });
-        assert_eq!(c.dictate_into(), DictationInto::Ghost);
         let old: Choice = serde_json::from_str(r#"{"on":true,"tidy":true}"#).unwrap();
-        assert_eq!(old.dictate_into(), DictationInto::Cursor);
         assert!(old.dictionary.is_empty());
 
         // The tidy level is polished until set, and kept within 100.
@@ -2043,7 +2014,6 @@ mod tests {
         assert_eq!(view.state, DictationKeyState::Off);
         assert_eq!(view.key, None);
         assert_eq!(view.escape, DictationEscape::Unknown);
-        assert_eq!(view.into, DictationInto::Cursor);
 
         // Once ready, asking again is a no-op and opens no second dialog.
         desk.ask_typing_with(|_| async {
@@ -2059,29 +2029,6 @@ mod tests {
         assert_eq!(view.state, DictationKeyState::Off);
         assert_eq!(view.typing, DictationTyping::Allowed);
         assert!(desk.typing_ready());
-
-        // Where the words go stays separate from the permission to type them.
-        let tmp = tempfile::tempdir().unwrap();
-        let (_d, desk, _vault) = desk_with_vault(tmp.path(), false);
-        let v = desk
-            .set(DictationKeyBody {
-                into: Some(DictationInto::Ghost),
-                ..DictationKeyBody::default()
-            })
-            .await;
-        assert_eq!(v.into, DictationInto::Ghost);
-        assert_eq!(v.typing, DictationTyping::Unknown);
-        assert!(!v.on);
-
-        let v = desk
-            .set(DictationKeyBody {
-                into: Some(DictationInto::Cursor),
-                ..DictationKeyBody::default()
-            })
-            .await;
-        assert_eq!(v.into, DictationInto::Cursor);
-        assert_eq!(v.typing, DictationTyping::Unknown);
-        assert!(!v.on);
     }
 
     #[tokio::test]

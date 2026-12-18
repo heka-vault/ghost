@@ -1,14 +1,11 @@
-//! Dictation (ADRs 0077 and 0081). Ghost transcribes locally. Recordings started
-//! through this API go to the tray's private draft.
+//! Dictation control API. Ghost transcribes locally and inserts directly at the active
+//! cursor, falling back to clipboard and text-only History when cursor typing cannot run.
 //!
 //! These routes never carry the words. Every answer is a state, an outcome and its reason,
 //! each from a closed list, and numbers (seconds, characters, milliseconds): the types here
 //! have no string field, so that holds by construction, and `dictation_carries_no_words`
 //! holds it by test. The sentence the CLI prints for an outcome is Ghost's own, chosen by
 //! [`DictationResult::sentence`] from the kinds.
-//!
-//! The operator's routes only (ADR 0013): the phone listener, the listener for outside tools
-//! and Ghost's own app serve none of this, and no event carries it.
 
 use async_trait::async_trait;
 use axum::Json;
@@ -41,15 +38,13 @@ pub enum DictationState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DictationOutcome {
-    /// Typed into the focused app by a spoken or key dictation.
+    /// Typed into the focused app.
     Typed,
-    /// Delivered to the desktop as an unsent draft.
-    Draft,
-    /// Legacy outcome from a daemon that wrote the clipboard.
+    /// Delivered to the desktop clipboard (press Ctrl+V).
     OnClipboard,
-    /// Parakeet read nothing, or nothing was left after the fillers.
+    /// Parakeet read nothing, or nothing was left after cleanup.
     NothingHeard,
-    /// Legacy outcome from a daemon that failed to write the clipboard.
+    /// Typing failed and clipboard copy was disabled or unavailable.
     NotOnClipboard,
     /// Cancelled before delivery. Nothing was kept.
     Cancelled,
@@ -61,9 +56,7 @@ pub enum DictationOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DictationReason {
-    /// Not listening is on (ADR 0057): no capture is opened.
-    NotListening,
-    /// A session (or a phone call) has the microphone, or the passive loop is not waiting.
+    /// Another capture currently has the microphone.
     Busy,
     /// The Hearing test has the microphone.
     HearingTest,
@@ -85,16 +78,12 @@ pub enum DictationReason {
     MicrophoneEnded,
     /// The operator cancelled it.
     Operator,
-    /// Not listening was turned on while it ran.
-    ListeningTurnedOff,
     /// A session opened while it ran.
     SessionOpened,
     /// Ghost is stopping.
     Stopping,
-    /// No X display to own the clipboard on (no `DISPLAY`, or no libX11).
+    /// No display available for clipboard access.
     NoDisplay,
-    /// Nobody is connected to receive a message box draft.
-    NoDesktop,
     /// The display would not let Ghost own the clipboard.
     ClipboardFailed,
     /// More text than Ghost puts on the clipboard at once.
@@ -102,10 +91,9 @@ pub enum DictationReason {
     /// Something in Ghost failed while dictating (a fault in the recording or the read).
     Failed,
     /// The text has a character the keyboard cannot type (an accent, another script, an
-    /// emoji): it went to the message box instead, whole.
+    /// emoji).
     NoKeys,
-    /// Typing into the window failed (no typing permission, or the desktop refused): it went
-    /// to the message box instead.
+    /// Typing into the window failed (no typing permission, or the desktop refused).
     TypingFailed,
     /// A protected password or PIN field is focused: nothing was typed, copied, or saved.
     ProtectedField,
@@ -119,9 +107,9 @@ pub struct DictationResult {
     pub reason: Option<DictationReason>,
     /// Seconds of audio recorded.
     pub seconds: f64,
-    /// Characters written down after cleanup, typed or sent to the draft.
+    /// Characters written down after cleanup.
     pub chars: usize,
-    /// Always false for new recordings. Kept for compatibility with older daemons.
+    /// True when the finished dictation was copied to the clipboard.
     #[serde(default)]
     pub clipboard: bool,
     /// From the start request to the first frame captured, in milliseconds: how much of a
@@ -164,20 +152,6 @@ impl DictationResult {
         use DictationOutcome as O;
         use DictationReason as R;
         match (self.outcome, self.reason) {
-            (O::Draft, Some(R::TypingFailed | R::NoKeys)) if self.clipboard => {
-                "Ghost couldn't type it. Copied to your clipboard; press Ctrl+V.".into()
-            }
-            (O::Draft, Some(R::Limit)) if self.clipboard => {
-                "Stopped at the limit. Copied to your clipboard; press Ctrl+V.".into()
-            }
-            (O::Draft, _) if self.clipboard => "Copied to your clipboard; press Ctrl+V.".into(),
-            (O::Draft, Some(R::TypingFailed | R::NoKeys)) => {
-                "Ghost couldn't type it. Open Ghost to edit or copy your draft.".into()
-            }
-            (O::Draft, Some(R::Limit)) => {
-                "Stopped at the limit. Open Ghost to edit or copy your draft.".into()
-            }
-            (O::Draft, _) => "Open Ghost to edit or copy your draft.".into(),
             (O::Typed, Some(R::Limit)) if self.clipboard => format!(
                 "Stopped at the limit. Typed {} characters, and they're on your clipboard.",
                 self.chars
@@ -190,36 +164,31 @@ impl DictationResult {
                 self.chars
             ),
             (O::Typed, _) => format!("Typed {} characters.", self.chars),
-            (O::OnClipboard, Some(R::NoKeys)) => format!(
-                "Some characters can't be typed here. On your clipboard: {} characters. Press \
-                 Ctrl+V.",
-                self.chars
-            ),
-            (O::OnClipboard, Some(R::TypingFailed)) => format!(
-                "Ghost couldn't type it. On your clipboard: {} characters. Press Ctrl+V.",
-                self.chars
-            ),
-            (O::OnClipboard, Some(R::Limit)) => format!(
-                "Stopped at the limit. On your clipboard: {} characters. Press Ctrl+V.",
-                self.chars
-            ),
-            (O::OnClipboard, _) => format!(
-                "On your clipboard: {} characters. Press Ctrl+V.",
-                self.chars
-            ),
+            (O::OnClipboard, Some(R::NoKeys)) => {
+                "Some characters can't be typed here. On your clipboard. Press Ctrl+V.".into()
+            }
+            (O::OnClipboard, Some(R::TypingFailed)) => {
+                "Ghost couldn't type it. On your clipboard. Press Ctrl+V.".into()
+            }
+            (O::OnClipboard, Some(R::Limit)) => {
+                "Stopped at the limit. On your clipboard. Press Ctrl+V.".into()
+            }
+            (O::OnClipboard, _) => "On your clipboard. Press Ctrl+V.".into(),
             (O::NothingHeard, _) => "Didn't catch anything.".into(),
             (O::NotOnClipboard, Some(R::NoDisplay)) => {
-                "Ghost couldn't reach the clipboard: there is no display. Nothing was kept.".into()
+                "Ghost couldn't reach the clipboard: there is no display.".into()
             }
-            (O::NotOnClipboard, Some(R::TooLong)) => {
-                "Too long for the clipboard in one go. Nothing was kept.".into()
+            (O::NotOnClipboard, Some(R::TooLong)) => "Too long for the clipboard in one go.".into(),
+            (O::NotOnClipboard, Some(R::NoKeys)) => {
+                "Some characters can't be typed here. Saved to History.".into()
             }
-            (O::NotOnClipboard, _) => {
-                "Ghost couldn't put it on the clipboard. Nothing was kept.".into()
+            (O::NotOnClipboard, Some(R::TypingFailed)) => {
+                "Ghost couldn't type it. Saved to History.".into()
             }
-            (O::Cancelled, Some(R::ListeningTurnedOff)) => {
-                "Dictation stopped: Ghost isn't listening now. Nothing was kept.".into()
+            (O::NotOnClipboard, Some(R::Limit)) => {
+                "Stopped at the limit. Nothing was typed.".into()
             }
+            (O::NotOnClipboard, _) => "Ghost couldn't insert or copy it.".into(),
             (O::Cancelled, Some(R::SessionOpened)) => {
                 "Dictation stopped for the conversation. Nothing was kept.".into()
             }
@@ -239,9 +208,7 @@ impl DictationResult {
 fn refusal_sentence(r: DictationReason) -> &'static str {
     use DictationReason as R;
     match r {
-        R::NotListening => "Ghost isn't listening. Turn listening on to dictate.",
-        R::NoDesktop => "Open Ghost to take a note. No draft was kept.",
-        R::Busy => "Ghost is in a conversation. Dictate when it ends.",
+        R::Busy => "Ghost is busy with the microphone. Try again in a moment.",
         R::HearingTest => "The Hearing test has the microphone. Finish it first.",
         R::NoSpeechModel => "Dictation needs Ghost's speech model, which isn't ready yet.",
         R::NoMicrophone => "Ghost can't find a microphone.",
@@ -270,8 +237,8 @@ pub struct DictationView {
     pub result: Option<DictationResult>,
 }
 
-/// Where a dictation is, for the scene the operator watches (ADR 0077 as amended
-/// 2026-11-25). Finer than [`DictationState`]: it also says how it ended.
+/// Where a dictation is, for the scene the operator watches. Finer than [`DictationState`]:
+/// it also says how it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DictationScene {
@@ -283,32 +250,12 @@ pub enum DictationScene {
     Writing,
     /// Typed into the window that has the keyboard.
     Typed,
-    /// Ready to edit or copy in Ghost.
-    Draft,
     /// On the clipboard: "Press Ctrl+V".
     Clipboard,
     /// Nothing was heard.
     NothingHeard,
-    /// It did not start, or stopped without a result: `sentence` says why.
+    /// It did not start, or stopped without inserting: `sentence` says why.
     Stopped,
-}
-
-/// The live view of a dictation, for the operator's own desktop only: the one view of
-/// dictation that carries the words, shown as they are read and never kept. It travels on
-/// its own channel, merged into the `/events` WebSocket the desktop opens, never on the event
-/// bus, so the phone, an outside client and the daemon's own taps never see it. About fifteen
-/// a second while recording (the level), and one at each change.
-/// Where a dictation from the key puts its words (ADR 0077 as amended 2026-12-01).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DictationInto {
-    /// Typed where the cursor is, in whatever window has the keyboard.
-    #[default]
-    Cursor,
-    /// The words fill the message box in Ghost's own window as they are read, and show
-    /// floating beside the work. Copy is explicit. Nothing is typed
-    /// into another app, and the window is not brought forward.
-    Ghost,
 }
 
 /// A word the operator uses that the speech model may mishear, for the tidy: the term as it
@@ -366,7 +313,7 @@ pub enum DeliveryKind {
     InputMethod,
     Typed,
     Clipboard,
-    Draft,
+    Failed,
 }
 
 /// Automatic per-app style bucket controlling effective tidy level.
@@ -488,15 +435,10 @@ pub struct DictationLiveView {
     /// while listening.
     #[schema(required)]
     pub level: Option<f32>,
-    /// The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the
-    /// `draft` scene, the final draft.
+    /// The words so far, as each piece is read; on a finished `typed` or `clipboard` scene,
+    /// the final text (for auto-clipboard and `Copy last dictation`).
     #[schema(required)]
     pub text: Option<String>,
-    /// Where this dictation's words go: typed where the cursor is (`cursor`), or into the
-    /// message box of Ghost's own window (`ghost`). The desktop draws
-    /// either floating beside the work.
-    #[serde(default)]
-    pub into: DictationInto,
     /// Seconds recorded so far, and the limit.
     pub seconds: f64,
     pub limit_secs: f64,
@@ -504,7 +446,6 @@ pub struct DictationLiveView {
     #[schema(required)]
     pub sentence: Option<String>,
     /// True when the desktop shell should copy this finished dictation's text to the clipboard.
-    /// Stripped for non-composer preview subscribers.
     #[serde(default)]
     pub copy_to_clipboard: bool,
     /// Detected focused application ID at dictation start (when Shell helper is reachable).
@@ -559,9 +500,9 @@ pub enum DictationTyping {
     Unknown,
     /// Allowed: Ghost holds a saved typing permission and can type into apps.
     Allowed,
-    /// The operator said no at GNOME's dialog: dictation keeps a draft instead.
+    /// The operator said no at GNOME's dialog: dictation falls back to the clipboard instead.
     Refused,
-    /// This desktop does not offer remote keyboard typing: dictation keeps a draft instead.
+    /// This desktop does not offer remote keyboard typing: dictation falls back to the clipboard instead.
     Unavailable,
 }
 
@@ -636,9 +577,6 @@ pub struct DictationKeyView {
     #[serde(default = "tidy_level_default")]
     #[schema(required, maximum = 100)]
     pub tidy_level: u8,
-    /// Where the key's words go: typed where the cursor is, or into Ghost's message box.
-    #[serde(default)]
-    pub into: DictationInto,
     /// The words Ghost should know, for the tidy.
     #[serde(default)]
     pub dictionary: Vec<DictationTerm>,
@@ -689,9 +627,6 @@ pub struct DictationKeyBody {
     #[serde(default)]
     #[schema(maximum = 100)]
     pub tidy_level: Option<u8>,
-    /// Where the key's words go.
-    #[serde(default)]
-    pub into: Option<DictationInto>,
     /// The whole dictionary, replacing the one kept: at most 200 terms of 50 characters, five
     /// sounds-likes each; anything past that, empty or with a control character is left out.
     #[serde(default)]
@@ -828,8 +763,7 @@ async fn dictation_get(State(deps): State<SharedDeps>) -> ApiResult<Json<Dictati
     Ok(Json(port(&deps)?.view()))
 }
 
-/// Record a private draft. Requires a connected tray, listening enabled, an idle
-/// microphone and a speech recognition model.
+/// Record a dictation. Requires an idle microphone and a speech recognition model.
 #[utoipa::path(post, path = "/dictation/start", operation_id = "dictation_start",
     tag = "dictation", summary = "Start dictating",
     responses((status = 200, description = "Successful Response", body = DictationView)))]
@@ -853,7 +787,7 @@ async fn dictation_toggle(State(deps): State<SharedDeps>) -> ApiResult<Json<Dict
     Ok(Json(port(&deps)?.toggle().await))
 }
 
-/// Cancel the current dictation without changing an earlier draft.
+/// Cancel the current dictation without inserting or keeping anything.
 #[utoipa::path(post, path = "/dictation/cancel", operation_id = "dictation_cancel",
     tag = "dictation", summary = "Cancel dictating",
     responses((status = 200, description = "Successful Response", body = DictationView)))]
@@ -993,8 +927,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    const OUTCOMES: [DictationOutcome; 7] = [
-        DictationOutcome::Draft,
+    const OUTCOMES: [DictationOutcome; 6] = [
         DictationOutcome::Typed,
         DictationOutcome::OnClipboard,
         DictationOutcome::NothingHeard,
@@ -1002,9 +935,7 @@ mod tests {
         DictationOutcome::Cancelled,
         DictationOutcome::Refused,
     ];
-    const REASONS: [DictationReason; 23] = [
-        DictationReason::NoDesktop,
-        DictationReason::NotListening,
+    const REASONS: [DictationReason; 20] = [
         DictationReason::Busy,
         DictationReason::HearingTest,
         DictationReason::NoSpeechModel,
@@ -1016,7 +947,6 @@ mod tests {
         DictationReason::Limit,
         DictationReason::MicrophoneEnded,
         DictationReason::Operator,
-        DictationReason::ListeningTurnedOff,
         DictationReason::SessionOpened,
         DictationReason::Stopping,
         DictationReason::NoDisplay,
@@ -1151,10 +1081,7 @@ mod tests {
             chars: 42,
             ..DictationResult::of(DictationOutcome::OnClipboard, None)
         };
-        assert_eq!(
-            on.sentence(),
-            "On your clipboard: 42 characters. Press Ctrl+V."
-        );
+        assert_eq!(on.sentence(), "On your clipboard. Press Ctrl+V.");
     }
 
     #[tokio::test]
@@ -1204,7 +1131,6 @@ mod tests {
                     openrouter: false,
                     subscription: false,
                     tidy_level: 80,
-                    into: DictationInto::Cursor,
                     dictionary: Vec::new(),
                     escape: DictationEscape::Unknown,
                     clipboard_mode: ClipboardMode::default(),
@@ -1331,7 +1257,6 @@ mod tests {
                     openrouter: false,
                     subscription: false,
                     tidy_level: 80,
-                    into: DictationInto::Cursor,
                     dictionary: Vec::new(),
                     escape: DictationEscape::Unknown,
                     clipboard_mode: ClipboardMode::OnFallback,

@@ -112,7 +112,7 @@
           "input_method",
           "typed",
           "clipboard",
-          "draft"
+          "failed"
         ],
         "type": "string"
       },
@@ -207,14 +207,6 @@
         ],
         "type": "object"
       },
-      "DictationInto": {
-        "description": "The live view of a dictation, for the operator's own desktop only: the one view of\ndictation that carries the words, shown as they are read and never kept. It travels on\nits own channel, merged into the `/events` WebSocket the desktop opens, never on the event\nbus, so the phone, an outside client and the daemon's own taps never see it. About fifteen\na second while recording (the level), and one at each change.\nWhere a dictation from the key puts its words (ADR 0077 as amended 2026-12-01).",
-        "enum": [
-          "cursor",
-          "ghost"
-        ],
-        "type": "string"
-      },
       "DictationKeyBody": {
         "description": "A change to the dictation key's switches; absent fields stay as they are.",
         "properties": {
@@ -244,17 +236,6 @@
               {
                 "$ref": "#/components/schemas/HistoryRetention",
                 "description": "History retention (`off`, `days7`, `days30`, `forever`)."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "into": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/DictationInto",
-                "description": "Where the key's words go."
               },
               {
                 "type": "null"
@@ -360,10 +341,6 @@
             "$ref": "#/components/schemas/HistoryRetention",
             "description": "Text-only history retention (`off`, `days7`, `days30`, `forever`)."
           },
-          "into": {
-            "$ref": "#/components/schemas/DictationInto",
-            "description": "Where the key's words go: typed where the cursor is, or into Ghost's message box."
-          },
           "key": {
             "description": "The desktop's own words for the key (\"Press F9\"), once bound.",
             "type": [
@@ -455,12 +432,8 @@
             ]
           },
           "copy_to_clipboard": {
-            "description": "True when the desktop shell should copy this finished dictation's text to the clipboard.\nStripped for non-composer preview subscribers.",
+            "description": "True when the desktop shell should copy this finished dictation's text to the clipboard.",
             "type": "boolean"
-          },
-          "into": {
-            "$ref": "#/components/schemas/DictationInto",
-            "description": "Where this dictation's words go: typed where the cursor is (`cursor`), or into the\nmessage box of Ghost's own window (`ghost`). The desktop draws\neither floating beside the work."
           },
           "key": {
             "description": "True for a recording started with the dictation key. False for voice or a command.",
@@ -505,7 +478,7 @@
             ]
           },
           "text": {
-            "description": "The words so far, as each piece is read; in Ghost's window (`into: ghost`), with the\n`draft` scene, the final draft.",
+            "description": "The words so far, as each piece is read; on a finished `typed` or `clipboard` scene,\nthe final text (for auto-clipboard and `Copy last dictation`).",
             "type": [
               "string",
               "null"
@@ -529,7 +502,6 @@
         "description": "How a dictation, or a request about one, ended.",
         "enum": [
           "typed",
-          "draft",
           "on_clipboard",
           "nothing_heard",
           "not_on_clipboard",
@@ -541,7 +513,6 @@
       "DictationReason": {
         "description": "Why, when the outcome needs one.",
         "enum": [
-          "not_listening",
           "busy",
           "hearing_test",
           "no_speech_model",
@@ -553,11 +524,9 @@
           "limit",
           "microphone_ended",
           "operator",
-          "listening_turned_off",
           "session_opened",
           "stopping",
           "no_display",
-          "no_desktop",
           "clipboard_failed",
           "too_long",
           "failed",
@@ -571,12 +540,12 @@
         "description": "What a dictation, or a request, ended with: kinds and numbers, never words.",
         "properties": {
           "chars": {
-            "description": "Characters written down after cleanup, typed or sent to the draft.",
+            "description": "Characters written down after cleanup.",
             "minimum": 0,
             "type": "integer"
           },
           "clipboard": {
-            "description": "Always false for new recordings. Kept for compatibility with older daemons.",
+            "description": "True when the finished dictation was copied to the clipboard.",
             "type": "boolean"
           },
           "first_frame_ms": {
@@ -637,13 +606,12 @@
         "type": "object"
       },
       "DictationScene": {
-        "description": "Where a dictation is, for the scene the operator watches (ADR 0077 as amended\n2026-11-25). Finer than [`DictationState`]: it also says how it ended.",
+        "description": "Where a dictation is, for the scene the operator watches. Finer than [`DictationState`]:\nit also says how it ended.",
         "enum": [
           "starting",
           "listening",
           "writing",
           "typed",
-          "draft",
           "clipboard",
           "nothing_heard",
           "stopped"
@@ -994,46 +962,6 @@
         ],
         "type": "object"
       },
-      "ListeningRequest": {
-        "description": "Request to toggle command-triggered listening (`PUT /listening`).",
-        "properties": {
-          "listening": {
-            "type": "boolean"
-          },
-          "minutes": {
-            "format": "int32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "listening"
-        ],
-        "type": "object"
-      },
-      "ListeningView": {
-        "description": "Current listening state (`GET /listening`, `PUT /listening`).",
-        "properties": {
-          "listening": {
-            "type": "boolean"
-          },
-          "until": {
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "listening",
-          "until"
-        ],
-        "type": "object"
-      },
       "LogEvent": {
         "properties": {
           "at": {
@@ -1055,22 +983,6 @@
           "level",
           "message",
           "at"
-        ],
-        "type": "object"
-      },
-      "NotListening": {
-        "description": "Listening disabled state (ADR 0057).",
-        "properties": {
-          "until": {
-            "format": "date-time",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "until"
         ],
         "type": "object"
       },
@@ -1545,16 +1457,6 @@
           "models_ready": {
             "type": "boolean"
           },
-          "not_listening": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/NotListening"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "phase": {
             "$ref": "#/components/schemas/Phase"
           },
@@ -1571,7 +1473,6 @@
           "phase",
           "models_ready",
           "uptime_secs",
-          "not_listening",
           "debug_audio"
         ],
         "type": "object"
@@ -2290,66 +2191,6 @@
         "summary": "Health check",
         "tags": [
           "health"
-        ]
-      }
-    },
-    "/listening": {
-      "get": {
-        "operationId": "get_listening_listening_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ListeningView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Whether Ghost is listening",
-        "tags": [
-          "listening"
-        ]
-      },
-      "put": {
-        "operationId": "set_listening_listening_put",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ListeningRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ListeningView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Turn listening on or off",
-        "tags": [
-          "listening"
         ]
       }
     },

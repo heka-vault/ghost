@@ -343,7 +343,8 @@ const say: { title: string; id: string; lines: string[] }[] = [
         </div>
         <p class="muted">
           Not shown yet: any of this with a live microphone and real monitors, GPU load, and Jev on real screens instead of
-          generated ones. The plan and milestones are in the <a href={blob("docs/design/ghost-north-star.md")}>north star</a>.
+          generated ones. See the <a href={blob("docs/architecture.md")}>architecture guide</a> and{" "}
+          <a href={blob("docs/dictation.md")}>dictation guide</a>.
         </p>
       </div>
     </section>
@@ -386,7 +387,7 @@ make ghost-session-check</code></pre>
               The first command prints the commands that need root. The last starts the session headless and checks it.
               Then log out, choose <strong>Ghost Desktop</strong> in the gear menu and sign in. To go back, choose
               <strong>Ubuntu</strong>; <code>make ghost-session-uninstall</code> removes it.
-              <a href={blob("docs/ghost-desktop-session.md")}>Full instructions</a>.
+              <a href={blob("docs/dictation.md")}>Dictation guide</a>.
             </p>
           </div>
         </div>
@@ -434,9 +435,8 @@ make ghost-session-check</code></pre>
       <div class="wrap">
         <h2 id="compare-title">How it compares</h2>
         <p class="narrow">
-          OpenAI's Skydive, launched on 14 December 2026, lets a hosted model watch and work a Mac. Ghost Desktop has no
-          connection to OpenAI. The facts about Skydive come from OpenAI's own pages, collected in
-          <a href={blob("docs/research/skydive-for-linux.md")}>Ghost's Skydive research</a>.
+          OpenAI's Skydive, launched on 14 December 2026, lets a hosted model watch and work a Mac. Ghost has no
+          connection to OpenAI. See the <a href={blob("docs/architecture.md")}>Ghost architecture</a>.
         </p>
         <div class="table">
           <table>
@@ -464,8 +464,8 @@ make ghost-session-check</code></pre>
         <ul class="plain">
           <li><a href={REPO}>The repository on GitHub</a>: the code, the design documents and the measurements.</li>
           <li><a href={`${REPO}/issues`}>Issues</a>, including <a href={issue(216)}>the hands-free desktop epic</a> and <a href={issue(258)}>the proof-of-concept release</a>.</li>
-          <li><a href={blob("docs/design/ghost-north-star.md")}>The north star</a>: what is decided and the milestones.</li>
-          <li><a href={`${REPO}/tree/main/docs/benchmarks`}>Benchmarks</a>: every number on this page, with how it was measured.</li>
+          <li><a href={blob("docs/architecture.md")}>Architecture</a>: crate layout, daemon lifecycle, and desktop shell.</li>
+          <li><a href={blob("docs/dictation.md")}>Dictation guide</a>: hotkeys, delivery, Tidy, snippets, and privacy.</li>
         </ul>
       </div>
     </section>

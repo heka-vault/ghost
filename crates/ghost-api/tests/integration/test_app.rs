@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::common::{World, req};
 
 #[tokio::test]
-async fn health_status_devices_listening_and_settings_round_trip() {
+async fn health_status_devices_and_settings_round_trip() {
     let w = World::new();
     w.state.set_phase(Phase::Passive);
     w.state.set_models_ready(true);
@@ -24,17 +24,6 @@ async fn health_status_devices_listening_and_settings_round_trip() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["inputs"].as_array().unwrap().len(), 1);
     assert_eq!(body["outputs"].as_array().unwrap().len(), 1);
-
-    let (st, body) = req(
-        &app,
-        Method::PUT,
-        "/listening",
-        Some(json!({ "listening": false, "minutes": 15 })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["listening"], false);
-    assert!(body["until"].is_string());
 
     let (st, body) = req(
         &app,

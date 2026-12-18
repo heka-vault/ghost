@@ -34,9 +34,6 @@ async fn the_cli_reaches_the_daemon_over_the_socket() {
     assert_eq!(status["phase"], "passive");
     assert_eq!(status["version"], "test");
 
-    let list = client.set_listening(false, Some(10)).await.unwrap();
-    assert_eq!(list["listening"], false);
-
     // A password goes in through the client; nothing reads it back.
     let reply = client
         .set_password("OPENROUTER_API_KEY", "sk-or-test-value-0123456789")

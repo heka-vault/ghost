@@ -1,8 +1,7 @@
 //! Live daemon state and `/events` fan-out.
 //!
-//! Dictation's live views flow on their own dedicated channels (`dictation_live` and
-//! `dictation_composer`), never the general event bus, and finished `Draft` words reach only
-//! the composer channel (`X-Ghost-Composer: 1`).
+//! Dictation's live views flow on their own dedicated channel (`dictation_live`), never the
+//! general event bus.
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Instant;
@@ -10,7 +9,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use tokio::sync::broadcast;
 
-use crate::models::{Build, DebugAudioMark, Event, NotListening, Phase, Status};
+use crate::models::{Build, DebugAudioMark, Event, Phase, Status};
 
 /// Capacity for slow subscribers before dropping oldest events.
 pub const BUS_CAPACITY: usize = 256;
@@ -69,7 +68,6 @@ struct Fields {
     build: Build,
     phase: Phase,
     models_ready: bool,
-    not_listening: Option<NotListening>,
     debug_audio: Option<DebugAudioMark>,
 }
 
@@ -78,10 +76,8 @@ pub struct DaemonState {
     fields: Mutex<Fields>,
     started: Instant,
     pub bus: EventBus,
-    /// Dictation live previews (draft text stripped before sending).
+    /// Dictation live views (never touches the general event bus).
     dictation_live: broadcast::Sender<String>,
-    /// Composer channel (receives finished `Draft` words; held by the desktop shell).
-    dictation_composer: broadcast::Sender<String>,
     provider: RwLock<Option<StatusProvider>>,
 }
 
@@ -107,13 +103,11 @@ impl DaemonState {
                 build,
                 phase: Phase::Starting,
                 models_ready: false,
-                not_listening: None,
                 debug_audio: None,
             }),
             started: Instant::now(),
             bus: EventBus::default(),
             dictation_live: broadcast::channel(64).0,
-            dictation_composer: broadcast::channel(64).0,
             provider: RwLock::new(None),
         }
     }
@@ -146,7 +140,6 @@ impl DaemonState {
             phase: f.phase,
             models_ready: f.models_ready,
             uptime_secs: (self.started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
-            not_listening: f.not_listening.clone(),
             debug_audio: f.debug_audio.clone(),
         }
     }
@@ -187,21 +180,6 @@ impl DaemonState {
         self.publish_status();
     }
 
-    pub fn not_listening(&self) -> Option<NotListening> {
-        self.lock().not_listening.clone()
-    }
-
-    pub fn set_not_listening(&self, state: Option<NotListening>) {
-        {
-            let mut f = self.lock();
-            if f.not_listening == state {
-                return;
-            }
-            f.not_listening = state;
-        }
-        self.publish_status();
-    }
-
     pub fn debug_audio(&self) -> Option<DebugAudioMark> {
         self.lock().debug_audio.clone()
     }
@@ -225,40 +203,18 @@ impl DaemonState {
         });
     }
 
-    /// Publish a live dictation view: preview subscribers never receive finished `Draft`
-    /// text; only the composer subscriber (`X-Ghost-Composer: 1`) receives it, and nothing
-    /// ever touches the general event bus.
+    /// Publish a live dictation view on the dedicated `dictation_live` channel.
+    /// Never touches the general event bus.
     pub fn publish_dictation(&self, view: &crate::dictation::DictationLiveView) {
-        let preview = self.dictation_live.receiver_count() > 0;
-        let composer = self.has_dictation_composer();
-        if !preview && !composer {
+        if self.dictation_live.receiver_count() == 0 {
             return;
         }
-        let mut payload = serde_json::json!({ "type": "dictation", "dictation": view });
-        let words = payload.to_string();
-        if preview {
-            let event = if view.scene == crate::dictation::DictationScene::Draft
-                || view.copy_to_clipboard
-            {
-                payload["dictation"]["text"] = serde_json::Value::Null;
-                payload["dictation"]["copy_to_clipboard"] = serde_json::Value::Bool(false);
-                payload.to_string()
-            } else {
-                words.clone()
-            };
-            let _ = self.dictation_live.send(event);
-        }
-        if composer {
-            let _ = self.dictation_composer.send(words);
-        }
+        let payload = serde_json::json!({ "type": "dictation", "dictation": view });
+        let _ = self.dictation_live.send(payload.to_string());
     }
 
-    pub fn has_dictation_composer(&self) -> bool {
-        self.dictation_composer.receiver_count() > 0
-    }
-
-    pub fn dictation_composer(&self) -> broadcast::Receiver<String> {
-        self.dictation_composer.subscribe()
+    pub fn has_dictation_live(&self) -> bool {
+        self.dictation_live.receiver_count() > 0
     }
 
     pub fn dictation_live(&self) -> broadcast::Receiver<String> {

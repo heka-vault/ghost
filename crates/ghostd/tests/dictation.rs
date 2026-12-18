@@ -1,10 +1,9 @@
-//! ADR 0077 end to end: `ghostd run` over a temp folder, dictations through the control
+//! Privacy end to end: `ghostd run` over a temp folder, dictations through the control
 //! socket with a fake microphone that plays a marked pattern and a recognizer that reads a
 //! marked sentence, then a search for both everywhere Ghost could have put them: every file
-//! under the temp folder, every logged line, every event on the bus, every answer the
-//! control API gave, every notification, and the preview channel (`/events`). The ONLY place
-//! the dictated words may appear is the composer channel (`X-Ghost-Composer: 1`) as the
-//! private draft.
+//! under the temp folder (when `history_retention == off`), every logged line, every event on
+//! the general event bus, every answer the control API gave, and every notification. The ONLY
+//! place the dictated words may appear is the dedicated `dictation_live` channel.
 //!
 //! Its own test binary: the log capture is the process's global subscriber.
 
@@ -77,11 +76,11 @@ fn drain(rx: &mut broadcast::Receiver<String>) -> Vec<Value> {
     }
 }
 
-fn drafts(events: &[Value]) -> Vec<String> {
+fn clipboard_deliveries(events: &[Value]) -> Vec<String> {
     events
         .iter()
         .map(|e| &e["dictation"])
-        .filter(|v| v["scene"] == "draft")
+        .filter(|v| v["scene"] == "clipboard" && v["copy_to_clipboard"] == true)
         .filter_map(|v| v["text"].as_str().map(str::to_owned))
         .collect()
 }
@@ -152,14 +151,8 @@ async fn start(client: &GhostClient, answers: &mut Vec<Value>) {
     answers.push(v);
 }
 
-async fn refused(client: &GhostClient, verb: &str, answers: &mut Vec<Value>) -> Value {
-    let v = client.dictation(Some(verb)).await.unwrap();
-    answers.push(v.clone());
-    v
-}
-
 #[tokio::test]
-async fn dictated_words_reach_only_the_composer() {
+async fn dictated_words_never_leak_to_disk_logs_bus_api_or_notifications() {
     let logs = LogLines::default();
     {
         let lines = logs.clone();
@@ -261,12 +254,10 @@ async fn dictated_words_reach_only_the_composer() {
         })
     };
 
-    let mut composer = daemon.state.dictation_composer();
-    let mut preview = daemon.state.dictation_live();
-    let mut previewed: Vec<Value> = Vec::new();
+    let mut live = daemon.state.dictation_live();
     let mut answers = Vec::new();
 
-    // 1. A read cancelled while running: nothing reaches the composer.
+    // 1. A read cancelled while running: nothing finishes or copies to clipboard.
     mode.store(1, Ordering::SeqCst);
     start(&client, &mut answers).await;
     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -290,49 +281,20 @@ async fn dictated_words_reach_only_the_composer() {
     let late = stopping.await.unwrap();
     assert_eq!(late["result"]["outcome"], "cancelled", "{late}");
     answers.extend([cancelled, late]);
-    let got = drain(&mut composer);
-    assert!(drafts(&got).is_empty(), "a cancelled read kept a draft");
-
-    // 2. Listening turned off while recording: dropped, nothing read.
-    mode.store(0, Ordering::SeqCst);
-    start(&client, &mut answers).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    client.set_listening(false, None).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while client.dictation(None).await.unwrap()["state"] != "idle" {
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let v = client.dictation(None).await.unwrap();
-    assert_eq!(v["result"]["reason"], "listening_turned_off", "{v}");
-    answers.push(v);
-    client.set_listening(true, None).await.unwrap();
-    assert!(drafts(&drain(&mut composer)).is_empty());
-
-    // 3. No desktop to hold the draft: refused before microphone opens.
-    drop(composer);
-    assert!(!daemon.state.has_dictation_composer());
-    let v = refused(&client, "start", &mut answers).await;
-    assert_eq!(v["state"], "idle", "{v}");
-    assert_eq!(v["result"]["outcome"], "refused", "{v}");
-    assert_eq!(v["result"]["reason"], "no_desktop", "{v}");
+    let got = drain(&mut live);
     assert!(
-        shown
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| s == "Open Ghost to take a note. No draft was kept."),
-        "refusal notification missing"
+        clipboard_deliveries(&got).is_empty(),
+        "a cancelled read delivered text"
     );
 
-    // 4. The dictation that lands: private draft in composer only.
-    let mut composer = daemon.state.dictation_composer();
+    // 2. A completed dictation (no portal typer available -> falls back to clipboard):
+    //    words arrive on dictation_live only, never disk/logs/bus/API/notifications.
     mode.store(0, Ordering::SeqCst);
     start(&client, &mut answers).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let stopped = client.dictation(Some("stop")).await.unwrap();
-    assert_eq!(stopped["result"]["outcome"], "draft", "{stopped}");
+    assert_eq!(stopped["result"]["outcome"], "on_clipboard", "{stopped}");
+    assert_eq!(stopped["result"]["clipboard"], json!(true), "{stopped}");
     assert_eq!(
         stopped["result"]["chars"],
         json!(CLEANED.len()),
@@ -340,15 +302,14 @@ async fn dictated_words_reach_only_the_composer() {
     );
     answers.push(stopped);
 
-    let got = drain(&mut composer);
-    assert_eq!(drafts(&got), vec![CLEANED.to_string()]);
-    previewed.extend(drain(&mut preview));
+    let got = drain(&mut live);
+    assert_eq!(clipboard_deliveries(&got), vec![CLEANED.to_string()]);
 
     let _ = stop_tx.send(());
     run.await.unwrap().unwrap();
     collecting.abort();
 
-    // Verify ZERO leaks in disk files, logs, bus, API responses, notifications, or preview drafts.
+    // Verify ZERO leaks in disk files, logs, bus, API responses, or notifications.
     let disk_hits = scan_dir(tmp.path());
     assert!(disk_hits.is_empty(), "leaked on disk: {disk_hits:?}");
 
@@ -363,13 +324,5 @@ async fn dictated_words_reach_only_the_composer() {
     }
     for n in shown.0.lock().unwrap().iter() {
         assert!(!has_words(n), "leaked in notification: {n}");
-    }
-    for p in &previewed {
-        if p["dictation"]["scene"] == "draft" {
-            assert!(
-                p["dictation"]["text"].is_null(),
-                "leaked final draft to preview subscriber: {p}"
-            );
-        }
     }
 }

@@ -22,7 +22,6 @@ describe("GhostClient", () => {
       phase: "passive",
       models_ready: true,
       uptime_secs: 4.2,
-      not_listening: null,
       debug_audio: null,
     };
     const client = mockClient((url) => {
@@ -50,7 +49,6 @@ describe("GhostClient", () => {
         level: 0.4,
         text: "hello",
         sentence: null,
-        into: "cursor",
         key: true,
         seconds: 1.2,
         limit_secs: 600,
@@ -66,7 +64,6 @@ describe("GhostClient", () => {
         phase: "passive",
         models_ready: false,
         uptime_secs: 0,
-        not_listening: null,
         debug_audio: null,
       }),
     ).toBe(false);

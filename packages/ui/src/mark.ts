@@ -320,14 +320,17 @@ export function monoSvg(px: number, color = "currentColor"): string {
   return svg(px, `<g transform="translate(50 51) scale(${n(k)}) translate(-12 ${-MID})"><path d="${wispPath({ mitts: L.mitts, small: L.smallEyes })}" fill="${color}"/></g>`);
 }
 
+/** The 3 tray icon states matching the floating dictation bubble. */
+export type TrayState = "rest" | "listening" | "writing";
+
 /**
- * The tray: one colour at rest (the cool ink, with a thin dark edge so it holds on a light
- * panel as on GNOME's dark one), the state's colour in a session, grey with the red stroke when
- * not listening. No tile and no light: a tray icon is a glyph among glyphs.
+ * The tray: cool ink at rest (with a thin dark edge so it holds on light and dark panels),
+ * green while recording dictation (`listening`), and violet while transcribing/tidying/typing
+ * (`writing`). No tile and no light: a tray icon is a glyph among glyphs.
  */
-export function traySvg(px: number, state: MarkState | "rest" = "rest"): string {
+export function traySvg(px: number, state: TrayState = "rest"): string {
   const L = ladder(px);
-  const fill = state === "rest" ? INK : state === "off" ? OFF_LIGHT : MARK_STATES[state].tint;
+  const fill = state === "rest" ? INK : state === "listening" ? MARK_STATES.listening.tint : MARK_STATES.reaching.tint;
   const h = 84;
   const k = h / FIG_H;
   const edge = n(((100 / px) * 2.2) / k);
@@ -335,8 +338,7 @@ export function traySvg(px: number, state: MarkState | "rest" = "rest"): string 
   const inner =
     `<g transform="translate(50 51) scale(${n(k)}) translate(-12 ${-MID})">` +
     `<path d="${d}" fill="none" stroke="${NIGHT}" stroke-opacity="0.9" stroke-width="${edge}" stroke-linejoin="round"/>` +
-    `<path d="${d}" fill="${fill}" opacity="${state === "off" ? 0.85 : 1}"/></g>` +
-    (state === "off" ? offStrike(px) : "");
+    `<path d="${d}" fill="${fill}"/></g>`;
   return svg(px, inner);
 }
 
@@ -414,9 +416,9 @@ export function desktopIconFiles(): MarkFile[] {
   ];
 }
 
-/** The tray's icons, by state (shell's tray.rs embeds them). */
+/** The tray's 3 dictation icons (shell's tray.rs embeds them). */
 export function trayIconFiles(px = 32): MarkFile[] {
-  const states: (MarkState | "rest")[] = ["rest", "listening", "reaching", "speaking", "waiting", "off"];
+  const states: TrayState[] = ["rest", "listening", "writing"];
   return states.map((s) => ({ name: `tray-${s}.png`, px, svg: traySvg(px, s) }));
 }
 

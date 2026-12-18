@@ -1,12 +1,11 @@
 /** Formatting helpers shared by Ghost's desktop app and floating bubble. */
 import type { Build, Status } from "@ghost/client-ts";
 
-export type GhostPhase = "offline" | "starting" | "ready" | "recording" | "off";
+export type GhostPhase = "offline" | "starting" | "ready" | "recording";
 export type Tone = "neutral" | "muted" | "ok" | "accent" | "warn" | "bad";
 
 export function phaseOf(status: Status | null, connected: boolean): GhostPhase {
   if (!connected || !status) return "offline";
-  if (status.not_listening) return "off";
   if (status.phase === "recording") return "recording";
   if (status.phase === "starting" || !status.models_ready) return "starting";
   return "ready";
@@ -20,8 +19,6 @@ export function phaseText(phase: GhostPhase): string {
       return "Loading models";
     case "recording":
       return "Dictating";
-    case "off":
-      return "Listening paused";
     case "ready":
       return "Ready";
   }

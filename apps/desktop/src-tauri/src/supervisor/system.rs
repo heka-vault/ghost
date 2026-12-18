@@ -331,7 +331,7 @@ mod tests {
         })
     }
 
-    const STATUS: &str = r#"{"phase":"starting","models_ready":false,"uptime_secs":1.5,"version":"2026.10.0","build":{"kind":"dev","dirty":false},"not_listening":null,"debug_audio":null}"#;
+    const STATUS: &str = r#"{"phase":"starting","models_ready":false,"uptime_secs":1.5,"version":"2026.10.0","build":{"kind":"dev","dirty":false},"debug_audio":null}"#;
 
     #[test]
     fn probe_adopts_a_daemon_that_answers_status_and_refuses_a_stale_socket_or_a_foreign_listener()

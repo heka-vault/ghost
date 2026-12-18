@@ -7,7 +7,7 @@
 
 mod autostart;
 mod bridge;
-mod draft;
+mod clipboard;
 pub mod floating;
 mod ghostd_command;
 mod reports;
@@ -132,7 +132,7 @@ pub fn run() {
     // ADR 0067: the shell's panics, the window's errors, the daemon's start and exits.
     reports::start(ghost_reports::Component::Shell);
     // Construct the main webview hidden so even the first frame at login
-    // cannot steal the keyboard. The draft is the tray's (`draft.rs`), not the window's.
+    // cannot steal the keyboard.
     let mut ctx = context();
     for window in &mut ctx.config_mut().app.windows {
         window.visible = false;
@@ -161,21 +161,16 @@ pub fn run() {
             handle: Mutex::new(None),
             last: Mutex::new(None),
         })
-        // The one unsent draft, held by the tray's process (`draft.rs`), in memory only.
-        .manage(draft::Drafts::default())
+        // Latest finished dictation text held in memory for `Copy last dictation`.
+        .manage(clipboard::LastDictation::default())
         .invoke_handler(tauri::generate_handler![
             bridge::api_request,
             bridge::events_start,
-            draft::draft_get,
-            draft::draft_set,
-            draft::draft_discard,
-            draft::draft_copy,
-            draft::clipboard_copy,
+            clipboard::clipboard_copy,
             daemon_state,
             daemon_start,
             floating::floating_status,
             floating::floating_set,
-            floating::floating_first_meeting,
             updater::update_view,
             updater::update_check,
             updater::update_set_check,
@@ -191,8 +186,7 @@ pub fn run() {
         .setup(|app| {
             let floating = floating::setup(app.handle());
             tray::build(app, &floating.status())?;
-            draft::capability(app.handle())?;
-            // The draft's notes arrive whether or not a window has loaded.
+            // Keep /events connected even when the main window is hidden.
             bridge::spawn_events(app.handle(), &app.state::<bridge::EventsRunning>());
             if let Some(w) = app.get_webview_window("main") {
                 floating.main_active(w.is_focused().unwrap_or(false));
@@ -244,15 +238,7 @@ pub fn run() {
                         h.main_active(false);
                     }
                 }
-                // The draft's editor hides too, so an edit on its way is still written and its
-                // page is there when the tray opens it again. The draft itself is the tray's.
-                tauri::WindowEvent::CloseRequested { api, .. }
-                    if window.label() == draft::EDITOR =>
-                {
-                    let _ = window.hide();
-                    api.prevent_close();
-                }
-                // The floating room leaves a session to the window the operator is using.
+                // The floating surface tracks when the main window is focused.
                 tauri::WindowEvent::Focused(focused) if window.label() == "main" => {
                     if let Some(h) = host {
                         h.main_active(*focused);

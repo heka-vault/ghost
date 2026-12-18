@@ -56,7 +56,7 @@ pub fn clean(read: &str) -> Zeroizing<String> {
     sanitize(&glue(tokens))
 }
 
-/// The last step before delivery (typed, or a draft): CR, LF, tab, vertical tab, form feed, NEL and the
+/// The last step before delivery (typed or clipboard): CR, LF, tab, vertical tab, form feed, NEL and the
 /// Unicode line and paragraph separators become a space; NUL, ESC, DEL and every other
 /// control character, and the bidirectional controls that reorder what a terminal shows,
 /// go; runs of spaces become one, and the ends are trimmed. Nothing here can end a line, so

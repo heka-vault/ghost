@@ -88,13 +88,13 @@ async fn daemon_starts_serves_status_and_dictates_cleanly() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let _composer = daemon.state.dictation_composer();
+    let _live = daemon.state.dictation_live();
     let started = client.dictation(Some("start")).await.unwrap();
     assert_eq!(started["state"], "recording", "{started}");
     tokio::time::sleep(Duration::from_millis(120)).await;
     let stopped = client.dictation(Some("stop")).await.unwrap();
     assert_eq!(stopped["state"], "idle", "{stopped}");
-    assert_eq!(stopped["result"]["outcome"], "draft", "{stopped}");
+    assert_eq!(stopped["result"]["outcome"], "on_clipboard", "{stopped}");
 
     let _ = stop_tx.send(());
     run.await.unwrap().unwrap();

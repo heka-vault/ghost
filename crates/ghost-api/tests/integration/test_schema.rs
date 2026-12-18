@@ -32,7 +32,6 @@ fn openapi_contract_exposes_dictation_routes_and_events() {
     for p in [
         "/health",
         "/status",
-        "/listening",
         "/devices",
         "/settings",
         "/dictation",

@@ -11,9 +11,8 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ghost_api::dictation::{
-    AppStyleOverride, ClipboardMode, DeliveryKind, DictationInto, DictationOutcome,
-    DictationReason, DictationScene, DictationSnippet, HistoryRetention, PerAppStyles, StyleBucket,
-    TidySource,
+    AppStyleOverride, ClipboardMode, DeliveryKind, DictationOutcome, DictationReason,
+    DictationScene, DictationSnippet, HistoryRetention, PerAppStyles, StyleBucket, TidySource,
 };
 
 use super::focus::{Focus, FocusKind, Target};
@@ -42,7 +41,6 @@ impl Recognizer for FixedReader {
 
 struct P2Host {
     model: SharedRecognizer,
-    into: DictationInto,
     clipboard_mode: ClipboardMode,
     snippets: Vec<DictationSnippet>,
     styles: PerAppStyles,
@@ -65,9 +63,6 @@ impl Host for P2Host {
     }
     fn recognizer(&self) -> Option<SharedRecognizer> {
         Some(self.model.clone())
-    }
-    fn dictate_into(&self) -> DictationInto {
-        self.into
     }
     fn clipboard_mode(&self) -> ClipboardMode {
         self.clipboard_mode
@@ -260,7 +255,6 @@ async fn primary_shell_commit_inserts_utf8_and_records_input_method_history() {
     let history = HistoryStore::in_memory(HistoryRetention::Days7);
     let host = Arc::new(P2Host {
         model: Arc::new(Mutex::new(FixedReader("Café — naïve 🚀 sign off".into()))),
-        into: DictationInto::Cursor,
         clipboard_mode: ClipboardMode::OnFallback,
         snippets: vec![DictationSnippet {
             id: "s1".into(),
@@ -343,7 +337,6 @@ async fn electron_terminal_without_atspi_types_via_remotedesktop_and_guards_app_
     let history = HistoryStore::in_memory(HistoryRetention::Days7);
     let host = Arc::new(P2Host {
         model: Arc::new(Mutex::new(FixedReader("cargo test".into()))),
-        into: DictationInto::Cursor,
         clipboard_mode: ClipboardMode::OnFallback,
         snippets: Vec::new(),
         styles: PerAppStyles::default(),
@@ -371,7 +364,7 @@ async fn electron_terminal_without_atspi_types_via_remotedesktop_and_guards_app_
     );
 
     // 2. If focused app changes mid-dictation ("code.desktop" -> "slack.desktop"), refuse typing
-    //    and fall back to Draft + Clipboard!
+    //    and fall back to Clipboard!
     *shell.where_res.lock().unwrap() = Some(ShellWhere {
         app_id: Some("slack.desktop".into()),
         wm_class: Some("Slack".into()),
@@ -395,7 +388,7 @@ async fn electron_terminal_without_atspi_types_via_remotedesktop_and_guards_app_
     );
     let v2 = run_one(&d2, false).await;
     let r2 = v2.result.unwrap();
-    assert_eq!(r2.outcome, DictationOutcome::Draft);
+    assert_eq!(r2.outcome, DictationOutcome::OnClipboard);
     assert_eq!(r2.reason, Some(DictationReason::TypingFailed));
     assert!(r2.clipboard, "OnFallback copies to clipboard when moved");
     assert_eq!(typer2.tries.load(Ordering::SeqCst), 0);
@@ -418,7 +411,6 @@ async fn command_origin_delivers_to_cursor_even_headless() {
     });
     let host = Arc::new(P2Host {
         model: Arc::new(Mutex::new(FixedReader("ship phase two".into()))),
-        into: DictationInto::Cursor,
         clipboard_mode: ClipboardMode::OnFallback,
         snippets: Vec::new(),
         styles: PerAppStyles::default(),
@@ -466,7 +458,6 @@ async fn protected_password_and_pin_fields_never_type_copy_or_save_history() {
     let history = HistoryStore::in_memory(HistoryRetention::Days7);
     let host = Arc::new(P2Host {
         model: Arc::new(Mutex::new(FixedReader("my-secret-password".into()))),
-        into: DictationInto::Cursor,
         clipboard_mode: ClipboardMode::Always, // Even with Always, MUST NOT copy!
         snippets: Vec::new(),
         styles: PerAppStyles::default(),
@@ -592,7 +583,7 @@ async fn clipboard_modes_on_fallback_always_and_never() {
         (
             ClipboardMode::OnFallback,
             false,
-            DictationOutcome::Draft,
+            DictationOutcome::OnClipboard,
             true,
             DeliveryKind::Clipboard,
         ),
@@ -607,11 +598,11 @@ async fn clipboard_modes_on_fallback_always_and_never() {
         (
             ClipboardMode::Always,
             false,
-            DictationOutcome::Draft,
+            DictationOutcome::OnClipboard,
             true,
             DeliveryKind::Clipboard,
         ),
-        // Never: Typed -> no clipboard; Fallback -> draft only, no clipboard
+        // Never: Typed -> no clipboard; Fallback -> Stopped (NotOnClipboard), saved to History
         (
             ClipboardMode::Never,
             true,
@@ -622,16 +613,15 @@ async fn clipboard_modes_on_fallback_always_and_never() {
         (
             ClipboardMode::Never,
             false,
-            DictationOutcome::Draft,
+            DictationOutcome::NotOnClipboard,
             false,
-            DeliveryKind::Draft,
+            DeliveryKind::Failed,
         ),
     ] {
         let live = MockLive::new(true);
         let history = HistoryStore::in_memory(HistoryRetention::Days7);
         let host = Arc::new(P2Host {
             model: Arc::new(Mutex::new(FixedReader("hello world".into()))),
-            into: DictationInto::Cursor,
             clipboard_mode: mode,
             snippets: Vec::new(),
             styles: PerAppStyles::default(),
@@ -711,7 +701,6 @@ async fn per_app_styles_resolve_bucket_tidy_level_and_overrides() {
         let history = HistoryStore::in_memory(HistoryRetention::Days7);
         let host = Arc::new(P2Host {
             model: Arc::new(Mutex::new(FixedReader("hello world".into()))),
-            into: DictationInto::Cursor,
             clipboard_mode: ClipboardMode::OnFallback,
             snippets: Vec::new(),
             styles: styles.clone(),
