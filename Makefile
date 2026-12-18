@@ -59,7 +59,7 @@ endef
         wake say status check latency restore-volumes \
         lint fmt test deny typecheck contract web ci api-schema version release screenshots marks \
         nightly-install nightly-remove nightly-status \
-        deploy deploy-rollback deploy-status service-on service-off service-logs service-install \
+        deploy deploy-rollback deploy-status trial-ghostd trial-ghostd-rollback service-on service-off service-logs service-install \
         perf perf-micro perf-memory perf-soak perf-llm perf-providers perf-hear perf-turns perf-room record wake-eval record-takes wake-takes-eval wake-check-replay wake-dynamics \
         wake-train wake-detectors wake-use wake-rollback \
         bundle sidecars onnxruntime models
@@ -279,6 +279,53 @@ deploy-rollback: ## switch the service back to the build that ran before and res
 
 deploy-status: ## which build the service runs, and whether it is running
 	@scripts/deploy.sh status
+
+TRIAL_GHOSTD ?= $(HOME)/.local/bin/ghostd-trial
+trial-ghostd: ## fast non-LTO dev-opt build of ghostd installed to ~/.local/bin/ghostd-trial (SWAP=1 swaps into the ghostd user service)
+	@set -euo pipefail; \
+	wrapper="$${RUSTC_WRAPPER:-}"; \
+	if [[ -z "$$wrapper" ]] && command -v sccache >/dev/null 2>&1; then wrapper=sccache; fi; \
+	echo "trial-ghostd: building ghostd (--profile dev-opt$${wrapper:+, RUSTC_WRAPPER=$$wrapper})"; \
+	RUSTC_WRAPPER="$$wrapper" cargo build --profile dev-opt -p ghostd --bin ghostd; \
+	bin="$${CARGO_TARGET_DIR:-target}/dev-opt/ghostd"; \
+	install -D -m 755 "$$bin" "$(TRIAL_GHOSTD)"; \
+	sha=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown); \
+	echo "trial-ghostd: installed $(TRIAL_GHOSTD) ($$sha, $$(du -h "$(TRIAL_GHOSTD)" | cut -f1))"; \
+	if [[ "$${SWAP:-0}" == "1" ]]; then \
+	  if systemctl --user is-active --quiet ghostd 2>/dev/null; then \
+	    mkdir -p "$(HOME)/.config/systemd/user/ghostd.service.d"; \
+	    printf '# Written by make trial-ghostd SWAP=1\n[Service]\nExecStart=\nExecStart=%s run\nExecStopPost=\nExecStopPost=%s restore-volumes\n' \
+	      "$(TRIAL_GHOSTD)" "$(TRIAL_GHOSTD)" > "$(HOME)/.config/systemd/user/ghostd.service.d/90-trial.conf.tmp"; \
+	    mv -f "$(HOME)/.config/systemd/user/ghostd.service.d/90-trial.conf.tmp" "$(HOME)/.config/systemd/user/ghostd.service.d/90-trial.conf"; \
+	    systemctl --user daemon-reload && systemctl --user restart ghostd; \
+	    echo "trial-ghostd: active via systemd drop-in 90-trial.conf (rollback: make trial-ghostd-rollback)"; \
+	  else \
+	    echo "trial-ghostd: ghostd user service is not active; stop any running ghostd and run: $(TRIAL_GHOSTD) run"; \
+	  fi; \
+	else \
+	  echo "  run directly (the desktop app adopts a daemon already on the socket):"; \
+	  echo "    $(TRIAL_GHOSTD) run"; \
+	  echo "  or swap into an active ghostd user service:"; \
+	  echo "    make trial-ghostd SWAP=1"; \
+	  echo "  rollback:"; \
+	  echo "    make trial-ghostd-rollback"; \
+	fi
+
+trial-ghostd-rollback: ## remove the trial ghostd drop-in and binary, restoring the previous daemon
+	@set -euo pipefail; \
+	dropin="$(HOME)/.config/systemd/user/ghostd.service.d/90-trial.conf"; \
+	if [[ -e "$$dropin" ]]; then \
+	  rm -f "$$dropin"; \
+	  systemctl --user daemon-reload; \
+	  if systemctl --user is-enabled --quiet ghostd 2>/dev/null || systemctl --user is-active --quiet ghostd 2>/dev/null; then \
+	    systemctl --user restart ghostd; \
+	  fi; \
+	  echo "trial-ghostd: removed $$dropin and restarted ghostd"; \
+	else \
+	  echo "trial-ghostd: no $$dropin present"; \
+	fi; \
+	rm -f "$(TRIAL_GHOSTD)"; \
+	echo "trial-ghostd: removed $(TRIAL_GHOSTD) (if running interactively, restart Ghost from the tray or make service-on)"
 
 service-on: ## start the service now and at every login
 	@$(no_dev_daemon) systemctl --user enable --now ghostd && echo "ghostd service on"

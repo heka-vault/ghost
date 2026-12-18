@@ -473,7 +473,7 @@ dependencies = [
  "sha1",
  "sync_wrapper",
  "tokio",
- "tokio-tungstenite 0.29.0",
+ "tokio-tungstenite",
  "tower",
  "tower-layer",
  "tower-service",
@@ -2203,6 +2203,7 @@ dependencies = [
  "futures",
  "ghost-core",
  "ghost-llm",
+ "ghost-workspace-hack",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2215,7 +2216,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite 0.29.0",
+ "tokio-tungstenite",
  "toml 0.8.2",
  "tower",
  "tracing",
@@ -2233,6 +2234,7 @@ version = "2026.12.7"
 dependencies = [
  "anyhow",
  "futures",
+ "ghost-workspace-hack",
  "hound",
  "libspa",
  "pipewire",
@@ -2260,6 +2262,7 @@ dependencies = [
  "chrono-tz",
  "croner",
  "futures",
+ "ghost-workspace-hack",
  "hex",
  "hmac 0.12.1",
  "http",
@@ -2370,6 +2373,7 @@ dependencies = [
 name = "ghost-infer"
 version = "2026.12.7"
 dependencies = [
+ "ghost-workspace-hack",
  "hound",
  "ort",
  "realfft",
@@ -2390,6 +2394,7 @@ dependencies = [
  "axum",
  "futures",
  "ghost-core",
+ "ghost-workspace-hack",
  "rand 0.9.5",
  "reqwest 0.13.5",
  "serde",
@@ -2409,6 +2414,7 @@ name = "ghost-reports"
 version = "2026.12.7"
 dependencies = [
  "chrono",
+ "ghost-workspace-hack",
  "hex",
  "regex",
  "reqwest 0.13.5",
@@ -2431,6 +2437,7 @@ dependencies = [
  "axum",
  "bytes",
  "futures",
+ "ghost-workspace-hack",
  "hex",
  "libwebrtc",
  "opus",
@@ -2464,6 +2471,7 @@ dependencies = [
  "ghost-infer",
  "ghost-llm",
  "ghost-reports",
+ "ghost-workspace-hack",
  "hex",
  "hound",
  "indexmap 2.14.2",
@@ -2476,13 +2484,110 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite 0.29.0",
+ "tokio-tungstenite",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
  "wiremock",
  "zeroize",
+]
+
+[[package]]
+name = "ghost-workspace-hack"
+version = "2026.12.7"
+dependencies = [
+ "base64 0.23.1",
+ "bitflags 2.13.2",
+ "cc",
+ "chrono",
+ "concurrent-queue",
+ "crc32fast",
+ "crossbeam-utils",
+ "crypto-common 0.1.7",
+ "crypto-common 0.2.2",
+ "digest 0.10.7",
+ "digest 0.11.3",
+ "displaydoc",
+ "fastrand",
+ "flate2",
+ "foldhash",
+ "form_urlencoded",
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-lite",
+ "futures-sink",
+ "futures-util",
+ "getrandom 0.2.17",
+ "getrandom 0.4.3",
+ "hashbrown 0.17.1",
+ "heck 0.5.0",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "icu_properties",
+ "indexmap 2.14.2",
+ "libc",
+ "linux-raw-sys",
+ "log",
+ "memchr",
+ "nix",
+ "nom 7.1.3",
+ "nom 8.0.0",
+ "num-bigint",
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "percent-encoding",
+ "phf_shared 0.13.1",
+ "proc-macro2",
+ "rand_core 0.6.4",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest 0.13.5",
+ "rmcp",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "schemars 0.8.22",
+ "semver",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "serde_spanned 1.1.2",
+ "simd-adler32",
+ "slab",
+ "smallvec",
+ "stable_deref_trait",
+ "subtle",
+ "syn 2.0.119",
+ "syn 3.0.9",
+ "sync_wrapper",
+ "tauri-utils",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "toml 0.8.2",
+ "toml 1.1.8+spec-1.1.0",
+ "toml_datetime 1.1.2+spec-1.1.0",
+ "toml_parser",
+ "tower",
+ "tracing",
+ "tracing-core",
+ "tungstenite",
+ "typenum",
+ "url",
+ "uuid",
+ "winnow 1.0.4",
+ "zbus",
+ "zeroize",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -2506,6 +2611,7 @@ dependencies = [
  "ghost-reports",
  "ghost-rtc",
  "ghost-voice",
+ "ghost-workspace-hack",
  "hex",
  "hmac 0.12.1",
  "hyper",
@@ -2747,6 +2853,7 @@ dependencies = [
  "futures-util",
  "ghost-api",
  "ghost-reports",
+ "ghost-workspace-hack",
  "gtk",
  "http-body-util",
  "hyper",
@@ -2763,7 +2870,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
- "tokio-tungstenite 0.26.2",
+ "tokio-tungstenite",
  "x11",
  "zbus",
 ]
@@ -7118,18 +7225,6 @@ dependencies = [
 
 [[package]]
 name = "tokio-tungstenite"
-version = "0.26.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9daff607c6d2bf6c16fd681ccb7eecc83e4e2cdc1ca067ffaadfca5de7f084"
-dependencies = [
- "futures-util",
- "log",
- "tokio",
- "tungstenite 0.26.2",
-]
-
-[[package]]
-name = "tokio-tungstenite"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
@@ -7140,7 +7235,7 @@ dependencies = [
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",
- "tungstenite 0.29.0",
+ "tungstenite",
  "webpki-roots 0.26.11",
 ]
 
@@ -7404,23 +7499,6 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tungstenite"
-version = "0.26.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4793cb5e56680ecbb1d843515b23b6de9a75eb04b66643e256a396d43be33c13"
-dependencies = [
- "bytes",
- "data-encoding",
- "http",
- "httparse",
- "log",
- "rand 0.9.5",
- "sha1",
- "thiserror 2.0.21",
- "utf-8",
-]
-
-[[package]]
-name = "tungstenite"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
@@ -7539,12 +7617,6 @@ dependencies = [
  "serde",
  "url",
 ]
-
-[[package]]
-name = "utf-8"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
 
 [[package]]
 name = "utf8_iter"
