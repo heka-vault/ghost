@@ -57,8 +57,13 @@ step() {
 if [[ ! -f $root/clean.qcow2 ]]; then step create "$dir/vm" create; fi
 "$dir/vm" stop
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-if [[ ! -f $root/packages/ghost-desktop_${version}_amd64.deb ||
-      ! -f $root/packages/heka-ghost-desktop_${version}_amd64.deb ]]; then
+head_sha=$(git rev-parse HEAD)
+deb_fresh() {
+    local deb=$1
+    [[ -f "$deb" && -f "$deb.sha" && "$(cat "$deb.sha")" == "$head_sha" ]]
+}
+if ! deb_fresh "$root/packages/ghost-desktop_${version}_amd64.deb" ||
+   ! deb_fresh "$root/packages/heka-ghost-desktop_${version}_amd64.deb"; then
     step build "$dir/build"
 fi
 step synthesis "$dir/render"

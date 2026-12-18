@@ -67,6 +67,7 @@ unicode-normalization.workspace = true
 rustix = { workspace = true, features = ["termios", "process", "time"] }
 # Fresh, metadata-free crops for Jev's effect question (already in the lockfile).
 png = "0.18"
+ghost-workspace-hack.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

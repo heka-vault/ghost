@@ -16,6 +16,7 @@ serde_json.workspace = true
 ort.workspace = true
 realfft.workspace = true
 hound.workspace = true
+ghost-workspace-hack.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

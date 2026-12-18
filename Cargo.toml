@@ -12,6 +12,7 @@ authors = ["Eric Polerecky"]
 rust-version = "1.98"
 
 [workspace.dependencies]
+ghost-workspace-hack = { path = "crates/ghost-workspace-hack" }
 ghost-api = { path = "crates/ghost-api" }
 ghost-core = { path = "crates/ghost-core" }
 ghost-infer = { path = "crates/ghost-infer" }
@@ -114,3 +115,11 @@ iana-time-zone = "0.1"
 debug = 1 # line tables, so a panic in the journal has a location
 lto = "thin"
 codegen-units = 4
+
+[profile.dev-opt]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+debug = 0
+strip = "symbols"

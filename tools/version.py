@@ -53,6 +53,7 @@ CRATES = (
     "ghost-reports",
     "ghost-rtc",
     "ghost-voice",
+    "ghost-workspace-hack",
     "ghostd",
 )
 SHELL = "heka-ghost-desktop"

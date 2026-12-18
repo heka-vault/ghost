@@ -37,6 +37,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
 hyperlocal.workspace = true
+ghost-workspace-hack.workspace = true
 
 [dev-dependencies]
 # Log lines captured in a buffer: an imported token never reaches one (ADR 0068).
