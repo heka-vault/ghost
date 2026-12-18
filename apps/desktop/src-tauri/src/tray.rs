@@ -1,18 +1,10 @@
-//! The tray: Open Ghost, Wake, Stop listening, Start at login, Quit. Closing the window
-//! hides it; Quit in the tray is the one off switch (ADR 0038). Stop listening closes
-//! Ghost's microphone (ADR 0057): the item turns into Listen again, and the tray's icon
-//! is struck through in red, as a smart speaker's mic-off light, until it is turned back on.
-//! The icon is Ghost's mark as a one-colour glyph (docs/design-system.md, The mark; drawn by
-//! `packages/ui/src/mark.ts`, written by `make marks`): the cool ink at rest, the state's
-//! colour in a session (green listening, violet reaching, cyan speaking, amber for a yes), grey
-//! and struck through when not listening.
-//! Float over the desktop turns the floating room on and off (ADR 0059): the quick way to hide
-//! it, where a screen share can't be seen. During a share, Show Ghost in this share puts it in
-//! the share or takes it out, for that share only.
-//! Edit draft…, Copy draft and Discard draft… act on the one unsent draft the tray holds
-//! (`crate::draft`). Copy and Discard are usable only while it has words and no dictation
-//! records; copying is on that click only, and Discard draft… opens the editor to ask, with the
-//! words in view, never discarding from the menu itself.
+//! The dictation-focused system tray: Start/Finish dictation, Cancel dictation,
+//! Copy/Edit/Discard draft, Show dictation bubble, Open History, Settings,
+//! Stop listening / Listen again, Start at login, and Quit Ghost.
+//!
+//! Closing the window hides it; Quit in the tray is the one off switch (ADR 0038).
+//! Stop listening closes Ghost's microphone (ADR 0057): the item turns into Listen again,
+//! and the tray's icon is struck through in red until it is turned back on.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,14 +67,24 @@ pub struct ListenTray {
     icon: Mutex<Option<Look>>,
 }
 
-/// The floating surface's items, where the desktop has it: the floating room switch, the share's
-/// toggle, and the speech bubble switch.
-pub struct FloatTray(CheckMenuItem<Wry>, CheckMenuItem<Wry>, CheckMenuItem<Wry>);
+/// The dictation bubble switch in the tray.
+pub struct FloatTray(CheckMenuItem<Wry>);
 
 struct DictationTray {
-    finish: MenuItem<Wry>,
+    toggle: MenuItem<Wry>,
     cancel: MenuItem<Wry>,
-    shown: Mutex<(bool, bool)>,
+    shown: Mutex<(&'static str, bool, bool)>,
+}
+
+/// Label and enabled flags for the tray's primary dictation toggle and cancel items.
+fn dictation_state(scene: &str) -> (&'static str, bool, bool) {
+    if scene == "listening" {
+        ("Finish dictation", true, true)
+    } else if crate::draft::dictating(scene) {
+        ("Finish dictation", false, true)
+    } else {
+        ("Start dictation", true, false)
+    }
 }
 
 /// The draft's Copy and Discard (`crate::draft`): usable only while it holds words and no
@@ -111,39 +113,43 @@ pub fn show_dictation(app: &AppHandle, scene: &str) {
     let Some(tray) = app.try_state::<DictationTray>() else {
         return;
     };
-    let next = (scene == "listening", crate::draft::dictating(scene));
+    let next = dictation_state(scene);
     let mut shown = tray.shown.lock().unwrap_or_else(|e| e.into_inner());
     if *shown != next {
         *shown = next;
-        let _ = tray.finish.set_enabled(next.0);
-        let _ = tray.cancel.set_enabled(next.1);
+        let _ = tray.toggle.set_text(next.0);
+        let _ = tray.toggle.set_enabled(next.1);
+        let _ = tray.cancel.set_enabled(next.2);
+    }
+}
+
+fn open_route(app: &AppHandle, hash: &str) {
+    show_window(app);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval(format!("window.location.hash = '{hash}'"));
     }
 }
 
 pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Open Ghost", true, None::<&str>)?;
-    let settings = MenuItem::with_id(
-        app,
-        "dictation-settings",
-        "Dictation settings…",
-        true,
-        None::<&str>,
-    )?;
-    let finish = MenuItem::with_id(app, "finish", "Finish dictation", false, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "dictate", "Start dictation", true, None::<&str>)?;
     let cancel = MenuItem::with_id(app, "cancel", "Cancel dictation", false, None::<&str>)?;
-    let edit_draft = MenuItem::with_id(app, "edit-draft", "Edit draft…", true, None::<&str>)?;
+    let sep_draft = PredefinedMenuItem::separator(app)?;
     let copy_draft = MenuItem::with_id(app, "copy-draft", "Copy draft", false, None::<&str>)?;
+    let edit_draft = MenuItem::with_id(app, "edit-draft", "Edit draft…", true, None::<&str>)?;
     let discard_draft =
         MenuItem::with_id(app, "discard-draft", "Discard draft…", false, None::<&str>)?;
+    let sep_bubble = PredefinedMenuItem::separator(app)?;
     let bubble = CheckMenuItem::with_id(
         app,
         "bubble",
-        "Show speech bubble",
+        "Show dictation bubble",
         true,
         floating.settings.bubble,
         None::<&str>,
     )?;
-    let divider = PredefinedMenuItem::separator(app)?;
+    let history = MenuItem::with_id(app, "history", "Open History", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let sep_app = PredefinedMenuItem::separator(app)?;
     let listen = MenuItem::with_id(app, "listen", "Stop listening", true, None::<&str>)?;
     let login = CheckMenuItem::with_id(
         app,
@@ -154,51 +160,37 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Ghost", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let float = CheckMenuItem::with_id(
-        app,
-        "float",
-        "Float over the desktop",
-        true,
-        floating.settings.on,
-        None::<&str>,
-    )?;
-    let (share_on, share_checked) = share_item(floating);
-    let share = CheckMenuItem::with_id(
-        app,
-        "share",
-        "Show Ghost in this share",
-        share_on,
-        share_checked,
-        None::<&str>,
-    )?;
+
     let floats = !matches!(floating.support, crate::floating::Support::No { .. });
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> =
-        vec![&finish, &cancel, &edit_draft, &copy_draft, &discard_draft];
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![
+        &toggle,
+        &cancel,
+        &sep_draft,
+        &copy_draft,
+        &edit_draft,
+        &discard_draft,
+        &sep_bubble,
+    ];
     if floats {
         items.push(&bubble);
     }
     items.extend([
-        &settings as &dyn tauri::menu::IsMenuItem<Wry>,
-        &divider,
-        &show,
+        &history as &dyn tauri::menu::IsMenuItem<Wry>,
+        &settings,
+        &sep_app,
         &listen,
     ]);
-    if floats {
-        items.push(&float);
-        items.push(&share);
-    }
-    items.push(&sep);
     if autostart::managed() {
         items.push(&login);
     }
     items.push(&quit);
+
     let menu = Menu::with_items(app, &items)?;
-    app.manage(FloatTray(float.clone(), share.clone(), bubble.clone()));
+    app.manage(FloatTray(bubble.clone()));
     app.manage(DictationTray {
-        finish,
+        toggle,
         cancel,
-        shown: Mutex::new((false, false)),
+        shown: Mutex::new(("Start dictation", true, false)),
     });
     app.manage(DraftTray {
         copy: copy_draft,
@@ -217,16 +209,9 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
         .menu(&menu)
         .tooltip("Ghost")
         .on_menu_event(move |app, event| match event.id.as_ref() {
-            "show" => show_window(app),
-            "dictation-settings" => {
-                show_window(app);
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.eval("window.location.hash = '#/dictation'");
-                }
-            }
-            "finish" | "cancel" => {
-                let path = if event.id.as_ref() == "finish" {
-                    "/dictation/stop"
+            "dictate" | "cancel" => {
+                let path = if event.id.as_ref() == "dictate" {
+                    "/dictation/toggle"
                 } else {
                     "/dictation/cancel"
                 };
@@ -234,8 +219,8 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
                     let _ = api_request("POST".into(), path.into(), None).await;
                 });
             }
-            "edit-draft" => crate::draft::open_editor(app, crate::draft::Open::Edit),
             "copy-draft" => crate::draft::copy(app),
+            "edit-draft" => crate::draft::open_editor(app, crate::draft::Open::Edit),
             "discard-draft" => crate::draft::open_editor(app, crate::draft::Open::AskDiscard),
             "bubble" => {
                 if let Some(h) = app.try_state::<std::sync::Arc<crate::floating::Host>>() {
@@ -244,23 +229,13 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
                     let _ = h.set(s);
                 }
             }
+            "history" => open_route(app, "#/history"),
+            "settings" => open_route(app, "#/settings"),
             "listen" => {
-                // Off until turned back on; the window offers 30 minutes and an hour.
                 let body = format!("{{\"listening\":{}}}", NOT_LISTENING.load(Ordering::SeqCst));
                 tauri::async_runtime::spawn(async move {
                     let _ = api_request("PUT".into(), "/listening".into(), Some(body)).await;
                 });
-            }
-            "float" => {
-                let on = float.is_checked().unwrap_or(false);
-                if let Some(h) = app.try_state::<std::sync::Arc<crate::floating::Host>>() {
-                    h.set_on(on);
-                }
-            }
-            "share" => {
-                if let Some(h) = app.try_state::<std::sync::Arc<crate::floating::Host>>() {
-                    h.share_toggle();
-                }
             }
             "login" => {
                 let on = login.is_checked().unwrap_or(true);
@@ -329,26 +304,10 @@ fn show_look(app: &AppHandle, parts: &ListenTray) {
     }
 }
 
-/// The share's item: usable only while the floating room or speech bubble is on and a share is
-/// seen, checked while Ghost is in it.
-fn share_item(s: &crate::floating::Status) -> (bool, bool) {
-    let during =
-        s.settings.surface_enabled() && s.capture == crate::floating::capture::Capture::Yes;
-    (
-        during,
-        during && s.sharing == crate::floating::share::Sharing::Shown,
-    )
-}
-
-/// The floating room's switch moved (from Settings or here), or a share began or ended: the
-/// items follow it.
+/// The dictation bubble switch moved (from Settings or here): the tray check item follows it.
 pub fn show_floating(app: &AppHandle, s: &crate::floating::Status) {
     if let Some(item) = app.try_state::<FloatTray>() {
-        let _ = item.0.set_checked(s.settings.on);
-        let _ = item.2.set_checked(s.settings.bubble);
-        let (on, checked) = share_item(s);
-        let _ = item.1.set_enabled(on);
-        let _ = item.1.set_checked(checked);
+        let _ = item.0.set_checked(s.settings.bubble);
     }
 }
 
@@ -389,6 +348,24 @@ mod tests {
         assert_eq!(look(false, Some("speaking"), false), Look::Speaking);
         assert_eq!(look(false, Some("passive"), false), Look::Rest);
         assert_eq!(look(false, None, false), Look::Rest);
+    }
+
+    #[test]
+    fn dictation_toggle_and_cancel_items_follow_scene() {
+        assert_eq!(dictation_state(""), ("Start dictation", true, false));
+        assert_eq!(dictation_state("typed"), ("Start dictation", true, false));
+        assert_eq!(
+            dictation_state("starting"),
+            ("Finish dictation", false, true)
+        );
+        assert_eq!(
+            dictation_state("listening"),
+            ("Finish dictation", true, true)
+        );
+        assert_eq!(
+            dictation_state("writing"),
+            ("Finish dictation", false, true)
+        );
     }
 
     /// Pixel (x, y) of a tray icon, RGBA.

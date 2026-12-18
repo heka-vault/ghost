@@ -52,7 +52,14 @@ export function createDictationLive(): DictationLive {
       const text = discarded ? null : v.text ?? was?.text ?? null;
       view = { ...v, level: v.level != null ? level : (was?.level ?? null), text };
       if (v.level != null) for (const fn of levels) fn(level);
-      const changed = !was || was.scene !== v.scene || was.text !== text || was.sentence !== v.sentence || was.key !== v.key;
+      const changed =
+        !was ||
+        was.scene !== v.scene ||
+        was.text !== text ||
+        was.sentence !== v.sentence ||
+        was.key !== v.key ||
+        was.style_bucket !== v.style_bucket ||
+        was.app_id !== v.app_id;
       if (changed) for (const fn of subs) fn();
     },
     reset() {

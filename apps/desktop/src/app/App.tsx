@@ -2,7 +2,8 @@ import "./shell.css";
 
 import { ErrorBoundary } from "./ErrorBoundary";
 import { DraftSurface, draftSurface } from "./DraftSurface";
-import { DictationHome } from "../screens/DictationHome";
+import { Companion } from "../screens/Companion";
+import { ToastProvider } from "../ui";
 
 export function App() {
   if (draftSurface) {
@@ -14,7 +15,9 @@ export function App() {
   }
   return (
     <ErrorBoundary name="Ghost">
-      <DictationHome />
+      <ToastProvider>
+        <Companion />
+      </ToastProvider>
     </ErrorBoundary>
   );
 }
