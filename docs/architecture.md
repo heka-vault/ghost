@@ -26,9 +26,9 @@ flowchart LR
   Daemon <-->|"Unix socket API + /events WS"| Shell
 ```
 
-## Cargo Workspace (9 Members)
+## Cargo Workspace (8 Members)
 
-`Cargo.toml` defines a single workspace spanning the 8 daemon/library crates under `crates/`
+`Cargo.toml` defines a single workspace spanning the 7 daemon/library crates under `crates/`
 and the Tauri shell crate under `apps/desktop/src-tauri`:
 
 | Member | Path | Responsibility |
@@ -37,7 +37,6 @@ and the Tauri shell crate under `apps/desktop/src-tauri`:
 | `ghost-audio` | `crates/ghost-audio` | PipeWire capture (`capture.rs`), output playback (`playback.rs`), chime synthesis (`sounds.rs`), volume ducking (`duck.rs`), `eventfd` wakeup (`wake.rs`), and live-capture registry (`live.rs`). |
 | `ghost-infer` | `crates/ghost-infer` | Dynamic ONNX Runtime loader (`runtime.rs`, `session.rs`), Silero VAD (`silero.rs`, `loudness.rs`), and Parakeet TDT 0.6B v3 ASR (`parakeet.rs`, `mel.rs`, `parakeet_fbanks.rs`). |
 | `ghost-llm` | `crates/ghost-llm` | Minimal LLM clients used exclusively by optional dictation Tidy (Claude Code `stream-json` subprocess and OpenAI-compatible HTTP for OpenRouter/custom endpoints). |
-| `ghost-reports` | `crates/ghost-reports` | Scrubbed opt-out crash/error reporting for released builds only. |
 | `ghost-api` | `crates/ghost-api` | Axum Unix-socket HTTP + `/events` WebSocket control server, OpenAPI 3.1 exporter (`ghost-api-export`), and typed `GhostClient`. |
 | `ghostd` | `crates/ghostd` | Dictation daemon, `Dictation` coordinator, XDG GlobalShortcuts + RemoteDesktop portal clients, GNOME Shell helper client (`dictation::shell`), AT-SPI2 focus guard (`dictation::focus`), deterministic cleanup/snippets/per-app styles, optional Tidy reviewer, text-only History store, speech model fetcher, MPRIS media pause/resume, and CLI. |
 | `ghost-workspace-hack` | `crates/ghost-workspace-hack` | `cargo-hakari` unified dependency feature crate. |

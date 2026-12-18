@@ -1,5 +1,5 @@
 //! The dictation daemon: owns the Unix socket control API, Parakeet + Silero models,
-//! PipeWire audio devices, MPRIS media pause/resume, password vault, error reports,
+//! PipeWire audio devices, MPRIS media pause/resume, password vault,
 //! GlobalShortcuts / RemoteDesktop portal dictation, and clean shutdown.
 
 use std::collections::HashMap;
@@ -10,7 +10,6 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use ghost_api::deps::{Deps, DevicesPort};
 use ghost_api::models::{DebugAudioMark, DeviceInfo, Phase};
-use ghost_api::reports::{ReportTestView, ReportsPort, ReportsView};
 use ghost_api::state::DaemonState;
 use ghost_api::uninstall::UninstallPort;
 use ghost_core::connection::{CLAUDE_CODE, Target};
@@ -201,7 +200,6 @@ pub struct Daemon {
     dictation_history: OnceLock<Arc<HistoryStore>>,
     speech_models: OnceLock<Arc<SpeechModelsDesk>>,
     passwords: OnceLock<Arc<Passwords>>,
-    reports: OnceLock<Arc<ghost_reports::Reporter>>,
     pub environ: SharedEnviron,
     pub started_env: Arc<HashMap<String, String>>,
     pub inherited: SharedInherited,
@@ -242,7 +240,6 @@ impl Daemon {
             dictation_history: OnceLock::new(),
             speech_models: OnceLock::new(),
             passwords: OnceLock::new(),
-            reports: OnceLock::new(),
             environ: Arc::new(Mutex::new(live)),
             started_env: Arc::new(started_env),
             inherited: Arc::new(RwLock::new(inherited)),
@@ -408,9 +405,6 @@ impl Daemon {
         deps.started_env = self.started_env.clone();
         deps.inherited = Some(self.inherited.clone());
         deps.settings_path = Some(cfg.settings_path);
-        if let Some(r) = self.reports.get() {
-            deps.reports = Some(Arc::new(DaemonReports(r.clone())));
-        }
         deps.uninstall = Some(Arc::new(DaemonUninstall));
         Arc::new(deps)
     }
@@ -438,14 +432,6 @@ impl Daemon {
             let vault = crate::passwords::open_passwords(&cfg);
             self.attach_passwords(vault);
         }
-
-        // Start error reporter.
-        let env_snap = self.env();
-        let reporter = Arc::new(crate::reports::reporter(&cfg.data_dir, |k| {
-            env_snap.get(k).cloned()
-        }));
-        let _ = self.reports.set(reporter.clone());
-        crate::reports::start(reporter);
 
         // Start dictation portal key binding (and recover muted sink from any prior crash).
         let _ = self.dictation();
@@ -499,24 +485,6 @@ impl Daemon {
             .await
             .map_err(|e| anyhow::anyhow!("control API server failed: {e}"))?;
         Ok(())
-    }
-}
-
-struct DaemonReports(Arc<ghost_reports::Reporter>);
-
-#[async_trait::async_trait]
-impl ReportsPort for DaemonReports {
-    fn view(&self) -> ReportsView {
-        crate::reports::view(&self.0)
-    }
-
-    fn set(&self, on: bool) -> Result<ReportsView, String> {
-        self.0.set(on).map_err(|e| e.to_string())?;
-        Ok(crate::reports::view(&self.0))
-    }
-
-    async fn send_test(&self) -> ReportTestView {
-        crate::reports::send_test(&self.0).await
     }
 }
 

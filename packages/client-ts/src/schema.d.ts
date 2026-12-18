@@ -366,57 +366,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/reports": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Error reports */
-        get: operations["reports_view_reports_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/reports/choice": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Send error reports */
-        put: operations["reports_choice_reports_choice_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/reports/test": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Send a test error report */
-        post: operations["reports_test_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/settings": {
         parameters: {
             query?: never;
@@ -815,19 +764,6 @@ export interface components {
         HTTPValidationError: {
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** @description One report this install sent. */
-        KeptReportView: {
-            /** @description The request's body exactly as sent, the project's key shown as a placeholder. */
-            body: unknown;
-            /** @description `daemon`, `shell`, `floating` or `page`. */
-            component: string;
-            /** @description `panic`, `page`, `failure` or `test`. */
-            kind: string;
-            /** @description RFC 3339. */
-            sent_at: string;
-            /** @description The exception's type and message, as sent. */
-            title: string;
-        };
         /** @description One kind the person chooses. */
         LeftoverCategoryView: {
             /** @description `running`, `other-tools`, `speech-models`, `app-storage`, `data` or `vault`. */
@@ -921,39 +857,6 @@ export interface components {
          * @enum {string}
          */
         Phase: "starting" | "passive" | "recording" | "stopped";
-        ReportsChoice: {
-            /**
-             * @description Send error reports. Off sends nothing, keeps nothing waiting, and deletes the
-             *     install's id.
-             */
-            send: boolean;
-        };
-        ReportsView: {
-            /**
-             * @description This build can send error reports at all: a released build carries the project's
-             *     key; a build from the checkout does not.
-             */
-            available: boolean;
-            /** @description This install's random id while reports are on. */
-            install_id: string | null;
-            /** @description The last reports sent, newest first (at most 20). */
-            kept: components["schemas"]["KeptReportView"][];
-            /** @description Reports waiting to be sent. */
-            pending: number;
-            /** @description The operator's switch: on unless they turned it off. */
-            send: boolean;
-        };
-        /** @description A test report: what was sent, exactly, or why nothing was. */
-        ReportTestView: {
-            /** @description This build can send reports at all (a released build; a checkout's has no key). */
-            available: boolean;
-            /** @description The request's body exactly as sent, the project's key shown as a placeholder. */
-            body: unknown;
-            /** @description One sentence: what happened. */
-            message: string;
-            /** @description A report went. */
-            sent: boolean;
-        };
         /** @description Whether a secret is set (never its value). */
         SecretState: {
             set: boolean;
@@ -1127,7 +1030,6 @@ export type SchemaHistoryRetention = components['schemas']['HistoryRetention'];
 export type SchemaHistoryRetidyBody = components['schemas']['HistoryRetidyBody'];
 export type SchemaHistoryView = components['schemas']['HistoryView'];
 export type SchemaHttpValidationError = components['schemas']['HTTPValidationError'];
-export type SchemaKeptReportView = components['schemas']['KeptReportView'];
 export type SchemaLeftoverCategoryView = components['schemas']['LeftoverCategoryView'];
 export type SchemaLeftoverItemView = components['schemas']['LeftoverItemView'];
 export type SchemaLogEvent = components['schemas']['LogEvent'];
@@ -1137,9 +1039,6 @@ export type SchemaPasswordSet = components['schemas']['PasswordSet'];
 export type SchemaPasswordsView = components['schemas']['PasswordsView'];
 export type SchemaPerAppStyles = components['schemas']['PerAppStyles'];
 export type SchemaPhase = components['schemas']['Phase'];
-export type SchemaReportsChoice = components['schemas']['ReportsChoice'];
-export type SchemaReportsView = components['schemas']['ReportsView'];
-export type SchemaReportTestView = components['schemas']['ReportTestView'];
 export type SchemaSecretState = components['schemas']['SecretState'];
 export type SchemaSettingsResult = components['schemas']['SettingsResult'];
 export type SchemaSettingsUpdate = components['schemas']['SettingsUpdate'];
@@ -1758,79 +1657,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VaultUnlockView"];
-                };
-            };
-        };
-    };
-    reports_view_reports_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReportsView"];
-                };
-            };
-        };
-    };
-    reports_choice_reports_choice_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReportsChoice"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReportsView"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reports_test_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReportTestView"];
                 };
             };
         };

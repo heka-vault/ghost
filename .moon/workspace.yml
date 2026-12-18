@@ -7,7 +7,6 @@ projects:
   ghost-core: "crates/ghost-core"
   ghost-infer: "crates/ghost-infer"
   ghost-llm: "crates/ghost-llm"
-  ghost-reports: "crates/ghost-reports"
   ghost-workspace-hack: "crates/ghost-workspace-hack"
   ghostd: "crates/ghostd"
   heka-ghost-desktop: "apps/desktop/src-tauri"

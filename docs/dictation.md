@@ -120,8 +120,8 @@ cyan done), and delivery outcome.
 
 - Audio is processed locally with Silero VAD and Parakeet TDT 0.6B v3 via ONNX Runtime and is
   never written to disk.
-- Dictated text never appears in logs, API status responses, notifications, the general event
-  bus, or error reports.
+- Dictated text never appears in logs, API status responses, notifications, or the general event
+  bus. Ghost collects zero telemetry and sends zero error reports.
 - When History retention is set to **Off**, zero dictated words touch disk.
 - Protected password/PIN fields (`ATSPI_ROLE_PASSWORD_TEXT = 40` and GNOME Shell Clutter/IBus
   `PASSWORD`/`PIN`/`hidden-text`/`sensitive-data`) are never typed into, copied, or saved.

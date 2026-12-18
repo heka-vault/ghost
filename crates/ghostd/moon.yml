@@ -9,4 +9,3 @@ dependsOn:
   - "ghost-core"
   - "ghost-infer"
   - "ghost-llm"
-  - "ghost-reports"

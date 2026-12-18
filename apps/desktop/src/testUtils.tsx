@@ -12,7 +12,6 @@ import type {
   HistoryView,
   PasswordsView,
   PerAppStyles,
-  ReportsView,
   SnippetsView,
   SpeechModelsView,
   Status,
@@ -141,17 +140,6 @@ export function defaultPasswords(overrides: Partial<PasswordsView> = {}): Passwo
   };
 }
 
-export function defaultReports(overrides: Partial<ReportsView> = {}): ReportsView {
-  return {
-    available: true,
-    install_id: "inst-1",
-    kept: [],
-    pending: 0,
-    send: true,
-    ...overrides,
-  };
-}
-
 export function defaultUninstall(): UninstallView {
   return {
     install: "deb",
@@ -217,8 +205,6 @@ export interface MockClientHarness {
     setPassword: ReturnType<typeof vi.fn>;
     deletePassword: ReturnType<typeof vi.fn>;
     unlockPasswords: ReturnType<typeof vi.fn>;
-    reports: ReturnType<typeof vi.fn>;
-    setReports: ReturnType<typeof vi.fn>;
     uninstallView: ReturnType<typeof vi.fn>;
   };
 }
@@ -232,7 +218,6 @@ export function createMockClient(opts?: {
   styles?: PerAppStyles;
   devices?: DevicesView;
   passwords?: PasswordsView;
-  reports?: ReportsView;
 }): MockClientHarness {
   let keyState = opts?.keyView ?? defaultKeyView();
   let stylesState = opts?.styles ?? defaultStyles();
@@ -241,7 +226,6 @@ export function createMockClient(opts?: {
   let modelsState = opts?.models ?? defaultModels();
   let historyState = opts?.history ?? { entries: [], retention: "days7" as const };
   let passwordsState = opts?.passwords ?? defaultPasswords();
-  let reportsState = opts?.reports ?? defaultReports();
 
   const listeners = new Set<(e: GhostEvent | Status) => void>();
   const initialStatus = opts?.status ?? defaultStatus();
@@ -336,11 +320,6 @@ export function createMockClient(opts?: {
       return { name, set: false, restart_required: false };
     }),
     unlockPasswords: vi.fn(async () => ({ unlocked: true, vault: passwordsState.vault })),
-    reports: vi.fn(async () => reportsState),
-    setReports: vi.fn(async (send: boolean) => {
-      reportsState = { ...reportsState, send };
-      return reportsState;
-    }),
     uninstallView: vi.fn(async () => defaultUninstall()),
   };
 

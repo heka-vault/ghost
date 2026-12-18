@@ -14,7 +14,6 @@ pub mod error;
 pub mod models;
 pub mod openapi;
 pub mod passwords;
-pub mod reports;
 pub mod server;
 pub mod speech_models;
 pub mod state;

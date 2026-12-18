@@ -30,9 +30,6 @@ export type SpeechModelsView = Schemas["SpeechModelsView"];
 export type SpeechModelFile = Schemas["SpeechModelFile"];
 export type SpeechModelsFetch = Schemas["SpeechModelsFetch"];
 export type SpeechModelsFetchState = Schemas["SpeechModelsFetchState"];
-export type ReportsView = Schemas["ReportsView"];
-export type KeptReportView = Schemas["KeptReportView"];
-export type ReportTestView = Schemas["ReportTestView"];
 export type UninstallView = Schemas["UninstallView"];
 export type LeftoverCategoryView = Schemas["LeftoverCategoryView"];
 export type LeftoverItemView = Schemas["LeftoverItemView"];
@@ -211,16 +208,7 @@ export class GhostClient {
     return unwrap(this.api.POST("/passwords/unlock"));
   }
 
-  // --- error reports & uninstall -----------------------------------------------
-  reports() {
-    return unwrap(this.api.GET("/reports"));
-  }
-  setReports(send: boolean) {
-    return unwrap(this.api.PUT("/reports/choice", { body: { send } }));
-  }
-  testReport() {
-    return unwrap(this.api.POST("/reports/test"));
-  }
+  // --- uninstall ---------------------------------------------------------------
   uninstallView() {
     return unwrap(this.api.GET("/uninstall"));
   }

@@ -11,7 +11,6 @@ pub mod microphone;
 pub mod parent;
 pub mod passwords;
 pub mod players;
-pub mod reports;
 pub mod speech_models;
 pub mod uninstall;
 

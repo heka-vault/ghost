@@ -10,12 +10,10 @@ import { GhostClient } from "@ghost/client-ts";
 import { GhostProvider } from "@ghost/ui";
 import { createRoot } from "react-dom/client";
 
-import { installErrorReporting } from "../app/reportError";
 import { makeTransport } from "../transport";
 import { FloatingRoom } from "./Floating";
 
 async function boot() {
-  installErrorReporting("floating");
   const transport = await makeTransport();
   createRoot(document.getElementById("root")!).render(
     <GhostProvider client={new GhostClient(transport)}>

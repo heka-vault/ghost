@@ -20,8 +20,7 @@ in Ghost's encrypted vault, never in `settings.env`.
 ├── dictation.json            # Dictation settings, dictionary, snippets, per-app styles (0600)
 ├── dictation-history.json    # Searchable text-only dictation History when retention != off (0600)
 ├── passwords.vault           # AES-GCM encrypted secret vault (key stored in Secret Service keyring)
-├── passwords.vault.lock      # Vault lock file
-└── reports/                  # Scrubbed opt-out error reports (released builds only; 0600)
+└── passwords.vault.lock      # Vault lock file
 ```
 
 - Audio is **never** written to disk.

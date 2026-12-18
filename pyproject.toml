@@ -3,7 +3,7 @@
 # the ruff settings for every Python file in the repo, and the uv workspace of `tools/`.
 [project]
 name = "ghost"
-version = "2026.12.9"
+version = "2026.12.10"
 description = "Ghost: local dictation companion for Linux"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

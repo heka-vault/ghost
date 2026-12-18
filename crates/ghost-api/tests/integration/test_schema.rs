@@ -42,7 +42,6 @@ fn openapi_contract_exposes_dictation_routes_and_events() {
         "/dictation/key",
         "/speech-models",
         "/passwords",
-        "/reports",
         "/uninstall",
     ] {
         assert!(paths.contains(&p), "missing path {p}");

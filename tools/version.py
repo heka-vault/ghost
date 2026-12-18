@@ -43,7 +43,6 @@ CRATES = (
     "ghost-core",
     "ghost-infer",
     "ghost-llm",
-    "ghost-reports",
     "ghost-workspace-hack",
     "ghostd",
 )

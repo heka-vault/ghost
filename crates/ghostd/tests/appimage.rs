@@ -11,7 +11,6 @@
 //! Isolated from the operator: a cleared environment, a temp home and runtime folder, no
 //! session bus (so no keyring and no systemd), and no listener for outside tools.
 
-use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -31,8 +30,7 @@ fn ghostd_at(bin: &Path, home: &Path) -> Command {
             "DBUS_SESSION_BUS_ADDRESS",
             "unix:path=/nonexistent/ghost-test-bus",
         )
-        .env("GHOST_MCP_LISTEN", "")
-        .env("GHOST_REPORTS_URL", "http://127.0.0.1:9");
+        .env("GHOST_MCP_LISTEN", "");
     cmd
 }
 
@@ -142,76 +140,4 @@ fn the_app_tells_its_copy_of_ghostd_which_appimage_it_ran_from() {
     let alone = run(&["uninstall", "--dry-run", "--appimage", &image]);
     assert!(alone.contains("--appimage is the app's own"), "{alone}");
     assert!(!alone.contains(&format!("rm {image}")), "{alone}");
-}
-
-#[test]
-fn an_error_report_and_the_rest_of_ghost_agree_on_what_an_appimage_is() {
-    // `ghost_reports` cannot use `ghost_core`, so it keeps the rule in its own words; the
-    // two are held together here, case by case.
-    let cases: [(Option<&str>, Option<&str>, Option<&str>); 9] = [
-        (
-            Some(EDITOR_FILE),
-            Some(EDITOR_MOUNT),
-            Some("/usr/bin/ghostd"),
-        ),
-        (
-            Some(EDITOR_FILE),
-            Some(EDITOR_MOUNT),
-            Some("/home/p/ghost/target/debug/ghostd"),
-        ),
-        (
-            Some("/home/p/Ghost.AppImage"),
-            Some("/tmp/.mount_GhostAb12Cd"),
-            Some("/tmp/.mount_GhostAb12Cd/usr/bin/ghostd"),
-        ),
-        (
-            Some("/home/p/Ghost.AppImage"),
-            Some("/tmp/.mount_Ghost"),
-            Some("/tmp/.mount_GhostAb12Cd/usr/bin/ghostd"),
-        ),
-        (
-            Some("/home/p/Ghost.AppImage"),
-            None,
-            Some("/tmp/.mount_GhostAb12Cd/usr/bin/ghostd"),
-        ),
-        (
-            None,
-            Some("/tmp/.mount_GhostAb12Cd"),
-            Some("/tmp/.mount_GhostAb12Cd/usr/bin/ghostd"),
-        ),
-        (
-            Some(""),
-            Some("/tmp/.mount_GhostAb12Cd"),
-            Some("/tmp/.mount_GhostAb12Cd/usr/bin/ghostd"),
-        ),
-        (
-            Some("/home/p/Ghost.AppImage"),
-            Some("/"),
-            Some("/usr/bin/ghostd"),
-        ),
-        (
-            Some("/home/p/Ghost.AppImage"),
-            Some("/tmp/.mount_GhostAb12Cd"),
-            None,
-        ),
-    ];
-    for (file, dir, exe) in cases {
-        let env = |k: &str| -> Option<OsString> {
-            match k {
-                "APPIMAGE" => file.map(OsString::from),
-                "APPDIR" => dir.map(OsString::from),
-                _ => None,
-            }
-        };
-        let exe = exe.map(Path::new);
-        assert_eq!(
-            ghost_core::appimage::own("APPIMAGE", env, exe).is_some(),
-            ghost_reports::report::runs_from_appimage(
-                file.map(OsStr::new),
-                dir.map(OsStr::new),
-                exe
-            ),
-            "{file:?} {dir:?} {exe:?}"
-        );
-    }
 }
