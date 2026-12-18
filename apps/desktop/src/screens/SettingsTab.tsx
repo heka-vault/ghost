@@ -4,7 +4,7 @@
  *   - Microphone (device picker + live audio level meter while listening)
  *   - Tidy & Per-App Styles (provider off/subscription/openrouter, OpenRouter write-only vault key,
  *     default level slider, per-app style buckets + app_id overrides)
- *   - Privacy & App (history retention, Parakeet models, GNOME Shell helper tip, error reports,
+ *   - Privacy & App (history retention, Parakeet models, GNOME Shell helper tip,
  *     software updates, Run setup again, Uninstall)
  */
 import type {
@@ -15,7 +15,6 @@ import type {
   HistoryRetention,
   PasswordsView,
   PerAppStyles,
-  ReportsView,
   SpeechModelsView,
   StyleBucket,
   TidySource,
@@ -120,7 +119,6 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
   const [styles, setStyles] = useState<PerAppStyles>(DEFAULT_STYLES);
   const [models, setModels] = useState<SpeechModelsView | null>(null);
   const [passwords, setPasswords] = useState<PasswordsView | null>(null);
-  const [reports, setReports] = useState<ReportsView | null>(null);
   const [uninstall, setUninstall] = useState<UninstallView | null>(null);
   const [uninstallOpen, setUninstallOpen] = useState(false);
   const [selectedKinds, setSelectedKinds] = useState<Set<LeftoverKind>>(new Set());
@@ -140,7 +138,6 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
       client.dictationStyles(),
       client.speechModels(),
       client.passwords(),
-      client.reports(),
     ]);
     if (results[0].status === "fulfilled") {
       setKeyView(results[0].value);
@@ -150,7 +147,6 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
     if (results[2].status === "fulfilled") setStyles(results[2].value);
     if (results[3].status === "fulfilled") setModels(results[3].value);
     if (results[4].status === "fulfilled") setPasswords(results[4].value);
-    if (results[5].status === "fulfilled") setReports(results[5].value);
   }, [client, onKeyViewChange]);
 
   useEffect(() => {
@@ -288,18 +284,6 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
     try {
       await client.unlockPasswords();
       setPasswords(await client.passwords());
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleReportsToggle = async (send: boolean) => {
-    setBusy("reports");
-    setError(null);
-    try {
-      setReports(await client.setReports(send));
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -892,25 +876,6 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
               </p>
             </div>
           </div>
-
-          {reports && (
-            <div className="settings-row">
-              <div className="settings-row__info">
-                <div className="settings-row__title">Scrubbed error reports</div>
-                <p className="settings-row__help">
-                  Sends crash diagnostics only; dictated words and secrets are never included.
-                </p>
-              </div>
-              <div className="settings-row__control">
-                <Switch
-                  checked={reports.send}
-                  disabled={busy === "reports"}
-                  aria-label="Send scrubbed error reports"
-                  onChange={(send) => void handleReportsToggle(send)}
-                />
-              </div>
-            </div>
-          )}
 
           {updateView && (
             <div className="settings-row">

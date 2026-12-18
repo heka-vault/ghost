@@ -6,7 +6,7 @@ const REPO = "https://github.com/heka-vault/ghost";
 
 const text = `# Ghost
 
-> Ghost is a fast, 100% local dictation companion for Linux. Hold or tap one key in any application, speak naturally, and Ghost transcribes locally on your machine using Silero VAD and Parakeet TDT 0.6B v3 via ONNX Runtime, inserting text directly at your cursor. Open source, MIT.
+> Ghost is a fast, 100% local dictation companion for Linux. Hold or tap one key in any application, speak naturally, and Ghost transcribes locally on your machine using Silero VAD and Parakeet TDT 0.6B v3 via ONNX Runtime, inserting text directly at your cursor. Zero telemetry, zero error reporting, open source, MIT.
 
 ## Docs
 

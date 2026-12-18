@@ -579,11 +579,6 @@ impl SpeechModelsPort for SpeechModelsDesk {
                     }
                     Err(e) => {
                         warn!("speech models: {e}");
-                        if !stop.is_cancelled() {
-                            ghost_reports::failure(ghost_reports::Failure::new(
-                                ghost_reports::FailureKind::SpeechModelsDownload,
-                            ));
-                        }
                         s.state = SpeechModelsFetchState::Failed;
                         s.error = Some(e);
                         s.following = false;

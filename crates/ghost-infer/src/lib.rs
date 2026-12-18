@@ -36,7 +36,7 @@ pub enum InferError {
 }
 
 impl InferError {
-    /// The variant's name, for an error report (ADR 0067): Ghost's own word, never the text.
+    /// The variant's name: Ghost's own word, never the underlying message text.
     pub fn variant(&self) -> &'static str {
         match self {
             Self::Ort(_) => "Ort",

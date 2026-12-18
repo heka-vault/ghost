@@ -31,8 +31,7 @@ Say this in your own words, then ask whether to go ahead. Do nothing else until 
   stay completely off.
 - Text-only dictation History (never audio) is stored locally with `0600` permissions and
   configurable retention (including Off).
-- Released builds send scrubbed opt-out crash/error reports containing no words or audio; you
-  can turn this off in Settings.
+- Zero telemetry, zero analytics, and zero automatic crash or error reporting.
 - The download is ~180 MB (`.deb`) or ~240 MB (AppImage), plus ~2.5 GB once for Parakeet.
 - Installing the `.deb` needs their password once, typed by them in their own terminal.
 

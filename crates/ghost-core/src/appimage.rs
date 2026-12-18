@@ -5,14 +5,12 @@
 //! editor or terminal can itself be an AppImage (Cursor, T3 Code), so a `ghostd` run from a
 //! shell inside one, the .deb's or a checkout's, sees that program's two variables. Read as
 //! Ghost's own they made `ghostd uninstall` end with `rm` of the editor, pointed the echo
-//! canceller's `installed` link at it, said "appimage" in an error report and refused
-//! `ghostd mcp add --command` its bridge.
+//! canceller's `installed` link at it, and refused `ghostd mcp add --command` its bridge.
 //!
 //! The two are Ghost's only when the running binary is inside `$APPDIR`: true for a mounted
 //! AppImage and for `--appimage-extract-and-run`, and for nothing a parent left in the
 //! environment. Every reader of either variable goes through this module
-//! (`only_this_module_reads_the_appimages_variables`). `ghost_reports` sits beside this
-//! crate, not above it, and keeps the same rule in `report::runs_from_appimage`. A copy of
+//! (`only_this_module_reads_the_appimages_variables`). A copy of
 //! `ghostd` the app runs from outside its mount (`ghostd uninstall --after`) is told the
 //! file by the app (`--appimage`), since no environment can say it there.
 
@@ -246,8 +244,6 @@ mod tests {
             [
                 // This module: the one reader of the process's two variables.
                 "crates/ghost-core/src/appimage.rs",
-                // The same rule, for the crate that cannot use this one.
-                "crates/ghost-reports/src/report.rs",
                 // Tests that run the built ghostd with an editor's variables.
                 "crates/ghostd/tests/appimage.rs",
             ]

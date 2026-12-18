@@ -26,8 +26,7 @@ fn ghostd(home: &Path) -> Command {
             "DBUS_SESSION_BUS_ADDRESS",
             "unix:path=/nonexistent/ghost-test-bus",
         )
-        .env("GHOST_MCP_LISTEN", "")
-        .env("GHOST_REPORTS_URL", "http://127.0.0.1:9");
+        .env("GHOST_MCP_LISTEN", "");
     cmd
 }
 
@@ -89,7 +88,6 @@ fn every_file_the_daemon_writes_is_in_the_inventory_and_uninstall_takes_it_away(
         std::thread::sleep(Duration::from_millis(250));
     }
     let _ = ghostd(&home).arg("check").output().unwrap();
-    let _ = ghostd(&home).args(["reports", "off"]).output().unwrap();
     std::thread::sleep(Duration::from_secs(1));
     let _ = nix::sys::signal::kill(
         nix::unistd::Pid::from_raw(run.id() as i32),

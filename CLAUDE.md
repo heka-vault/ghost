@@ -9,13 +9,13 @@ Ghost focuses 100% on local dictation:
 - **Trigger & cancel**: Hold-or-tap global dictation hotkey via XDG GlobalShortcuts portal (`dictation::portal`, `dictation::key`), Escape cancel via a scoped GlobalShortcuts session (`dictation::desk::PortalEscape`), and CLI/API triggers (`ghostd dictate start|stop|toggle|cancel|status`).
 - **Delivery**: Direct Wayland UTF-8 commit via optional GNOME Shell helper (`dictation::shell`), direct keyboard typing via XDG RemoteDesktop portal (`dictation::typing`, restore token stored in the encrypted vault), clipboard fallback (`wl-copy` / `xclip` / `xsel` in `apps/desktop/src-tauri/src/clipboard.rs`), and searchable text-only History (`dictation::history`).
 - **Cleanup, Snippets & optional Tidy**: Deterministic filler/repeat/control-char cleanup (`dictation::cleanup`), deterministic voice snippets (`dictation::snippets`), personal dictionary (up to 200 terms), per-app style buckets (`dictation::styles`), and optional post-pass tidying (`dictation::review`) via Claude Code (`stream-json`) or OpenRouter/OpenAI-compatible HTTP (`ghost-llm`).
-- **Desktop integration**: Output sink muting + chime (`SinkMute`), MPRIS media pause/resume (`players.rs`), floating click-through dictation bubble (`apps/desktop/src/floating/`, `apps/desktop/src-tauri/src/floating/`), plain-text system tray with 3 live icon states (`rest`, `listening`, `writing`), encrypted Secret Service vault (`ghost-core::passwords`), scrubbed error reporting (`ghost-reports`), and complete local uninstall (`ghost-core::leftovers`, `ghostd::uninstall`).
+- **Desktop integration**: Output sink muting + chime (`SinkMute`), MPRIS media pause/resume (`players.rs`), floating click-through dictation bubble (`apps/desktop/src/floating/`, `apps/desktop/src-tauri/src/floating/`), plain-text system tray with 3 live icon states (`rest`, `listening`, `writing`), encrypted Secret Service vault (`ghost-core::passwords`), zero telemetry or error reporting, and complete local uninstall (`ghost-core::leftovers`, `ghostd::uninstall`).
 
 ## Privacy & Safety Invariants
 
-1. **Dictated words & audio stay private**: Audio is never written to disk; dictated text is never written to logs, API status responses, the general event bus, notifications, or error reports. When `history_retention == off`, zero dictated words ever touch disk. Keep `dictated_words_never_leak_to_disk_logs_bus_api_or_notifications` isolated in [crates/ghostd/tests/dictation.rs](crates/ghostd/tests/dictation.rs).
+1. **Dictated words & audio stay private**: Audio is never written to disk; dictated text is never written to logs, API status responses, the general event bus, or notifications. Ghost collects zero telemetry and sends zero error reports. When `history_retention == off`, zero dictated words ever touch disk. Keep `dictated_words_never_leak_to_disk_logs_bus_api_or_notifications` isolated in [crates/ghostd/tests/dictation.rs](crates/ghostd/tests/dictation.rs).
 2. **Protected field guard**: Password and PIN fields (via AT-SPI or GNOME Shell `sensitive` flag) are strictly refused — never typed into, never copied to clipboard, never saved to History.
-3. **Vault & redaction**: Secrets live in Ghost's encrypted vault (keyed in the desktop Secret Service keyring), never in plain config files or logs. Always redact secrets (`ghost_core::redact`) before emitting diagnostics or error reports.
+3. **Vault & redaction**: Secrets live in Ghost's encrypted vault (keyed in the desktop Secret Service keyring), never in plain config files or logs. Always redact secrets (`ghost_core::redact`) before emitting diagnostics.
 4. **No background data loss**: Dictation settings persist atomically (`0600` JSON) in `~/.local/share/ghost/dictation.json`. Uninstalling or upgrading `.deb` packages never deletes user data silently.
 
 ## Repository Layout
@@ -24,7 +24,6 @@ Ghost focuses 100% on local dictation:
 - `crates/ghost-infer` — ONNX Runtime loader, Silero VAD, Parakeet TDT 0.6B v3 ASR.
 - `crates/ghost-core` — Encrypted password vault, redaction, settings/env loading, leftovers inventory, AppImage & Claude Code detection.
 - `crates/ghost-llm` — Minimal LLM clients used by dictation Tidy (Claude Code `stream-json` & OpenAI-compatible HTTP).
-- `crates/ghost-reports` — Scrubbed opt-out error reporting.
 - `crates/ghost-api` — Unix socket control API (`axum`), OpenAPI export (`ghost-api-export`), and typed Rust client.
 - `crates/ghostd` — Dictation daemon, coordinator, portal/typing/shell/history/snippets/styles/cleanup/review pipeline, speech model fetcher, CLI.
 - `crates/ghost-workspace-hack` — `cargo-hakari` unified feature crate.

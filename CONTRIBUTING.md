@@ -19,8 +19,7 @@ you expected, and what happened, and include:
   sharing and trim anything you prefer not to paste.
 - **Terminal output** of `make dev` (or `journalctl --user -t ghostd`) around the failure.
 
-Development checkouts never send crash reports; released builds send scrubbed opt-out error
-reports only when enabled in **Settings › Privacy & App** ([docs/error-reports.md](docs/error-reports.md)).
+Ghost collects zero telemetry and never sends automatic crash or error reports.
 
 ## Changing Ghost
 

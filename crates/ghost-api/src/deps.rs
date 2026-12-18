@@ -10,7 +10,6 @@ use ghost_core::passwords::{Passwords, SharedEnviron};
 use crate::controller::Controller;
 use crate::dictation::{DictationHistoryPort, DictationKeyPort, DictationPort};
 use crate::models::DeviceInfo;
-use crate::reports::ReportsPort;
 use crate::speech_models::SpeechModelsPort;
 use crate::state::DaemonState;
 use crate::uninstall::UninstallPort;
@@ -37,7 +36,6 @@ pub struct Deps {
     pub dictation_key: Option<Arc<dyn DictationKeyPort>>,
     pub dictation_history: Option<Arc<dyn DictationHistoryPort>>,
     pub speech_models: Option<Arc<dyn SpeechModelsPort>>,
-    pub reports: Option<Arc<dyn ReportsPort>>,
     pub uninstall: Option<Arc<dyn UninstallPort>>,
     pub passwords: Option<Arc<Passwords>>,
     pub environ: Option<SharedEnviron>,
@@ -59,7 +57,6 @@ impl Deps {
             dictation_key: None,
             dictation_history: None,
             speech_models: None,
-            reports: None,
             uninstall: None,
             passwords: None,
             environ: None,

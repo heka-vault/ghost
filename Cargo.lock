@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-api"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-audio"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "futures",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-core"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-infer"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "ghost-workspace-hack",
  "hound",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-llm"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1819,27 +1819,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "ghost-reports"
-version = "2026.12.9"
-dependencies = [
- "chrono",
- "ghost-workspace-hack",
- "hex",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
- "wiremock",
-]
-
-[[package]]
 name = "ghost-workspace-hack"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "bitflags 2.13.2",
  "cc",
@@ -1907,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "ghostd"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1920,7 +1901,6 @@ dependencies = [
  "ghost-core",
  "ghost-infer",
  "ghost-llm",
- "ghost-reports",
  "ghost-workspace-hack",
  "hex",
  "hyper",
@@ -2141,11 +2121,10 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "heka-ghost-desktop"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "futures-util",
  "ghost-api",
- "ghost-reports",
  "ghost-workspace-hack",
  "gtk",
  "http-body-util",
@@ -4660,12 +4639,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1_smol"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
-
-[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5971,7 +5944,6 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
- "sha1_smol",
  "wasm-bindgen",
 ]
 

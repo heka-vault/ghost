@@ -5,7 +5,7 @@ resolver = "3"
 members = ["crates/*", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "2026.12.9"
+version = "2026.12.10"
 edition = "2024"
 license = "MIT"
 authors = ["Eric Polerecky"]
@@ -18,7 +18,6 @@ ghost-core = { path = "crates/ghost-core" }
 ghost-infer = { path = "crates/ghost-infer" }
 ghost-llm = { path = "crates/ghost-llm" }
 ghost-audio = { path = "crates/ghost-audio" }
-ghost-reports = { path = "crates/ghost-reports" }
 
 anyhow = "1"
 thiserror = "2"

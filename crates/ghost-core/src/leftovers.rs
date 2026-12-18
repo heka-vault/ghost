@@ -94,7 +94,7 @@ impl Category {
             }
             Category::Data => {
                 "Ghost's configuration folder (settings.env), dictation settings and custom \
-                 dictionary, debug audio log, and local error reports."
+                 dictionary, and debug audio log."
             }
             Category::Vault => "The password vault and its key in your login keyring.",
         }
@@ -380,13 +380,6 @@ pub fn inventory(p: &Places, look: &dyn Look) -> Vec<Item> {
         "debug-log",
         "Debug audio log, kept only while debug mode is on",
         vec![d.join("debug-audio.log")],
-        Removal::Paths,
-    ));
-    items.push(item(
-        Category::Data,
-        "error-reports",
-        "Local error reports and this install's random id",
-        vec![d.join("reports")],
         Removal::Paths,
     ));
     let mut rest = item(

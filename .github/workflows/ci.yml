@@ -111,15 +111,12 @@ jobs:
               - 'scripts/onnxruntime.sh'
               - 'scripts/models.sh'
               - 'scripts/distro-check.sh'
-              - 'scripts/posthog-cli.sh'
-              - 'tools/report_chunks.py'
               - 'tools/release_manifest.py'
               - 'Cargo.toml'
               - 'package.json'
 
   # Python repository tools under tools/ and scripts/: ruff over all Python files, plus
-  # pytest over the tools' tests (version sync, licences, release manifest, report chunks,
-  # and scripts/deploy.sh).
+  # pytest over the tools' tests (version sync, licences, release manifest, and scripts/deploy.sh).
   python:
     needs: changes
     if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.python == 'true')

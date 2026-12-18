@@ -10,7 +10,6 @@ mod bridge;
 mod clipboard;
 pub mod floating;
 mod ghostd_command;
-mod reports;
 mod supervisor;
 mod tray;
 mod uninstall;
@@ -68,7 +67,6 @@ fn start_supervisor(app: &tauri::AppHandle) -> Handle {
     let emitter = app.clone();
     let sup = Supervisor::new(system, adopt_only(), move |e| {
         eprintln!("ghost: daemon {e:?}");
-        reports::on_daemon_event(e);
         if let Some(d) = emitter.try_state::<Daemon>() {
             *d.last.lock().unwrap() = Some(e.clone());
         }
@@ -120,8 +118,6 @@ pub fn run() {
     if std::env::args().any(|a| a == floating::ARG) {
         #[cfg(target_os = "linux")]
         {
-            // ADR 0067: the floating room's own panics, and its page's errors.
-            reports::start(ghost_reports::Component::Floating);
             let mut ctx = context();
             // The surface has its own window and no main one.
             ctx.config_mut().app.windows.clear();
@@ -129,8 +125,6 @@ pub fn run() {
         }
         return;
     }
-    // ADR 0067: the shell's panics, the window's errors, the daemon's start and exits.
-    reports::start(ghost_reports::Component::Shell);
     // Construct the main webview hidden so even the first frame at login
     // cannot steal the keyboard.
     let mut ctx = context();
@@ -176,7 +170,6 @@ pub fn run() {
             updater::update_set_check,
             updater::update_install,
             updater::update_cancel,
-            reports::report_page_error,
             uninstall::remove_ghost,
             ghostd_command::ghostd_command_status,
             ghostd_command::ghostd_command_install,
@@ -201,8 +194,6 @@ pub fn run() {
                 tray::show_window(app.handle());
             }
             autostart::apply(app.handle());
-            // ADR 0067: which uploaded source map each page script belongs to.
-            reports::load_page_chunks(app.handle());
             app.manage(updater::Updater::new(app.handle()));
             updater::start(app.handle());
             let handle = start_supervisor(app.handle());

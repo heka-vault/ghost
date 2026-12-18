@@ -15,7 +15,6 @@ path = "src/main.rs"
 ghost-api.workspace = true
 ghost-core.workspace = true
 ghost-llm.workspace = true
-ghost-reports.workspace = true
 ghost-audio.workspace = true
 ghost-infer.workspace = true
 

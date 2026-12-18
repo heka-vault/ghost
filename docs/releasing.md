@@ -44,12 +44,11 @@ steps:
      packages run on Ubuntu 24.04, Ubuntu 26.04, and Debian 13).
    - Verifies minisign signatures against the public key in `tauri.conf.json`.
    - Installs and verifies the `.deb` inside clean `ubuntu:24.04`, `ubuntu:26.04`, and
-     `debian:13` containers (`ghostd version`, `ghostd check`, `ghostd reports status`, `ldd`,
+     `debian:13` containers (`ghostd version`, `ghostd check`, `ldd`,
      and non-destructive upgrade/remove checks).
    - Extracts and verifies the AppImage inside clean `archlinux:latest` and `fedora:latest`
      containers via `scripts/distro-check.sh`.
-   - Confirms zero `.map` source maps ship inside `dist/`, the `.deb`, or the AppImage, and
-     uploads page source maps to PostHog for readable stack traces on tags.
+   - Confirms zero `.map` source maps ship inside `dist/`, the `.deb`, or the AppImage.
    - Generates `latest.json` (`tools/release_manifest.py`) and publishes the `.deb`, AppImage,
      `.sig` files, and `latest.json` as a GitHub Release.
 
@@ -60,7 +59,7 @@ steps:
 ### Dry Run
 
 `gh workflow run release.yml --ref <branch>` runs the entire signed build and container
-verification workflow without publishing to GitHub Releases or uploading source maps, saving
+verification workflow without publishing to GitHub Releases, saving
 the bundle as a 14-day workflow artifact.
 
 ## Supported Distributions
@@ -94,9 +93,8 @@ Ghost ships as a single desktop bundle carrying both `heka-ghost-desktop` and `g
    - Writes `apps/desktop/src-tauri/resources/ghost-build.json` with build kind, commit SHA,
      dirty flag, and version.
    - Builds `ghostd` and copies it to `apps/desktop/src-tauri/binaries/ghostd-<target-triple>`.
-2. **Frontend build**: `pnpm --filter @ghost/desktop build` (or `build:release` for signed
-   releases, which emits hidden source maps, injects `chunkId` marks via `tools/report_chunks.py`,
-   and moves `.map` files outside `dist/`).
+2. **Frontend build**: `pnpm --filter @ghost/desktop build` (production builds emit zero `.map`
+   source maps).
 3. **Tauri bundler**: compiles `heka-ghost-desktop` and produces `.deb` and `.AppImage` bundles
    under `target/release/bundle/`.
 
@@ -130,21 +128,6 @@ To rotate the key:
    delete `<file>`, and cut the next release normally.
 
 Development builds from a git checkout never offer auto-updates.
-
-## Error reports
-
-Released builds compile in the write-only PostHog project token (`POSTHOG_PROJECT_TOKEN` passed
-as `GHOST_POSTHOG_PROJECT_TOKEN` in `release.yml`; see [docs/error-reports.md](error-reports.md)).
-CI builds and local checkouts omit it and have no network sender.
-
-| Secret / Variable | Purpose | Scope |
-|---|---|---|
-| `POSTHOG_PROJECT_TOKEN` (secret) | Write-only project token (`phc_…`) compiled into released `ghostd` and `heka-ghost-desktop` | Build step only |
-| `POSTHOG_PERSONAL_API_KEY` (secret) | Personal API key for uploading JS source maps on release tags (never compiled in) | Upload step on tags only |
-| `POSTHOG_PROJECT_ID` (variable) | Numeric PostHog project ID | Upload step on tags only |
-
-Source maps are uploaded by pinned `posthog-cli` (`scripts/posthog-cli.sh`, verified by SHA-256)
-under release `ghost-desktop` at Ghost's version.
 
 ## What Each Build Says It Is
 

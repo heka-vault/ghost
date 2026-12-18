@@ -6,14 +6,13 @@
 //! - `dictate [start|stop|toggle|cancel|status]`
 //! - `models [fetch|status]`        check or download Parakeet
 //! - `passwords [list|set|delete|unlock]`
-//! - `reports [on|off|status|test]`
 //! - `uninstall [flags]`
 //! - `check [--json]`
 //! - `command install`
 //! - `version`
 
 use std::io::IsTerminal;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use ghost_api::GhostClient;
 use ghostd::config::Config;
@@ -40,7 +39,6 @@ fn usage() {
          ghostd dictate [start|stop|toggle|cancel|status]\n  \
          ghostd models [status|fetch]\n  \
          ghostd passwords [list|set <NAME>|delete <NAME>|unlock]\n  \
-         ghostd reports [status|on|off|test]\n  \
          ghostd uninstall [--dry-run] [--all] [--keep-data] [--yes]\n  \
          ghostd check [--json]\n  \
          ghostd command install\n  \
@@ -148,14 +146,6 @@ async fn main() {
         "passwords" => {
             let mut out = std::io::stdout();
             ghostd::passwords::cli(&args[1..], &cfg, &mut out).await
-        }
-        "reports" => {
-            let env: std::collections::HashMap<String, String> = std::env::vars().collect();
-            let r = Arc::new(ghostd::reports::reporter(&cfg.data_dir, |k| {
-                env.get(k).cloned()
-            }));
-            let mut out = std::io::stdout();
-            ghostd::reports::cli(&args[1..], &r, &mut out).await
         }
         "uninstall" => ghostd::uninstall::cli(&args[1..]),
         "check" => {

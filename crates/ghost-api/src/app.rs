@@ -240,7 +240,6 @@ pub fn create_app(deps: SharedDeps) -> (axum::Router, utoipa::openapi::OpenApi) 
         .merge(crate::dictation::router())
         .merge(crate::speech_models::router())
         .merge(crate::passwords::router())
-        .merge(crate::reports::router())
         .merge(crate::uninstall::router())
         .split_for_parts();
 

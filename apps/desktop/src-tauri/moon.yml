@@ -5,7 +5,6 @@ tags: ["rust", "tauri"]
 
 dependsOn:
   - "ghost-api"
-  - "ghost-reports"
 
 fileGroups:
   sources:

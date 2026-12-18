@@ -99,7 +99,6 @@ client checks, vitest, frontend build, and Python tools tests.
 | [docs/dictation.md](docs/dictation.md) | Using dictation, hotkeys, GNOME Shell helper, Tidy, snippets, and privacy |
 | [docs/architecture.md](docs/architecture.md) | Crate layout, daemon lifecycle, delivery pipeline, and Tauri shell |
 | [docs/agent-setup.md](docs/agent-setup.md) | Step-by-step installation guide for coding agents |
-| [docs/error-reports.md](docs/error-reports.md) | Scrubbed opt-out crash reporting for released builds |
 | [docs/releasing.md](docs/releasing.md) | Versioning, bundles, updates, and cutting releases |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Reporting issues, local development, and pull request workflow |
 | [GLOSSARY.md](GLOSSARY.md) | Terminology used across the app and codebase |
@@ -123,7 +122,7 @@ default to No) or use **Settings › Privacy & App › Uninstall Ghost**.
   `~/.cache/heka-ghost-desktop`, `~/.local/state/ghost`, `$XDG_RUNTIME_DIR/ghost`.
 - Your data: `~/.config/ghost`, `~/.local/share/ghost/dictation.json`,
   `~/.local/share/ghost/dictation-history.json`, `~/.local/share/ghost/debug-audio.log`,
-  `~/.local/share/ghost/reports`, and the rest of `~/.local/share/ghost`.
+  and the rest of `~/.local/share/ghost`.
 - Your passwords: `~/.local/share/ghost/passwords.vault`,
   `~/.local/share/ghost/passwords.vault.lock`, and the keyring entry
   (`secret-tool clear application ghost ghost passwords-vault-key`).
