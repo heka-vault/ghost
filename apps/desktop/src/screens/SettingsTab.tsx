@@ -385,13 +385,18 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
               <div className="settings-row__title">
                 <span>Enable dictation key</span>
                 {keyView?.key && <Kbd>{keyView.key}</Kbd>}
+                {keyView?.on && keyView.state !== "ready" && (
+                  <Badge tone={statusBadge(keyView.state).tone} size="sm">
+                    {statusBadge(keyView.state).label}
+                  </Badge>
+                )}
               </div>
               <p className="settings-row__help">
                 Hold or tap one global key to start and stop local dictation in any app.
               </p>
             </div>
             <div className="settings-row__control">
-              {keyView?.on && (
+              {keyView?.on && keyView.state === "ready" && (
                 <Button
                   size="sm"
                   variant="secondary"
@@ -399,6 +404,16 @@ export function SettingsTab({ onRunSetup, onKeyViewChange }: SettingsTabProps) {
                   onClick={() => void runKeyAction("change-key", () => client.changeDictationKey())}
                 >
                   Change key
+                </Button>
+              )}
+              {keyView?.on && keyView.state !== "ready" && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={busy === "key"}
+                  onClick={() => void updateKey({ on: true })}
+                >
+                  Retry
                 </Button>
               )}
               <Switch

@@ -94,9 +94,9 @@ pub mod state {
     pub const READ_ONLY: u32 = 43;
 }
 
-/// AT-SPI's role numbers (`AtspiRole`).
+/// AT-SPI's role numbers (`AtspiRole` from `atspi-constants.h`: 39 is PANEL, 40 is PASSWORD_TEXT).
 pub mod role {
-    pub const PASSWORD_TEXT: u32 = 39;
+    pub const PASSWORD_TEXT: u32 = 40;
 }
 
 /// The interface a field must implement to be typed into.

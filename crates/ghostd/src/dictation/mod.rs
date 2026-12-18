@@ -2625,10 +2625,13 @@ impl DaemonHost {
         let device = d.cfg().output_device;
         let rt = tokio::runtime::Handle::current();
         Some(Box::new(move || {
-            let played = rt.block_on(tokio::time::timeout(
-                CHIME_MOST,
-                play(ghost_audio::chime(up), ghost_audio::CHIME_RATE, device),
-            ));
+            let played = rt.block_on(async {
+                tokio::time::timeout(
+                    CHIME_MOST,
+                    play(ghost_audio::chime(up), ghost_audio::CHIME_RATE, device),
+                )
+                .await
+            });
             match played {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!("dictation: a chime failed: {e}"),

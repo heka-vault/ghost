@@ -40,6 +40,7 @@ async fn daemon_starts_serves_status_and_dictates_cleanly() {
         sound_facts: Arc::new(|| None),
         play: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
         dictation_media: Some(Arc::new(|| Ok(Box::new(SteadyTone) as Box<dyn MediaIn>))),
+        dictation_shell: Some(Arc::new(ghostd::dictation::shell::NoShellInput)),
         load_models: Arc::new(move |_| {
             let stt: SharedRecognizer = Arc::new(Mutex::new(FixedRecognizer("hello world")));
             Ok(DictationModels {

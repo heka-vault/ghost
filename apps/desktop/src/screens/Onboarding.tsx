@@ -336,14 +336,16 @@ export function Onboarding({
                   </p>
                 </div>
                 <div className="settings-row__control">
-                  {!keyView?.on ? (
+                  {!keyView?.on || keyView.state !== "ready" ? (
                     <Button
                       variant="primary"
                       size="sm"
                       loading={busyAction === "key"}
                       onClick={handleEnableKey}
                     >
-                      Enable Dictation Key
+                      {keyView?.on && keyView.state !== "off"
+                        ? "Retry Dictation Key"
+                        : "Enable Dictation Key"}
                     </Button>
                   ) : (
                     <Button

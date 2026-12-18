@@ -423,7 +423,25 @@ impl KeyDesk {
         }
         if on {
             let me = self.clone();
-            tokio::spawn(async move { me.enable(false).await });
+            tokio::spawn(async move {
+                for delay in [
+                    Duration::ZERO,
+                    Duration::from_secs(2),
+                    Duration::from_secs(5),
+                    Duration::from_secs(10),
+                ] {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    if !me.choice().on {
+                        return;
+                    }
+                    me.enable(false).await;
+                    if lock(&me.status).state != DictationKeyState::Failed {
+                        return;
+                    }
+                }
+            });
         }
     }
 
@@ -851,15 +869,20 @@ impl KeyDesk {
         {
             d.dictation_history().set_retention(next_retention);
         }
-        match turned {
-            Some(true) => self.enable(true).await,
-            Some(false) => self.disable().await,
-            None => {}
+        let needs_enable =
+            body.on == Some(true) && (turned == Some(true) || self.bound.lock().await.is_none());
+        if needs_enable {
+            self.enable(true).await;
+        } else if turned == Some(false) {
+            self.disable().await;
         }
         self.view()
     }
 
-    pub async fn change(&self) -> DictationKeyView {
+    pub async fn change(self: &Arc<Self>) -> DictationKeyView {
+        if self.choice().on && self.bound.lock().await.is_none() {
+            self.enable(true).await;
+        }
         let configured = {
             let b = self.bound.lock().await;
             match b.as_ref() {
