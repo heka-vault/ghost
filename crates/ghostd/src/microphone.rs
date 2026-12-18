@@ -64,7 +64,7 @@ impl Node {
         )
     }
 
-    fn is_sink(&self) -> bool {
+    pub fn is_sink(&self) -> bool {
         self.class == "Audio/Sink" || self.class == "Audio/Duplex"
     }
 
@@ -888,21 +888,8 @@ impl Repairer for LiveRepairer {
         ghost_api::deps::unit_active(CANCELLER_UNIT)
     }
 
-    fn install_canceller(&self, infra_dir: &Path) -> Result<String, String> {
-        let (ok, detail) = tokio::runtime::Handle::current().block_on(ghost_api::echo_cancel::run(
-            infra_dir,
-            false,
-            ghost_api::echo_cancel::probe_sound_server(),
-        ));
-        if !ok {
-            return Err(detail);
-        }
-        // The installer waits for ghost.mic; a chip that needs none says so and installs
-        // nothing.
-        if detail.contains("no host echo canceller is needed") {
-            return Ok("no echo canceller is needed here".into());
-        }
-        Ok("set up the echo canceller".into())
+    fn install_canceller(&self, _infra_dir: &Path) -> Result<String, String> {
+        Err("host echo canceller installer is not included in dictation-only builds".into())
     }
 
     fn restart_canceller(&self) -> Result<(), String> {

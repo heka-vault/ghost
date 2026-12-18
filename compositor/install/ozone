@@ -1,2 +1,0 @@
-#!/bin/bash
-exec "$1" --ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 "${@:2}"

@@ -1,5 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Legacy Panel
-NotShowIn=GNOME;
-Exec=/usr/bin/legacy-panel

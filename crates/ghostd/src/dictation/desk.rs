@@ -43,7 +43,8 @@ use crate::daemon::{Daemon, lock};
 /// The setting's key in the store.
 pub const SETTING: &str = "dictation_key";
 /// Typing's restore token in the vault.
-pub use ghost_desktop_platform::portal::TYPING_TOKEN;
+/// Typing's restore token in the vault.
+pub const TYPING_TOKEN: &str = "GHOST_DICTATION_TYPING";
 /// The one-time note that the key exists (it leads to Settings › Sound).
 pub const INTRO_KEY: &str = "dictation:key";
 pub const INTRO: &str = "You can dictate by holding a key: Ghost types what you say where your \
@@ -246,20 +247,21 @@ pub fn tidy_target(
     }
 }
 
-/// Ghost's own model for the tidy: the fast one when set, else the main one; None when the
-/// connection isn't set up.
-fn ghost_target(
-    voice: &ghost_voice::config::VoiceSettings,
-    env: &HashMap<String, String>,
-) -> Option<Target> {
-    if !voice.llm_problems(Some(env)).is_empty() {
+/// Ghost's own model for the tidy when configured via `GHOST_LLM_*` in `env`.
+fn ghost_target(env: &HashMap<String, String>) -> Option<Target> {
+    let conn = ModelConnection::from_env(env);
+    let target = conn.target(env);
+    if target.model.is_empty() {
         return None;
     }
-    Some(
-        voice
-            .llm_fast_target(Some(env))
-            .unwrap_or_else(|| voice.llm_target(Some(env))),
-    )
+    if target.provider == CLAUDE_CODE
+        || !target.api_key.is_empty()
+        || matches!(target.provider.as_str(), "ollama" | "lmstudio")
+    {
+        Some(target)
+    } else {
+        None
+    }
 }
 
 /// The password that turns the tidy to OpenRouter (ADR 0078): the same one OpenRouter's
@@ -365,12 +367,8 @@ impl KeyDesk {
         })
     }
 
-    fn items(&self) -> Option<ghost_core::waiting::Items> {
-        let d = self.d.upgrade()?;
-        d.late
-            .store
-            .get()
-            .map(|s| ghost_core::waiting::Items::new(s.clone()))
+    fn choice_path(&self) -> Option<PathBuf> {
+        Some(self.d.upgrade()?.cfg().dictation_choice_path())
     }
 
     /// Read the operator's choice and, when the key is on, bind it quietly. At the daemon's
@@ -378,8 +376,8 @@ impl KeyDesk {
     pub async fn start(self: &Arc<Self>) {
         SinkMute::recover();
         let mut choice = self
-            .items()
-            .and_then(|i| i.setting(SETTING).ok().flatten())
+            .choice_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<Choice>(&s).ok())
             .unwrap_or_default();
         // GNOME 50 lists no shortcuts on an unbound portal session, even
@@ -405,7 +403,6 @@ impl KeyDesk {
     }
 
     /// The one-time note: while the switch is off, on a desktop not known to lack the portal.
-    /// Dismissed on the waiting list like any note.
     pub fn intro_note(&self) -> Option<String> {
         let off = !self.choice().on;
         let possible = lock(&self.status).state != DictationKeyState::Unavailable;
@@ -414,11 +411,15 @@ impl KeyDesk {
 
     fn save(&self, choice: Choice) {
         *lock(&self.choice) = choice.clone();
-        if let Some(i) = self.items()
-            && let Ok(s) = serde_json::to_string(&choice)
-            && let Err(e) = i.set_setting(SETTING, &s)
+        if let Some(path) = self.choice_path()
+            && let Ok(s) = serde_json::to_string_pretty(&choice)
         {
-            warn!("dictation key: the choice could not be kept ({e})");
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::write(&path, s) {
+                warn!("dictation key: the choice could not be kept ({e})");
+            }
         }
     }
 
@@ -747,9 +748,8 @@ impl KeyDesk {
     /// The provider the tidy's words go to, by the operator's choice; None when it is off or
     /// has nothing to go to.
     fn tidy_with(&self, choice: &Choice, env: &HashMap<String, String>) -> Option<String> {
-        let d = self.d.upgrade()?;
-        let voice = d.voice();
-        let target = tidy_target(choice, env, || ghost_target(&voice, env))?;
+        let _d = self.d.upgrade()?;
+        let target = tidy_target(choice, env, || ghost_target(env))?;
         Some(
             ghost_core::connection::provider(&target.provider)
                 .map(|p| p.title.to_string())
@@ -783,7 +783,7 @@ impl KeyDesk {
             }),
         };
         let subscription = on_claude_code
-            || ghost_core::subscriptions::which(ghost_core::other_tools::program::BINARY, &env)
+            || ghost_core::other_tools::which(ghost_core::other_tools::program::BINARY, &env)
                 .is_some();
         let tidy_with = self.tidy_with(&choice, &env);
         let escape = self.escape_state();
@@ -1235,7 +1235,7 @@ impl ModelReviewer {
         let choice = self.desk.upgrade()?.choice();
         let d = self.d.upgrade()?;
         let env = d.env();
-        let target = tidy_target(&choice, &env, || ghost_target(&d.voice(), &env))?;
+        let target = tidy_target(&choice, &env, || ghost_target(&env))?;
         Some((target, env))
     }
 }
@@ -1951,11 +1951,8 @@ mod tests {
         }
         let vault = Arc::new(ghost_core::passwords::Passwords::new(vault_path, ring));
         assert_eq!(vault.open(), !locked);
-        let d = Arc::try_unwrap(crate::daemon::tests::daemon(tmp))
-            .ok()
-            .expect("one daemon reference")
-            .with_passwords(vault.clone());
-        let d = Arc::new(d);
+        let d = crate::daemon::tests::daemon(tmp);
+        d.attach_passwords(vault.clone());
         let desk = d.dictation_key();
         (d, desk, vault)
     }

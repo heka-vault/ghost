@@ -8,9 +8,7 @@ use std::{path::Path, sync::OnceLock};
 use ort::{
     environment::Environment,
     ep::{CPU, ExecutionProvider as _},
-    session::{
-        RunOptions, Session, SessionInputs, SessionOutputs, builder::GraphOptimizationLevel,
-    },
+    session::{Session, SessionOutputs, builder::GraphOptimizationLevel},
 };
 
 use crate::{InferError, Result, runtime};
@@ -117,44 +115,6 @@ pub fn open(path: &Path, config: &SessionConfig) -> Result<Session> {
     Ok(builder.commit_from_file(path)?)
 }
 
-/// A session with the run options its [`Memory`] asks for, so every run of it is made the
-/// same way.
-pub(crate) struct Model {
-    session: Session,
-    options: Option<RunOptions>,
-}
-
-impl Model {
-    /// [`open`], and the run options `config.memory` needs.
-    pub(crate) fn open(path: &Path, config: &SessionConfig) -> Result<Self> {
-        let session = open(path, config)?;
-        let options = match config.memory {
-            Memory::ShrinkAfterRun => {
-                let mut options = RunOptions::new()?;
-                options.set("memory.enable_memory_arena_shrinkage", "cpu:0")?;
-                Some(options)
-            }
-            Memory::Arena | Memory::PerRun => None,
-        };
-        Ok(Self { session, options })
-    }
-
-    /// One run with the session's options.
-    pub(crate) fn run<'s, 'i, 'v: 'i, const N: usize>(
-        &'s mut self,
-        inputs: impl Into<SessionInputs<'i, 'v, N>>,
-    ) -> Result<SessionOutputs<'s>> {
-        Ok(match &self.options {
-            Some(options) => self.session.run_with_options(inputs, options)?,
-            None => self.session.run(inputs)?,
-        })
-    }
-
-    pub(crate) fn session(&self) -> &Session {
-        &self.session
-    }
-}
-
 /// A named `float32` output, copied out with its shape.
 pub(crate) fn output_f32(outputs: &SessionOutputs<'_>, name: &str) -> Result<(Vec<i64>, Vec<f32>)> {
     let value = outputs
@@ -171,20 +131,4 @@ pub(crate) fn output_i64(outputs: &SessionOutputs<'_>, name: &str) -> Result<Vec
         .ok_or_else(|| InferError::Model(format!("the model has no output {name:?}")))?;
     let (_, data) = value.try_extract_tensor::<i64>()?;
     Ok(data.to_vec())
-}
-
-/// The model's first output as `float32`, with its shape (the wrappers that run
-/// `session.run(None, ...)` read `outputs[0]`).
-pub(crate) fn first_output_f32(outputs: &SessionOutputs<'_>) -> Result<(Vec<i64>, Vec<f32>)> {
-    let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
-    Ok((shape.to_vec(), data.to_vec()))
-}
-
-/// The name of the model's first input (the wake classifiers are run by it).
-pub(crate) fn first_input_name(session: &Session) -> Result<String> {
-    session
-        .inputs()
-        .first()
-        .map(|input| input.name().to_string())
-        .ok_or_else(|| InferError::Model("the model has no inputs".into()))
 }

@@ -1232,13 +1232,6 @@ pub fn check_value(value: &str) -> Result<(), PasswordsError> {
     Ok(())
 }
 
-impl crate::hooks::Secrets for Passwords {
-    /// A webhook's `${NAME}`: the value, its use noted, for the signature check only.
-    fn secret(&self, name: &str) -> Option<Zeroizing<String>> {
-        self.value(name)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! The vault (ADR 0036): sealed on disk, its key in the keyring, values only at the

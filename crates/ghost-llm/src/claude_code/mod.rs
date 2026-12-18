@@ -25,7 +25,6 @@
 //! `ANTHROPIC_*` or `CLAUDE_*` from Ghost's environment, offering a sign-in. Its sign-in is
 //! the operator's, made in a terminal with its own command.
 
-pub mod check;
 pub mod relay;
 pub mod wire;
 
@@ -1224,7 +1223,6 @@ mod tests {
             ("mod.rs", include_str!("mod.rs")),
             ("relay.rs", include_str!("relay.rs")),
             ("wire.rs", include_str!("wire.rs")),
-            ("check.rs", include_str!("check.rs")),
         ] {
             let code = src.split("#[cfg(test)]").next().unwrap();
             // `read_dir` lists Ghost's own runtime folder (the sweep), never the program's.

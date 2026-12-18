@@ -6,8 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use ghost_voice::frames::Audio;
-use ghost_voice::stt::Recognizer;
+use super::stt::{Audio, Recognizer};
 
 use super::*;
 
@@ -692,16 +691,7 @@ async fn the_key_types_a_small_fix_from_the_tidy_and_otherwise_the_words_as_read
 }
 
 #[test]
-fn a_note_and_its_stop_and_cancel_are_standalone_utterances() {
-    use ghost_voice::wakeword::note_opening;
-    assert_eq!(note_opening("Write this down for me!"), Some(""));
-    assert_eq!(note_opening("take a note."), Some(""));
-    assert_eq!(note_opening("Don't write this down for me."), None);
-    assert_eq!(note_opening("Take a notebook."), None);
-    assert_eq!(
-        note_opening("Write this down for me: email it."),
-        Some("email it.")
-    );
+fn a_note_stop_and_cancel_are_standalone_utterances() {
     assert!(note_done("Hey, Ghost, stop dictating."));
     assert!(!note_done("He said Ghost, stop dictating."));
     assert!(note_cancel("Ghost, cancel dictation."));
@@ -759,11 +749,8 @@ fn last_view(w: &World) -> DictationLiveView {
 
 async fn dictate(w: &World, first: &str) -> oneshot::Receiver<()> {
     let release =
-        w.d.start_spoken(
-            ghost_voice::wakeword::Spoken::Dictate,
-            Zeroizing::new(first.into()),
-        )
-        .await;
+        w.d.start_spoken(Spoken::Dictate, Zeroizing::new(first.into()))
+            .await;
     settle(|| w.d.recording_note().is_some()).await;
     release
 }
@@ -1068,11 +1055,8 @@ async fn not_listening_refuses_a_command_or_voice_before_escape_and_the_key_stil
         )
     );
     drop(
-        w.d.start_spoken(
-            ghost_voice::wakeword::Spoken::Dictate,
-            Zeroizing::new(String::new()),
-        )
-        .await,
+        w.d.start_spoken(Spoken::Dictate, Zeroizing::new(String::new()))
+            .await,
     );
     assert_eq!(w.d.state(), DictationState::Idle);
     assert_eq!(

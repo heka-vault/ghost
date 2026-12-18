@@ -27,8 +27,10 @@ pub mod cleanup;
 pub mod desk;
 pub mod focus;
 pub mod key;
+pub mod partial;
 pub mod portal;
 pub mod review;
+pub mod stt;
 pub mod typing;
 
 use std::sync::{Arc, Mutex, Weak};
@@ -40,10 +42,18 @@ use ghost_api::dictation::{
     DictationInto, DictationLiveView, DictationOutcome, DictationPort, DictationReason,
     DictationResult, DictationScene, DictationState, DictationView,
 };
-use ghost_voice::partial::{FinalTurn, PartialConfig, PartialSink, PartialWords, Snapshots};
-use ghost_voice::stt::{SharedRecognizer, TRAILING_SECS, dithered};
-use ghost_voice::transport::MediaIn;
+use partial::{FinalTurn, PartialConfig, PartialSink, PartialWords, Snapshots};
+use stt::{MediaIn, SharedRecognizer, TRAILING_SECS, dithered};
 use tokio::sync::{Notify, oneshot, watch};
+
+/// Kind of spoken dictation trigger (retained for unit test coverage of typed vs draft origin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spoken {
+    Note,
+    Dictate,
+}
+
+const NOTIFY_SEND: &str = "notify-send";
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
@@ -505,7 +515,7 @@ impl Notifier for DesktopNotes {
             return;
         };
         rt.spawn(async move {
-            let mut cmd = tokio::process::Command::new(crate::routes::NOTIFY_SEND);
+            let mut cmd = tokio::process::Command::new(NOTIFY_SEND);
             cmd.args([
                 "--app-name=Ghost",
                 "--urgency=low",
@@ -925,18 +935,18 @@ impl Dictation {
         self.start_from(Origin::Key, None).await
     }
 
-    /// The passive loop already stopped every capture. Return the release to
-    /// that loop immediately so calls and listening off can still cancel an open.
+    /// Spoken-trigger dictation entry (used by tests covering voice-origin behavior).
+    #[cfg(test)]
     pub(crate) async fn start_spoken(
         &self,
-        kind: ghost_voice::wakeword::Spoken,
+        kind: Spoken,
         first: Zeroizing<String>,
     ) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
         let voice = VoiceStart {
             hold: MicHold(Some(tx)),
             first,
-            typed: kind == ghost_voice::wakeword::Spoken::Dictate,
+            typed: kind == Spoken::Dictate,
         };
         self.start_from(Origin::Voice, Some(voice)).await;
         rx
@@ -945,12 +955,7 @@ impl Dictation {
     /// A spoken note ("write this down for me"): an unsent draft.
     #[cfg(test)]
     pub(crate) async fn start_note(&self, first: Zeroizing<String>) -> oneshot::Receiver<()> {
-        self.start_spoken(ghost_voice::wakeword::Spoken::Note, first)
-            .await
-    }
-
-    pub(crate) fn note_busy(&self) {
-        self.refuse(Origin::Voice, DictationReason::Busy);
+        self.start_spoken(Spoken::Note, first).await
     }
 
     fn recording_note(&self) -> Option<u64> {
@@ -1489,22 +1494,31 @@ impl Dictation {
         settle.disarm();
         self.complete(generation, result, draft, say);
         drop(_op);
-        self.host.timing(crate::timing::dictation_record(
-            &crate::timing::DictationTiming {
-                origin: match origin {
-                    Origin::Key => "key",
-                    Origin::Voice => "voice",
-                    Origin::Command => "command",
-                },
-                result,
-                mic: rec.mic,
-                open: rec.open,
-                pieces: piece_reads,
-                tidy,
-                deliver,
-                wait: stopping.elapsed(),
+        let ms = |d: Duration| d.as_millis() as u64;
+        self.host.timing(serde_json::json!({
+            "kind": "dictation",
+            "origin": match origin {
+                Origin::Key => "key",
+                Origin::Voice => "voice",
+                Origin::Command => "command",
             },
-        ));
+            "outcome": result.outcome,
+            "reason": result.reason,
+            "first_frame_ms": result.first_frame_ms,
+            "mic_ms": ms(rec.mic),
+            "open_ms": ms(rec.open),
+            "recorded_secs": (result.seconds * 100.0).round() / 100.0,
+            "pieces": piece_reads.len(),
+            "pieces_read_ms": ms(piece_reads.iter().sum::<Duration>()),
+            "piece_read_max_ms": piece_reads.iter().max().map(|d| ms(*d)),
+            "last_read_ms": result.read_ms,
+            "last_queue_ms": result.queue_ms,
+            "tidy": tidy.map(|(k, _)| k),
+            "tidy_ms": tidy.map(|(_, d)| ms(d)),
+            "deliver_ms": deliver.map(ms),
+            "wait_ms": ms(stopping.elapsed()),
+            "chars": result.chars,
+        }));
         self.view_with(Some(result))
     }
 
@@ -2286,7 +2300,7 @@ impl DaemonHost {
             return None;
         }
         let play = d.ports.play.clone();
-        let device = d.voice().output_device.clone();
+        let device = d.cfg().output_device;
         let rt = tokio::runtime::Handle::current();
         Some(Box::new(move || {
             let played = rt.block_on(tokio::time::timeout(
@@ -2316,19 +2330,8 @@ impl Host for DaemonHost {
         if d.mic.is_off() && origin != Origin::Key {
             return Some(DictationReason::NotListening);
         }
-        if d.state.phase() == Phase::Recording {
-            return Some(DictationReason::HearingTest);
-        }
-        // A local harness reply leaves the passive listener running. Accept the key
-        // immediately so release and Escape can cancel even while playback drains.
         let phase = d.state.phase();
-        let interrupting_reply =
-            origin == Origin::Key && phase == Phase::Speaking && d.bridge_speaking();
-        if d.session().is_some()
-            || (phase != Phase::Passive && !interrupting_reply)
-            || (origin != Origin::Voice
-                && !d.waiting_flag.load(std::sync::atomic::Ordering::SeqCst))
-        {
+        if phase != Phase::Passive {
             return Some(DictationReason::Busy);
         }
         if d.models().is_none() {
@@ -2347,7 +2350,7 @@ impl Host for DaemonHost {
         if d.stop.is_cancelled() {
             Some(DictationReason::Stopping)
         } else if d.mic.is_off() && origin != Origin::Key {
-            Some(DictationReason::NotListening)
+            Some(DictationReason::ListeningTurnedOff)
         } else {
             None
         }
@@ -2355,28 +2358,17 @@ impl Host for DaemonHost {
 
     async fn take_mic(&self) -> Result<MicHold, DictationReason> {
         let d = self.d.upgrade().ok_or(DictationReason::Stopping)?;
-        // Starting now owns the desk, so new replies wait. Never record the
-        // end of a reply that couldn't stop before the handover deadline.
-        if d.bridge_speaking() {
-            d.bridge_yield().await;
-            if d.bridge_speaking() {
-                return Err(DictationReason::Busy);
-            }
+        if !d.captures.until(LEASE_WAIT, |c| c.total() == 0).await {
+            return Err(DictationReason::Busy);
         }
-        d.dictation_mic
-            .ask(LEASE_WAIT)
-            .await
-            .ok_or(DictationReason::Busy)
+        Ok(MicHold(None))
     }
 
     async fn open(&self) -> Result<Box<dyn MediaIn>, DictationReason> {
         let d = self.d.upgrade().ok_or(DictationReason::Stopping)?;
-        // Counted from before the open starts until after the capture is gone (ADR 0077):
-        // the passive loop listens again only when this token is released.
         let token = d.captures.take(ghost_audio::live::Holder::Dictation);
         let port = d.ports.dictation_media.clone();
-        // What a session hears (ADR 0064): the plan's session input.
-        let spec = d.mic_plan().session;
+        let spec = d.input_spec();
         let opened = tokio::task::spawn_blocking(move || -> Result<Box<dyn MediaIn>, String> {
             if let Some(f) = port {
                 return f();
@@ -2386,12 +2378,12 @@ impl Host for DaemonHost {
                 description: "Ghost (dictation)".into(),
                 ..ghost_audio::CaptureConfig::for_spec(&spec)
             })
-            .map(|c| Box::new(crate::wake::CaptureIn(c)) as Box<dyn MediaIn>)
+            .map(|c| Box::new(stt::CaptureIn(c)) as Box<dyn MediaIn>)
             .map_err(|e| e.to_string())
         })
         .await;
         match opened {
-            Ok(Ok(media)) => Ok(Box::new(crate::wake::CountedIn::new(media, token))),
+            Ok(Ok(media)) => Ok(Box::new(stt::CountedIn::new(media, token))),
             Ok(Err(e)) => {
                 warn!("dictation: the microphone did not open: {e}");
                 Err(DictationReason::MicrophoneFailed)
@@ -2404,11 +2396,7 @@ impl Host for DaemonHost {
         self.d.upgrade()?.models().map(|m| m.stt.clone())
     }
 
-    fn timing(&self, record: serde_json::Value) {
-        if let Some(d) = self.d.upgrade() {
-            d.keep_timing(record);
-        }
-    }
+    fn timing(&self, _record: serde_json::Value) {}
 
     /// The rising chime: the mute that follows it silences the device it plays on.
     fn ready_chime(&self) -> Option<Chime> {
@@ -2432,7 +2420,7 @@ impl Host for DaemonHost {
         let silero = ghost_infer::Silero::load(&models.silero).ok()?;
         let params = ghost_infer::VadParams {
             stop_secs: PAUSE.as_secs_f32(),
-            ..d.voice().vad_params()
+            ..ghost_infer::VadParams::default()
         };
         Some(Box::new(SileroPauses {
             vad: ghost_infer::VadAnalyzer::new(silero, params),

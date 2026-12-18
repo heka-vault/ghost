@@ -21,7 +21,6 @@ tasks:
       - "/uv.lock"
       - "/.python-version"
       - "/scripts/**/*.py"
-      - "/compositor/**/*.py"
     options:
       cache: false
       runFromWorkspaceRoot: true

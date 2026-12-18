@@ -108,17 +108,17 @@ fn run_with_a_vault_and_no_keyring_waits_instead_of_crashing() {
         "the keyring is said to be out of reach:\n{text}"
     );
 
-    // The waiting list has it, through the daemon's own client.
+    // The daemon stays responsive on its control socket while waiting for the keyring.
     let mut last = String::new();
-    wait_until("the waiting list", Duration::from_secs(10), &log, || {
+    wait_until("daemon status", Duration::from_secs(10), &log, || {
         let mut status = Command::new(GHOSTD);
         isolated(&mut status, dir.path(), &socket);
         let out = status.arg("status").output().unwrap();
         last = String::from_utf8_lossy(&out.stdout).into_owned();
         serde_json::from_str::<serde_json::Value>(&last)
             .ok()
-            .and_then(|v| v["waiting"].as_u64())
-            .is_some_and(|n| n >= 1)
+            .and_then(|v| v["phase"].as_str().map(str::to_owned))
+            .is_some()
     });
 
     let _ = Command::new("kill").arg(daemon.to_string()).status();

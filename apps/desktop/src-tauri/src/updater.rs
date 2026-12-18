@@ -121,25 +121,14 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// What stops an install now: a session open, or a run going (ADR 0047). From the
-/// daemon's `GET /status` and `GET /runs`; a daemon that does not answer stops nothing.
-pub fn busy(
-    status: Option<&serde_json::Value>,
-    runs: Option<&serde_json::Value>,
-) -> Option<String> {
+/// What stops an install now: an active dictation recording.
+pub fn busy(status: Option<&serde_json::Value>) -> Option<String> {
     if let Some(s) = status
-        && s.get("session_id").is_some_and(|v| !v.is_null())
+        && s.get("phase").and_then(|v| v.as_str()) == Some("recording")
     {
-        return Some("Ghost will update when this conversation ends.".to_string());
+        return Some("Ghost will update when this dictation ends.".to_string());
     }
-    let running = runs
-        .and_then(|r| r.get("runs"))
-        .and_then(|r| r.as_array())
-        .is_some_and(|runs| {
-            runs.iter()
-                .any(|r| r.get("status").and_then(|s| s.as_str()) == Some("running"))
-        });
-    running.then(|| "Ghost will update when the agent's run ends.".to_string())
+    None
 }
 
 async fn daemon_json(path: &str) -> Option<serde_json::Value> {
@@ -153,8 +142,7 @@ async fn daemon_json(path: &str) -> Option<serde_json::Value> {
 
 async fn busy_now() -> Option<String> {
     let status = daemon_json("/status").await;
-    let runs = daemon_json("/runs?limit=20").await;
-    busy(status.as_ref(), runs.as_ref())
+    busy(status.as_ref())
 }
 
 impl Updater {
@@ -399,20 +387,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_session_or_a_running_run_holds_the_install_and_a_test_build_offers_none() {
+    fn an_active_dictation_holds_the_install_and_a_test_build_offers_none() {
         assert_eq!(
-            busy(None, None),
+            busy(None),
             None,
             "a daemon that does not answer holds nothing"
         );
-        let idle = json!({"session_id": null, "phase": "passive"});
-        assert_eq!(busy(Some(&idle), Some(&json!({"runs": []}))), None);
-        let talking = json!({"session_id": "s1"});
-        assert!(busy(Some(&talking), None).unwrap().contains("conversation"));
-        let runs = json!({"runs": [{"status": "done"}, {"status": "running"}]});
-        assert!(busy(Some(&idle), Some(&runs)).unwrap().contains("run"));
-        let over = json!({"runs": [{"status": "done"}, {"status": "failed"}]});
-        assert_eq!(busy(Some(&idle), Some(&over)), None);
+        let idle = json!({"phase": "passive"});
+        assert_eq!(busy(Some(&idle)), None);
+        let recording = json!({"phase": "recording"});
+        assert!(busy(Some(&recording)).unwrap().contains("dictation"));
 
         // `cargo test` builds with debug assertions and no bundle marker.
         assert_eq!(installer(), None);

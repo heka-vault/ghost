@@ -1,24 +1,6 @@
 mod common;
 
-mod permission_choices;
-mod subscriptions;
 mod test_app;
-mod test_apps_api;
-mod test_calls_api;
 mod test_client;
-mod test_clients_api;
-mod test_conversations_api;
-mod test_env_files;
-mod test_folder_api;
-mod test_memory_api;
-mod test_model_api;
-mod test_other_tools_api;
 mod test_passwords_api;
-mod test_questions_api;
-mod test_reach_api;
-mod test_schedules_api;
 mod test_schema;
-mod test_skill_catalog_api;
-mod test_skills_api;
-mod test_thread_link_api;
-mod test_wake_takes_api;

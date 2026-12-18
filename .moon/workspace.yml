@@ -1,18 +1,13 @@
-# Ghost polyglot monorepo workspace (Rust + TypeScript + Python + compositor).
+# Ghost polyglot monorepo workspace (Rust + TypeScript + Python).
 # System toolchains only — see .moon/toolchains.yml (no proto auto-downloads).
 projects:
   # Rust daemon crates + Tauri shell (Cargo workspace members)
   ghost-api: "crates/ghost-api"
   ghost-audio: "crates/ghost-audio"
   ghost-core: "crates/ghost-core"
-  ghost-desktop-core: "crates/ghost-desktop-core"
-  ghost-desktop-platform: "crates/ghost-desktop-platform"
-  ghost-desktop-seat: "crates/ghost-desktop-seat"
   ghost-infer: "crates/ghost-infer"
   ghost-llm: "crates/ghost-llm"
   ghost-reports: "crates/ghost-reports"
-  ghost-rtc: "crates/ghost-rtc"
-  ghost-voice: "crates/ghost-voice"
   ghost-workspace-hack: "crates/ghost-workspace-hack"
   ghostd: "crates/ghostd"
   heka-ghost-desktop: "apps/desktop/src-tauri"
@@ -24,8 +19,6 @@ projects:
   site: "site"
   # Python repository tools & test suite (uv workspace)
   tools: "tools"
-  # Ghost Desktop Wayland compositor & Debian packaging
-  compositor: "compositor"
 
 vcs:
   defaultBranch: "main"

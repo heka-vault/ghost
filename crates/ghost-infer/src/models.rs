@@ -1,23 +1,9 @@
-//! Where the small model files are (heka-vault/ghost#39, W10): Silero VAD
-//! (`silero_vad.onnx`), Smart Turn v3.2 (`smart-turn-v3.2-cpu.onnx`), the wake front end's
-//! two graphs (`melspectrogram.onnx`, `embedding_model.onnx`) and, since 2026-11-26 (#190),
-//! Ghost's own trained "hey ghost" detector (`hey_ghost.onnx`, ADR 0025). The Python wheels
-//! shipped the first four; `scripts/models.sh` fetches them from their upstream releases,
-//! pinned by SHA-256 to the wheels' bytes, and the detector from Ghost's own release. Each is looked for, in order, as `runtime` looks for ONNX
-//! Runtime:
+//! Where Ghost's small bundled model file lives: Silero VAD (`silero_vad.onnx`).
 //!
-//! 1. `GHOST_MODELS_DIR`, when set: a folder of the operator's or a test's, taken as given.
-//! 2. The bundle's resources beside the running executable: `/usr/bin/ghostd` finds
-//!    `/usr/lib/heka-ghost-desktop/models/<file>` in the .deb, the same `usr/` inside the
-//!    AppImage (`bundle.resources` in `tauri.conf.json`).
-//! 3. Ghost's cache, `${GHOST_CACHE_DIR:-~/.cache/ghost}/models/<file>`, where
-//!    `scripts/models.sh` puts them for `cargo nextest`, `make dev` and a daemon run from
-//!    the checkout.
-//!
-//! Otherwise an error that names the script and the variable. Parakeet and Kokoro are not
-//! here (the speech models' download, `~/.cache/ghost/kokoro/`), nor the operator's own
-//! retrained detectors and opener models (`~/.cache/ghost/wake/`, ADR 0065), which are
-//! preferred over the shipped detector when present (docs/releasing.md).
+//! `scripts/models.sh` fetches it pinned by SHA-256. Looked for in order:
+//! 1. `GHOST_MODELS_DIR`, when set.
+//! 2. The bundle's resources beside the running executable (`/usr/lib/heka-ghost-desktop/models/<file>`).
+//! 3. Ghost's cache, `${GHOST_CACHE_DIR:-~/.cache/ghost}/models/<file>`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -25,53 +11,29 @@ use std::path::{Path, PathBuf};
 use crate::runtime::{ghost_cache, non_empty, resources_beside};
 use crate::{InferError, Result};
 
-/// Silero VAD, as Pipecat ships it (`pipecat/audio/vad/data/`).
+/// Silero VAD (`silero_vad.onnx`).
 pub const SILERO: &str = "silero_vad.onnx";
-/// Smart Turn v3.2 for the CPU, as Pipecat ships it (`pipecat/audio/turn/smart_turn/data/`).
-pub const SMART_TURN: &str = "smart-turn-v3.2-cpu.onnx";
-/// openWakeWord's mel spectrogram, as livekit-wakeword ships it (`livekit/wakeword/resources/`).
-pub const MELSPECTROGRAM: &str = "melspectrogram.onnx";
-/// openWakeWord's speech embedding, beside it.
-pub const EMBEDDING: &str = "embedding_model.onnx";
-/// Ghost's trained "hey ghost" detector (ADR 0025), the shipped one.
-pub const HEY_GHOST: &str = "hey_ghost.onnx";
-/// The shipped opener models: Ghost addressed by name, "Ghost, can you …" and "Ghost,
-/// what …" (2026-11-26).
-pub const GHOST_CAN_YOU: &str = "ghost_can_you.onnx";
-pub const GHOST_WHAT: &str = "ghost_what.onnx";
-/// The shipped opener models, in order.
-pub const OPENER_MODELS: [&str; 2] = [GHOST_CAN_YOU, GHOST_WHAT];
-/// The seven, in the order `scripts/models.sh` fetches them.
-pub const FILES: [&str; 7] = [
-    SILERO,
-    SMART_TURN,
-    MELSPECTROGRAM,
-    EMBEDDING,
-    HEY_GHOST,
-    GHOST_CAN_YOU,
-    GHOST_WHAT,
-];
-/// The operator's or a test's own folder of them, honoured first.
+/// Small model files `scripts/models.sh` fetches.
+pub const FILES: [&str; 1] = [SILERO];
+/// The operator's or a test's own folder of models, honoured first.
 pub const ENV_VAR: &str = "GHOST_MODELS_DIR";
-/// What fetches them into the cache.
+/// What fetches the small models into the cache.
 pub const SCRIPT: &str = "scripts/models.sh";
 /// Their folder under the bundle's resources and under Ghost's cache.
 pub const FOLDER: &str = "models";
 
-/// The files' folder in the bundle, for the executable at `exe`: `<dir of exe>/../lib/
-/// heka-ghost-desktop/models` (`runtime::resources_beside`).
+/// The files' folder in the bundle, for the executable at `exe`:
+/// `<dir of exe>/../lib/heka-ghost-desktop/models`.
 pub fn bundle_dir(exe: &Path) -> Option<PathBuf> {
     Some(resources_beside(exe.parent()?)?.join(FOLDER))
 }
 
-/// The files' folder in Ghost's cache: `GHOST_CACHE_DIR`, else `~/.cache/ghost`, then
-/// `models/`.
+/// The files' folder in Ghost's cache: `GHOST_CACHE_DIR`, else `~/.cache/ghost`, then `models/`.
 pub fn cache_dir(cache_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
     Some(ghost_cache(cache_dir, home)?.join(FOLDER))
 }
 
-/// The file `name` to load, from what the process offers: `env` looks a variable up,
-/// `exe` is the running executable, `home` the operator's home. Pure over those three.
+/// The file `name` to load, from what the process offers.
 pub fn resolve(
     name: &str,
     env: impl Fn(&str) -> Option<OsString>,
@@ -146,43 +108,22 @@ mod tests {
             find(SILERO, &[(ENV_VAR, own.to_str().unwrap())]),
             own.join(SILERO)
         );
-
-        // Finding a bundled file says nothing about its siblings.
-        put(&cache, SMART_TURN);
-        let expected = [
-            bundled,
-            put(&bundle, SMART_TURN),
-            put(&cache, MELSPECTROGRAM),
-            put(&cache, EMBEDDING),
-            put(&bundle, HEY_GHOST),
-            put(&cache, GHOST_CAN_YOU),
-            put(&bundle, GHOST_WHAT),
-        ];
-        for (name, path) in FILES.iter().zip(expected) {
-            assert_eq!(find(name, &[]), path, "{name}");
-        }
     }
 
     #[test]
     fn nothing_found_is_an_error_naming_the_script_and_the_variable_not_a_panic() {
         let l = layout();
-        let err = resolve(SMART_TURN, env(&[]), Some(&l.exe), Some(&l.home)).unwrap_err();
+        let err = resolve(SILERO, env(&[]), Some(&l.exe), Some(&l.home)).unwrap_err();
         let text = err.to_string();
         assert!(text.contains(SCRIPT), "{text}");
         assert!(text.contains(ENV_VAR), "{text}");
-        assert!(text.contains(SMART_TURN), "{text}");
+        assert!(text.contains(SILERO), "{text}");
         assert!(
-            text.contains(&l.bundle.join(FOLDER).join(SMART_TURN).display().to_string()),
+            text.contains(&l.bundle.join(FOLDER).join(SILERO).display().to_string()),
             "{text}"
         );
         assert!(
-            text.contains(
-                &l.home_cache
-                    .join(FOLDER)
-                    .join(SMART_TURN)
-                    .display()
-                    .to_string()
-            ),
+            text.contains(&l.home_cache.join(FOLDER).join(SILERO).display().to_string()),
             "{text}"
         );
         // No executable and no home either.
@@ -210,17 +151,6 @@ mod tests {
             PathBuf::from("/tmp/c/models")
         );
         assert!(cache_dir(None, None).is_none());
-        assert_eq!(
-            FILES,
-            [
-                "silero_vad.onnx",
-                "smart-turn-v3.2-cpu.onnx",
-                "melspectrogram.onnx",
-                "embedding_model.onnx",
-                "hey_ghost.onnx",
-                "ghost_can_you.onnx",
-                "ghost_what.onnx"
-            ]
-        );
+        assert_eq!(FILES, ["silero_vad.onnx"]);
     }
 }

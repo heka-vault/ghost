@@ -32,8 +32,6 @@ import {
   trayIconFiles,
 } from "@ghost/ui";
 
-import { markStateOf } from "../src/app/mood";
-
 type P = [number, number];
 
 const REPO = join(__dirname, "..", "..", "..");
@@ -266,14 +264,5 @@ describe("the rules of the mark", () => {
   it("names every file the desktop ships", () => {
     expect(desktopIconFiles().map((f) => f.name)).toEqual(expect.arrayContaining(["32x32.png", "48x48.png", "128x128.png", "128x128@2x.png", "256x256.png", "icon.png"]));
     expect(trayIconFiles().map((f) => f.name)).toEqual(["tray-rest.png", "tray-listening.png", "tray-reaching.png", "tray-speaking.png", "tray-waiting.png", "tray-off.png"]);
-  });
-
-  it("the rail's chip and the tray follow the phase, a yes and the switch", () => {
-    expect(markStateOf("passive", false)).toBe("idle");
-    expect(markStateOf("listening", false)).toBe("listening");
-    expect(markStateOf("thinking", false)).toBe("reaching");
-    expect(markStateOf("speaking", false)).toBe("speaking");
-    expect(markStateOf("listening", false, true)).toBe("waiting");
-    expect(markStateOf("passive", true, true)).toBe("off");
   });
 });

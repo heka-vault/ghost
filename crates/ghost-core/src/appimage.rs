@@ -246,12 +246,8 @@ mod tests {
             [
                 // This module: the one reader of the process's two variables.
                 "crates/ghost-core/src/appimage.rs",
-                // Functions over a `var` they are given; the process's is `appimage::var`.
-                "crates/ghost-core/src/ghost_app/clients.rs",
                 // The same rule, for the crate that cannot use this one.
                 "crates/ghost-reports/src/report.rs",
-                // A test's own `var`.
-                "crates/ghostd/src/outside_tests.rs",
                 // Tests that run the built ghostd with an editor's variables.
                 "crates/ghostd/tests/appimage.rs",
             ]

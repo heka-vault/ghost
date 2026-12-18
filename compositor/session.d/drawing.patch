@@ -1,4 +1,0 @@
---- a/drawing.c
-+++ b/drawing.c
-@@ -43,0 +44 @@
-+	cairo_new_path(cr);

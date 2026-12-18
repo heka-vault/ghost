@@ -5,9 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use ghost_voice::stt::Recognizer;
-
-use ghost_voice::frames::Audio;
+use super::stt::{Audio, Recognizer};
 
 use super::*;
 
@@ -85,13 +83,13 @@ impl Recognizer for Reader {
         Ok(self.text.clone())
     }
 
-    /// A snapshot of the open piece (`ghost_voice::partial`) is not a piece's read: what it
+    /// A snapshot of the open piece (`partial`) is not a piece's read: what it
     /// shows is the live view's only, and the reads counted here are the pieces'.
     fn transcribe_words(
         &mut self,
         _audio: &[f32],
         preempt: &ghost_infer::parakeet::Preempt,
-    ) -> ghost_infer::Result<Option<Vec<ghost_voice::partial::HeardWord>>> {
+    ) -> ghost_infer::Result<Option<Vec<super::partial::HeardWord>>> {
         if preempt.is_set() {
             return Ok(None);
         }
@@ -99,7 +97,7 @@ impl Recognizer for Reader {
         Ok(Some(
             self.text
                 .split_whitespace()
-                .map(|w| ghost_voice::partial::HeardWord {
+                .map(|w| super::partial::HeardWord {
                     text: w.to_string(),
                     span: None,
                 })
@@ -765,7 +763,7 @@ fn the_read_is_the_recognize_path() {
         0.0f32,
         (TRAILING_SECS * f64::from(RATE)) as usize,
     ));
-    let theirs = ghost_voice::stt::recognize(&model, &audio, true).unwrap();
+    let theirs = super::stt::recognize(&model, &audio, true).unwrap();
     assert_eq!(ours.as_str(), theirs);
 }
 

@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Notes
-Comment=Flatpak Notes
-Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --file-forwarding com.example.Notes @@u %U @@
-Icon=com.example.Notes
-StartupWMClass=example-notes

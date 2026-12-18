@@ -150,18 +150,6 @@ impl GhostClient {
         self.request(m, path, body).await
     }
 
-    /// Debug mode (ADR 0074): `GET /debug-audio`, or `PUT` it on or off.
-    pub async fn debug_audio(&self, on: Option<bool>) -> Result<Value, ClientError> {
-        match on {
-            None => self.expect_ok(Method::GET, "/debug-audio", None).await,
-            Some(on) => {
-                let body = serde_json::json!({"on": on});
-                self.expect_ok(Method::PUT, "/debug-audio", Some(&body))
-                    .await
-            }
-        }
-    }
-
     /// Dictation (ADR 0077): `GET /dictation` with no verb, else `POST /dictation/<verb>`
     /// (`start`, `stop`, `toggle`, `cancel`). A stop waits for the read, so it has a longer
     /// timeout than other calls.
@@ -188,43 +176,8 @@ impl GhostClient {
         }
     }
 
-    /// Save a diagnostic report (ADR 0073); the body is a `DiagnoseRequest`.
-    pub async fn diagnose(&self, body: &Value) -> Result<Value, ClientError> {
-        let reply = self
-            .request_with(
-                Method::POST,
-                "/diagnose",
-                Some(body),
-                Duration::from_secs(60),
-            )
-            .await?;
-        if !reply.ok() {
-            return Err(ClientError::Status {
-                status: reply.status,
-                body: reply.body.to_string(),
-            });
-        }
-        Ok(reply.body)
-    }
-
     pub async fn status(&self) -> Result<Value, ClientError> {
         self.expect_ok(Method::GET, "/status", None).await
-    }
-
-    /// `GET /memory`, or `GET /memory/history?hours=` (#196).
-    pub async fn memory(&self, history_hours: Option<i64>) -> Result<Value, ClientError> {
-        match history_hours {
-            Some(h) => {
-                self.expect_ok(Method::GET, &format!("/memory/history?hours={h}"), None)
-                    .await
-            }
-            None => self.expect_ok(Method::GET, "/memory", None).await,
-        }
-    }
-
-    pub async fn wake(&self, text: Option<&str>) -> Result<Value, ClientError> {
-        let body = text.map(|t| serde_json::json!({"text": t}));
-        self.expect_ok(Method::POST, "/wake", body.as_ref()).await
     }
 
     /// Close or open Ghost's microphone (ADR 0057); `minutes` with `false` only.
@@ -235,71 +188,6 @@ impl GhostClient {
     ) -> Result<Value, ClientError> {
         let body = serde_json::json!({"listening": listening, "minutes": minutes});
         self.expect_ok(Method::PUT, "/listening", Some(&body)).await
-    }
-
-    pub async fn sleep(&self) -> Result<Value, ClientError> {
-        self.expect_ok(Method::POST, "/sleep", None).await
-    }
-
-    pub async fn say(&self, text: &str) -> Result<Value, ClientError> {
-        let body = serde_json::json!({"text": text});
-        self.expect_ok(Method::POST, "/session/say", Some(&body))
-            .await
-    }
-
-    /// The provider check of the saved connection (ADR 0056): a few short calls per
-    /// model, so it gets three minutes.
-    pub async fn check_model(&self) -> Result<Value, ClientError> {
-        let body = serde_json::json!({"values": {}});
-        let reply = self
-            .request_with(
-                Method::POST,
-                "/model/check",
-                Some(&body),
-                Duration::from_secs(180),
-            )
-            .await?;
-        if !reply.ok() {
-            return Err(ClientError::Status {
-                status: reply.status,
-                body: reply.body.to_string(),
-            });
-        }
-        Ok(reply.body)
-    }
-
-    /// The model connection now (ADR 0037): names, never a value.
-    pub async fn model(&self) -> Result<Value, ClientError> {
-        self.expect_ok(Method::GET, "/model", None).await
-    }
-
-    /// The realtime voice's settings view (ADR 0063).
-    pub async fn realtime(&self) -> Result<Value, ClientError> {
-        self.expect_ok(Method::GET, "/voice/realtime", None).await
-    }
-
-    /// The realtime connection's check with the saved settings (ADR 0063).
-    pub async fn check_realtime(&self) -> Result<Value, ClientError> {
-        let reply = self
-            .request_with(
-                Method::POST,
-                "/voice/realtime/check",
-                None,
-                Duration::from_secs(60),
-            )
-            .await?;
-        if !reply.ok() {
-            return Err(ClientError::Status {
-                status: reply.status,
-                body: reply.body.to_string(),
-            });
-        }
-        Ok(reply.body)
-    }
-
-    pub async fn confirm(&self) -> Result<Value, ClientError> {
-        self.expect_ok(Method::POST, "/proposals/pending/confirm", None)
-            .await
     }
 
     // passwords (ADR 0036): a value goes in; nothing here reads one back
@@ -317,16 +205,6 @@ impl GhostClient {
     pub async fn delete_password(&self, name: &str) -> Result<Reply, ClientError> {
         self.request(Method::DELETE, &format!("/passwords/{name}"), None)
             .await
-    }
-
-    pub async fn import_passwords(&self) -> Result<Reply, ClientError> {
-        self.request_with(
-            Method::POST,
-            "/passwords/import",
-            None,
-            Duration::from_secs(120),
-        )
-        .await
     }
 
     pub async fn unlock_passwords(&self) -> Result<Reply, ClientError> {

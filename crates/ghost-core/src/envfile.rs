@@ -9,8 +9,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::password_import::EnvFiles;
-
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$").unwrap()
 });
@@ -117,24 +115,9 @@ fn quote(v: &str) -> String {
     }
 }
 
-/// The KEY=value files, for the password import.
+/// The KEY=value files helper.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EnvFile;
-
-impl EnvFiles for EnvFile {
-    fn read_env(&self, path: &Path) -> io::Result<BTreeMap<String, String>> {
-        read_env(path)
-    }
-
-    fn update_env(
-        &self,
-        path: &Path,
-        changes: &BTreeMap<String, Option<String>>,
-        mode: u32,
-    ) -> io::Result<()> {
-        update_env(path, changes, mode).map(|_| ())
-    }
-}
 
 #[cfg(test)]
 mod tests {

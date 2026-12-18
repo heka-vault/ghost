@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{App, AppHandle, Emitter, Manager, Wry};
+use tauri::{App, AppHandle, Manager, Wry};
 
 use crate::autostart;
 use crate::bridge::api_request;
@@ -129,13 +129,6 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
         true,
         None::<&str>,
     )?;
-    let thread_link = MenuItem::with_id(
-        app,
-        "thread-link",
-        "Link T3 Code thread…",
-        true,
-        None::<&str>,
-    )?;
     let finish = MenuItem::with_id(app, "finish", "Finish dictation", false, None::<&str>)?;
     let cancel = MenuItem::with_id(app, "cancel", "Cancel dictation", false, None::<&str>)?;
     let edit_draft = MenuItem::with_id(app, "edit-draft", "Edit draft…", true, None::<&str>)?;
@@ -151,7 +144,6 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
         None::<&str>,
     )?;
     let divider = PredefinedMenuItem::separator(app)?;
-    let wake = MenuItem::with_id(app, "wake", "Wake", true, None::<&str>)?;
     let listen = MenuItem::with_id(app, "listen", "Stop listening", true, None::<&str>)?;
     let login = CheckMenuItem::with_id(
         app,
@@ -188,10 +180,8 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
     }
     items.extend([
         &settings as &dyn tauri::menu::IsMenuItem<Wry>,
-        &thread_link,
         &divider,
         &show,
-        &wake,
         &listen,
     ]);
     if floats {
@@ -228,14 +218,10 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
         .tooltip("Ghost")
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => show_window(app),
-            "dictation-settings" | "thread-link" => {
+            "dictation-settings" => {
                 show_window(app);
                 if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.eval(if event.id.as_ref() == "thread-link" {
-                        "window.location.hash = '#/settings/general/thread-link'"
-                    } else {
-                        "window.location.hash = '#/settings/sound/dictation'"
-                    });
+                    let _ = w.eval("window.location.hash = '#/dictation'");
                 }
             }
             "finish" | "cancel" => {
@@ -257,13 +243,6 @@ pub fn build(app: &App, floating: &crate::floating::Status) -> tauri::Result<()>
                     s.bubble = bubble.is_checked().unwrap_or(false);
                     let _ = h.set(s);
                 }
-            }
-            "wake" => {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = api_request("POST".into(), "/wake".into(), None).await;
-                    let _ = app.emit("ghost://woke", ());
-                });
             }
             "listen" => {
                 // Off until turned back on; the window offers 30 minutes and an hour.

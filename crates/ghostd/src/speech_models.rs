@@ -34,8 +34,9 @@ use futures::StreamExt;
 use ghost_api::speech_models::{
     SpeechModelFile, SpeechModelsFetch, SpeechModelsFetchState, SpeechModelsPort, SpeechModelsView,
 };
-use ghost_voice::config::VoiceSettings;
 use sha2::{Digest, Sha256};
+
+use crate::config::Config;
 use tokio::io::AsyncWriteExt;
 use tracing::{debug, info, warn};
 
@@ -50,8 +51,6 @@ pub struct Pin {
 }
 
 const PARAKEET_URL: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
-const KOKORO_URL: &str =
-    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0";
 
 /// Parakeet TDT 0.6B v3 at full precision (ADR 0043), CC-BY-4.0.
 pub fn parakeet() -> Vec<Pin> {
@@ -93,31 +92,6 @@ pub fn parakeet() -> Vec<Pin> {
     .collect()
 }
 
-/// Kokoro v1.0 (ADR 0004), Apache-2.0.
-pub fn kokoro() -> Vec<Pin> {
-    [
-        (
-            "kokoro-v1.0.onnx",
-            "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
-            325_532_387,
-        ),
-        (
-            "voices-v1.0.bin",
-            "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
-            28_214_398,
-        ),
-    ]
-    .into_iter()
-    .map(|(name, sha256, size)| Pin {
-        model: "Kokoro",
-        name,
-        url: format!("{KOKORO_URL}/{name}"),
-        sha256,
-        size,
-    })
-    .collect()
-}
-
 /// A file to fetch and where it goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
@@ -125,50 +99,33 @@ pub struct Wanted {
     pub dest: PathBuf,
 }
 
-/// The files the daemon's settings name that are not there. Parakeet's int8 files are a
-/// developer's choice (`GHOST_STT_QUANTIZATION=int8`) and are not fetched here.
-pub fn missing(voice: &VoiceSettings) -> Vec<Wanted> {
+/// Parakeet files that are not yet present in `cfg.parakeet_dir`.
+pub fn missing(cfg: &Config) -> Vec<Wanted> {
     let mut out = Vec::new();
-    if voice.stt_quantization.as_deref() != Some("int8") {
-        let paths = voice.parakeet_paths();
-        if let Some(dir) = paths.encoder.parent() {
-            for pin in parakeet() {
-                out.push(Wanted {
-                    dest: dir.join(pin.name),
-                    pin,
-                });
-            }
-        }
-    }
-    let k = voice.kokoro_paths();
-    for (pin, dest) in kokoro().into_iter().zip([k.model, k.voices]) {
-        out.push(Wanted { pin, dest });
+    for pin in parakeet() {
+        out.push(Wanted {
+            dest: cfg.parakeet_dir.join(pin.name),
+            pin,
+        });
     }
     out.retain(|w| !w.dest.is_file());
     out
 }
 
-/// The waiting list's words while files are missing: what, how big, and where to get them.
+/// Plain-language status message when Parakeet files are missing.
 pub fn missing_note(wanted: &[Wanted]) -> String {
-    let ears = wanted.iter().any(|w| w.pin.model == "Parakeet");
-    let voice = wanted.iter().any(|w| w.pin.model == "Kokoro");
-    let what = match (ears, voice) {
-        (true, true) => "Ghost's ears and voice are",
-        (true, false) => "Ghost's ears are",
-        _ => "Ghost's voice is",
-    };
     format!(
-        "{what} not downloaded yet ({}). Download them in the first run or Settings › Sound; after that speech never needs the internet.",
+        "Parakeet speech model is not downloaded yet ({}). Download it in Ghost or run `ghostd models fetch`; after that dictation works fully offline.",
         gb(remaining(wanted))
     )
 }
 
-/// Where the files go: the folder of the first missing one, else Ghost's cache.
-fn folder(voice: &VoiceSettings, wanted: &[Wanted]) -> PathBuf {
+/// Destination folder for missing files.
+fn folder(cfg: &Config, wanted: &[Wanted]) -> PathBuf {
     wanted
         .first()
         .and_then(|w| w.dest.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| voice.cache_dir.clone())
+        .unwrap_or_else(|| cfg.cache_dir.clone())
 }
 
 /// Free bytes for an unprivileged writer at `path` or its nearest existing parent.
@@ -526,17 +483,14 @@ pub struct SpeechModelsDesk {
     daemon: Weak<crate::daemon::Daemon>,
     state: Arc<Mutex<SpeechModelsFetch>>,
     running: Arc<AtomicBool>,
-    /// Woken when a download ends, so the model load tries again at once.
-    loaded: Arc<tokio::sync::Notify>,
 }
 
 impl SpeechModelsDesk {
-    pub fn new(daemon: Weak<crate::daemon::Daemon>, loaded: Arc<tokio::sync::Notify>) -> Arc<Self> {
+    pub fn new(daemon: Weak<crate::daemon::Daemon>) -> Arc<Self> {
         Arc::new(Self {
             daemon,
             state: Arc::new(Mutex::new(SpeechModelsFetch::idle())),
             running: Arc::new(AtomicBool::new(false)),
-            loaded,
         })
     }
 
@@ -557,9 +511,9 @@ impl SpeechModelsPort for SpeechModelsDesk {
                 fetch: self.lock().clone(),
             };
         };
-        let voice = d.voice();
-        let wanted = missing(&voice);
-        let folder = folder(&voice, &wanted);
+        let cfg = d.cfg();
+        let wanted = missing(&cfg);
+        let folder = folder(&cfg, &wanted);
         SpeechModelsView {
             ready: d.state.models_ready(),
             missing: wanted
@@ -582,7 +536,7 @@ impl SpeechModelsPort for SpeechModelsDesk {
             .daemon
             .upgrade()
             .ok_or_else(|| "Ghost is stopping".to_string())?;
-        let wanted = missing(&d.voice());
+        let wanted = missing(&d.cfg());
         if wanted.is_empty() {
             return Ok(self.view());
         }
@@ -600,7 +554,7 @@ impl SpeechModelsPort for SpeechModelsDesk {
         };
         let state = self.state.clone();
         let running = self.running.clone();
-        let loaded = self.loaded.clone();
+        let daemon = self.daemon.clone();
         let stop = d.stop.clone();
         tokio::spawn(async move {
             let shown = state.clone();
@@ -625,7 +579,6 @@ impl SpeechModelsPort for SpeechModelsDesk {
                     }
                     Err(e) => {
                         warn!("speech models: {e}");
-                        // ADR 0067: by kind; the operator's own stop is not a failure.
                         if !stop.is_cancelled() {
                             ghost_reports::failure(ghost_reports::Failure::new(
                                 ghost_reports::FailureKind::SpeechModelsDownload,
@@ -638,25 +591,24 @@ impl SpeechModelsPort for SpeechModelsDesk {
                 }
             }
             running.store(false, Ordering::SeqCst);
-            loaded.notify_one();
+            if let Some(d) = daemon.upgrade() {
+                d.wake_model_loader();
+            }
         });
         Ok(self.view())
     }
 }
 
-/// `ghostd models` and `ghostd models fetch`: the same files and pins, from a terminal.
-/// Only progress and the outcome go to `out` (stdout); log lines go to stderr (#139).
-/// `tty` is whether `out` is a terminal: there one line is redrawn, elsewhere (a log file,
-/// a pipe) a line is written per percent at most.
+/// `ghostd models [status|list|fetch]` from a terminal.
 pub async fn cli(
     args: &[String],
-    voice: &VoiceSettings,
+    cfg: &Config,
     out: &mut (dyn std::io::Write + Send),
     tty: bool,
 ) -> i32 {
-    let wanted = missing(voice);
+    let wanted = missing(cfg);
     match args.first().map(String::as_str) {
-        None | Some("list") => {
+        None | Some("list") | Some("status") => {
             if wanted.is_empty() {
                 let _ = writeln!(out, "every speech model is here");
                 return 0;
@@ -679,66 +631,12 @@ pub async fn cli(
             1
         }
         Some("fetch") => fetch_cli(&client(), &wanted, out, tty).await,
-        Some("voice-test") => voice_test(voice, out),
         Some(other) => {
             let _ = writeln!(
                 out,
-                "unknown: ghostd models {other}; ghostd models [list|fetch|voice-test]"
+                "unknown: ghostd models {other}; ghostd models [status|fetch]"
             );
             2
-        }
-    }
-}
-
-/// `ghostd models voice-test` (#168): Kokoro and its tokenizer loaded as `ghostd run` loads
-/// them, one fixed sentence rendered into memory, never played. Says how long it took, or in
-/// plain words why Ghost's voice cannot start.
-pub fn voice_test(voice: &VoiceSettings, out: &mut (dyn std::io::Write + Send)) -> i32 {
-    const SENTENCE: &str = "Ghost can speak on this computer.";
-    let espeak = match ghost_voice::pipeline::espeak_ready(voice) {
-        Ok(e) => e,
-        Err(e) => {
-            let _ = writeln!(out, "{}", e.plain());
-            return 1;
-        }
-    };
-    let _ = writeln!(out, "{}", crate::check::espeak_line(espeak));
-    let started = std::time::Instant::now();
-    let mut kokoro = match ghost_infer::Kokoro::load(&voice.kokoro_paths()) {
-        Ok(k) => k,
-        Err(e) => {
-            let e = ghost_voice::pipeline::LoadError::new(ghost_reports::SpeechPart::Kokoro, e);
-            let _ = writeln!(out, "{}", e.plain());
-            return 1;
-        }
-    };
-    let loaded = started.elapsed();
-    let rendered = std::time::Instant::now();
-    match kokoro.synthesize(
-        SENTENCE,
-        &voice.tts_voice,
-        voice.tts_speed as f32,
-        ghost_voice::tts::LANG,
-    ) {
-        Ok(audio) if !audio.is_empty() => {
-            let _ = writeln!(
-                out,
-                "voice: rendered {:.2} s of audio ({} samples at 24 kHz) in {} ms; Kokoro loaded \
-                 in {} ms",
-                audio.len() as f64 / 24_000.0,
-                audio.len(),
-                rendered.elapsed().as_millis(),
-                loaded.as_millis()
-            );
-            0
-        }
-        Ok(_) => {
-            let _ = writeln!(out, "voice: Kokoro rendered nothing");
-            1
-        }
-        Err(e) => {
-            let _ = writeln!(out, "voice: {e}");
-            1
         }
     }
 }
@@ -854,7 +752,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/models.sh"),
         )
         .unwrap();
-        for pin in parakeet().iter().chain(kokoro().iter()) {
+        for pin in parakeet().iter() {
             let line = script
                 .lines()
                 .find(|l| l.trim_start().starts_with(&format!("\"{}|", pin.name)))
@@ -867,7 +765,10 @@ mod tests {
         }
         assert!(script.contains("PARAKEET_REV=8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"));
         assert!(PARAKEET_URL.ends_with("8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"));
-        assert!(script.contains(&format!("KOKORO_URL={KOKORO_URL}")));
+        assert!(script.contains(&format!(
+            "PARAKEET_REV={}",
+            PARAKEET_URL.rsplit('/').next().unwrap()
+        )));
     }
 
     /// A file server that honours one Range request, the way Hugging Face and GitHub do.
@@ -1357,34 +1258,18 @@ mod tests {
     #[test]
     fn what_is_missing_follows_the_settings_and_skips_what_is_there() {
         let dir = tempfile::tempdir().unwrap();
-        let mut voice = VoiceSettings {
-            cache_dir: dir.path().to_path_buf(),
-            stt_dir: None,
-            stt_quantization: None,
-            tts_model_path: None,
-            tts_voices_path: None,
-            ..Default::default()
-        };
-        let all = missing(&voice);
-        assert_eq!(all.len(), 7);
+        let cfg = Config::for_dir(dir.path());
+        let all = missing(&cfg);
+        assert_eq!(all.len(), 5);
         let total: u64 = all.iter().map(|w| w.pin.size).sum();
-        assert!(total > 2_800_000_000 && total < 3_000_000_000, "{total}");
-        let k = voice.kokoro_paths();
-        std::fs::create_dir_all(k.voices.parent().unwrap()).unwrap();
-        std::fs::write(&k.voices, b"v").unwrap();
-        assert_eq!(missing(&voice).len(), 6);
+        assert!(total > 2_500_000_000 && total < 2_600_000_000, "{total}");
+        std::fs::create_dir_all(&cfg.parakeet_dir).unwrap();
+        std::fs::write(cfg.parakeet_dir.join("vocab.txt"), b"v").unwrap();
+        assert_eq!(missing(&cfg).len(), 4);
         assert!(
-            missing_note(&missing(&voice))
-                .starts_with("Ghost's ears and voice are not downloaded yet (2.9 GB)"),
+            missing_note(&missing(&cfg)).starts_with("Parakeet speech model is not downloaded yet"),
             "{}",
-            missing_note(&missing(&voice))
+            missing_note(&missing(&cfg))
         );
-        voice.stt_quantization = Some("int8".into());
-        assert_eq!(
-            missing(&voice).len(),
-            1,
-            "int8 is a developer's, not fetched"
-        );
-        assert!(missing_note(&missing(&voice)).starts_with("Ghost's voice is not downloaded"));
     }
 }

@@ -52,8 +52,6 @@ NEEDS=(
   "pc:libspa-0.2|libspa-0.2-dev|pipewire-devel|libpipewire"
   "pc:libpulse|libpulse-dev|pulseaudio-libs-devel|libpulse"
   "pc:alsa|libasound2-dev|alsa-lib-devel|alsa-lib"
-  "file:/usr/include/espeak-ng/speak_lib.h|libespeak-ng-dev|espeak-ng-devel|espeak-ng"
-  "pc:opus|libopus-dev|opus-devel|opus"
 )
 
 col() { case $distro in debian) echo "$2" ;; fedora) echo "$3" ;; arch) echo "$4" ;; *) echo "$2" ;; esac; }

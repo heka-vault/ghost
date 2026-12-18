@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { Sharing } from "../floating/scene";
+import type { Sharing } from "../floating/shell";
 import { inTauri } from "../transport";
 import { watchShell } from "../floating/watchShell";
 

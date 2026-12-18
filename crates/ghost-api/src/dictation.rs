@@ -824,8 +824,6 @@ mod tests {
 
         use axum::body::Body;
         use axum::http::{Request, StatusCode};
-        use ghost_core::gate::WriteGate;
-        use ghost_core::store::Store;
         use tower::ServiceExt;
 
         use crate::controller::Unavailable;
@@ -879,10 +877,8 @@ mod tests {
         let port = Arc::new(FakeKey {
             typing_calls: AtomicUsize::new(0),
         });
-        let store = Arc::new(Store::in_memory().unwrap());
-        let gate = Arc::new(WriteGate::new(store.clone()));
-        let state = Arc::new(DaemonState::new("test", "test"));
-        let mut deps = Deps::minimal(state, Arc::new(Unavailable), store, gate);
+        let state = Arc::new(DaemonState::new("test"));
+        let mut deps = Deps::minimal(state, Arc::new(Unavailable));
         deps.dictation_key = Some(port.clone());
         let (app, _) = crate::app::create_app(Arc::new(deps));
 

@@ -13,7 +13,14 @@ import { useEffect, useState } from "react";
 import type { FloatingCaptions, FloatingPlacement } from "../app/floating";
 import { inTauri } from "../transport";
 import { watchShell } from "./watchShell";
-import { type Capture, type Sharing, sharingOf } from "./scene";
+
+export type Capture = "yes" | "no" | "unknown";
+export type Sharing = "none" | "hidden" | "shown" | "asking";
+
+export function sharingOf(capture: Capture | null, sharing: Sharing | null | undefined): Sharing {
+  if (sharing) return sharing;
+  return capture === "yes" ? "hidden" : "none";
+}
 
 export interface ShellWord {
   room: boolean;

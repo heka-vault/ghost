@@ -199,7 +199,7 @@ pub fn run() {
             let returning = app
                 .path()
                 .data_dir()
-                .is_ok_and(|dir| dir.join("ghost/ghost.db").is_file());
+                .is_ok_and(|dir| dir.join("ghost/dictation.json").is_file());
             if !std::env::args().any(|a| a == "--hidden")
                 && (!returning || std::env::args().any(|a| a == "--show"))
             {

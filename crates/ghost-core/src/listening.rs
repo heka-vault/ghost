@@ -1,27 +1,23 @@
-//! Not listening (ADR 0057): the operator's switch that closes Ghost's microphone. While it
-//! is off no capture stream is open, so nothing reaches the VAD, the wake detector or
-//! Parakeet, and nothing is transcribed. It is one state with an optional end ("for an
-//! hour"), kept in the store's settings like do-not-disturb so it holds over a restart.
-//!
-//! Only the operator turns it off and on: the desktop, the tray, the control API (the
-//! phone, a keyboard shortcut) and, to turn it off only, their own words in a session.
-//! No tool of any app or agent reaches it.
+//! Not listening (ADR 0057): the operator's switch that disables command-triggered dictation
+//! and keeps the microphone closed until turned back on or its timer expires. A direct press
+//! of the dictation key still opens the microphone for that dictation only.
 
+use std::io;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use chrono::{DateTime, Duration, Utc};
 use tokio::sync::watch;
 
 use crate::time::{iso, parse_iso};
-use crate::waiting::Items;
 
-/// The setting's key: empty when listening, `off` until turned back on, or the end's time.
-pub const KEY: &str = "not_listening";
+/// File name under Ghost's data directory where the listening switch is persisted.
+pub const FILE: &str = "not_listening";
 const OFF: &str = "off";
 /// The longest "for …" the switch takes: a day. Longer is "until I turn it back on".
 pub const MOST_MINUTES: u32 = 24 * 60;
 
-/// Whether Ghost may open its microphone.
+/// Whether Ghost may open its microphone on command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Listening {
     #[default]
@@ -55,7 +51,7 @@ impl Listening {
         match v.map(str::trim) {
             None | Some("") => Self::On,
             Some(OFF) => Self::Off { until: None },
-            // a value this build does not read is the careful one: off
+            // A value this build does not read is the careful one: off.
             Some(t) => Self::Off {
                 until: parse_iso(t),
             },
@@ -63,11 +59,10 @@ impl Listening {
     }
 }
 
-/// The switch, shared by the daemon's passive loop, its sessions and the control API.
-/// `changed` wakes whoever waits on it; the store, once attached, keeps it.
+/// The switch, shared by the daemon and the control API.
 pub struct Mic {
     tx: watch::Sender<Listening>,
-    items: OnceLock<Items>,
+    path: OnceLock<PathBuf>,
     gate: Mutex<()>,
 }
 
@@ -81,7 +76,7 @@ impl Mic {
     pub fn new() -> Self {
         Self {
             tx: watch::Sender::new(Listening::On),
-            items: OnceLock::new(),
+            path: OnceLock::new(),
             gate: Mutex::new(()),
         }
     }
@@ -90,15 +85,18 @@ impl Mic {
         self.gate.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Reads the switch back from the store and keeps it there from now on. A switch set
-    /// before the store opened (nothing should, but a click may) wins over the stored one.
-    pub fn attach(&self, items: Items) -> crate::waiting::Result<Listening> {
+    /// Reads the switch back from `path` and persists future changes there.
+    pub fn attach(&self, path: PathBuf) -> io::Result<Listening> {
         let _g = self.lock();
-        let stored = Listening::decode(items.setting(KEY)?.as_deref()).at(Utc::now());
+        let stored = match std::fs::read_to_string(&path) {
+            Ok(s) => Listening::decode(Some(&s)).at(Utc::now()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Listening::On,
+            Err(e) => return Err(e),
+        };
         let now = *self.tx.borrow();
-        let _ = self.items.set(items.clone());
+        let _ = self.path.set(path.clone());
         let keep = if now == Listening::On { stored } else { now };
-        items.set_setting(KEY, &keep.encode())?;
+        write_state(&path, keep)?;
         self.tx.send_replace(keep);
         Ok(keep)
     }
@@ -118,28 +116,27 @@ impl Mic {
     }
 
     /// Turn listening off, for `minutes` (at most a day) or until turned back on.
-    pub fn off(&self, minutes: Option<u32>) -> crate::waiting::Result<Listening> {
+    pub fn off(&self, minutes: Option<u32>) -> io::Result<Listening> {
         let until = minutes
             .filter(|m| *m > 0)
             .map(|m| Utc::now() + Duration::minutes(i64::from(m.min(MOST_MINUTES))))
-            // whole seconds, as the store keeps it
             .and_then(|t| DateTime::from_timestamp(t.timestamp(), 0));
         self.set(Listening::Off { until })
     }
 
     /// Turn listening off until `until`.
-    pub fn off_until(&self, until: DateTime<Utc>) -> crate::waiting::Result<Listening> {
+    pub fn off_until(&self, until: DateTime<Utc>) -> io::Result<Listening> {
         self.set(Listening::Off { until: Some(until) })
     }
 
-    pub fn on(&self) -> crate::waiting::Result<Listening> {
+    pub fn on(&self) -> io::Result<Listening> {
         self.set(Listening::On)
     }
 
-    fn set(&self, to: Listening) -> crate::waiting::Result<Listening> {
+    fn set(&self, to: Listening) -> io::Result<Listening> {
         let _g = self.lock();
-        if let Some(items) = self.items.get() {
-            items.set_setting(KEY, &to.encode())?;
+        if let Some(path) = self.path.get() {
+            write_state(path, to)?;
         }
         self.tx.send_replace(to);
         Ok(to)
@@ -151,50 +148,61 @@ impl Mic {
     }
 }
 
+fn write_state(path: &PathBuf, state: Listening) -> io::Result<()> {
+    let encoded = state.encode();
+    if encoded.is_empty() {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, encoded)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Store;
-    use std::sync::Arc;
-
-    fn items() -> Items {
-        Items::new(Arc::new(Store::in_memory().unwrap()))
-    }
 
     #[test]
     fn off_holds_over_a_restart_and_on_clears_it() {
-        let store = items();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE);
         let mic = Mic::new();
-        mic.attach(store.clone()).unwrap();
+        mic.attach(path.clone()).unwrap();
         assert!(!mic.is_off());
         mic.off(None).unwrap();
-        // the daemon starts again over the same store
         let again = Mic::new();
         assert_eq!(
-            again.attach(store.clone()).unwrap(),
+            again.attach(path.clone()).unwrap(),
             Listening::Off { until: None }
         );
         assert!(again.is_off());
         again.on().unwrap();
         let third = Mic::new();
-        assert_eq!(third.attach(store).unwrap(), Listening::On);
+        assert_eq!(third.attach(path.clone()).unwrap(), Listening::On);
 
-        // A click before the store opened is kept.
+        // A click before attach is kept.
         let mic = Mic::new();
         mic.off(None).unwrap();
-        let store = items();
+        let path2 = tmp.path().join("second");
         assert_eq!(
-            mic.attach(store.clone()).unwrap(),
+            mic.attach(path2.clone()).unwrap(),
             Listening::Off { until: None }
         );
-        assert_eq!(store.setting(KEY).unwrap().as_deref(), Some(OFF));
+        assert_eq!(std::fs::read_to_string(&path2).unwrap(), OFF);
     }
 
     #[test]
     fn a_timed_off_ends_by_itself_and_is_kept_with_its_end() {
-        let store = items();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE);
         let mic = Mic::new();
-        mic.attach(store.clone()).unwrap();
+        mic.attach(path.clone()).unwrap();
         let set = mic.off(Some(30)).unwrap();
         let Listening::Off { until: Some(t) } = set else {
             panic!("{set:?}")
@@ -202,14 +210,12 @@ mod tests {
         assert!(t > Utc::now() + Duration::minutes(29));
         assert!(set.is_off(Utc::now()));
         assert!(!set.is_off(t + Duration::seconds(1)));
-        assert_eq!(Mic::new().attach(store).unwrap(), set);
+        assert_eq!(Mic::new().attach(path).unwrap(), set);
 
         // An end that passed while Ghost was down is listening.
-        let store = items();
-        store
-            .set_setting(KEY, &iso(&(Utc::now() - Duration::minutes(1))))
-            .unwrap();
-        assert_eq!(Mic::new().attach(store).unwrap(), Listening::On);
+        let path2 = tmp.path().join("expired");
+        std::fs::write(&path2, iso(&(Utc::now() - Duration::minutes(1)))).unwrap();
+        assert_eq!(Mic::new().attach(path2).unwrap(), Listening::On);
 
         // More than a day is a day, and an unreadable value is off.
         let mic = Mic::new();

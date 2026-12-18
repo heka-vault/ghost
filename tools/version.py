@@ -33,14 +33,7 @@ TAG = re.compile(r"^v(\d{4})\.(1[0-2]|[1-9])\.(0|[1-9]\d*)$")
 MAIN = "main"
 REMOTE = "origin"
 
-# The Python left (ADR 0039): the root workspace (the tools) and the oracle, which has its
-# own lock, as uv names them.
 WORKSPACE = ("ghost", "ghost-tools")
-ORACLE = "ghost-oracle"
-# Kokoro's split and the third round's measurements (ADR 0053), its own lock too.
-VOICE_TRIAL = "ghost-voice-trial"
-# Retraining the wake detector on the operator's takes (ADR 0065), its own lock too.
-WAKE_TRAIN = "ghost-wake-train"
 # The Cargo workspace's own packages as Cargo.lock names them: the crates that inherit
 # [workspace.package]'s version, and the desktop's shell, which keeps its own copy. A lock
 # entry left at the old version makes `cargo --locked` refuse the file (#120).
@@ -48,14 +41,9 @@ CRATES = (
     "ghost-api",
     "ghost-audio",
     "ghost-core",
-    "ghost-desktop-core",
-    "ghost-desktop-platform",
-    "ghost-desktop-seat",
     "ghost-infer",
     "ghost-llm",
     "ghost-reports",
-    "ghost-rtc",
-    "ghost-voice",
     "ghost-workspace-hack",
     "ghostd",
 )
@@ -90,13 +78,7 @@ def _lock(path: str, name: str) -> Copy:
 
 COPIES: tuple[Copy, ...] = (
     _project_toml("tools/pyproject.toml"),
-    _project_toml("tools/oracle/pyproject.toml"),
     *(_lock("uv.lock", name) for name in WORKSPACE),
-    _lock("tools/oracle/uv.lock", ORACLE),
-    _project_toml("tools/voice-trial/pyproject.toml"),
-    _lock("tools/voice-trial/uv.lock", VOICE_TRIAL),
-    _project_toml("tools/wake-train/pyproject.toml"),
-    _lock("tools/wake-train/uv.lock", WAKE_TRAIN),
     _top_json("package.json"),
     _top_json("apps/desktop/package.json"),
     _top_json("packages/client-ts/package.json"),
