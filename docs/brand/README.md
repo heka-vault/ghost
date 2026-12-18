@@ -1,14 +1,17 @@
-# The brand's files
+# The Brand's Files
 
-Drawn from the one drawing in `packages/ui/src/mark.ts` (docs/design-system.md, The mark) by
-`node packages/ui/scripts/marks.mjs site` (part of `make marks`). Don't edit them by hand: change
-the drawing and run the script.
+Generated from the single geometric drawing in `packages/ui/src/mark.ts`
+([docs/design-system.md](../design-system.md#the-mark)) by `make marks`
+(`node packages/ui/scripts/marks.mjs desktop` and `site`). Edit the drawing and re-run the
+script rather than hand-editing the raster exports.
 
-| File | What it is for |
+| File | Purpose |
 |---|---|
-| `lockup-dark.png`, `lockup-light.png` | The README's header: the chip and "Ghost" in Inter 800, the word in the cool ink for GitHub's dark theme and in the night for its light one (a `<picture>` picks one). 112 px tall, shown at 56. |
-| `avatar-512.png` | The organisation's avatar on GitHub: the mark at 512 with the ring of ticks, full bleed on the night (GitHub rounds the corners). Uploaded by hand: github.com › the organisation › Settings › Profile › Profile picture. |
+| `lockup-dark.png`, `lockup-light.png` | README header: Wisp chip and "Ghost" in Inter 800, paired via `<picture>` for GitHub dark and light themes (112 px rendered at 56 px). |
+| `avatar-512.png` | GitHub organisation avatar and source mark for the social card: full-bleed 512 px mark with segmented tick ring on `#05060a`. |
 
-The site's (`site/public/`): `favicon.ico` (16, 32, 48), `apple-touch-icon.png` (180, full bleed)
-and `og.jpg`, the social card (1200×630: the reach, `reachCardSvg`). The SVG favicon is drawn at
-build time (`site/src/pages/favicon.svg.ts`).
+Site assets under `site/public/`:
+
+- `favicon.ico` (16, 32, 48 px) and `apple-touch-icon.png` (180 px, full bleed)
+- `og.jpg` (1200×630 dark-mode Open Graph card for Ghost local Linux dictation)
+- `site/src/pages/favicon.svg.ts` emits the 16 px SVG favicon at build time

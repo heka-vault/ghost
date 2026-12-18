@@ -7,7 +7,7 @@
 
 [![ci](https://github.com/heka-vault/ghost/actions/workflows/ci.yml/badge.svg)](https://github.com/heka-vault/ghost/actions/workflows/ci.yml)
 
-**Ghost is a fast, 100% local dictation companion for Linux.** Hold or tap one key in any
+**Ghost is a fast, 100% local dictation companion for Linux** ([heyghost.app](https://heyghost.app)). Hold or tap one key in any
 application, speak naturally, and Ghost transcribes locally on your machine and inserts the
 text directly at your cursor. Linux only, open source, MIT.
 
@@ -32,8 +32,13 @@ text directly at your cursor. Linux only, open source, MIT.
 - **Searchable text-only History**: Browse, search, copy, or re-tidy past dictations (stored
   as `0600` JSON with configurable retention: Off, 7 days, 30 days, Forever; audio is never
   saved).
-- **Protected-field safety**: Password and PIN fields (detected via AT-SPI and GNOME Shell)
-  are strictly refused — never typed into, copied, or recorded.
+- **Floating dictation bubble & quiet companion**: Click-through floating bubble anchored near
+  your caret (green listening → violet writing → cyan done, live mic meter, active style pill,
+  `Esc` to cancel), a 3-tab Flow Companion (`History`, `Words & Snippets`, `Settings`) with
+  3-step Interactive Sandbox Onboarding, and a plain-text system tray.
+- **Protected-field safety**: Password and PIN fields (detected via AT-SPI2 `PASSWORD_TEXT`
+  and GNOME Shell Clutter/IBus guards) are strictly refused — never typed into, copied, or
+  recorded.
 
 ## Architecture
 
@@ -62,8 +67,18 @@ text directly at your cursor. Linux only, open source, MIT.
 ### Install a Release
 
 Ghost ships as a `.deb` (Ubuntu 24.04 / 26.04, Debian 13) and an x86-64 AppImage. Download
-the latest release from [GitHub Releases](https://github.com/heka-vault/ghost/releases), or
-let your coding agent follow [docs/agent-setup.md](docs/agent-setup.md).
+the latest release from [GitHub Releases](https://github.com/heka-vault/ghost/releases/latest), or
+let your coding agent follow [docs/agent-setup.md](docs/agent-setup.md) (also served at
+<https://heyghost.app/agents.md>).
+
+For instant native UTF-8 cursor insertion and exact caret anchoring on Wayland (GNOME 48–50),
+install the optional GNOME Shell helper from a checkout:
+
+```bash
+apps/desktop/gnome-shell/install.sh
+# log out and back in on Wayland, then:
+gnome-extensions enable ghost-desktop@heka.dev
+```
 
 ### Develop from Source
 
@@ -84,6 +99,9 @@ client checks, vitest, frontend build, and Python tools tests.
 | [docs/dictation.md](docs/dictation.md) | Using dictation, hotkeys, GNOME Shell helper, Tidy, snippets, and privacy |
 | [docs/architecture.md](docs/architecture.md) | Crate layout, daemon lifecycle, delivery pipeline, and Tauri shell |
 | [docs/agent-setup.md](docs/agent-setup.md) | Step-by-step installation guide for coding agents |
+| [docs/error-reports.md](docs/error-reports.md) | Scrubbed opt-out crash reporting for released builds |
+| [docs/releasing.md](docs/releasing.md) | Versioning, bundles, updates, and cutting releases |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Reporting issues, local development, and pull request workflow |
 | [GLOSSARY.md](GLOSSARY.md) | Terminology used across the app and codebase |
 | [CLAUDE.md](CLAUDE.md) | Agent operating manual and privacy/safety invariants |
 

@@ -1,19 +1,15 @@
 name: site
-# heyghost.app (site/, docs/site.md): built with Astro's official action, deployed to GitHub
-# Pages from main only. A pull request that touches the site or what its hero imports (the
-# desktop app's floating room, its mock daemon, the README's desktop and screenshots, the shared UI, the
-# agents' setup guide it serves at /agents.md) builds
-# it without deploying; nothing else runs it. Pages must be set to "GitHub Actions" as its
-# source in the repository's settings (docs/site.md has the steps).
+# heyghost.app (site/, docs/site.md): zero-JS static Astro site built with Astro's official
+# action and deployed to GitHub Pages from main only. A pull request touching the site, the
+# shared brand mark (`packages/ui`), screenshots, or `docs/agent-setup.md` (served at
+# `/agents.md`) builds and verifies the site without deploying. Pages must be set to
+# "GitHub Actions" as its source in the repository's settings (docs/site.md has the steps).
 on:
   push:
     branches: [main]
     paths:
       - site/**
-      - apps/desktop/src/**
-      - apps/desktop/shots/**
       - packages/ui/**
-      - packages/client-ts/**
       - docs/screenshots/**
       - docs/agent-setup.md
       - pnpm-lock.yaml
@@ -22,10 +18,7 @@ on:
   pull_request:
     paths:
       - site/**
-      - apps/desktop/src/**
-      - apps/desktop/shots/**
       - packages/ui/**
-      - packages/client-ts/**
       - docs/screenshots/**
       - docs/agent-setup.md
       - pnpm-lock.yaml
@@ -56,9 +49,8 @@ jobs:
           node-version: 22
           build-cmd: pnpm --filter @ghost/site site:check && pnpm --filter @ghost/site site:build && pnpm --filter @ghost/site site:verify
           out-dir: site/dist
-      # The hero's budget (docs/site.md, What the hero costs): bytes and behaviour fail, timings
-      # under a slowed CPU only warn. Against `astro preview` of what was just built, in the
-      # runner's own Chrome through playwright-core (nothing downloaded).
+      # Deterministic weight & zero-script budget check (docs/site.md): first paint <= 140 KB,
+      # zero <script> tags, and lean local media & Open Graph images in site/dist/.
       - name: Budget
         run: pnpm --filter @ghost/site site:budget
 

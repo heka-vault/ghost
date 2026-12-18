@@ -6,10 +6,10 @@ on:
   # artifact and published nowhere (docs/releasing.md).
   workflow_dispatch:
 
-# The bundle (ADR 0038): one .deb and one AppImage carrying the desktop app and ghostd,
-# built the way CI builds them, each signed for the app's updater (ADR 0066), the .deb
-# installed into a clean Ubuntu 24.04 and 26.04 and Debian 13, the AppImage run in a clean
-# Arch and Fedora (ADR 0075), and, for a tag only, published as a GitHub release
+# The bundle: one .deb and one AppImage carrying the desktop app and ghostd,
+# built the way CI builds them, each signed for the app's updater, the .deb
+# installed into clean Ubuntu 24.04, Ubuntu 26.04, and Debian 13, the AppImage run in clean
+# Arch and Fedora, and, for a tag only, published as a GitHub release
 # with the update manifest (latest.json) the installed apps read. Nothing here bumps a
 # version or makes a tag.
 jobs:
@@ -36,9 +36,9 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      # The updater's artifacts are signed with the repository's key (ADR 0066); the key
+      # The updater's artifacts are signed with the repository's key; the key
       # has no password. Never printed: the bundler reads it from the environment.
-      # GHOST_POSTHOG_PROJECT_TOKEN: the error reports' project token (ADR 0067), compiled into
+      # GHOST_POSTHOG_PROJECT_TOKEN: the error reports' project token, compiled into
       # ghostd and the shell (`option_env!`); a build without it, CI's and a checkout's, has no
       # sender.
       # A dry run builds with it too, so the wiring is proven before a tag; its install test
@@ -87,16 +87,10 @@ jobs:
             minisign -V -q -p "$RUNNER_TEMP/ghost.pub" -m "$f" -x "$RUNNER_TEMP/one.minisig"
             echo "signed: $(basename "$f")"
           done
-      # The way the Python package's `make deb-test` ran it: in /usr/bin, with nothing set,
-      # the daemon must say the commit the bundle recorded (ghost-build.json in its
-      # resources) and find ONNX Runtime and the four model files in the bundle's
-      # /usr/lib/heka-ghost-desktop/ on its own (W10 of #39). Parakeet and Kokoro are not
-      # in the bundle: the app downloads them in its first run (ADR 0066), so `ghostd
-      # check` names them and exits 1; what it must not name is a script from the
-      # checkout, which a person with the .deb does not have.
-      # ADR 0075: Debian 13 too (glibc 2.41 runs a 24.04 build; Debian 12's 2.36 does not, and
-      # is not supported). Each must start espeak-ng, Kokoro's tokenizer, with data that fits
-      # its library: the system's (24.04's is the bundle's own version, so the bundle's copy).
+      # In /usr/bin, with nothing set, the daemon must report the commit recorded in
+      # ghost-build.json and find ONNX Runtime and Silero VAD under /usr/lib/heka-ghost-desktop/
+      # on its own. Parakeet is downloaded on first run rather than bundled. Debian 13 (glibc
+      # 2.41) runs the Ubuntu 24.04 build; Debian 12 (glibc 2.36) is not supported.
       - name: install test in a clean Ubuntu 24.04 and 26.04 and Debian 13
         run: |
           for image in ubuntu:24.04 ubuntu:26.04 debian:13; do
@@ -137,7 +131,7 @@ jobs:
               "$image" bash /check.sh "$(git rev-parse HEAD)"
             echo "::endgroup::"
           done
-      # ADR 0067: the page source maps never ship. The build moved them out of dist before the
+      # The page source maps never ship. The build moved them out of dist before the
       # shell embedded it (tools/report_chunks.py refuses to finish otherwise); this checks the
       # files themselves: neither package carries a .map, the shell's embedded assets name
       # none, and the manifest the shell reads is there with an id for every map kept aside.
@@ -184,8 +178,8 @@ jobs:
             "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" "$RUNNER_TEMP/notes.md" \
             > dist/bundle/latest.json
           cat dist/bundle/latest.json
-      # A tag only: the page source maps to PostHog's error tracking, so a page's frames resolve
-      # to TypeScript (ADR 0067). The PERSONAL key (error tracking write, organization read) is
+      # A tag only: upload page source maps to PostHog's error tracking so JS frames resolve
+      # to TypeScript. The PERSONAL key (error tracking write, organization read) is
       # this step's alone: never the build's, never compiled in, never printed. A dry run
       # uploads nothing. The release in PostHog is named ghost-desktop and versioned as Ghost.
       - name: the page source maps, uploaded

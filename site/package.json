@@ -3,7 +3,7 @@
   "version": "2026.10.0",
   "private": true,
   "type": "module",
-  "description": "heyghost.app: Ghost Desktop's public site, static Astro with no script, deployed to GitHub Pages by .github/workflows/site.yml",
+  "description": "heyghost.app: Ghost's public site (100% local dictation for Linux), static Astro with no script, deployed to GitHub Pages by .github/workflows/site.yml",
   "scripts": {
     "dev": "astro dev --port 4321",
     "site:build": "astro build",

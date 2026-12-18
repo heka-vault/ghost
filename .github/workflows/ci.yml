@@ -16,15 +16,14 @@ concurrency:
 
 jobs:
   # Path classification for PRs, merge_group, and pushes to main:
-  # - Docs-only / benchmark-ledger-only / agent-skill-only PRs skip all heavy jobs so ci-ok
-  #   turns green in ~1 minute.
+  # - Docs-only / agent-skill-only PRs skip all heavy jobs so ci-ok turns green in ~1 minute.
   # - PRs run only the touched language stacks; Rust PRs narrow clippy/nextest to Moon's
   #   affected crate subgraph unless workspace-wide config changed (`rust_full`).
   # - merge_group always runs full workspace verification (python + typescript + full rust)
-  #   plus compositor-deb / bundle when touched.
+  #   plus bundle (.deb) when packaging files changed.
   # - push to main skips redundant re-verification (merge_group already verified the exact
-  #   SHA) and only warms the Rust cache when Rust changed, plus compositor-deb / bundle (.deb)
-  #   when their files changed.
+  #   SHA) and only warms the Rust cache when Rust changed, plus bundle (.deb) when packaging
+  #   files changed.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -61,7 +60,6 @@ jobs:
               - 'apps/desktop/src/**'
               - 'apps/desktop/test/**'
               - 'apps/desktop/public/**'
-              - 'apps/desktop/shots/**'
               - 'apps/desktop/*.html'
               - 'apps/desktop/*.json'
               - 'apps/desktop/*.ts'
@@ -119,10 +117,9 @@ jobs:
               - 'Cargo.toml'
               - 'package.json'
 
-  # The Python that is left (ADR 0039): the tools under tools/ and the scripts. ruff over
-  # every Python file in the repository, pytest over the tools' tests (the version script,
-  # scripts/deploy.sh). The oracle (tools/oracle) is not synced here: its lock is read by
-  # the version test, and its model libraries are for the workstation.
+  # Python repository tools under tools/ and scripts/: ruff over all Python files, plus
+  # pytest over the tools' tests (version sync, licences, release manifest, report chunks,
+  # and scripts/deploy.sh).
   python:
     needs: changes
     if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.python == 'true')
@@ -155,7 +152,7 @@ jobs:
       - name: desktop frontend builds
         run: pnpm build
 
-  # The Rust workspace: the daemon's crates and the Tauri shell (ADR 0039).
+  # The Rust workspace: the daemon's crates and the Tauri shell.
   # - pull_request: uses Moon's crate DAG (`moon query projects --affected --downstream deep`)
   #   to run clippy + nextest only on affected crates (falling back to --workspace when
   #   Cargo.toml, Cargo.lock, .cargo/**, .moon/**, or ci.yml changed).
@@ -270,10 +267,9 @@ jobs:
       - name: clippy
         if: github.event_name != 'push'
         run: cargo clippy ${{ steps.scope.outputs.args }} --locked --all-targets -- -D warnings
-      # ONNX Runtime 1.24.4 and the four small model files into the cache (W10 of #39):
-      # `ort` loads the library at run time, so every test that opens a session needs it
-      # there, and the daemon the parent-death tests start reads Silero from the cache
-      # (`ghost_infer::models`). Skipped on PRs whose affected crates do not touch inference.
+      # ONNX Runtime 1.24.4 and Silero VAD into the cache: `ort` loads the library at run time,
+      # so every test that opens a session needs it there, and daemon tests read Silero from the
+      # cache (`ghost_infer::models`). Skipped on PRs whose affected crates do not touch inference.
       - if: github.event_name != 'push' && steps.scope.outputs.needs_ort == 'true'
         run: scripts/onnxruntime.sh
       - if: github.event_name != 'push' && steps.scope.outputs.needs_ort == 'true'
@@ -307,7 +303,7 @@ jobs:
         if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
         run: cargo hakari verify
 
-  # The bundle (ADR 0038): the daemon and the desktop app in release, packaged as a .deb
+  # The bundle: the daemon and the desktop app in release, packaged as a .deb
   # with what they need. Runs only when packaging files change (the list in `changes`);
   # .AppImage packaging lives in release.yml.
   bundle:

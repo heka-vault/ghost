@@ -1,56 +1,66 @@
 # Contributing to Ghost
 
-Thanks for trying Ghost. It is young, and a report from a machine that isn't its author's is
-worth a lot.
+Thanks for trying Ghost and helping make local Linux dictation better.
 
 ## Filing an issue
 
-Open an issue on GitHub. Say what you did, what you expected, and what happened, and include:
+Open an issue on [GitHub](https://github.com/heka-vault/ghost/issues). Say what you did, what
+you expected, and what happened, and include:
 
-- **Your machine:** the distribution and version, the desktop (GNOME, KDE, …; X11 or Wayland),
-  the CPU and RAM, and the microphone and speakers (a headset, a laptop's own, a USB
-  microphone; with or without `make echo-cancel`).
-- **The commit:** `git rev-parse --short HEAD`, or `target/debug/ghostd version`.
-- **`make check`** (or `target/debug/ghostd check`): the models, the model connection and the
-  apps. It prints names and addresses, never a password, but read it before you paste it:
-  an app's address or a path may say more than you want.
-- **For a slow reply:** `make latency`, which shows where each recent turn spent its time, and
-  `target/debug/ghostd llm test` for the model connection.
-- **For a problem with hearing** (the wake word not firing, words misheard, Ghost cutting
-  itself off): run `GHOST_DEBUG_AUDIO=1 make daemon` and reproduce it. That log contains **what
-  you said, word for word, including before the wake word**: it is written only to your
-  terminal, and you should read it and cut anything private before sharing a line of it. Never
-  attach recordings of other people.
-- **The terminal output** of `make dev` around the problem.
+- **Your machine:** distribution and version, desktop environment (GNOME, KDE, Sway, Hyprland,
+  …) and session type (Wayland or X11), CPU/RAM, and microphone.
+- **The build:** `git rev-parse --short HEAD` (from a checkout) or `ghostd version` (from a
+  release).
+- **`ghostd check`** (or `make check` in a checkout): reports ONNX Runtime, Silero VAD,
+  Parakeet model files, and basic system readiness. Never prints secrets, though review paths
+  before pasting.
+- **Audio capture diagnostics** (if the mic is silent or cuts out): run
+  `GHOST_DEBUG_AUDIO=1 make daemon` and reproduce the issue. Review the terminal output before
+  sharing and trim anything you prefer not to paste.
+- **Terminal output** of `make dev` (or `journalctl --user -t ghostd`) around the failure.
 
-Ghost writes no crash reports and sends nothing anywhere on its own.
+Development checkouts never send crash reports; released builds send scrubbed opt-out error
+reports only when enabled in **Settings › Privacy & App** ([docs/error-reports.md](docs/error-reports.md)).
 
 ## Changing Ghost
 
-`main` is protected: every change reaches it through a pull request, and a pull request merges
-only when the `ci` workflow passes and the branch is up to date with `main`.
+`main` is protected: every change lands through a pull request with a passing `ci` workflow.
 
-1. Fork the repository, or ask for access, and work on a branch.
-2. Read [CLAUDE.md](CLAUDE.md)'s Rules and the ADRs in [docs/adr/](docs/adr/) for the area you
-   are changing. They are short, and they are the rules: idle audio stays on the machine, every
-   change an agent makes goes through the gate, passwords live in the vault, no undo.
-3. A bug fix starts with a failing test. A change made for speed is measured before and after
-   (`make perf`, `make perf-micro`) and the numbers go in the pull request.
-4. Run `make ci` before you push (it needs `cargo install --locked cargo-nextest cargo-deny`).
-   It is everything CI runs but the bundle.
-5. Write a [conventional commit](https://www.conventionalcommits.org/) message
-   (`fix(voice): …`, `feat(desktop): …`, `docs: …`), and say in the pull request what you
-   changed, why, and how you checked it.
+1. Fork the repository (or work on a branch if you have write access).
+2. Read [CLAUDE.md](CLAUDE.md) (product scope and privacy/safety invariants) and
+   [GLOSSARY.md](GLOSSARY.md) for the area you are changing.
+3. Start bug fixes with a failing test. Keep the privacy isolation tests in
+   `crates/ghostd/tests/dictation.rs` passing so dictated words and audio never leak to logs,
+   status APIs, notifications, or disk when History is off.
+4. Run `make ci` before pushing (requires `cargo-nextest` and `cargo-deny`). It runs:
+   - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+     `cargo nextest run --workspace`, `cargo deny check`, and `cargo hakari verify`
+   - OpenAPI schema diff and generated TypeScript client check (`pnpm gen:check`)
+   - `pnpm typecheck`, `pnpm test`, and `pnpm build`
+   - `uv run ruff check .`, `uv run ruff format --check .`, and `uv run --project tools pytest -q`
+5. If you touch `apps/desktop/gnome-shell/`, also run `apps/desktop/gnome-shell/check.sh`.
+6. If you touch `site/` or `docs/agent-setup.md`, run:
+   ```bash
+   pnpm --filter @ghost/site site:check
+   pnpm --filter @ghost/site site:build
+   pnpm --filter @ghost/site site:verify
+   pnpm --filter @ghost/site site:budget
+   ```
+7. Use [conventional commits](https://www.conventionalcommits.org/) (`fix(dictation): …`,
+   `feat(desktop): …`, `docs: …`) and describe what you changed, why, and how you verified it.
 
-When behaviour a doc or an ADR describes changes, change the doc in the same pull request.
+When behavior documented in `README.md`, `docs/`, or `site/` changes, update the documentation
+in the same pull request.
 
-## Working without a microphone
+## Developing without a microphone
 
-- The UI runs against a built-in mock: `make desktop-web`, then
-  `http://localhost:1420/?mock=busy` (scenarios in `apps/desktop/src/design/mock/scenarios.ts`).
-- The daemon answers typed turns: `make start`, then `make say TEXT="hello"`.
-- `make perf` runs scripted spoken conversations through the real pipeline with no microphone,
-  no speakers and no model tokens.
+- **Rust daemon & pipeline tests**: `cargo nextest run --workspace --locked` exercises the
+  dictation coordinator, cleanup, snippets, per-app styles, AT-SPI focus guard, History store,
+  and privacy isolation with synthetic inputs and no live microphone.
+- **Desktop UI & floating bubble tests**: `pnpm test` runs the Vitest suite across `Companion`,
+  `HistoryTab`, `WordsSnippetsTab`, `SettingsTab`, `Onboarding`, and `Floating`.
+- **GNOME Shell helper tests**: `apps/desktop/gnome-shell/check.sh` runs the real GJS extension
+  against stub Shell objects on a private D-Bus session.
 
 ## Licence
 
