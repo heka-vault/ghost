@@ -102,7 +102,7 @@ jobs:
               out=$(ghostd check 2>&1) || true
               printf "%s\n" "$out"
               grep -q "onnxruntime: /usr/lib/heka-ghost-desktop/onnxruntime/libonnxruntime.so.1.24.4" <<<"$out"
-              grep -q "silero: /usr/lib/heka-ghost-desktop/models/silero_vad.onnx" <<<"$out"
+              grep -q "silero_vad: /usr/lib/heka-ghost-desktop/models/silero_vad.onnx" <<<"$out"
               ghostd reports status | tee /dev/stderr | grep -qx "error reports: on"
               ldd /usr/bin/heka-ghost-desktop /usr/bin/ghostd | { ! grep "not found"; }
               useradd -m person

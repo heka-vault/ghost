@@ -57,6 +57,6 @@ echo "== ghostd check"
 out=$("$B"/ghostd check 2>&1) || true
 printf '%s\n' "$out"
 grep -q "onnxruntime: $APP/usr/lib/heka-ghost-desktop/onnxruntime/libonnxruntime.so.1.24.4" <<<"$out"
-grep -q "silero: $APP/usr/lib/heka-ghost-desktop/models/silero_vad.onnx" <<<"$out"
+grep -q "silero_vad: $APP/usr/lib/heka-ghost-desktop/models/silero_vad.onnx" <<<"$out"
 
 echo "ok: $PRETTY_NAME"
