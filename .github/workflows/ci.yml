@@ -297,8 +297,21 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
         with: { command: check }
-      - uses: taiki-e/install-action@cargo-hakari
+      - name: install cargo-hakari (pinned)
         if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
+        run: |
+          set -euo pipefail
+          ver="0.9.39"
+          sha="699a3193a9bd1a8d914b970d3f50f3385f24fbd8b1294d0c0ff31fbe7c2c9f48"
+          url="https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-${ver}/cargo-hakari-${ver}-x86_64-unknown-linux-gnu.tar.gz"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "$url" -o "$tmp/hakari.tar.gz"
+          echo "${sha}  ${tmp}/hakari.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/hakari.tar.gz" -C "$tmp"
+          bin=$(find "$tmp" -name cargo-hakari -type f | head -1)
+          install -Dm755 "$bin" "$RUNNER_TEMP/hakari-bin/cargo-hakari"
+          echo "$RUNNER_TEMP/hakari-bin" >> "$GITHUB_PATH"
       - name: workspace-hack is current
         if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
         run: cargo hakari verify
