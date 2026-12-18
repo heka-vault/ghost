@@ -23,7 +23,7 @@ fn fixture(dir: &Path, mode: &str) -> Command {
     fs::write(dir.join("mode"), mode).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--ignored", "--exact", "child"])
+        .args(["--ignored", "--exact", "desktop_worker::child"])
         .current_dir(dir);
     command
 }

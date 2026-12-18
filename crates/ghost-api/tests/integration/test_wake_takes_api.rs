@@ -2,12 +2,10 @@
 //! deleting one and deleting all really delete. A fake port over a real keeper in a temp
 //! folder; no audio device.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
+use crate::common::World;
 use async_trait::async_trait;
-use common::World;
 use ghost_api::wake_takes::{
     WakeTakeLabel, WakeTakeOutcome, WakeTakeView, WakeTakesChoice, WakeTakesError, WakeTakesPort,
     WakeTakesResult, WakeTakesView,

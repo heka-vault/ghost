@@ -59,7 +59,7 @@ async fn a_panic_is_spooled_without_the_network_and_sent_by_the_next_start() {
         body["properties"]["ghost_facts"]["location"]
             .as_str()
             .unwrap()
-            .starts_with("crates/ghost-reports/tests/panic_hook.rs:")
+            .starts_with("crates/ghost-reports/tests/integration/panic_hook.rs:")
     );
     let frames = x["stacktrace"]["frames"].as_array().unwrap();
     // The nearest of Ghost's own frames is where it broke (std's indexing is below it).
@@ -68,7 +68,7 @@ async fn a_panic_is_spooled_without_the_network_and_sent_by_the_next_start() {
         own["filename"]
             .as_str()
             .unwrap()
-            .ends_with("tests/panic_hook.rs"),
+            .ends_with("tests/integration/panic_hook.rs"),
         "{own}"
     );
     assert_eq!(own["lineno"], 31);

@@ -3,12 +3,10 @@
 //! streams them, and a reply cut off at the output cap handled as on the Messages API
 //! path. A local server streams recorded replies; nothing leaves the machine.
 
-mod common;
-
 use std::collections::HashMap;
 
-use common::openai::{call, chunk, cut_reply, reply};
-use common::*;
+use crate::common::openai::{call, chunk, cut_reply, reply};
+use crate::common::*;
 use ghost_core::connection::{ModelConnection, Protocol, REASONING_HEADROOM};
 use ghost_llm::{Context, Event, FinishReason, LlmError, Model, Options, ToolSchema, Tools, Usage};
 use serde_json::{Value, json};

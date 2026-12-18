@@ -9,13 +9,13 @@
 //!
 //! Nothing leaves the machine. The words are synthetic.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 
-use common::anthropic::{events as a_reply, text as a_text, tool as a_tool};
-use common::openai::{call as o_call, chunk as o_chunk, reply as o_reply};
-use common::{KEY, cut_offs, kinds, said, text, tool_calls};
+use crate::common::anthropic::{events as a_reply, text as a_text, tool as a_tool};
+use crate::common::openai::{call as o_call, chunk as o_chunk, reply as o_reply};
+use crate::common::{KEY, cut_offs, kinds, said, text, tool_calls};
 use futures::StreamExt;
 use ghost_core::connection::{Protocol, Target, reasoning};
 use ghost_llm::capabilities::{self, learned};

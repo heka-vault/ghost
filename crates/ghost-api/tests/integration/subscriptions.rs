@@ -1,14 +1,14 @@
 //! The operator's own AI subscriptions (ADR 0078), through the control API: asked, installed
 //! and signed in with fake programs on a temp PATH, never the operator's own or their accounts.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::World;
+use crate::common::World;
 use ghost_core::subscriptions::Jobs;
 use serde_json::{Value, json};
 
@@ -51,7 +51,7 @@ fn setup() -> Setup {
 /// A `claude` that answers like 2.1.330 signed out unless a file says it signed in; its
 /// `auth login` prints its address, asks for a code and signs in with the right one.
 fn fake_claude(dir: &std::path::Path) {
-    let help = include_str!("../../ghost-core/src/other_tools/fixtures/claude-help.txt");
+    let help = include_str!("../../../ghost-core/src/other_tools/fixtures/claude-help.txt");
     std::fs::write(dir.join("help.txt"), help).unwrap();
     let ok = dir.join("signed-in");
     put(

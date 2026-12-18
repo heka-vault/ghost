@@ -1,10 +1,8 @@
 //! What Ghost's memory is made of (#196): the process, the heap, the runtime's tasks, the
 //! models' loads, and the samples kept every 15 minutes. Numbers only.
 
-mod common;
-
+use crate::common::World;
 use chrono::{Duration, Utc};
-use common::World;
 use ghost_core::memory::{Sample, snapshot};
 
 #[tokio::test]

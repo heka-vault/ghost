@@ -1,11 +1,9 @@
 //! `/skills` (ADR 0023): list, read, add and remove through the gate.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::{World, strings};
+use crate::common::{World, strings};
 use ghost_core::skills::{SOURCE, Skills};
 use serde_json::json;
 

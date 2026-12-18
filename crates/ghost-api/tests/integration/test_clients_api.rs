@@ -1,9 +1,7 @@
 //! Settings' outside tools (ADR 0048): a client is made and its token shown once, listed
 //! without it, and removed. A temp store throughout.
 
-mod common;
-
-use common::World;
+use crate::common::World;
 use serde_json::{Value, json};
 
 #[tokio::test]

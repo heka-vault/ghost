@@ -1,12 +1,12 @@
 //! The control API's own routes: status, wake and sleep, the pending change, the audit,
 //! the policy, the settings, setup, the phone, the waiting list and the event stream.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 
+use crate::common::{FakeDevices, PulseAudioDevices, World, by, pend, strings};
 use chrono::Utc;
-use common::{FakeDevices, PulseAudioDevices, World, by, pend, strings};
 use futures::StreamExt;
 use ghost_api::models::{Build, BuildKind, DeviceInfo, Launcher, PhoneDevice, SessionOrigin};
 use ghost_api::{Phase, pending_view};

@@ -2,20 +2,18 @@
 //! imported into apps.json and the vault, and let use Ghost. A temp home folder and a fake
 //! keyring throughout; never the operator's files.
 
-mod common;
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use common::{FakeApps, FakeOtherTools, World};
+use crate::common::{FakeApps, FakeOtherTools, World};
 use ghost_core::apps::load_apps;
 use ghost_core::other_tools::Tool;
 use serde_json::{Value, json};
 
-const CLAUDE: &str = include_str!("../../ghost-core/src/other_tools/fixtures/claude.json");
-const CURSOR: &str = include_str!("../../ghost-core/src/other_tools/fixtures/cursor-mcp.json");
-const CODEX: &str = include_str!("../../ghost-core/src/other_tools/fixtures/codex-config.toml");
+const CLAUDE: &str = include_str!("../../../ghost-core/src/other_tools/fixtures/claude.json");
+const CURSOR: &str = include_str!("../../../ghost-core/src/other_tools/fixtures/cursor-mcp.json");
+const CODEX: &str = include_str!("../../../ghost-core/src/other_tools/fixtures/codex-config.toml");
 const GITHUB_TOKEN: &str = "ghp_FIXTUREfixtureFIXTUREfixture0001";
 const SECRETS: [&str; 5] = [
     GITHUB_TOKEN,
@@ -433,7 +431,7 @@ async fn linking_and_unlinking_tools_automates_or_returns_manual_commands() {
 }
 
 const CLAUDE_PRIVATE: &str =
-    include_str!("../../ghost-core/src/other_tools/fixtures/claude-private.json");
+    include_str!("../../../ghost-core/src/other_tools/fixtures/claude-private.json");
 /// What `~/.claude.json` holds besides the apps (the same list as the core's test).
 const CLAUDE_PRIVATE_VALUES: [&str; 9] = [
     "a1b2c3FIXTUREuserid999",
