@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use ghost_api::dictation::{
     DeliveryKind, DictationHistoryPort, HistoryEntry, HistoryRetention, HistoryView, StyleBucket,
     TidySource,
 };
 use ghost_api::error::ApiError;
+use ghost_core::time::{Duration, OffsetDateTime};
 use tracing::warn;
 
 use super::desk::KeyDesk;
@@ -61,7 +61,7 @@ pub struct HistoryStore {
 impl HistoryStore {
     /// Load (and prune) history from `path` using initial `retention`.
     pub fn open(path: PathBuf, retention: HistoryRetention) -> Arc<Self> {
-        let now = Utc::now();
+        let now = ghost_core::time::now();
         let mut entries = if retention == HistoryRetention::Off {
             Vec::new()
         } else {
@@ -98,10 +98,10 @@ impl HistoryStore {
 
     /// Update retention policy and immediately prune (or remove file when `Off`).
     pub fn set_retention(&self, retention: HistoryRetention) {
-        self.set_retention_at(retention, Utc::now());
+        self.set_retention_at(retention, ghost_core::time::now());
     }
 
-    pub fn set_retention_at(&self, retention: HistoryRetention, now: DateTime<Utc>) {
+    pub fn set_retention_at(&self, retention: HistoryRetention, now: OffsetDateTime) {
         *lock(&self.retention) = retention;
         let mut entries = lock(&self.entries);
         if retention == HistoryRetention::Off {
@@ -116,10 +116,10 @@ impl HistoryStore {
 
     /// Append a new entry if retention is not `Off`.
     pub fn append(&self, entry: NewEntry) -> Option<HistoryEntry> {
-        self.append_at(entry, Utc::now())
+        self.append_at(entry, ghost_core::time::now())
     }
 
-    pub fn append_at(&self, entry: NewEntry, now: DateTime<Utc>) -> Option<HistoryEntry> {
+    pub fn append_at(&self, entry: NewEntry, now: OffsetDateTime) -> Option<HistoryEntry> {
         let retention = self.retention();
         if retention == HistoryRetention::Off {
             return None;
@@ -149,14 +149,14 @@ impl HistoryStore {
     /// List entries (pruned at `now`), optionally filtered by case-insensitive substring `q`
     /// and capped at `limit`.
     pub fn list(&self, q: Option<&str>, limit: Option<usize>) -> HistoryView {
-        self.list_at(q, limit, Utc::now())
+        self.list_at(q, limit, ghost_core::time::now())
     }
 
     pub fn list_at(
         &self,
         q: Option<&str>,
         limit: Option<usize>,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> HistoryView {
         let retention = self.retention();
         let mut entries = lock(&self.entries);
@@ -258,7 +258,11 @@ fn load_file(path: &Path) -> Vec<HistoryEntry> {
     serde_json::from_str::<Vec<HistoryEntry>>(&raw).unwrap_or_default()
 }
 
-fn prune_entries(entries: &mut Vec<HistoryEntry>, retention: HistoryRetention, now: DateTime<Utc>) {
+fn prune_entries(
+    entries: &mut Vec<HistoryEntry>,
+    retention: HistoryRetention,
+    now: OffsetDateTime,
+) {
     match retention {
         HistoryRetention::Off => {
             entries.clear();
@@ -416,11 +420,49 @@ mod tests {
         }
     }
 
+    /// A History file written before #180 (chrono's `Z` form, 0 to 9 fractional digits)
+    /// loads, and is written back with every timestamp unchanged.
+    #[test]
+    fn chrono_written_history_file_loads_and_persists_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(HISTORY_FILE);
+        let stamps = [
+            "2026-10-28T20:40:26.120Z",
+            "2026-10-28T20:40:26.093494123Z",
+            "2026-10-28T20:40:26.093494Z",
+            "2026-10-28T20:40:26Z",
+        ];
+        let rows: Vec<String> = stamps
+            .iter()
+            .enumerate()
+            .map(|(i, at)| {
+                format!(
+                    r#"{{"id":"h{i}","created_at":"{at}","app_id":null,"style_bucket":"code","raw_text":"r","text":"t","tidy_level":0,"tidy_source":"subscription","snippets_applied":[],"delivered_via":"typed"}}"#
+                )
+            })
+            .collect();
+        std::fs::write(&path, format!("[{}]", rows.join(","))).unwrap();
+
+        let store = HistoryStore::open(path.clone(), HistoryRetention::Forever);
+        let listed = store.list(None, None).entries;
+        let ids: Vec<&str> = listed.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["h0", "h1", "h2", "h3"], "newest first");
+
+        store.set_retention(HistoryRetention::Forever); // persists
+        let written = std::fs::read_to_string(&path).unwrap();
+        let back: Vec<serde_json::Value> = serde_json::from_str(&written).unwrap();
+        let back: Vec<&str> = back
+            .iter()
+            .map(|e| e["created_at"].as_str().unwrap())
+            .collect();
+        assert_eq!(back, stamps);
+    }
+
     #[test]
     fn crud_search_permissions_and_retention_pruning() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(HISTORY_FILE);
-        let now = Utc::now();
+        let now = ghost_core::time::now();
 
         let store = HistoryStore::open(path.clone(), HistoryRetention::Days7);
         let old = store

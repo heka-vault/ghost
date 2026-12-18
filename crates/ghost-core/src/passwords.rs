@@ -41,7 +41,6 @@ use aes_gcm::aead::{Aead, Generate, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use chrono::{DateTime, TimeDelta, Utc};
 use rustix::fs::FlockOperation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,13 +50,13 @@ use zeroize::Zeroizing;
 
 use crate::redact;
 pub use crate::redact::MIN_REDACT_CHARS;
-use crate::time::{iso, parse_iso, utcnow};
+use crate::time::{Duration, OffsetDateTime, iso, parse_iso, utcnow};
 
 pub const VAULT_FILE: &str = "passwords.vault";
 pub const MAX_VALUE_CHARS: usize = 16_000;
 /// `last_used` is written back at most this often per password, so a busy app is not a
 /// write per call.
-pub const LAST_USED_EVERY: TimeDelta = TimeDelta::minutes(10);
+pub const LAST_USED_EVERY: Duration = Duration::minutes(10);
 const AAD: &[u8] = b"ghost-passwords-v1";
 
 /// The passwords Ghost itself reads, and what for (shown as "used by"). Every other name
@@ -542,7 +541,7 @@ pub fn unseal(key: &[u8], raw: &[u8]) -> Result<serde_json::Map<String, Value>, 
     }
 }
 
-fn when(raw: Option<&Value>) -> Option<DateTime<Utc>> {
+fn when(raw: Option<&Value>) -> Option<OffsetDateTime> {
     let s = raw?.as_str()?;
     if s.is_empty() {
         return None;
@@ -566,11 +565,11 @@ struct StoredPayload {
 
 struct Entry {
     value: Zeroizing<String>,
-    added: DateTime<Utc>,
-    updated: DateTime<Utc>,
-    last_used: Option<DateTime<Utc>>,
+    added: OffsetDateTime,
+    updated: OffsetDateTime,
+    last_used: Option<OffsetDateTime>,
     /// The `last_used` the file holds.
-    saved_use: Option<DateTime<Utc>>,
+    saved_use: Option<OffsetDateTime>,
 }
 
 impl Entry {
@@ -601,11 +600,11 @@ impl fmt::Debug for Entry {
 pub struct PasswordMeta {
     pub name: String,
     #[serde(with = "crate::time::json")]
-    pub added: DateTime<Utc>,
+    pub added: OffsetDateTime,
     #[serde(with = "crate::time::json")]
-    pub updated: DateTime<Utc>,
+    pub updated: OffsetDateTime,
     #[serde(with = "crate::time::json::option")]
-    pub last_used: Option<DateTime<Utc>>,
+    pub last_used: Option<OffsetDateTime>,
 }
 
 /// An environment kept in step with the vault: the daemon's own, in memory, where Ghost's
@@ -1644,5 +1643,47 @@ mod tests {
             assert!(is_password_name("CUSTOM", &["CUSTOM"]));
             assert!(is_password_name("custom", &["CUSTOM"]));
         }
+    }
+
+    /// Vault times as chrono wrote them before #180 (Python's `isoformat()`), read with
+    /// `time` and written back byte for byte; `PasswordMeta` keeps pydantic's `Z` form.
+    #[test]
+    fn vault_times_written_by_chrono_read_and_write_back_unchanged() {
+        for (stored, api) in [
+            ("2026-10-28T20:40:26+00:00", "2026-10-28T20:40:26Z"),
+            (
+                "2026-10-28T20:40:26.093494+00:00",
+                "2026-10-28T20:40:26.093494Z",
+            ),
+            (
+                "2026-10-28T20:40:26.120000+00:00",
+                "2026-10-28T20:40:26.120000Z",
+            ),
+        ] {
+            let dt = when(Some(&json!(stored))).unwrap();
+            let entry = Entry {
+                value: Zeroizing::new("v".into()),
+                added: dt,
+                updated: dt,
+                last_used: Some(dt),
+                saved_use: Some(dt),
+            };
+            let dumped = entry.dump();
+            assert_eq!(dumped.added, stored);
+            assert_eq!(dumped.updated, stored);
+            assert_eq!(dumped.last_used.as_deref(), Some(stored));
+            let meta = PasswordMeta {
+                name: "A".into(),
+                added: dt,
+                updated: dt,
+                last_used: None,
+            };
+            assert_eq!(
+                serde_json::to_value(&meta).unwrap(),
+                json!({"name": "A", "added": api, "updated": api, "last_used": null})
+            );
+        }
+        assert_eq!(when(Some(&json!(""))), None);
+        assert_eq!(when(Some(&json!(null))), None);
     }
 }

@@ -704,10 +704,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link",
 ]
 
@@ -1705,7 +1703,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "chrono",
  "futures",
  "ghost-core",
  "ghost-workspace-hack",
@@ -1757,7 +1754,6 @@ version = "2026.12.10"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
- "chrono",
  "ghost-workspace-hack",
  "rand 0.9.5",
  "regex",
@@ -1770,6 +1766,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tracing",
  "url",
@@ -1870,6 +1867,7 @@ dependencies = [
  "syn 3.0.9",
  "tauri-utils",
  "time",
+ "time-macros",
  "tokio",
  "tokio-util",
  "toml 1.1.8+spec-1.1.0",
@@ -1894,7 +1892,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "chrono",
  "futures",
  "ghost-api",
  "ghost-audio",

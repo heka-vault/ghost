@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use chrono::{DateTime, Utc};
+use ghost_core::time::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -331,7 +331,8 @@ pub enum StyleBucket {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct HistoryEntry {
     pub id: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "ghost_core::time::rfc3339")]
+    pub created_at: OffsetDateTime,
     #[schema(required)]
     pub app_id: Option<String>,
     pub style_bucket: StyleBucket,
@@ -1303,7 +1304,7 @@ mod tests {
 
         let seed = HistoryEntry {
             id: "h1".into(),
-            created_at: Utc::now(),
+            created_at: ghost_core::time::now(),
             app_id: Some("code".into()),
             style_bucket: StyleBucket::Code,
             raw_text: "hello".into(),
@@ -1458,5 +1459,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod wire_times {
+    //! Timestamps on the wire and in `dictation-history.json` as chrono wrote them before
+    //! #180: they must read back and serialize byte for byte the same.
+    use super::*;
+    use crate::models::{Event, PasswordInfo};
+
+    const FORMS: [&str; 4] = [
+        "2026-10-28T20:40:26Z",
+        "2026-10-28T20:40:26.120Z",
+        "2026-10-28T20:40:26.093494Z",
+        "2026-10-28T20:40:26.093494123Z",
+    ];
+
+    fn roundtrip<T: serde::de::DeserializeOwned + Serialize>(json: &str) {
+        let read: T = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), json);
+    }
+
+    #[test]
+    fn chrono_written_history_events_and_passwords_round_trip() {
+        for at in FORMS {
+            roundtrip::<Vec<HistoryEntry>>(&format!(
+                r#"[{{"id":"h1","created_at":"{at}","app_id":null,"style_bucket":"code","raw_text":"r","text":"t","tidy_level":0,"tidy_source":"subscription","snippets_applied":[],"delivered_via":"typed"}}]"#
+            ));
+            roundtrip::<Event>(&format!(
+                r#"{{"type":"log","level":"info","message":"m","at":"{at}"}}"#
+            ));
+            roundtrip::<PasswordInfo>(&format!(
+                r#"{{"name":"A","set":true,"in_vault":true,"in_env":false,"used_by":[],"updated_at":"{at}","last_used":null,"inherited":false}}"#
+            ));
+        }
+        // Absent optional times still read as none, as they did with chrono.
+        let info: PasswordInfo = serde_json::from_str(
+            r#"{"name":"A","set":false,"in_vault":false,"in_env":false,"used_by":[]}"#,
+        )
+        .unwrap();
+        assert_eq!((info.updated_at, info.last_used), (None, None));
+        // History written at a nanosecond instant keeps all nine digits.
+        let at = ghost_core::time::parse_iso(FORMS[3]).unwrap();
+        assert_eq!(at.nanosecond(), 93_494_123);
     }
 }

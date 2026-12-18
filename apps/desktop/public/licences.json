@@ -2098,11 +2098,6 @@
    "license": "MIT OR Apache-2.0"
   },
   {
-   "name": "sha1_smol",
-   "version": "1.0.1",
-   "license": "BSD-3-Clause"
-  },
-  {
    "name": "sha2",
    "version": "0.10.9",
    "license": "MIT OR Apache-2.0"

@@ -1,6 +1,6 @@
 //! OpenAPI document generation for the dictation control API.
 
-use chrono::{DateTime, Utc};
+use ghost_core::time::OffsetDateTime;
 use serde_json::Value;
 use utoipa::openapi::{Info, OpenApi};
 use utoipa::{PartialSchema, ToSchema};
@@ -23,7 +23,7 @@ pub struct LogEvent {
     pub r#type: String,
     pub level: String,
     pub message: String,
-    pub at: DateTime<Utc>,
+    pub at: OffsetDateTime,
 }
 
 #[derive(ToSchema)]

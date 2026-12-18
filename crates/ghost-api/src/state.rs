@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
+use ghost_core::time::OffsetDateTime;
 use tokio::sync::broadcast;
 
 use crate::models::{Build, DebugAudioMark, Event, Phase, Status};
@@ -14,7 +14,7 @@ use crate::models::{Build, DebugAudioMark, Event, Phase, Status};
 /// Capacity for slow subscribers before dropping oldest events.
 pub const BUS_CAPACITY: usize = 256;
 
-pub fn now() -> DateTime<Utc> {
+pub fn now() -> OffsetDateTime {
     ghost_core::time::utcnow()
 }
 
