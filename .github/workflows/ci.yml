@@ -15,86 +15,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The Python that is left (ADR 0039): the tools under tools/ and the scripts. ruff over
-  # every Python file in the repository, pytest over the tools' tests (the version script,
-  # scripts/deploy.sh). The oracle (tools/oracle) is not synced here: its lock is read by
-  # the version test, and its model libraries are for the workstation.
-  python:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with: { enable-cache: true }
-      - run: uv sync --frozen
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run --project tools pytest -q -p no:cacheprovider
-
-  typescript:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
-      - run: pnpm install --frozen-lockfile
-      - name: generated client is current
-        run: pnpm gen:check
-      - run: pnpm typecheck
-      - run: pnpm test
-      - name: desktop frontend builds
-        run: pnpm build
-
-  # The Rust workspace: the daemon's crates and the Tauri shell (ADR 0039). Clippy is
-  # strict, every test runs, cargo-deny fails on a known vulnerability or a license outside
-  # deny.toml's allowlist, and the control API's document is checked against the Rust types.
-  # One dev build serves clippy, the tests and the export. The release build and the
-  # packages are the `bundle` job's, beside this one and only when packaging could change.
-  rust:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: system libraries
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
-            libxdo-dev libssl-dev clang libclang-dev lld \
-            libpipewire-0.3-dev libspa-0.2-dev libpulse-dev libasound2-dev \
-            libespeak-ng-dev libopus-dev
-      # Only main saves the cache: a pull request restores main's and adds nothing to the
-      # repository's 10 GB, which pull requests' own copies were filling.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@nextest
-      - run: cargo fmt --all --check
-      # generate_context! wants the frontend's folder to exist; its contents don't matter to a check.
-      - run: mkdir -p apps/desktop/dist
-      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      # ONNX Runtime 1.24.4 and the four small model files into the cache (W10 of #39):
-      # `ort` loads the library at run time, so every test that opens a session needs it
-      # there, and the daemon the parent-death tests start reads Silero from the cache
-      # (`ghost_infer::models`). The bundle below carries the same files.
-      - run: scripts/onnxruntime.sh
-      - run: scripts/models.sh
-      - run: cargo nextest run --workspace --locked
-      # The contract the TypeScript client is generated from is the Rust types' document.
-      - name: openapi.json is current
-        run: cargo run -q -p ghost-api --bin ghost-api-export --locked | diff -u packages/api/openapi.json -
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with: { command: check }
-
-  # Which files a pull request touches, for the bundle below. The list is the build
-  # process and nothing else: the two workflows, the shell's packaging (its config, build
-  # script, manifest, removal script, icons, capabilities), the scripts and tools that stage
-  # and describe the bundle, and the workspace manifest (the release profile, the members).
-  # Ordinary source, a crate's own manifest and the lock files are not on it: the tests'
-  # build proves those compile. Of the 45 pull requests merged before this one, 9 touched
-  # the list. If the bundle starts running on most pull requests, narrow this list.
+  # Path classification for PRs, merge_group, and pushes to main:
+  # - Docs-only / benchmark-ledger-only / agent-skill-only PRs skip all heavy jobs so ci-ok
+  #   turns green in ~1 minute.
+  # - PRs run only the touched language stacks; Rust PRs narrow clippy/nextest to Moon's
+  #   affected crate subgraph unless workspace-wide config changed (`rust_full`).
+  # - merge_group always runs full workspace verification (python + typescript + full rust)
+  #   plus compositor-deb / bundle when touched.
+  # - push to main skips redundant re-verification (merge_group already verified the exact
+  #   SHA) and only warms the Rust cache when Rust changed, plus compositor-deb / bundle (.deb)
+  #   when their files changed.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -102,13 +32,78 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      python: ${{ steps.filter.outputs.python }}
+      typescript: ${{ steps.filter.outputs.typescript }}
+      rust: ${{ steps.filter.outputs.rust }}
+      rust_full: ${{ steps.filter.outputs.rust_full }}
+      openapi: ${{ steps.filter.outputs.openapi }}
+      compositor: ${{ steps.filter.outputs.compositor }}
       packaging: ${{ steps.filter.outputs.packaging }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dorny/paths-filter@v3
         id: filter
         with:
           filters: |
+            python:
+              - 'tools/**'
+              - 'scripts/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.python-version'
+              - '**/*.py'
+              - 'Cargo.toml'
+              - 'package.json'
+              - '.moon/**'
+              - '.github/workflows/ci.yml'
+            typescript:
+              - 'apps/desktop/src/**'
+              - 'apps/desktop/test/**'
+              - 'apps/desktop/public/**'
+              - 'apps/desktop/shots/**'
+              - 'apps/desktop/*.html'
+              - 'apps/desktop/*.json'
+              - 'apps/desktop/*.ts'
+              - 'apps/desktop/moon.yml'
+              - 'packages/api/**'
+              - 'packages/client-ts/**'
+              - 'packages/ui/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - '.moon/**'
+              - '.github/workflows/ci.yml'
+            rust:
+              - 'crates/**'
+              - 'apps/desktop/src-tauri/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - 'rust-toolchain.toml'
+              - 'deny.toml'
+              - 'packages/api/**'
+              - 'infra/policy.example.toml'
+              - 'scripts/models.sh'
+              - '.moon/**'
+              - '.github/workflows/ci.yml'
+            rust_full:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - 'rust-toolchain.toml'
+              - 'deny.toml'
+              - '.moon/**'
+              - '.github/workflows/ci.yml'
+            openapi:
+              - 'crates/ghost-api/**'
+              - 'packages/api/openapi.json'
+            compositor:
+              - 'compositor/**'
+              - 'tools/desktop-access/stack/install-client.py'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/release.yml'
             packaging:
               - '.github/workflows/ci.yml'
               - '.github/workflows/release.yml'
@@ -129,19 +124,211 @@ jobs:
               - 'Cargo.toml'
               - 'package.json'
 
-  # The bundle (ADR 0038): the daemon and the app's binaries in release, packaged with what
-  # they need. It runs on every push to main, and for a pull request (and its turn in the
-  # merge queue) only when it touches the build process (the list above): a change to ordinary code
-  # is proven by the tests, by main's run after it lands, and by the release workflow before
-  # anything ships. A pull request builds the .deb alone; main builds the AppImage too. The
-  # release profile is the same everywhere, so main's cache of the dependencies serves all.
+  # The Python that is left (ADR 0039): the tools under tools/ and the scripts. ruff over
+  # every Python file in the repository, pytest over the tools' tests (the version script,
+  # scripts/deploy.sh). The oracle (tools/oracle) is not synced here: its lock is read by
+  # the version test, and its model libraries are for the workstation.
+  python:
+    needs: changes
+    if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.python == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: { enable-cache: true }
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run --project tools pytest -q -p no:cacheprovider
+
+  typescript:
+    needs: changes
+    if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.typescript == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: generated client is current
+        run: pnpm gen:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: desktop frontend builds
+        run: pnpm build
+
+  # The Rust workspace: the daemon's crates and the Tauri shell (ADR 0039).
+  # - pull_request: uses Moon's crate DAG (`moon query projects --affected --downstream deep`)
+  #   to run clippy + nextest only on affected crates (falling back to --workspace when
+  #   Cargo.toml, Cargo.lock, .cargo/**, .moon/**, or ci.yml changed).
+  # - merge_group: full --workspace clippy + nextest + openapi + cargo-deny.
+  # - push to main: cache-warm only (`cargo test --workspace --locked --no-run`) so
+  #   Swatinem/rust-cache saves fresh dependency artifacts on main without re-running the
+  #   full test suite that merge_group just verified.
+  rust:
+    needs: changes
+    if: >-
+      github.event_name == 'merge_group'
+      || (github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true')
+      || (github.event_name == 'push' && needs.changes.outputs.rust == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - name: system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev clang libclang-dev lld \
+            libpipewire-0.3-dev libspa-0.2-dev libpulse-dev libasound2-dev \
+            libespeak-ng-dev libopus-dev
+      # Only main saves the cache: a pull request restores main's and adds nothing to the
+      # repository's 10 GB, which pull requests' own copies were filling.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # On push to main, merge_group already verified this exact commit; warm and save
+      # third-party dependency artifacts in rust-cache without re-running the test suite.
+      - name: warm rust cache on main
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p apps/desktop/dist
+          cargo test --workspace --locked --no-run
+      - name: install moon (pinned, no proto)
+        if: github.event_name == 'pull_request' && needs.changes.outputs.rust_full != 'true'
+        run: |
+          set -euo pipefail
+          ver="2.6.10"
+          sha="30f9d112cb25aff4bcaa0752a6a22a31e2c18995514ee80eeda77a9f5989b864"
+          url="https://github.com/moonrepo/moon/releases/download/v${ver}/moon_cli-x86_64-unknown-linux-gnu.tar.xz"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "$url" -o "$tmp/moon.tar.xz"
+          echo "${sha}  ${tmp}/moon.tar.xz" | sha256sum -c -
+          tar -xJf "$tmp/moon.tar.xz" -C "$tmp"
+          install -Dm755 "$tmp/moon_cli-x86_64-unknown-linux-gnu/moon" "$RUNNER_TEMP/moon-bin/moon"
+          echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
+      - name: determine cargo scope
+        id: scope
+        if: github.event_name != 'push'
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "merge_group" || "${{ needs.changes.outputs.rust_full }}" == "true" ]]; then
+            echo "mode=workspace" >> "$GITHUB_OUTPUT"
+            echo "args=--workspace" >> "$GITHUB_OUTPUT"
+            echo "needs_ort=true" >> "$GITHUB_OUTPUT"
+            echo "needs_openapi=true" >> "$GITHUB_OUTPUT"
+            echo "Rust scope: full --workspace"
+            exit 0
+          fi
+
+          # On pull_request, HEAD is the synthetic merge commit whose first parent is base.
+          if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            base=$(git rev-parse HEAD^1)
+          else
+            base="${{ github.event.pull_request.base.sha }}"
+          fi
+
+          mapfile -t crates < <(
+            MOON_BASE="$base" MOON_HEAD="HEAD" \
+              moon query projects --affected remote --downstream deep --language rust \
+              | jq -r '.projects | map(.id) | sort | .[]'
+          )
+
+          if ((${#crates[@]} == 0)); then
+            echo "mode=workspace" >> "$GITHUB_OUTPUT"
+            echo "args=--workspace" >> "$GITHUB_OUTPUT"
+            echo "needs_ort=true" >> "$GITHUB_OUTPUT"
+            echo "needs_openapi=true" >> "$GITHUB_OUTPUT"
+            echo "Rust scope: full --workspace (cross-cutting input changed)"
+            exit 0
+          fi
+
+          args=""
+          needs_ort="false"
+          needs_openapi="${{ needs.changes.outputs.openapi }}"
+          for c in "${crates[@]}"; do
+            args+=" -p $c"
+            case "$c" in
+              ghost-infer|ghost-voice|ghostd) needs_ort="true" ;;
+              ghost-api) needs_openapi="true" ;;
+            esac
+          done
+          args="${args# }"
+          echo "mode=affected" >> "$GITHUB_OUTPUT"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+          echo "needs_ort=$needs_ort" >> "$GITHUB_OUTPUT"
+          echo "needs_openapi=$needs_openapi" >> "$GITHUB_OUTPUT"
+          echo "Rust scope (Moon affected + downstream): $args"
+      - uses: taiki-e/install-action@nextest
+        if: github.event_name != 'push'
+      - if: github.event_name != 'push'
+        run: cargo fmt --all --check
+      # generate_context! wants the frontend's folder to exist; its contents don't matter to a check.
+      - if: github.event_name != 'push'
+        run: mkdir -p apps/desktop/dist
+      - name: clippy
+        if: github.event_name != 'push'
+        run: cargo clippy ${{ steps.scope.outputs.args }} --locked --all-targets -- -D warnings
+      # ONNX Runtime 1.24.4 and the four small model files into the cache (W10 of #39):
+      # `ort` loads the library at run time, so every test that opens a session needs it
+      # there, and the daemon the parent-death tests start reads Silero from the cache
+      # (`ghost_infer::models`). Skipped on PRs whose affected crates do not touch inference.
+      - if: github.event_name != 'push' && steps.scope.outputs.needs_ort == 'true'
+        run: scripts/onnxruntime.sh
+      - if: github.event_name != 'push' && steps.scope.outputs.needs_ort == 'true'
+        run: scripts/models.sh
+      - name: nextest
+        if: github.event_name != 'push'
+        run: cargo nextest run ${{ steps.scope.outputs.args }} --locked
+      # The contract the TypeScript client is generated from is the Rust types' document.
+      - name: openapi.json is current
+        if: github.event_name != 'push' && steps.scope.outputs.needs_openapi == 'true'
+        run: cargo run -q -p ghost-api --bin ghost-api-export --locked | diff -u packages/api/openapi.json -
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
+        with: { command: check }
+
+  # Fast (~2 min) Ghost Desktop Wayland session .deb packaging check inside Ubuntu 26.04.
+  # Runs on pull_request, merge_group, and push whenever compositor/** or packaging workflow
+  # files change so SwayFX/wlroots packaging regressions are caught on the PR.
+  compositor-deb:
+    needs: changes
+    if: needs.changes.outputs.compositor == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and lintian-check ghost-desktop .deb on Ubuntu 26.04
+        run: |
+          set -euo pipefail
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          epoch=$(git show -s --format=%ct HEAD)
+          mkdir -p dist/compositor
+          docker run --rm \
+            -e SOURCE_DATE_EPOCH="$epoch" \
+            -v "$PWD":/src:ro \
+            -v "$PWD/dist/compositor":/out \
+            ubuntu:26.04 \
+            /src/compositor/debian/build /out "$version"
+          ls -la dist/compositor/ghost-desktop_*.deb
+
+  # The bundle (ADR 0038): the daemon and the app's binaries in release, packaged as a .deb
+  # with what they need. Runs only when packaging files change (the list in `changes`);
+  # .AppImage packaging lives in release.yml so main does not burn 23 min on every merge.
   bundle:
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.packaging == 'true'
+    if: needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      BUNDLES: ${{ github.event_name == 'push' && 'deb,appimage' || 'deb' }}
+      BUNDLES: deb
     steps:
       - uses: actions/checkout@v4
       - name: system libraries
@@ -166,7 +353,6 @@ jobs:
       - name: the bundle carries the daemon, the app binaries, ONNX Runtime, the model files and its record
         run: |
           ls -la target/release/bundle/deb/*.deb
-          case "$BUNDLES" in *appimage*) ls -la target/release/bundle/appimage/*.AppImage ;; esac
           for b in ghostd ghost-mock-github ghost-scripts heka-ghost-desktop; do
             dpkg-deb -c target/release/bundle/deb/*.deb | grep -q "usr/bin/$b\$" || { echo "missing: $b"; exit 1; }
           done
@@ -188,14 +374,19 @@ jobs:
             | tee /dev/stderr | grep -qF "\"commit\": \"$(git rev-parse HEAD)\""
 
   # The one check main's ruleset requires, so adding or renaming a job above needs no
-  # settings change.
+  # settings change. Succeeds when `changes` passed and every other job either passed or
+  # was skipped by path/event filtering; fails on any failure or cancellation.
   ci-ok:
     if: always()
-    needs: [python, typescript, rust, changes, bundle]
+    needs: [changes, python, typescript, rust, compositor-deb, bundle]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: every job passed
+      - name: every executed job passed
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          # The bundle may be skipped (a change that touches no packaging); nothing else may.
-          echo '${{ toJSON(needs) }}' | jq -e 'to_entries | all(.value.result == "success" or (.key == "bundle" and .value.result == "skipped"))'
+          printf '%s\n' "$NEEDS_JSON" | jq -e '
+            .changes.result == "success"
+            and (to_entries | all(.value.result == "success" or .value.result == "skipped"))
+          '

@@ -1,0 +1,71 @@
+language: "typescript"
+layer: "application"
+stack: "frontend"
+tags: ["typescript", "site"]
+
+dependsOn:
+  - "client-ts"
+  - "ui"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "public/**/*"
+    - "scripts/**/*"
+    - "astro.config.mjs"
+    - "package.json"
+    - "tsconfig.json"
+    - "!dist/**/*"
+  workspaceDeps:
+    - "/packages/client-ts/src/**/*"
+    - "/packages/client-ts/package.json"
+    - "/packages/ui/src/**/*"
+    - "/packages/ui/package.json"
+    - "/apps/desktop/src/**/*"
+    - "/apps/desktop/shots/**/*"
+    - "/docs/screenshots/**/*"
+    - "/docs/agent-setup.md"
+
+tasks:
+  typecheck:
+    command: "pnpm site:check"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "@group(workspaceDeps)"
+    options:
+      cache: true
+
+  build:
+    command: "pnpm site:build"
+    toolchains: "system"
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+    inputs:
+      - "@group(sources)"
+      - "@group(workspaceDeps)"
+    outputs:
+      - "dist"
+    options:
+      cache: true
+
+  test:
+    command: "pnpm site:verify"
+    toolchains: "system"
+    deps:
+      - "build"
+    inputs:
+      - "scripts/verify-agents.mjs"
+      - "dist/**/*"
+    options:
+      cache: false
+
+  check:
+    command: "noop"
+    toolchains: "system"
+    deps:
+      - "typecheck"
+      - "build"
+      - "test"
+    options:
+      cache: false

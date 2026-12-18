@@ -1,0 +1,8 @@
+# Ghost uses host/system toolchains exclusively (no proto auto-downloads):
+# - Rust: rustup reads rust-toolchain.toml
+# - Node / pnpm: corepack / package.json packageManager pin
+# - Python: uv reads pyproject.toml and uv.lock
+# - Compositor / GTK4 / PyGObject: Ubuntu system packages
+#
+# Leaving all language toolchain plugins unconfigured instructs moon v2 to run
+# every task through the built-in `system` toolchain on PATH.

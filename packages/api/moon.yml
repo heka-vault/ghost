@@ -1,0 +1,44 @@
+# Cross-language OpenAPI contract: generated from crates/ghost-api (Rust) and
+# consumed by packages/client-ts (TypeScript).
+language: "json"
+layer: "library"
+stack: "backend"
+tags: ["api", "contract"]
+
+dependsOn:
+  - "ghost-api"
+
+tasks:
+  check:
+    script: "cargo run -q -p ghost-api --bin ghost-api-export --locked | diff -u packages/api/openapi.json -"
+    toolchains: "system"
+    inputs:
+      - "openapi.json"
+      - "/crates/ghost-api/src/**/*"
+      - "/crates/ghost-api/Cargo.toml"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  build:
+    script: |
+      set -euo pipefail
+      out=packages/api/openapi.json
+      tmp=$(mktemp "$out.XXXXXX")
+      trap 'rm -f "$tmp"' EXIT
+      cargo run -q -p ghost-api --bin ghost-api-export > "$tmp"
+      test -s "$tmp"
+      chmod 644 "$tmp"
+      mv -f "$tmp" "$out"
+    toolchains: "system"
+    inputs:
+      - "/crates/ghost-api/src/**/*"
+      - "/crates/ghost-api/Cargo.toml"
+      - "/Cargo.toml"
+      - "/Cargo.lock"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+      runInCI: false

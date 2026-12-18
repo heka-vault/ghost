@@ -1,0 +1,60 @@
+language: "python"
+layer: "tool"
+stack: "infrastructure"
+tags: ["python"]
+
+fileGroups:
+  sources:
+    - "**/*.py"
+    - "pyproject.toml"
+    - "!**/.venv/**/*"
+    - "!**/__pycache__/**/*"
+    - "!**/.pytest_cache/**/*"
+
+tasks:
+  lint:
+    script: "uv run ruff check . && uv run ruff format --check ."
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "/pyproject.toml"
+      - "/uv.lock"
+      - "/.python-version"
+      - "/scripts/**/*.py"
+      - "/compositor/**/*.py"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  fmt:
+    command: "uv run ruff format ."
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "/pyproject.toml"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+      runInCI: false
+
+  test:
+    command: "uv run --project tools pytest -q -p no:cacheprovider"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+      - "/pyproject.toml"
+      - "/uv.lock"
+      - "/.python-version"
+      - "/scripts/**/*"
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+
+  check:
+    command: "noop"
+    toolchains: "system"
+    deps:
+      - "lint"
+      - "test"
+    options:
+      cache: false

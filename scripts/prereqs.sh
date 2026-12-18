@@ -128,12 +128,15 @@ if ! have uv; then
   problems+=("uv, for the Python tools and the checks: curl -LsSf https://astral.sh/uv/install.sh | sh")
 fi
 
-# The checks before a pull request (make ci): notes, since building and running need neither.
+# The checks before a pull request (make ci / moon): notes, since building and running need none of these.
 for tool in nextest deny; do
   if have cargo && ! cargo "$tool" --version >/dev/null 2>&1; then
     warnings+=("cargo-$tool, for make ci: cargo install --locked cargo-$tool")
   fi
 done
+if ! have moon; then
+  warnings+=("moon (recommended), for affected polyglot task orchestration (moon run / moon query): curl --proto '=https' --tlsv1.2 -LsSf https://github.com/moonrepo/moon/releases/download/v2.6.10/moon_cli-installer.sh | sh")
+fi
 
 # Running Ghost (warnings): sound, the keyring, a display.
 if ! have pactl; then
