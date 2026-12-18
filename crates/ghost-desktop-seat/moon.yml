@@ -1,0 +1,11 @@
+language: "rust"
+layer: "library"
+stack: "backend"
+tags: ["rust"]
+
+dependsOn:
+  - "ghost-api"
+  - "ghost-core"
+  - "ghost-desktop-core"
+  - "ghost-desktop-platform"
+  - "ghost-voice"

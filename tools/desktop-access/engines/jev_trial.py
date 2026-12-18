@@ -13,7 +13,7 @@ from jev_gtk import APPS, capture
 
 QUESTIONS = json.loads(
     (
-        Path(__file__).resolve().parents[3] / "crates/ghostd/src/desktop/decide/questions.json"
+        Path(__file__).resolve().parents[3] / "crates/ghost-desktop-seat/src/decide/questions.json"
     ).read_text()
 )
 DRAFT = json.loads(Path(__file__).with_name("draft_questions.json").read_text())

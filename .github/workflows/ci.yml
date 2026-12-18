@@ -81,6 +81,7 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
+              - '.config/**'
               - 'rust-toolchain.toml'
               - 'deny.toml'
               - 'packages/api/**'
@@ -92,6 +93,8 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
+              - '.config/hakari.toml'
+              - 'crates/ghost-workspace-hack/**'
               - 'rust-toolchain.toml'
               - 'deny.toml'
               - '.moon/**'
@@ -294,6 +297,11 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
         with: { command: check }
+      - uses: taiki-e/install-action@cargo-hakari
+        if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
+      - name: workspace-hack is current
+        if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true')
+        run: cargo hakari verify
 
   # Fast (~2 min) Ghost Desktop Wayland session .deb packaging check inside Ubuntu 26.04.
   # Runs on pull_request, merge_group, and push whenever compositor/** or packaging workflow

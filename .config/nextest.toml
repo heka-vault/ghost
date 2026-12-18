@@ -1,0 +1,11 @@
+# Nextest configuration.
+# Serialize ghostd uninstall integration tests: one spawns an env-less `ghostd`
+# process to test refusal, which otherwise races with sibling `ghostd uninstall`
+# tests scanning `/proc`.
+
+[test-groups]
+ghostd-uninstall = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(ghostd) & binary(integration) & test(/^leftovers::/)'
+test-group = 'ghostd-uninstall'

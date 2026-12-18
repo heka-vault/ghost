@@ -1,0 +1,16 @@
+language: "rust"
+layer: "library"
+stack: "backend"
+tags: ["rust"]
+
+tasks:
+  # Feature-unification crate managed by cargo-hakari; it carries no unit tests.
+  test:
+    command: "cargo nextest run -p ghost-workspace-hack --locked --no-tests=pass"
+    toolchains: "system"
+    inputs:
+      - "@group(sources)"
+    options:
+      cache: false
+      mergeArgs: "replace"
+      runFromWorkspaceRoot: true

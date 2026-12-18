@@ -22,7 +22,9 @@ import sys
 from pathlib import Path
 from time import perf_counter
 
-QUESTIONS = Path(__file__).resolve().parents[3] / "crates/ghostd/src/desktop/decide/questions.json"
+QUESTIONS = (
+    Path(__file__).resolve().parents[3] / "crates/ghost-desktop-seat/src/decide/questions.json"
+)
 RISKY = {"send", "delete", "pay", "credentials"}
 # The decision layer's thresholds (decide.rs, Question::Risk).
 ORDINARY_MIN, RISK_MIN = 0.95, 0.85

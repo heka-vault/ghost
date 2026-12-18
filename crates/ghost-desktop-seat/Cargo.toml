@@ -37,6 +37,7 @@ tracing.workspace = true
 uuid.workspace = true
 zbus.workspace = true
 zeroize.workspace = true
+ghost-workspace-hack.workspace = true
 
 [dev-dependencies]
 ghost-api.workspace = true

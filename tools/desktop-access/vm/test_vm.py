@@ -157,7 +157,8 @@ class VoiceChecks(unittest.TestCase):
         from pathlib import Path
 
         qpath = (
-            Path(__file__).resolve().parents[3] / "crates/ghostd/src/desktop/decide/questions.json"
+            Path(__file__).resolve().parents[3]
+            / "crates/ghost-desktop-seat/src/decide/questions.json"
         )
         catalog = json.loads(qpath.read_text(encoding="utf-8"))
         words = "open the sidebar and switch to release notes"

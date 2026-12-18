@@ -1,6 +1,6 @@
 // The Python launcher creates the PTY and private control socket. This driver
 // uses the same Bash adapter and voice input state machine as ghostd.
-#[path = "../../../crates/ghostd/src/desktop/terminal.rs"]
+#[path = "../../../crates/ghost-desktop-core/src/terminal.rs"]
 mod terminal;
 
 use std::{

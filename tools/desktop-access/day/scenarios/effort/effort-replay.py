@@ -64,7 +64,7 @@ class Probe:
 
 def main():
     root = SCENARIOS.parents[4]
-    source = root / "crates/ghostd/src/desktop"
+    source = root / "crates/ghost-desktop-core/src"
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
         shutil.copytree(source / "effort", temp / "effort")

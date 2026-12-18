@@ -2303,6 +2303,7 @@ dependencies = [
 name = "ghost-desktop-core"
 version = "2026.12.7"
 dependencies = [
+ "ghost-workspace-hack",
  "regex",
  "serde",
  "serde_json",
@@ -2321,6 +2322,7 @@ dependencies = [
  "ghost-core",
  "ghost-desktop-core",
  "ghost-voice",
+ "ghost-workspace-hack",
  "percent-encoding",
  "pipewire",
  "reis",
@@ -2350,6 +2352,7 @@ dependencies = [
  "ghost-desktop-core",
  "ghost-desktop-platform",
  "ghost-voice",
+ "ghost-workspace-hack",
  "nix",
  "pipewire",
  "png",
@@ -2540,6 +2543,7 @@ dependencies = [
  "num-complex",
  "num-integer",
  "num-traits",
+ "once_cell",
  "percent-encoding",
  "phf_shared 0.13.1",
  "proc-macro2",
