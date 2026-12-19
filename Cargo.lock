@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-api"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-audio"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "anyhow",
  "futures",
@@ -1750,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-core"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -1777,7 +1777,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-infer"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "ghost-workspace-hack",
  "hound",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-llm"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "ghost-workspace-hack"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "bitflags 2.13.2",
  "cc",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "ghostd"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2118,7 +2118,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "heka-ghost-desktop"
-version = "2026.12.10"
+version = "2026.12.11"
 dependencies = [
  "futures-util",
  "ghost-api",
